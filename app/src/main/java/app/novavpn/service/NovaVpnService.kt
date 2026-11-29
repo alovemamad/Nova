@@ -142,7 +142,10 @@ class NovaVpnService : VpnService() {
                     // The cached gateway/endpoint just died: make the next connect skip the stale cache.
                     serviceScope.launch {
                         runCatching {
-                            ServiceLocator.settingsRepository.updateSettings { it.copy(lastConnectFailed = true) }
+                            val redacted = app.novavpn.domain.validation.InputValidators.redactSensitiveForLog(summary)
+                            ServiceLocator.settingsRepository.updateSettings {
+                                it.copy(lastConnectFailed = true, lastConnectError = redacted)
+                            }
                         }
                     }
                     val decision = reconnectMachine.onCoreDied()

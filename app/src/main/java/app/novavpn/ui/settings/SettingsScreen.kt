@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,8 +26,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -117,6 +121,7 @@ fun SettingsScreen(
     onRetryInstallUpdate: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onDismissTvBuildHint: () -> Unit = {},
     onClearGeoError: () -> Unit = {},
     onAddGeoFromUri: (Uri) -> Unit = {},
     onAddGeoFromUrl: (String, String?) -> Unit = { _, _ -> },
@@ -603,6 +608,50 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (BuildConfig.IS_TV && !DevicePlatform.isTv(context) && !settings.tvBuildHintDismissed) {
+                        val hintShape = RoundedCornerShape(16.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(hintShape)
+                                .background(look.warning.copy(alpha = 0.14f), hintShape)
+                                .border(1.dp, look.warning.copy(alpha = 0.4f), hintShape)
+                                .padding(12.dp)
+                                .testTag("tv_build_hint_banner"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = GlassIcons.Info,
+                                    contentDescription = null,
+                                    tint = look.warning,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.tv_build_hint_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = look.warning
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.tv_build_hint_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textPrimary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.common_dismiss),
+                                    onClick = onDismissTvBuildHint,
+                                    modifier = Modifier.testTag("tv_build_hint_dismiss_button")
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -671,12 +720,64 @@ fun SettingsScreen(
                                         text = fmtDigits(stringResource(R.string.updates_available, updateInfo.latestTag)),
                                         color = look.accent
                                     )
-                                    if (!updateInfo.releaseNotes.isNullOrBlank()) {
+                                    if (!updateInfo.apkAssetName.isNullOrBlank()) {
+                                        val targetIsTv = updateInfo.apkAssetName.contains("-TV-", ignoreCase = true)
+                                        val platformLabel = stringResource(
+                                            if (targetIsTv) R.string.update_platform_tv
+                                            else R.string.update_platform_phone
+                                        )
+                                        val targetSize = updateInfo.apkSizeBytes
+                                            ?.takeIf { it > 0L }
+                                            ?.let { fmtDigits(formatBytes(it)) }
                                         Text(
-                                            text = updateInfo.releaseNotes,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            text = if (targetSize != null) {
+                                                fmtDigits(
+                                                    stringResource(
+                                                        R.string.update_target_asset,
+                                                        updateInfo.apkAssetName,
+                                                        platformLabel,
+                                                        targetSize
+                                                    )
+                                                )
+                                            } else {
+                                                fmtDigits(
+                                                    stringResource(
+                                                        R.string.update_target_asset_nosize,
+                                                        updateInfo.apkAssetName,
+                                                        platformLabel
+                                                    )
+                                                )
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = look.textSecondary
                                         )
+                                    }
+                                    if (!updateInfo.releaseNotes.isNullOrBlank()) {
+                                        Text(
+                                            text = fmtDigits(
+                                                stringResource(
+                                                    R.string.update_whats_new,
+                                                    updateInfo.latestTag
+                                                )
+                                            ),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = look.accent
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 220.dp)
+                                                .verticalScroll(rememberScrollState())
+                                                .tvReadOnlyFocusable(RoundedCornerShape(12.dp))
+                                        ) {
+                                            SelectionContainer {
+                                                Text(
+                                                    text = updateInfo.releaseNotes,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = look.textSecondary
+                                                )
+                                            }
+                                        }
                                     }
                                     if (updateInfo.downloading) {
                                         val pct = (updateInfo.downloadProgress * 100f).toInt().coerceIn(0, 100)
@@ -782,10 +883,31 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_cat_about),
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
+                val buildVariantLabel = stringResource(
+                    if (BuildConfig.IS_TV) R.string.about_variant_tv else R.string.about_variant_phone
+                )
+                val runningAbi = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown" }
+                val deviceTypeLabel = stringResource(
+                    if (DevicePlatform.isTv(context)) R.string.about_variant_tv else R.string.about_variant_phone
+                )
                 GlassRow(
                     title = stringResource(R.string.about_version),
-                    subtitle = fmtDigits("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"),
+                    subtitle = fmtDigits("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) - $buildVariantLabel"),
                     icon = GlassIcons.Info,
+                    modifier = Modifier.tvReadOnlyFocusable(RoundedCornerShape(14.dp))
+                )
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.about_abi),
+                    subtitle = runningAbi,
+                    icon = GlassIcons.Server,
+                    modifier = Modifier.tvReadOnlyFocusable(RoundedCornerShape(14.dp))
+                )
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.about_device_type),
+                    subtitle = deviceTypeLabel,
+                    icon = GlassIcons.Dock,
                     modifier = Modifier.tvReadOnlyFocusable(RoundedCornerShape(14.dp))
                 )
                 GlassDivider()

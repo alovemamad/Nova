@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.novavpn.ServiceLocator
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.net.SharedHttpClient
@@ -26,8 +27,10 @@ import com.example.R
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import app.novavpn.domain.model.AetherProtocol
+import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DataUsageDay
+import app.novavpn.domain.model.DiagnosticCheckStatus
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.InstalledAppInfo
@@ -42,17 +45,41 @@ import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+
+enum class StartupDestination {
+    LOADING,
+    ONBOARDING,
+    MAIN
+}
+
+fun resolveStartupDestination(loadedSettings: AppSettings?): StartupDestination = when {
+    loadedSettings == null -> StartupDestination.LOADING
+    loadedSettings.onboardingCompleted -> StartupDestination.MAIN
+    else -> StartupDestination.ONBOARDING
+}
+
+fun resolveLanguageCode(
+    language: AppLanguage,
+    systemLocale: Locale = Locale.getDefault()
+): String = when (language) {
+    AppLanguage.FA -> "fa"
+    AppLanguage.EN -> "en"
+    AppLanguage.SYSTEM -> if (systemLocale.language.lowercase(Locale.US).startsWith("fa")) "fa" else "en"
+}
 
 class NovaVpnViewModel(application: Application) : AndroidViewModel(application) {
     private val appCtx = application.applicationContext
@@ -62,14 +89,22 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val diagnosticsEngine = ServiceLocator.diagnosticsEngine
     private val vpnController = ServiceLocator.vpnController
 
-    val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
+    val loadedSettings: StateFlow<AppSettings?> = settingsRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val settingsLoaded: StateFlow<Boolean> = loadedSettings
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val settings: StateFlow<AppSettings> = loadedSettings
+        .filterNotNull()
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
     val profiles: StateFlow<List<VpnProfile>> = settingsRepo.profilesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val activeProfile: StateFlow<VpnProfile?> = combine(settings, profiles) { s, list ->
-        list.firstOrNull { it.id == s.activeProfileId } ?: list.firstOrNull()
+    val activeProfile: StateFlow<VpnProfile?> = combine(loadedSettings, profiles) { s, list ->
+        if (s == null) null else list.firstOrNull { it.id == s.activeProfileId } ?: list.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val runtimeStatus: StateFlow<VpnRuntimeStatus> = vpnController.status
@@ -123,6 +158,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val updateCheckInFlight = AtomicBoolean(false)
     private val updateDownloadInFlight = AtomicBoolean(false)
     private val autoUpdateCheckedThisLaunch = AtomicBoolean(false)
+    private var diagnosticsJob: Job? = null
+    private var speedTestJob: Job? = null
 
     private val startupExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e(
@@ -534,16 +571,183 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun activeLanguageCode(): String {
+        val currentSettings = loadedSettings.value ?: settings.value
+        return resolveLanguageCode(currentSettings.language)
+    }
+
     fun runDiagnostics() {
-        viewModelScope.launch {
-            _diagnosticReport.value = _diagnosticReport.value.copy(running = true, safeFixAppliedNote = null)
+        diagnosticsJob?.cancel()
+        diagnosticsJob = viewModelScope.launch {
+            val prev = _diagnosticReport.value
+            _diagnosticReport.value = DiagnosticReport(
+                running = true,
+                safeFixAppliedNote = null,
+                speedTestResult = prev.speedTestResult,
+                speedTestRunning = prev.speedTestRunning,
+                speedTestProgress = prev.speedTestProgress,
+                speedTestError = prev.speedTestError
+            )
             val prof = settingsRepo.getActiveProfile()
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
             val status = runtimeStatus.value
             val isConnected = status.state == VpnState.CONNECTED
             val port = if (isConnected) status.socksPort else null
             val auth = if (isConnected) vpnController.currentProxyAuth() else null
-            val report = diagnosticsEngine.runFullDiagnostics(prof, port, auth, isConnected)
-            _diagnosticReport.value = report
+            val report = diagnosticsEngine.runFullDiagnostics(
+                context = appCtx,
+                profile = prof,
+                appSettings = currentSettings,
+                runtimeStatus = status,
+                geoRepo = geoResourceRepo,
+                socksPort = port,
+                auth = auth,
+                vpnConnected = isConnected,
+                languageCode = resolveLanguageCode(currentSettings.language),
+                onProgress = { partial ->
+                    _diagnosticReport.value = partial.copy(
+                        speedTestResult = _diagnosticReport.value.speedTestResult,
+                        speedTestRunning = _diagnosticReport.value.speedTestRunning,
+                        speedTestProgress = _diagnosticReport.value.speedTestProgress,
+                        speedTestError = _diagnosticReport.value.speedTestError
+                    )
+                }
+            )
+            _diagnosticReport.value = report.copy(
+                speedTestResult = _diagnosticReport.value.speedTestResult,
+                speedTestRunning = _diagnosticReport.value.speedTestRunning,
+                speedTestProgress = _diagnosticReport.value.speedTestProgress,
+                speedTestError = _diagnosticReport.value.speedTestError
+            )
+        }
+    }
+
+    fun rerunFailedDiagnostics() {
+        val prev = _diagnosticReport.value
+        val failedIds = prev.checks
+            .filter { it.status == DiagnosticCheckStatus.FAIL || it.status == DiagnosticCheckStatus.WARNING }
+            .map { it.id }
+            .toSet()
+        if (failedIds.isEmpty()) {
+            runDiagnostics()
+            return
+        }
+        diagnosticsJob?.cancel()
+        diagnosticsJob = viewModelScope.launch {
+            _diagnosticReport.value = prev.copy(
+                running = true,
+                cancelled = false,
+                safeFixAppliedNote = null
+            )
+            val prof = settingsRepo.getActiveProfile()
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val status = runtimeStatus.value
+            val isConnected = status.state == VpnState.CONNECTED
+            val port = if (isConnected) status.socksPort else null
+            val auth = if (isConnected) vpnController.currentProxyAuth() else null
+            val report = diagnosticsEngine.runFullDiagnostics(
+                context = appCtx,
+                profile = prof,
+                appSettings = currentSettings,
+                runtimeStatus = status,
+                geoRepo = geoResourceRepo,
+                socksPort = port,
+                auth = auth,
+                vpnConnected = isConnected,
+                languageCode = resolveLanguageCode(currentSettings.language),
+                failedOnlyIds = failedIds,
+                previousReport = prev,
+                onProgress = { partial ->
+                    _diagnosticReport.value = partial.copy(
+                        speedTestResult = _diagnosticReport.value.speedTestResult,
+                        speedTestRunning = _diagnosticReport.value.speedTestRunning,
+                        speedTestProgress = _diagnosticReport.value.speedTestProgress,
+                        speedTestError = _diagnosticReport.value.speedTestError
+                    )
+                }
+            )
+            _diagnosticReport.value = report.copy(
+                speedTestResult = _diagnosticReport.value.speedTestResult,
+                speedTestRunning = _diagnosticReport.value.speedTestRunning,
+                speedTestProgress = _diagnosticReport.value.speedTestProgress,
+                speedTestError = _diagnosticReport.value.speedTestError
+            )
+        }
+    }
+
+    fun cancelDiagnostics() {
+        diagnosticsEngine.cancelActiveDiagnostics()
+        diagnosticsJob?.cancel()
+        diagnosticsJob = null
+        _diagnosticReport.value = _diagnosticReport.value.copy(
+            running = false,
+            cancelled = true
+        )
+    }
+
+    fun runSpeedTest() {
+        speedTestJob?.cancel()
+        speedTestJob = viewModelScope.launch {
+            val prev = _diagnosticReport.value
+            val baselineMs = prev.latencies
+                .filter { it.reachable && it.latencyMs != null }
+                .mapNotNull { it.latencyMs }
+                .minOrNull()
+            _diagnosticReport.value = prev.copy(
+                speedTestRunning = true,
+                speedTestProgress = 0f,
+                speedTestError = null
+            )
+            val status = runtimeStatus.value
+            val isConnected = status.state == VpnState.CONNECTED
+            val port = if (isConnected) status.socksPort else null
+            val auth = if (isConnected) vpnController.currentProxyAuth() else null
+            val result = diagnosticsEngine.runSpeedAndBufferbloatTest(
+                socksPort = port,
+                auth = auth,
+                vpnConnected = isConnected,
+                baselineLatencyMs = baselineMs,
+                onProgress = { pct ->
+                    _diagnosticReport.value = _diagnosticReport.value.copy(speedTestProgress = pct)
+                }
+            )
+            result.onSuccess { speed ->
+                _diagnosticReport.value = _diagnosticReport.value.copy(
+                    speedTestRunning = false,
+                    speedTestProgress = 1f,
+                    speedTestResult = speed,
+                    speedTestError = null
+                )
+            }.onFailure { err ->
+                _diagnosticReport.value = _diagnosticReport.value.copy(
+                    speedTestRunning = false,
+                    speedTestError = err.message ?: "Speed test failed"
+                )
+            }
+        }
+    }
+
+    fun cancelSpeedTest() {
+        diagnosticsEngine.cancelSpeedTest()
+        speedTestJob?.cancel()
+        speedTestJob = null
+        _diagnosticReport.value = _diagnosticReport.value.copy(
+            speedTestRunning = false,
+            speedTestProgress = 0f
+        )
+    }
+
+    fun buildDiagnosticsReportText(): String {
+        return DiagnosticsEngine.formatPlainTextReport(
+            report = _diagnosticReport.value,
+            logLines = LogRepository.lastLines(200),
+            languageCode = activeLanguageCode()
+        )
+    }
+
+    fun dismissTvBuildHint() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(tvBuildHintDismissed = true) }
         }
     }
 
@@ -626,7 +830,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 _updateInfo.value = UpdateInfo(checking = true)
                 val info = diagnosticsEngine.checkForUpdates(
                     currentVersion = currentVersion,
-                    isTv = DevicePlatform.isTv(appCtx)
+                    isTv = DevicePlatform.isTv(appCtx),
+                    languageCode = activeLanguageCode()
                 )
                 settingsRepo.updateSettings {
                     it.copy(lastAutoUpdateCheckMs = System.currentTimeMillis())
@@ -652,7 +857,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 settingsRepo.updateSettings { it.copy(lastAutoUpdateCheckMs = now) }
                 val info = diagnosticsEngine.checkForUpdates(
                     currentVersion = currentVersion,
-                    isTv = DevicePlatform.isTv(appCtx)
+                    isTv = DevicePlatform.isTv(appCtx),
+                    languageCode = resolveLanguageCode(s.language)
                 )
                 val snoozedForThisTag = info.latestTag != null &&
                     info.latestTag == s.snoozedUpdateTag &&
@@ -770,7 +976,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun prepareVpnIntent(): Intent? {
-        return if (settings.value.vpnMode == VpnMode.VPN) {
+        val currentSettings = loadedSettings.value ?: settings.value
+        return if (currentSettings.vpnMode == VpnMode.VPN) {
             runCatching { VpnService.prepare(appCtx) }.getOrNull()
         } else {
             null

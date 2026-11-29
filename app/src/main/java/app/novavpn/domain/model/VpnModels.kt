@@ -263,11 +263,15 @@ data class AppSettings(
     val lastKnownGoodEndpoint: String = "",
     val lastKnownGoodEndpointProtocol: AetherProtocol? = null,
     val lastKnownGoodEndpointNetworkKey: String = "",
+    val lastKnownGoodEndpointSavedAtMs: Long = 0L,
     val lastSuccessfulNetworkKey: String = "",
     val lastConnectFailed: Boolean = false,
+    val lastConnectError: String = "",
+    val lastCoreReadyMs: Long = 0L,
     val lastAutoUpdateCheckMs: Long = 0L,
     val snoozedUpdateTag: String? = null,
     val snoozedUpdateUntilMs: Long = 0L,
+    val tvBuildHintDismissed: Boolean = false,
     val wasVpnActiveBeforeKill: Boolean = false
 ) {
     companion object {
@@ -330,6 +334,47 @@ data class EndpointLatencyResult(
     val reachable: Boolean
 )
 
+enum class DiagnosticCheckStatus {
+    OK,
+    WARNING,
+    FAIL,
+    RUNNING
+}
+
+enum class DiagnosticCheckId {
+    ENVIRONMENT,
+    CORE_HEALTH,
+    ROUTING_GEO,
+    EXIT_IP,
+    DNS_LEAK,
+    CAPTIVE_PORTAL,
+    TIME_SYNC,
+    IPV6_LEAK,
+    LATENCY,
+    MTU_PROBE,
+    SPEED_TEST
+}
+
+data class DiagnosticCheckRow(
+    val id: DiagnosticCheckId,
+    val title: String,
+    val status: DiagnosticCheckStatus,
+    val summary: String,
+    val explanation: String = "",
+    val suggestedFix: String? = null,
+    val durationMs: Long? = null,
+    val details: String? = null
+)
+
+data class SpeedTestResult(
+    val downloadMbps: Double,
+    val bytesDownloaded: Long,
+    val durationMs: Long,
+    val baselineLatencyMs: Int? = null,
+    val loadedLatencyMs: Int? = null,
+    val bufferbloatDeltaMs: Int? = null
+)
+
 data class DiagnosticReport(
     val running: Boolean = false,
     val exitIp: String? = null,
@@ -343,7 +388,14 @@ data class DiagnosticReport(
     val recommendedMtu: Int? = null,
     val mtuSummary: String = "",
     val timestampMs: Long = 0L,
-    val safeFixAppliedNote: String? = null
+    val safeFixAppliedNote: String? = null,
+    val checks: List<DiagnosticCheckRow> = emptyList(),
+    val speedTestResult: SpeedTestResult? = null,
+    val speedTestRunning: Boolean = false,
+    val speedTestProgress: Float = 0f,
+    val speedTestError: String? = null,
+    val hasFailedChecks: Boolean = false,
+    val cancelled: Boolean = false
 )
 
 data class UpdateInfo(

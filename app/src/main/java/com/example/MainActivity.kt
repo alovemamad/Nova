@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
@@ -13,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -46,9 +49,16 @@ import app.novavpn.ui.NovaVpnViewModel
 class MainActivity : ComponentActivity() {
     private val vpnViewModel: NovaVpnViewModel by viewModels()
     private var exitMessageShown = false
+    @Volatile
+    private var splashTimeoutElapsed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        Handler(Looper.getMainLooper()).postDelayed({
+            splashTimeoutElapsed = true
+        }, 700L)
+
         if (DevicePlatform.isTv(this)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -67,6 +77,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (initThrowable != null) {
+            splashScreen.setKeepOnScreenCondition { false }
             setContent {
                 StartupErrorFallbackScreen(error = initThrowable)
             }
@@ -84,10 +95,15 @@ class MainActivity : ComponentActivity() {
         val vm = viewModelOrError.first
         val vmErr = viewModelOrError.second
         if (vm == null || vmErr != null) {
+            splashScreen.setKeepOnScreenCondition { false }
             setContent {
                 StartupErrorFallbackScreen(error = vmErr ?: IllegalStateException("ViewModel unavailable"))
             }
             return
+        }
+
+        splashScreen.setKeepOnScreenCondition {
+            !vm.settingsLoaded.value && !splashTimeoutElapsed
         }
 
         handleDeepLinkIntent(intent)

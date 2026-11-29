@@ -235,4 +235,74 @@ class GitHubUpdaterTest {
         assertNull(GitHubUpdater.selectBestApkAsset(textAssetsOnly, listOf("arm64-v8a"), isTv = true))
         assertNull(GitHubUpdater.selectBestApkAsset(textAssetsOnly, listOf("arm64-v8a"), isTv = false))
     }
+
+    @Test
+    fun `parseReleaseNotes selects matching EN or FA section and strips CI tables and markdown noise`() {
+        val rawBody = """
+            <!-- en -->
+            ## Highlights
+            - **Startup fix:** No onboarding flash.
+            - See [CHANGELOG](https://github.com/alovemamad/Nova/blob/main/CHANGELOG.md) for details.
+            <!-- fa -->
+            ## تغییرات مهم
+            - **رفع مشکل شروع:** بدون نمایش اشتباه صفحه خوش‌آمدگویی.
+            - بررسی `Diagnostics` جدید.
+
+            ### Downloads
+            | Variant | File |
+            | --- | --- |
+            | Phone | NovaVPN-v1.0.13-arm64-v8a.apk |
+
+            `deadbeef`.repeat(1)
+            ${"a".repeat(64)} NovaVPN-v1.0.13-arm64-v8a.apk
+            Full Changelog: https://github.com/alovemamad/Nova/compare/v1.0.12...v1.0.13
+        """.trimIndent()
+
+        val enNotes = GitHubUpdater.parseReleaseNotes(rawBody, "en")
+        assertNotNull(enNotes)
+        assertTrue(enNotes!!.contains("Highlights"))
+        assertTrue(enNotes.contains("• Startup fix: No onboarding flash."))
+        assertTrue(enNotes.contains("See CHANGELOG for details."))
+        assertFalse(enNotes.contains("تغییرات مهم"))
+        assertFalse(enNotes.contains("NovaVPN-v1.0.13-arm64-v8a.apk"))
+        assertFalse(enNotes.contains("Full Changelog"))
+        assertFalse(enNotes.contains("<!--"))
+        assertFalse(enNotes.contains("**"))
+
+        val faNotes = GitHubUpdater.parseReleaseNotes(rawBody, "fa-IR")
+        assertNotNull(faNotes)
+        assertTrue(faNotes!!.contains("تغییرات مهم"))
+        assertTrue(faNotes.contains("• رفع مشکل شروع:"))
+        assertTrue(faNotes.contains("Diagnostics"))
+        assertFalse(faNotes.contains("Startup fix"))
+        assertFalse(faNotes.contains("NovaVPN-v1.0.13-arm64-v8a.apk"))
+        assertFalse(faNotes.contains("Full Changelog"))
+    }
+
+    @Test
+    fun `parseReleaseNotes falls back cleanly when markers absent, handles blank, and preserves long notes above 800 chars`() {
+        assertNull(GitHubUpdater.parseReleaseNotes("   \n\t ", "en"))
+
+        val plainNoMarkers = """
+            ### What's Changed
+            - Improved speed chart
+            * Better TV focus ring
+        """.trimIndent()
+        val parsedPlain = GitHubUpdater.parseReleaseNotes(plainNoMarkers, "fa")
+        assertNotNull(parsedPlain)
+        assertTrue(parsedPlain!!.contains("• Improved speed chart"))
+        assertTrue(parsedPlain.contains("• Better TV focus ring"))
+
+        val longNote = "Line item summary text for Nova VPN release validation.\n".repeat(30) // > 1500 chars
+        val parsedLong = GitHubUpdater.parseReleaseNotes(longNote, "en")
+        assertNotNull(parsedLong)
+        assertTrue("Long notes > 800 chars should not be truncated at 800", parsedLong!!.length > 1000)
+        assertTrue(parsedLong.length <= 4000)
+
+        val overLimit = "x".repeat(4500)
+        val parsedOverLimit = GitHubUpdater.parseReleaseNotes(overLimit, "en")
+        assertNotNull(parsedOverLimit)
+        assertEquals(4000, parsedOverLimit!!.length)
+        assertTrue(parsedOverLimit.endsWith("…"))
+    }
 }

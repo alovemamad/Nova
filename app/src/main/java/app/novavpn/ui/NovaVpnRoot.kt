@@ -13,17 +13,23 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -43,8 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -54,6 +60,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.novavpn.core.DevicePlatform
+import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.VpnState
 import app.novavpn.ui.glass.GlassCapsuleButton
@@ -72,6 +79,7 @@ import app.novavpn.ui.glass.NovaDestination
 import app.novavpn.ui.glass.layerBackdrop
 import app.novavpn.ui.glass.rememberGlassChromeBackdrops
 import app.novavpn.ui.glass.rememberGlassTilt
+import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.home.HomeScreen
 import app.novavpn.ui.onboarding.OnboardingScreen
 import app.novavpn.ui.profiles.ProfilesScreen
@@ -80,6 +88,7 @@ import app.novavpn.ui.settings.SettingsScreen
 import app.novavpn.ui.stats.StatsScreen
 import app.novavpn.ui.theme.NovaVpnTheme
 import app.novavpn.ui.theme.fmtDigits
+import app.novavpn.ui.theme.formatBytes
 import com.example.BuildConfig
 import com.example.R
 
@@ -92,124 +101,147 @@ private fun destinationIndex(route: String?): Int = when {
 }
 
 @Composable
+fun NovaVpnStartupGate(
+    loadedSettings: AppSettings?,
+    content: @Composable (AppSettings) -> Unit
+) {
+    when (resolveStartupDestination(loadedSettings)) {
+        StartupDestination.LOADING -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF060B10))
+                    .testTag("startup_loading_gate")
+            )
+        }
+        StartupDestination.ONBOARDING,
+        StartupDestination.MAIN -> {
+            val resolved = loadedSettings ?: return
+            content(resolved)
+        }
+    }
+}
+
+@Composable
 fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
-    val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
-    val status by viewModel.runtimeStatus.collectAsStateWithLifecycle()
-    val speedHistory by viewModel.speedHistory.collectAsStateWithLifecycle()
-    val testingTelemetry by viewModel.testingTelemetry.collectAsStateWithLifecycle()
-    val telemetryUpdatedAtMs by viewModel.telemetryUpdatedAtMs.collectAsStateWithLifecycle()
-    val dailyUsage by viewModel.dailyUsage.collectAsStateWithLifecycle()
-    val sessions by viewModel.sessionHistory.collectAsStateWithLifecycle()
-    val logs by viewModel.logs.collectAsStateWithLifecycle()
-    val diagReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
-    val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
-    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
-    val lanAddresses by viewModel.lanAddresses.collectAsStateWithLifecycle()
-    val batteryIgnored by viewModel.batteryOptimizationIgnored.collectAsStateWithLifecycle()
-    val geoResources by viewModel.geoResources.collectAsStateWithLifecycle()
-    val isUpdatingGeoResources by viewModel.isUpdatingGeoResources.collectAsStateWithLifecycle()
-    val geoDiagnostics by viewModel.geoDiagnostics.collectAsStateWithLifecycle()
-    val unresolvedGeoTags by viewModel.unresolvedGeoTags.collectAsStateWithLifecycle()
-    val geoActionError by viewModel.geoActionError.collectAsStateWithLifecycle()
-    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
-    val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
+    val loadedSettings by viewModel.loadedSettings.collectAsStateWithLifecycle()
 
-    val context = LocalContext.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(uiMessage) {
-        val msg = uiMessage
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.consumeMessage()
-        }
-    }
+    NovaVpnStartupGate(loadedSettings = loadedSettings) { settings ->
+        val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+        val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+        val status by viewModel.runtimeStatus.collectAsStateWithLifecycle()
+        val speedHistory by viewModel.speedHistory.collectAsStateWithLifecycle()
+        val testingTelemetry by viewModel.testingTelemetry.collectAsStateWithLifecycle()
+        val telemetryUpdatedAtMs by viewModel.telemetryUpdatedAtMs.collectAsStateWithLifecycle()
+        val dailyUsage by viewModel.dailyUsage.collectAsStateWithLifecycle()
+        val sessions by viewModel.sessionHistory.collectAsStateWithLifecycle()
+        val logs by viewModel.logs.collectAsStateWithLifecycle()
+        val diagReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
+        val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
+        val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+        val lanAddresses by viewModel.lanAddresses.collectAsStateWithLifecycle()
+        val batteryIgnored by viewModel.batteryOptimizationIgnored.collectAsStateWithLifecycle()
+        val geoResources by viewModel.geoResources.collectAsStateWithLifecycle()
+        val isUpdatingGeoResources by viewModel.isUpdatingGeoResources.collectAsStateWithLifecycle()
+        val geoDiagnostics by viewModel.geoDiagnostics.collectAsStateWithLifecycle()
+        val unresolvedGeoTags by viewModel.unresolvedGeoTags.collectAsStateWithLifecycle()
+        val geoActionError by viewModel.geoActionError.collectAsStateWithLifecycle()
+        val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+        val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
 
-    // Show non-blocking disconnect message when transitioning cleanly from active tunnel to DISCONNECTED
-    var previousVpnState by remember { mutableStateOf(status.state) }
-    LaunchedEffect(status.state) {
-        val prev = previousVpnState
-        val curr = status.state
-        if (prev != curr) {
-            previousVpnState = curr
-            val wasActive = prev == VpnState.CONNECTED ||
-                prev == VpnState.CONNECTING ||
-                prev == VpnState.RECONNECTING ||
-                prev == VpnState.PAUSED
-            if (wasActive && curr == VpnState.DISCONNECTED) {
-                Toast.makeText(
-                    context.applicationContext,
-                    context.getString(R.string.msg_disconnect_exit_taunt),
-                    Toast.LENGTH_LONG
-                ).show()
+        val context = LocalContext.current
+        val snackbarHostState = remember { SnackbarHostState() }
+        LaunchedEffect(uiMessage) {
+            val msg = uiMessage
+            if (!msg.isNullOrBlank()) {
+                snackbarHostState.showSnackbar(msg)
+                viewModel.consumeMessage()
             }
         }
-    }
 
-    var pendingStartAfterPermission by remember { mutableStateOf(false) }
-    var pendingRegionConnect by remember { mutableStateOf<String?>(null) }
-    var showLogsDialog by remember { mutableStateOf(false) }
-
-    val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        val region = pendingRegionConnect
-        val shouldStart = pendingStartAfterPermission
-        pendingRegionConnect = null
-        pendingStartAfterPermission = false
-        if (res.resultCode == Activity.RESULT_OK) {
-            if (region != null) {
-                viewModel.selectCountryAndConnect(region)
-            } else if (shouldStart) {
-                viewModel.toggleConnect()
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.maybeAutoCheckUpdates3Days(BuildConfig.VERSION_NAME)
-    }
-
-    val handleConnectOrFix: () -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
-        {
-            val prep = viewModel.prepareVpnIntent()
-            if (prep != null) {
-                pendingRegionConnect = null
-                pendingStartAfterPermission = true
-                runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
-                    pendingStartAfterPermission = false
-                    viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+        // Show non-blocking disconnect message when transitioning cleanly from active tunnel to DISCONNECTED
+        var previousVpnState by remember { mutableStateOf(status.state) }
+        LaunchedEffect(status.state) {
+            val prev = previousVpnState
+            val curr = status.state
+            if (prev != curr) {
+                previousVpnState = curr
+                val wasActive = prev == VpnState.CONNECTED ||
+                    prev == VpnState.CONNECTING ||
+                    prev == VpnState.RECONNECTING ||
+                    prev == VpnState.PAUSED
+                if (wasActive && curr == VpnState.DISCONNECTED) {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.msg_disconnect_exit_taunt),
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
-            } else {
-                viewModel.toggleConnect()
             }
-            Unit
         }
-    }
 
-    val handleSelectCountryAndConnect: (String) -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
-        { regionCode ->
-            val prep = viewModel.prepareVpnIntent()
-            if (prep != null) {
-                pendingRegionConnect = regionCode
-                pendingStartAfterPermission = true
-                runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
+        var pendingStartAfterPermission by remember { mutableStateOf(false) }
+        var pendingRegionConnect by remember { mutableStateOf<String?>(null) }
+        var showLogsDialog by remember { mutableStateOf(false) }
+
+        val vpnPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { res ->
+            val region = pendingRegionConnect
+            val shouldStart = pendingStartAfterPermission
+            pendingRegionConnect = null
+            pendingStartAfterPermission = false
+            if (res.resultCode == Activity.RESULT_OK) {
+                if (region != null) {
+                    viewModel.selectCountryAndConnect(region)
+                } else if (shouldStart) {
+                    viewModel.toggleConnect()
+                }
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            viewModel.maybeAutoCheckUpdates3Days(BuildConfig.VERSION_NAME)
+        }
+
+        val handleConnectOrFix: () -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
+            {
+                val prep = viewModel.prepareVpnIntent()
+                if (prep != null) {
                     pendingRegionConnect = null
-                    pendingStartAfterPermission = false
-                    viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+                    pendingStartAfterPermission = true
+                    runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
+                        pendingStartAfterPermission = false
+                        viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+                    }
+                } else {
+                    viewModel.toggleConnect()
                 }
-            } else {
-                viewModel.selectCountryAndConnect(regionCode)
             }
         }
-    }
 
-    NovaVpnTheme(settings = settings) {
-        val isTv = LocalIsTv.current
-        val look = LocalGlassLook.current
-        val chrome = rememberGlassChromeBackdrops()
-        val tiltState = rememberGlassTilt(settings.glass.motionHighlights && !look.reduced && !isTv)
+        val handleSelectCountryAndConnect: (String) -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
+            { regionCode ->
+                val prep = viewModel.prepareVpnIntent()
+                if (prep != null) {
+                    pendingRegionConnect = regionCode
+                    pendingStartAfterPermission = true
+                    runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
+                        pendingRegionConnect = null
+                        pendingStartAfterPermission = false
+                        viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+                    }
+                } else {
+                    viewModel.selectCountryAndConnect(regionCode)
+                }
+            }
+        }
+
+        NovaVpnTheme(settings = settings) {
+            val isTv = LocalIsTv.current
+            val look = LocalGlassLook.current
+            val chrome = rememberGlassChromeBackdrops()
+            val tiltState = rememberGlassTilt(settings.glass.motionHighlights && !look.reduced && !isTv)
         val lastTvFocus = remember { mutableStateOf<FocusRequester?>(null) }
 
         CompositionLocalProvider(
@@ -385,7 +417,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         activeTunEngine = status.activeTunEngine,
                                                         tunEnginePreference = settings.tunEnginePreference,
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
+                                                        onRerunFailedDiagnostics = { viewModel.rerunFailedDiagnostics() },
+                                                        onCancelDiagnostics = { viewModel.cancelDiagnostics() },
+                                                        onRunSpeedTest = { viewModel.runSpeedTest() },
+                                                        onCancelSpeedTest = { viewModel.cancelSpeedTest() },
                                                         onApplySafeFix = { viewModel.applySafeConnectionFix() },
+                                                        onBuildDiagnosticReport = { viewModel.buildDiagnosticsReportText() },
+                                                        onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onClearStats = { viewModel.clearUsageStats() },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
@@ -413,6 +451,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onRetryInstallUpdate = { viewModel.retryInstallDownloadedApk() },
                                                         onOpenVpnSettings = { viewModel.openVpnSystemSettings() },
                                                         onOpenBatterySettings = { viewModel.openBatteryOptimizationSettings() },
+                                                        onDismissTvBuildHint = { viewModel.dismissTvBuildHint() },
                                                         onClearGeoError = { viewModel.clearGeoActionError() },
                                                         onAddGeoFromUri = { uri -> viewModel.addGeoResourceFromUri(uri) },
                                                         onAddGeoFromUrl = { url, name -> viewModel.addGeoResourceFromUrl(url, name) },
@@ -513,15 +552,68 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = look.textPrimary
                                 )
-                                if (!updateInfo.releaseNotes.isNullOrBlank()) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = updateInfo.releaseNotes.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = look.textSecondary,
-                                        maxLines = 6,
-                                        overflow = TextOverflow.Ellipsis
+                                if (!updateInfo.apkAssetName.isNullOrBlank()) {
+                                    val targetIsTv = updateInfo.apkAssetName?.contains("-TV-", ignoreCase = true)
+                                        ?: DevicePlatform.isTv(context)
+                                    val platformLabel = stringResource(
+                                        if (targetIsTv) R.string.update_platform_tv
+                                        else R.string.update_platform_phone
                                     )
+                                    val sizeLabel = updateInfo.apkSizeBytes
+                                        ?.takeIf { it > 0L }
+                                        ?.let { fmtDigits(formatBytes(it)) }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = if (sizeLabel != null) {
+                                            fmtDigits(
+                                                stringResource(
+                                                    R.string.update_target_asset,
+                                                    updateInfo.apkAssetName.orEmpty(),
+                                                    platformLabel,
+                                                    sizeLabel
+                                                )
+                                            )
+                                        } else {
+                                            fmtDigits(
+                                                stringResource(
+                                                    R.string.update_target_asset_nosize,
+                                                    updateInfo.apkAssetName.orEmpty(),
+                                                    platformLabel
+                                                )
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = look.textSecondary
+                                    )
+                                }
+                                if (!updateInfo.releaseNotes.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = fmtDigits(
+                                            stringResource(
+                                                R.string.update_whats_new,
+                                                updateInfo.latestTag.orEmpty()
+                                            )
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = look.accent
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .tvReadOnlyFocusable(RoundedCornerShape(12.dp))
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = updateInfo.releaseNotes.orEmpty(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = look.textSecondary
+                                            )
+                                        }
+                                    }
                                 }
                                 if (updateInfo.downloading) {
                                     val pct = (updateInfo.downloadProgress * 100f).toInt().coerceIn(0, 100)
@@ -618,5 +710,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                 }
             }
         }
+    }
     }
 }

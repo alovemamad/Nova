@@ -104,7 +104,10 @@ class VpnController(
             scope.launch {
                 if (!proxyUserCancelled && _status.value.state == VpnState.CONNECTED) {
                     LogRepository.w("ProxyMode", "Fatal tunnel error ($summary), stopping proxy mode")
-                    runCatching { settingsRepo.updateSettings { it.copy(lastConnectFailed = true) } }
+                    runCatching {
+                        val redacted = app.novavpn.domain.validation.InputValidators.redactSensitiveForLog(summary)
+                        settingsRepo.updateSettings { it.copy(lastConnectFailed = true, lastConnectError = redacted) }
+                    }
                     stateMutex.withLock {
                         handleProxyStopLocked(
                             DropReason.CORE_EXITED,

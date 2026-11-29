@@ -1,13 +1,22 @@
 package app.novavpn.ui.stats
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,28 +31,38 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.novavpn.core.DevicePlatform
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.TunEngineManager
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.domain.model.DataUsageDay
+import app.novavpn.domain.model.DiagnosticCheckRow
+import app.novavpn.domain.model.DiagnosticCheckStatus
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.TunEnginePreference
@@ -56,9 +75,6 @@ import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassRow
 import app.novavpn.ui.glass.GlassSegmented
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.focus.FocusRequester
 import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
@@ -74,10 +90,12 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private enum class StatsSubTab { USAGE, DIAGNOSTICS }
 private enum class UsagePeriod { DAILY, WEEKLY, MONTHLY }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StatsScreen(
     dailyUsage: List<DataUsageDay>,
@@ -86,10 +104,17 @@ fun StatsScreen(
     activeTunEngine: TunEngineType = TunEngineType.NONE,
     tunEnginePreference: TunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
     onRunDiagnostics: () -> Unit,
+    onRerunFailedDiagnostics: () -> Unit = {},
+    onCancelDiagnostics: () -> Unit = {},
+    onRunSpeedTest: () -> Unit = {},
+    onCancelSpeedTest: () -> Unit = {},
     onApplySafeFix: () -> Unit,
+    onBuildDiagnosticReport: () -> String = { "" },
+    onPostMessage: (String) -> Unit = {},
     onClearStats: () -> Unit,
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
     val contentMaxWidth = if (isTv) 960.dp else 600.dp
@@ -264,29 +289,53 @@ fun StatsScreen(
                         }
                     }
                 } else {
+                    // 1. Diagnostics Header & Controls Card
                     item {
                         GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.stats_diag_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = look.textPrimary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.stats_diag_sub),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.textSecondary
+                                    )
+                                }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(stringResource(R.string.stats_diag_title), style = MaterialTheme.typography.titleMedium, color = look.textPrimary)
-                                        Text(
-                                            stringResource(R.string.stats_diag_sub),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = look.textSecondary
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
                                     if (diagnosticReport.running) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(28.dp),
-                                            strokeWidth = 2.5.dp,
-                                            color = look.accent
+                                        val total = diagnosticReport.checks.size.coerceAtLeast(1)
+                                        val done = diagnosticReport.checks.count { it.status != DiagnosticCheckStatus.RUNNING }
+                                        GlassCapsuleButton(
+                                            text = stringResource(R.string.stats_diag_cancel),
+                                            icon = GlassIcons.Stop,
+                                            tint = look.danger,
+                                            onClick = onCancelDiagnostics,
+                                            modifier = Modifier.testTag("cancel_diagnostics_button")
                                         )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(vertical = 6.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = look.accent
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = fmtDigits(stringResource(R.string.stats_diag_running_progress, done, total)),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = look.accent
+                                            )
+                                        }
                                     } else {
                                         GlassCapsuleButton(
                                             text = stringResource(R.string.stats_run_test),
@@ -295,7 +344,33 @@ fun StatsScreen(
                                             onClick = onRunDiagnostics,
                                             modifier = Modifier.testTag("run_diagnostics_button")
                                         )
+                                        if (diagnosticReport.hasFailedChecks && diagnosticReport.checks.isNotEmpty()) {
+                                            GlassCapsuleButton(
+                                                text = stringResource(R.string.stats_diag_rerun_failed),
+                                                icon = GlassIcons.Refresh,
+                                                onClick = onRerunFailedDiagnostics,
+                                                modifier = Modifier.testTag("rerun_failed_diagnostics_button")
+                                            )
+                                        }
                                     }
+                                }
+
+                                if (diagnosticReport.cancelled) {
+                                    GlassBadge(
+                                        text = stringResource(R.string.stats_diag_cancelled),
+                                        color = look.warning
+                                    )
+                                } else if (diagnosticReport.timestampMs > 0L && !diagnosticReport.running) {
+                                    val lastRunStr = remember(diagnosticReport.timestampMs) {
+                                        DateTimeFormatter.ofPattern("HH:mm:ss")
+                                            .withZone(ZoneId.systemDefault())
+                                            .format(Instant.ofEpochMilli(diagnosticReport.timestampMs))
+                                    }
+                                    Text(
+                                        text = fmtDigits(stringResource(R.string.stats_diag_last_run, lastRunStr)),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = look.textSecondary
+                                    )
                                 }
 
                                 val singBoxAvailable = remember { SingBoxTunEngine.isAvailable() }
@@ -313,9 +388,25 @@ fun StatsScreen(
                                     icon = GlassIcons.Server,
                                     modifier = Modifier.testTag("stats_tun_engine_row")
                                 )
+                            }
+                        }
+                    }
 
-                                if (diagnosticReport.timestampMs > 0L) {
-                                    GlassDivider()
+                    // 2. Per-check result cards (live streamed via Semaphore(4))
+                    if (diagnosticReport.checks.isNotEmpty()) {
+                        items(diagnosticReport.checks, key = { it.id.name }) { check ->
+                            DiagnosticCheckCard(
+                                check = check,
+                                modifier = Modifier
+                                    .widthIn(max = contentMaxWidth)
+                                    .fillMaxWidth()
+                            )
+                        }
+                    } else if (diagnosticReport.timestampMs > 0L) {
+                        // Legacy summary fallback if checks list wasn't populated
+                        item {
+                            GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     val exitLabel = if (diagnosticReport.exitIp != null) {
                                         "${countryCodeToFlag(diagnosticReport.exitCountry)} ${diagnosticReport.exitIp} ${diagnosticReport.exitCity?.let { "($it)" } ?: ""}"
                                     } else {
@@ -338,32 +429,106 @@ fun StatsScreen(
                                         summary = diagnosticReport.ipv6Summary,
                                         safe = diagnosticReport.ipv6LeakSafe
                                     )
-                                    GlassDivider()
-                                    Text(stringResource(R.string.stats_latency), style = MaterialTheme.typography.labelLarge, color = look.textSecondary)
-                                    val timeoutStr = stringResource(R.string.stats_timeout)
-                                    diagnosticReport.latencies.forEach { ep ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .tvReadOnlyFocusable(RoundedCornerShape(10.dp))
-                                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text("${ep.label} (${ep.host})", style = MaterialTheme.typography.bodyMedium, color = look.textPrimary)
-                                            Text(
-                                                text = if (ep.reachable && ep.latencyMs != null) fmtDigits("${ep.latencyMs} ms") else timeoutStr,
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-                                                color = if (ep.reachable) look.success else look.danger
-                                            )
-                                        }
-                                    }
-                                    GlassDivider()
-                                    Text(
-                                        text = diagnosticReport.mtuSummary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = look.textSecondary
-                                    )
+                                }
+                            }
+                        }
+                    }
 
+                    // 3. Opt-in Speed & Bufferbloat Test Card
+                    item {
+                        GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = stringResource(R.string.stats_speed_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = look.textPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.stats_speed_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textSecondary
+                                )
+
+                                if (diagnosticReport.speedTestRunning) {
+                                    val pct = (diagnosticReport.speedTestProgress * 100f).toInt().coerceIn(0, 100)
+                                    Text(
+                                        text = fmtDigits(stringResource(R.string.stats_speed_running, pct)),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = look.accent
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { diagnosticReport.speedTestProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp)),
+                                        color = look.accent,
+                                        trackColor = look.fill2
+                                    )
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.stats_speed_cancel),
+                                        icon = GlassIcons.Stop,
+                                        tint = look.danger,
+                                        onClick = onCancelSpeedTest,
+                                        modifier = Modifier.testTag("cancel_speed_test_button")
+                                    )
+                                } else {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.stats_speed_run),
+                                        icon = GlassIcons.Speed,
+                                        prominent = true,
+                                        onClick = onRunSpeedTest,
+                                        modifier = Modifier.testTag("run_speed_test_button")
+                                    )
+                                }
+
+                                diagnosticReport.speedTestError?.let { err ->
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.danger
+                                    )
+                                }
+
+                                diagnosticReport.speedTestResult?.let { speed ->
+                                    GlassDivider()
+                                    val mbpsText = fmtDigits(String.format(Locale.US, "%.2f", speed.downloadMbps))
+                                    val bytesText = fmtDigits(formatBytes(speed.bytesDownloaded))
+                                    val durText = fmtDigits(speed.durationMs.toString())
+                                    Text(
+                                        text = stringResource(R.string.stats_speed_result, mbpsText, bytesText, durText),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = look.accent
+                                    )
+                                    if (speed.loadedLatencyMs != null && speed.baselineLatencyMs != null && speed.bufferbloatDeltaMs != null) {
+                                        val deltaText = if (speed.bufferbloatDeltaMs >= 0) {
+                                            "+${speed.bufferbloatDeltaMs}"
+                                        } else {
+                                            speed.bufferbloatDeltaMs.toString()
+                                        }
+                                        Text(
+                                            text = fmtDigits(
+                                                stringResource(
+                                                    R.string.stats_speed_bufferbloat,
+                                                    speed.loadedLatencyMs.toString(),
+                                                    speed.baselineLatencyMs.toString(),
+                                                    deltaText
+                                                )
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (speed.bufferbloatDeltaMs > 150) look.warning else look.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Safe Connection Fix + Copy/Share Masked Report Card
+                    if (diagnosticReport.timestampMs > 0L || diagnosticReport.checks.isNotEmpty() || diagnosticReport.speedTestResult != null) {
+                        item {
+                            GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     GlassCapsuleButton(
                                         text = stringResource(R.string.stats_fix_conn),
                                         icon = GlassIcons.Wand,
@@ -374,10 +539,171 @@ fun StatsScreen(
                                     diagnosticReport.safeFixAppliedNote?.let { note ->
                                         Text(note, style = MaterialTheme.typography.bodySmall, color = look.success)
                                     }
+
+                                    GlassDivider()
+                                    val copiedMsg = stringResource(R.string.stats_diag_report_copied)
+                                    val shareChooserTitle = stringResource(R.string.stats_diag_share_chooser)
+                                    val noAppMsg = stringResource(R.string.msg_no_app_available)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        GlassCapsuleButton(
+                                            text = stringResource(R.string.stats_diag_copy_report),
+                                            icon = GlassIcons.Copy,
+                                            onClick = {
+                                                val reportText = onBuildDiagnosticReport()
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("Nova VPN Diagnostics", reportText))
+                                                onPostMessage(copiedMsg)
+                                            },
+                                            modifier = Modifier.testTag("copy_diagnostic_report_button")
+                                        )
+                                        GlassCapsuleButton(
+                                            text = stringResource(R.string.stats_diag_share_report),
+                                            icon = GlassIcons.Share,
+                                            onClick = {
+                                                val reportText = onBuildDiagnosticReport()
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, reportText)
+                                                }
+                                                val chooser = Intent.createChooser(sendIntent, shareChooserTitle)
+                                                if (!DevicePlatform.safeStartActivity(context, chooser)) {
+                                                    onPostMessage(noAppMsg)
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("share_diagnostic_report_button")
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticCheckCard(
+    check: DiagnosticCheckRow,
+    modifier: Modifier = Modifier
+) {
+    val look = LocalGlassLook.current
+    val statusColor: Color
+    val statusLabel: String
+    when (check.status) {
+        DiagnosticCheckStatus.OK -> {
+            statusColor = look.success
+            statusLabel = stringResource(R.string.stats_diag_status_ok)
+        }
+        DiagnosticCheckStatus.WARNING -> {
+            statusColor = look.warning
+            statusLabel = stringResource(R.string.stats_diag_status_warn)
+        }
+        DiagnosticCheckStatus.FAIL -> {
+            statusColor = look.danger
+            statusLabel = stringResource(R.string.stats_diag_status_fail)
+        }
+        DiagnosticCheckStatus.RUNNING -> {
+            statusColor = look.accent
+            statusLabel = stringResource(R.string.stats_diag_status_running)
+        }
+    }
+
+    GlassCard(
+        modifier = modifier
+            .tvReadOnlyFocusable(RoundedCornerShape(24.dp))
+            .testTag("diag_check_${check.id.name.lowercase(Locale.US)}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (check.status == DiagnosticCheckStatus.RUNNING) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = look.accent
+                        )
+                    } else {
+                        Icon(
+                            imageVector = when (check.status) {
+                                DiagnosticCheckStatus.OK -> GlassIcons.CheckCircle
+                                DiagnosticCheckStatus.WARNING -> GlassIcons.Warning
+                                DiagnosticCheckStatus.FAIL -> GlassIcons.Close
+                                DiagnosticCheckStatus.RUNNING -> GlassIcons.Refresh
+                            },
+                            contentDescription = statusLabel,
+                            tint = statusColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = check.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = look.textPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    check.durationMs?.let { ms ->
+                        Text(
+                            text = fmtDigits("${ms} ms"),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = look.textMuted
+                        )
+                    }
+                    GlassBadge(text = statusLabel, color = statusColor)
+                }
+            }
+
+            Text(
+                text = fmtDigits(check.summary),
+                style = MaterialTheme.typography.bodyMedium,
+                color = look.textPrimary
+            )
+
+            if (check.explanation.isNotBlank()) {
+                Text(
+                    text = check.explanation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = look.textSecondary
+                )
+            }
+
+            if (!check.suggestedFix.isNullOrBlank()) {
+                val fixShape = RoundedCornerShape(12.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(fixShape)
+                        .background(statusColor.copy(alpha = 0.12f), fixShape)
+                        .border(0.8.dp, statusColor.copy(alpha = 0.35f), fixShape)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = check.suggestedFix,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textPrimary
+                    )
                 }
             }
         }

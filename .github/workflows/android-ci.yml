@@ -228,13 +228,57 @@ jobs:
 
       - name: Create GitHub Release with Phone & TV ABI APKs
         run: |
+          set -euo pipefail
           TAG="${{ steps.ver.outputs.tag }}"
+          NOTES_FILE="release-notes/${TAG}.md"
+          TMP_NOTES="$(mktemp)"
+          trap 'rm -f "${TMP_NOTES}"' EXIT
+
+          build_footer() {
+            echo ""
+            echo "### Downloads & Checksums"
+            echo "| File | SHA-256 |"
+            echo "| --- | --- |"
+            while read -r sum file; do
+              echo "| \`${file}\` | \`${sum}\` |"
+            done < dist/SHA256SUMS.txt
+            echo ""
+            echo "Android TV: download NovaVPN-TV-${TAG}-a64.apk (most TV boxes), -a32.apk (older boxes), or -all.apk (universal)."
+          }
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/*.apk dist/SHA256SUMS.txt --clobber
-          else
+          elif [[ -f "${NOTES_FILE}" && -s "${NOTES_FILE}" ]]; then
+            cp "${NOTES_FILE}" "${TMP_NOTES}"
+            build_footer >> "${TMP_NOTES}"
             gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
               --title "Nova VPN ${TAG}" \
-              --notes "Android TV: download NovaVPN-TV-${TAG}-a64.apk (most TV boxes), -a32.apk (older boxes), or -all.apk (universal)." \
-              --generate-notes \
+              --notes-file "${TMP_NOTES}" \
               --latest
+          else
+            PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "${TAG}" | head -n 1 || true)"
+            COMMIT_RANGE="${PREV_TAG:+${PREV_TAG}..}HEAD"
+            COMMIT_SUBJECTS="$(git log --no-merges --pretty=format:'- %s' "${COMMIT_RANGE}" | grep -vE 'chore\(release\)' | head -n 40 || true)"
+            if [[ -n "${COMMIT_SUBJECTS}" ]]; then
+              {
+                echo "<!-- en -->"
+                echo "${COMMIT_SUBJECTS}"
+                build_footer
+              } > "${TMP_NOTES}"
+              gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
+                --title "Nova VPN ${TAG}" \
+                --notes-file "${TMP_NOTES}" \
+                --generate-notes \
+                --latest || \
+              gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
+                --title "Nova VPN ${TAG}" \
+                --notes-file "${TMP_NOTES}" \
+                --latest
+            else
+              gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
+                --title "Nova VPN ${TAG}" \
+                --notes "Android TV: download NovaVPN-TV-${TAG}-a64.apk (most TV boxes), -a32.apk (older boxes), or -all.apk (universal)." \
+                --generate-notes \
+                --latest
+            fi
           fi

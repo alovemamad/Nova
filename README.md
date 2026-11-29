@@ -1,16 +1,18 @@
 # Nova VPN
 
-**Nova VPN** is a modern, privacy-first Android VPN and local proxy client built with **Jetpack Compose**, **Material 3**, and an animated **Liquid Glass** visual system.
+**Nova VPN** is a modern, privacy-first Android VPN and local proxy client for **Phone & Android TV**, built with **Kotlin**, **Jetpack Compose**, **Material 3**, and a **Liquid Glass** UI powered by the Kyant `backdrop` library (`io.github.kyant0:backdrop:1.0.6`).
+
+> **Minimum Android version:** Android 8.0 (API 26) · [View Changelog](CHANGELOG.md)
 
 ---
 
 ## Architecture & Traffic Flow
 
-```
+```text
 Device Apps ──▶ Android VpnService TUN (tun0)
                       │
                       ▼
-        TUN Engine (sing-box libbox gVisor, automatic fallback to hev-socks5-tunnel)
+        TUN Engine (hev-socks5-tunnel v2.20.0 default; optional sing-box libbox)
                       │
                       ▼
         Local Authenticated SOCKS5 Listener (127.0.0.1:<random-port>)
@@ -19,62 +21,143 @@ Device Apps ──▶ Android VpnService TUN (tun0)
    Multi-Route Core Chain (Aether · Psiphon · Tor + Lyrebird) ──▶ Internet
 ```
 
+### TUN Engines (`TunEnginePreference`)
+- **`hev-socks5-tunnel` (`2.20.0`, default in published APKs)**: Prebuilt JNI TUN-to-SOCKS5 engine (`app/libs/hev-socks5-tunnel.aar`).
+- **`sing-box` (`libbox.aar`, optional)**: `libbox.aar` is **not bundled by default** in standard release APKs (the CI build step is commented out by default so builds remain lightweight and self-contained). When `libbox.aar` is absent, **Auto** automatically uses `hev-socks5-tunnel` and the **sing-box** selector option is shown as disabled (`Unavailable`). You can build `libbox.aar` locally with `scripts/build-libbox.sh`.
+
 ### Supported Route Chains & Protocols
 - **Routes**: `SMART_AUTO`, `AETHER`, `AETHER_PSIPHON`, `AETHER_TOR`, `PSIPHON_ONLY`, `TOR_ONLY`
-  - **Tor requirement**: `TOR_ONLY` and `AETHER_TOR` require **both** `libtor.so` and `liblyrebird.so`.
-  - **Psiphon requirement**: `PSIPHON_ONLY` and `AETHER_PSIPHON` require `libpsiphon.so`.
-  - Missing required binaries fail cleanly with `MISSING_BINARY` without hanging or faking a tunnel.
-- **Aether Protocols**: `MASQUE`, `WIREGUARD`, `WARP_IN_MASQUE`, `WARP_IN_WARP`, `MASQUE_IN_MASQUE`
-- **Obfuscation**: `AUTO`, `NONE`, `QUIC_TLS_CAMO`, `WIREGUARD_NOISE`, `AGGRESSIVE_DPI`
-- **Operation Modes**: Full device **VPN** (`VpnService`) or **Proxy Only** (`SOCKS5` + `HTTP` local listeners with per-install randomized ports `20000..44999` and per-session generated credentials; optional LAN sharing with explicit warning).
+  - `TOR_ONLY` and `AETHER_TOR` require **both** `libtor.so` and `liblyrebird.so`.
+  - `PSIPHON_ONLY` and `AETHER_PSIPHON` require `libpsiphon.so`.
+  - Missing required core binaries fail fast with `MISSING_BINARY` instead of hanging or simulating a connection.
+- **Aether Protocols**: `MASQUE`, `WIREGUARD`, `WARP_IN_MASQUE`, `WARP_IN_WARP`, `MASQUE_IN_MASQUE` (default validation window: `8s`).
+- **Obfuscation Profiles**: `AUTO`, `NONE`, `QUIC_TLS_CAMO`, `WIREGUARD_NOISE`, `AGGRESSIVE_DPI` (plus MASQUE H2/H3 carrier & `--fragment` TLS ClientHello split options).
+- **Operation Modes**: Full device **VPN** (`VpnService`) or **Proxy Only** (`SOCKS5` + `HTTP` local listeners on per-install randomized ports `20000..44999` with per-session credentials and optional LAN sharing).
 
 ---
 
 ## Key Features
-1. **One-Tap Connect & Live Telemetry**: Animated Glass Orb / Zed / Pill / Switch / Slide controls, uptime timer, live HTTPS ping, download/upload rates + sparkline (measuring outer UID tunnel traffic), exit IP + country flag, and last drop reason.
-2. **Smart Auto Mode**: Probes candidate routes with a real HTTPS 204 test and remembers the fastest working route per Wi-Fi SSID or mobile carrier.
-3. **Smart Reconnection**: Thread-safe `ReconnectStateMachine` with exponential backoff, offline pause (never wastes attempts offline), Wi-Fi ↔ Mobile handoff, and auto-switch from last good gateway to fresh scan after repeated failures.
-4. **Pause & Resume**: Closes the TUN interface for instant bypass while keeping the underlying core alive (user is explicitly warned in the notification that app traffic bypasses the tunnel while paused).
-5. **Kill Switch & Security**:
-   - Retains the TUN interface during in-app reconnects (`keepTunOnReconnect`) to prevent transient traffic leaks.
-   - Direct shortcut to Android **Always-on VPN + Block connections without VPN** (the only system-enforced device-wide kill switch on Android).
-   - PBKDF2-HMAC-SHA256 (120k iterations) + Android Keystore AES-256-GCM App Lock with exponential lockout, Biometric unlock, and `FLAG_SECURE` + `excludeFromRecents` toggle.
-6. **Profiles & QR Sharing**: Create, edit, duplicate, export (`novavpn://profile?data=...` URI, JSON, QR code bitmap), and import from clipboard, deep link (`novavpn://profile`), or gallery QR image via zero-permission Android Photo Picker (`PickVisualMedia`).
-7. **Built-in Diagnostics**: Exit IP & Geo check, DoH DNS leak test, IPv6 leak check, 3-endpoint latency (Cloudflare, Google DNS, Quad9), MTU probe, and one-tap **Fix Connection**.
-8. **Data Usage & History**: Daily / 7-day / 30-day usage chart + recent session log.
-9. **Bilingual UI (English + فارسی)**: Full RTL support, live in-app locale switching, bundled `Vazirmatn` + `Plus Jakarta Sans` + `JetBrains Mono` fonts, and Persian/Latin numeral toggle.
+- **One-Tap Connect & Live Telemetry**: 5 connect control styles (`ORB`, `ZED_GLASS`, `BUTTON`, `SWITCH`, `SLIDER`), uptime timer, live HTTPS ping, download/upload speeds + sparkline, exit IP + country flag, and last drop diagnostics.
+- **Liquid Glass UI & Customization**: Powered by `io.github.kyant0:backdrop:1.0.6` with a draggable liquid-glass bottom pill tab bar (`Home`, `Profiles`, `Stats`, `Settings`) supporting LTR and RTL, 5 wallpapers (`Mist`, `Lagoon`, `Dusk`, `Graphite`, `Plain`), 13 accent tints, **Clear** / **Tinted** glass materials, Material 3 dynamic colors, motion tilt highlights, and **Reduce Transparency** mode.
+- **Android TV Support (`-PtvBuild=true`)**: D-pad focus highlights and navigation rail layout, Leanback launcher manifest (`src/tv/AndroidManifest.xml`), and separate TV APK assets (`NovaVPN-TV-<tag>-{a64,a32,intel,all}.apk`).
+- **Smart Auto & Fast Reconnect**: Probes routes with real HTTPS checks, saves best route & last-known-good endpoint per Wi-Fi SSID / mobile carrier, handles offline pauses, and switches to fresh scans after repeated failures.
+- **Split Tunneling & Routing Rules (`.dat`)**: Exclude or include specific apps via Android package queries; import `.dat` GeoIP/GeoSite files from storage, URL, or QR code; one-tap `iran.dat` rule preset; deterministic 512-rule compiler cap prioritizing domain suffixes (`*.domain`) with unresolved-tag warnings.
+- **Diagnostics Suite (`عیب یابی`)**: Parallelized checks covering Environment (variant, ABI, VPN/battery/notification state), Core Health (present binaries, active TUN, last failure/timing), Routing/Geo (compiled counts + live direct Iranian site vs tunneled foreign site check), opt-in cancellable Cloudflare Speed + Bufferbloat probe, Tunnel vs DoH DNS + Captive Portal detection, Clock Skew check, IPv6 leak, 3-endpoint latency, MTU probe, one-tap **Fix Connection**, **Re-run failed only**, and masked **Copy / Share Report** (including last 200 log lines with IPs and secrets masked).
+- **In-App GitHub Updater**: Checks `alovemamad/Nova` GitHub Releases (with optional 3-day snoozable prompt), selects the right Phone or TV + ABI APK, verifies `SHA-256` and package signing certificate before launch, and displays bilingual (`<!-- en -->` / `<!-- fa -->`) release notes.
+- **System Integration & Shortcuts**: Always-on VPN / Block connections shortcut, Keep-TUN-on-reconnect protection, direct **Battery Optimization Exemption** shortcut, **Quick Settings Tile** & **Home Screen Widget** (Phone), `BootReceiver` auto-connect notice, JSON backup/restore, and QR/URI (`novavpn://profile?data=...`) profile sharing via zero-permission Android Photo Picker (`PickVisualMedia`).
+- **Bilingual UI (English + فارسی)**: Full RTL support, live in-app language switching, bundled `Vazirmatn`, `Plus Jakarta Sans`, and `JetBrains Mono` fonts, and Latin/Persian digit formatting.
 
 ---
 
-## Building Native Core Binaries
+## Downloads (GitHub Releases)
 
-Place upstream core sources under `native-src/` and run:
+All builds require **Android 8.0 (API 26)+**. Phone and TV APKs share the same release tag but use distinct asset names:
 
+| Device Type | Architecture / ABI | File Pattern | When to Choose |
+| --- | --- | --- | --- |
+| **Phone / Tablet** | `arm64-v8a` | `NovaVPN-<tag>-arm64-v8a.apk` | Most modern 64-bit Android phones/tablets |
+| **Phone / Tablet** | `armeabi-v7a` | `NovaVPN-<tag>-armeabi-v7a.apk` | Older 32-bit ARM devices |
+| **Phone / Tablet** | `x86_64` | `NovaVPN-<tag>-x86_64.apk` | x86_64 emulators / Chromebooks |
+| **Phone / Tablet** | Universal | `NovaVPN-<tag>-universal.apk` | Unsure of ABI (larger APK) |
+| **Android TV** | `arm64-v8a` | `NovaVPN-TV-<tag>-a64.apk` | Most modern 64-bit TV boxes / sticks |
+| **Android TV** | `armeabi-v7a` | `NovaVPN-TV-<tag>-a32.apk` | Older 32-bit Android TV boxes |
+| **Android TV** | `x86_64` | `NovaVPN-TV-<tag>-intel.apk` | x86_64 TV emulators / PC boxes |
+| **Android TV** | Universal | `NovaVPN-TV-<tag>-all.apk` | Unsure of TV box ABI |
+
+### Verifying Downloaded APKs
+Each release includes `SHA256SUMS.txt`. Verify your APK locally before installing:
 ```bash
-chmod +x scripts/build-native.sh
-ANDROID_NDK_HOME=/path/to/ndk ./scripts/build-native.sh
+sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
-This cross-compiles `arm64-v8a`, `armeabi-v7a`, and `x86_64` artifacts:
-- `app/src/main/jniLibs/<abi>/libaether.so` (Aether CLI proxy)
-- `app/src/main/jniLibs/<abi>/libpsiphon.so` (Psiphon CLI wrapper)
-- `app/src/main/jniLibs/<abi>/libtor.so` (Tor daemon CLI)
-- `app/src/main/jniLibs/<abi>/liblyrebird.so` (Lyrebird pluggable transport spawned by Tor)
-- `app/src/main/jniLibs/<abi>/libhev-socks5-tunnel.so` (JNI lib for `hev.htproxy.TProxyService`)
-- `app/libs/libbox.aar` (sing-box gVisor TUN engine via `gomobile`)
+---
 
-> Note: When native binaries are omitted (for UI/logic testing), Nova VPN reports `MISSING_BINARY` cleanly within seconds without crashing or faking a tunnel.
+## Building Locally & CI
+
+### 1. Native Core Binaries
+Run `scripts/build-native.sh` to fetch & verify prebuilt `arm64-v8a`, `armeabi-v7a`, and `x86_64` artifacts from upstream releases (`CluvexStudio/Aether` **`v2.4.0`** for `libaether.so`, `libpsiphon.so`, `liblyrebird.so`, and `heiher/hev-socks5-tunnel` **`2.20.0`** for `app/libs/hev-socks5-tunnel.aar`):
+```bash
+chmod +x scripts/build-native.sh
+./scripts/build-native.sh
+```
+
+*(Optional)* Build `app/libs/libbox.aar` (`SagerNet/sing-box` `v1.12.12`) with Go >= 1.22, Android NDK, and `gomobile`:
+```bash
+chmod +x scripts/build-libbox.sh
+./scripts/build-libbox.sh
+```
+> Without `libbox.aar`, Gradle builds cleanly and uses `hev-socks5-tunnel`. Without `jniLibs/` core binaries, UI and unit tests run normally while live connects return `MISSING_BINARY`.
+
+### 2. Gradle Build Flags
+- **`-PtvBuild=true`**: Sets `BuildConfig.IS_TV = true` and swaps in `app/src/tv/AndroidManifest.xml` + `app/src/tv/res` for Leanback TV launcher support.
+- **`-PsplitApks=true`**: Enables per-ABI split APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal`).
+
+```bash
+# Run unit tests (Phone & TV)
+./gradlew :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest -PtvBuild=true
+
+# Build Debug APKs
+./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug -PtvBuild=true
+
+# Build Split Release APKs
+./gradlew :app:assembleRelease -PsplitApks=true
+./gradlew :app:assembleRelease -PsplitApks=true -PtvBuild=true
+```
+
+### 3. GitHub Actions CI
+`.github/workflows/android-ci.yml` runs Phone + TV unit tests, builds split Phone & TV APKs, generates `SHA256SUMS.txt`, and publishes GitHub Releases. Signing uses repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to `debug.keystore` if absent).
 
 ---
 
-## معرفی کوتاه (فارسی)
+## How to Publish a Release
+1. Create `release-notes/<tag>.md` (for example `release-notes/v1.0.13.md`) using bilingual markers:
+   ```markdown
+   <!-- en -->
+   - Summary of changes in English
 
-**نوا وی‌پی‌ان (Nova VPN)** یک کلاینت پیشرفته وی‌پی‌ان و پروکسی محلی برای اندروید است که با رابط کاربری شیشه‌ای (**Liquid Glass**)، پشتیبانی کامل از زبان **فارسی (راست‌به‌چپ)** و فونت **وزیرمتن** طراحی شده است.
+   <!-- fa -->
+   - خلاصه تغییرات به زبان فارسی
+   ```
+2. Commit your changes and push a matching version tag (e.g., `git tag v1.0.13 && git push origin v1.0.13`), or trigger the **Nova VPN Android CI & Release** workflow manually via `workflow_dispatch`.
+3. CI reads `release-notes/<tag>.md` (or falls back to commit subjects since the previous tag if missing), attaches Phone + TV APKs and `SHA256SUMS.txt`, and publishes the release.
 
-### امکانات اصلی:
-- اتصال تک‌لمسی با نشانگر زنده سرعت ترافیک تونل، نمودار لحظه‌ای، پینگ واقعی HTTPS و آی‌پی خروجی
-- حالت **Smart Auto** برای تست خودکار مسیرها (Aether / Psiphon / Tor) و ذخیره بهترین مسیر برای هر شبکه
-- پورت‌های تصادفی محلی با احراز هویت سشن‌محور برای SOCKS5 و HTTP
-- دو موتور TUN: موتور پیش‌فرض `sing-box` (gVisor) همراه با جایگزینی خودکار `hev-socks5-tunnel` در صورت خطا
-- نگهداری TUN هنگام اتصال مجدد + میان‌بر **Always-on VPN / Block connections without VPN** اندروید
-- عیب‌یابی داخلی (نشت DNS/IPv6، تست تاخیر، بررسی MTU و دکمه اصلاح خودکار اتصال)
+---
+
+## Known Limitations
+- **`sing-box` is optional**: Standard release APKs ship with `hev-socks5-tunnel` only unless `libbox.aar` is built manually and included before compiling.
+- **Android TV coverage**: TV navigation and Leanback manifest are tested via Robolectric/unit suites and standard Android TV specs, not on every third-party Android TV box OEM firmware (some boxes restrict battery-optimization or unknown-source intents).
+- **Cloudflare Speed Test uses data**: The Speed & Bufferbloat test is strictly opt-in (~4 MB download) so no unexpected mobile data is consumed.
+
+---
+
+## معرفی کامل (فارسی)
+
+**نوا وی‌پی‌ان (Nova VPN)** یک کلاینت مدرن و متن‌باز VPN و پروکسی محلی برای **گوشی و اندروید تی‌وی** است که با **Kotlin**، **Jetpack Compose**، **Material 3** و رابط کاربری شیشه‌ای **Liquid Glass** (مبتنی بر کتابخانه `io.github.kyant0:backdrop:1.0.6`) ساخته شده است.
+
+> **حداقل نسخه اندروید:** اندروید ۸.۰ (API 26) · [مشاهده تاریخچه تغییرات](CHANGELOG.md)
+
+### معماری و موتورهای TUN
+- موتور پیش‌فرض در نسخه‌های منتشرشده **`hev-socks5-tunnel` (`2.20.0`)** است.
+- کتابخانه **`libbox.aar` (`sing-box`)** به‌صورت پیش‌فرض داخل APK قرار داده نشده است (اسکریپت `scripts/build-libbox.sh` برای ساخت اختیاری موجود است). در نبود آن، گزینه `sing-box` در تنظیمات به حالت غیرفعال نمایش داده می‌شود و برنامه به‌طور خودکار از `hev-socks5-tunnel` استفاده می‌کند.
+- مسیرهای ترکیبی پشتیبانی‌شده: `SMART_AUTO`، `AETHER`، `AETHER_PSIPHON`، `AETHER_TOR`، `PSIPHON_ONLY`، `TOR_ONLY` با پروتکل‌های `MASQUE` و `WireGuard` و حالت‌های مبهم‌سازی (`AUTO` تا `AGGRESSIVE_DPI`) و تکه‌تکه‌سازی TLS (`--fragment`).
+
+### امکانات اصلی
+- **اتصال تک‌لمسی و تله‌متری زنده**: ۵ نوع دکمه اتصال، تایمر، پینگ واقعی HTTPS، سرعت لحظه‌ای، آی‌پی خروجی و دلیل آخرین قطع اتصال.
+- **ظاهر Liquid Glass**: نوار پایین شیشه‌ای با کپسول قابل کشیدن (سازگار با راست‌به‌چپ فارسی)، ۵ پس‌زمینه، ۱۳ رنگ تاکیدی، جنس شیشه شفاف/رنگی و حالت کاهش شفافیت.
+- **نسخه اندروید تی‌وی**: رابط بهینه برای کنترل D-pad و فایل‌های نصبی مجزا (`NovaVPN-TV-<tag>-{a64,a32,intel,all}.apk`).
+- **مسیریابی هوشمند و فایل‌های `.dat`**: وارد کردن فایل‌های GeoIP/GeoSite از حافظه، URL یا QR، پیشنهاد خودکار قوانین `iran.dat`، سقف ۵۱۲ قانون با اولویت پسوند دامنه و هشدار برچسب‌های نامعتبر.
+- **عیب‌یابی جامع**: بررسی محیط (نسخه گوشی/تلویزیون، ABI، مجوزها و باتری)، سلامت هسته‌ها، تست زنده سایت ایرانی مستقیم در برابر سایت خارجی روی تونل، تست اختیاری سرعت + بافربلوت کلودفلر، تشخیص Captive Portal و اختلاف ساعت، اجرای مجدد موارد ناموفق و کپی/اشتراک‌گذاری گزارش سانسورشده همراه با ۲۰۰ خط آخر لاگ.
+- **به‌روزرسانی مستقیم داخل برنامه**: بررسی انتشارهای گیت‌هاب، انتخاب خودکار نسخه گوشی یا تلویزیون بر اساس ABI، بررسی SHA-256 و امضا، و نمایش یادداشت‌های انتشار دوزبانه.
+- **ابزارهای سیستمی**: میان‌بر Always-on VPN، محافظت TUN حین اتصال مجدد، درخواست مستقیم استثنای باتری، تونل‌زنی انتخابی برنامه‌ها، کاشی تنظیمات سریع و ویجت صفحه اصلی (گوشی)، و پشتیبانی کامل از زبان فارسی با فونت **وزیرمتن**.
+
+### راهنمای دانلود فایل مناسب
+- **گوشی و تبلت**: برای اغلب گوشی‌های جدید `arm64-v8a`، برای گوشی‌های قدیمی ۳۲ بیتی `armeabi-v7a`، برای پردازنده‌های اینتل `x86_64` و در صورت اطمینان نداشتن `universal` را دانلود کنید.
+- **اندروید تی‌وی**: برای اغلب باکس‌های جدید `NovaVPN-TV-<tag>-a64.apk`، برای مدل‌های قدیمی `-a32.apk` و برای سازگاری همگانی `-all.apk` مناسب است.
+- برای اطمینان از سلامت فایل، هش SHA-256 را با `SHA256SUMS.txt` تطبیق دهید.
+
+### محدودیت‌های شناخته‌شده
+- هسته `sing-box` به‌صورت پیش‌فرض در خروجی‌ها نیست و فقط در صورت ساخت دستی `libbox.aar` فعال می‌شود.
+- رفتار برخی رام‌های متفرقه اندروید تی‌وی در باز کردن صفحه تنظیمات باتری یا مجوز نصب ممکن است متفاوت باشد.
+- تست سرعت کلودفلر تنها با کلیک کاربر اجرا می‌شود (حدود ۴ مگابایت ترافیک مصرف می‌کند).

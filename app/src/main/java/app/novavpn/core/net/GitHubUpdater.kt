@@ -62,7 +62,8 @@ object GitHubUpdater {
     suspend fun checkLatestRelease(
         currentVersion: String,
         supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
-        isTv: Boolean
+        isTv: Boolean,
+        languageCode: String = Locale.getDefault().language
     ): UpdateInfo = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val client = httpClient()
@@ -88,7 +89,8 @@ object GitHubUpdater {
                                     firstObj.toString(),
                                     currentVersion,
                                     supportedAbis,
-                                    isTv = isTv
+                                    isTv = isTv,
+                                    languageCode = languageCode
                                 )
                             }
                         }
@@ -105,7 +107,13 @@ object GitHubUpdater {
                     )
                 }
                 val body = resp.body?.string() ?: error("Empty response from GitHub")
-                parseLatestReleaseJson(body, currentVersion, supportedAbis, isTv = isTv)
+                parseLatestReleaseJson(
+                    body = body,
+                    currentVersion = currentVersion,
+                    supportedAbis = supportedAbis,
+                    isTv = isTv,
+                    languageCode = languageCode
+                )
             }
         }.getOrElse { err ->
             UpdateInfo(checking = false, error = err.message ?: "Update check failed")
@@ -116,12 +124,13 @@ object GitHubUpdater {
         body: String,
         currentVersion: String,
         supportedAbis: List<String> = listOf("arm64-v8a", "armeabi-v7a", "x86_64"),
-        isTv: Boolean = false
+        isTv: Boolean = false,
+        languageCode: String = Locale.getDefault().language
     ): UpdateInfo {
         val obj = json.parseToJsonElement(body).jsonObject
         val tag = obj["tag_name"]?.jsonPrimitive?.content.orEmpty()
         val htmlUrl = obj["html_url"]?.jsonPrimitive?.content ?: REPO_HTML_URL
-        val notes = obj["body"]?.jsonPrimitive?.content.orEmpty()
+        val rawNotes = obj["body"]?.jsonPrimitive?.content.orEmpty()
         val cleanTag = tag.trim().removePrefix("v").removePrefix("V")
         val cleanCurrent = currentVersion.trim().removePrefix("v").removePrefix("V")
         val available = cleanTag.isNotBlank() && compareSemVer(cleanTag, cleanCurrent) > 0
@@ -129,19 +138,122 @@ object GitHubUpdater {
         val assetsArr = obj["assets"] as? JsonArray
         val apks = parseApkAssets(assetsArr)
         val matchedAsset = selectBestApkAsset(apks, supportedAbis, isTv = isTv)
-        val expectedSha = matchedAsset?.sha256 ?: extractSha256FromReleaseNotes(notes, matchedAsset?.name)
+        val expectedSha = matchedAsset?.sha256 ?: extractSha256FromReleaseNotes(rawNotes, matchedAsset?.name)
+        val parsedNotes = parseReleaseNotes(rawNotes, languageCode)
 
         return UpdateInfo(
             checking = false,
             latestTag = tag.ifBlank { null },
             releaseUrl = htmlUrl,
-            releaseNotes = notes.take(800).ifBlank { null },
+            releaseNotes = parsedNotes,
             updateAvailable = available,
             apkDownloadUrl = matchedAsset?.downloadUrl,
             apkAssetName = matchedAsset?.name,
             apkSizeBytes = matchedAsset?.sizeBytes,
             expectedSha256 = expectedSha
         )
+    }
+
+    internal fun parseReleaseNotes(rawBody: String, languageCode: String): String? {
+        if (rawBody.isBlank()) return null
+
+        val normalizedLang = if (languageCode.trim().lowercase(Locale.US).startsWith("fa")) "fa" else "en"
+        val normalizedBody = rawBody.replace("\r\n", "\n")
+
+        // Split by <!-- en --> / <!-- fa --> markers if present
+        val markerRegex = Regex("""<!--\s*(en|fa)\s*-->""", RegexOption.IGNORE_CASE)
+        val matches = markerRegex.findAll(normalizedBody).toList()
+
+        val selectedSection = if (matches.isNotEmpty()) {
+            val sections = linkedMapOf<String, String>()
+            for (i in matches.indices) {
+                val langKey = matches[i].groupValues[1].lowercase(Locale.US)
+                val startIdx = matches[i].range.last + 1
+                val endIdx = if (i + 1 < matches.size) matches[i + 1].range.first else normalizedBody.length
+                val content = normalizedBody.substring(startIdx, endIdx).trim()
+                if (content.isNotBlank()) {
+                    sections[langKey] = if (sections.containsKey(langKey)) {
+                        "${sections[langKey]}\n\n$content"
+                    } else {
+                        content
+                    }
+                }
+            }
+            sections[normalizedLang]
+                ?: sections["en"]
+                ?: sections.values.firstOrNull()
+                ?: normalizedBody
+        } else {
+            normalizedBody
+        }
+
+        // Remove CI-appended tables, Full Changelog footer, SHA checksum lines, and markdown noise
+        val cleanedLines = mutableListOf<String>()
+        var inTable = false
+        for (rawLine in selectedSection.lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                if (!inTable && cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
+                    cleanedLines.add("")
+                }
+                inTable = false
+                continue
+            }
+            if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+                inTable = true
+                continue
+            }
+            if (inTable && Regex("""^[-|:\s]+$""").matches(trimmed)) {
+                continue
+            }
+            inTable = false
+
+            // Drop Full Changelog link line and raw SHA256SUMS / checksum lines
+            if (trimmed.contains("Full Changelog", ignoreCase = true) &&
+                (trimmed.contains("http", ignoreCase = true) || trimmed.contains("/compare/", ignoreCase = true))
+            ) {
+                continue
+            }
+            if (Regex("""^[0-9a-fA-F]{64}\s+\S+\.apk$""").matches(trimmed)) {
+                continue
+            }
+            if (Regex("""^#{1,6}\s*(Downloads?|Checksums?|SHA256SUMS|What's Changed)\s*$""", RegexOption.IGNORE_CASE).matches(trimmed) &&
+                matches.isNotEmpty()
+            ) {
+                // Stop if CI appended trailing auto-generated Downloads / Checksums / What's Changed section inside last block
+                if (Regex("""^#{1,6}\s*(Downloads?|Checksums?|SHA256SUMS)\s*$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                    break
+                }
+            }
+            cleanedLines.add(rawLine)
+        }
+
+        var text = cleanedLines.joinToString("\n")
+        // Strip HTML comments (e.g. <!-- ... -->)
+        text = text.replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), "")
+        // Strip horizontal rules
+        text = text.replace(Regex("""(?m)^\s*[-*_]{3,}\s*$"""), "")
+        // Convert markdown links [label](url) -> label
+        text = text.replace(Regex("""\[([^\]\n]+)\]\(([^)\s]+)\)"""), "$1")
+        // Strip heading prefixes
+        text = text.replace(Regex("""(?m)^\s*#{1,6}\s+"""), "")
+        // Strip bold / italic / inline code markers
+        text = text.replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+        // Normalize bullet spacing cleanly
+        text = text.replace(Regex("""(?m)^\s*[-*]\s+"""), "• ")
+        // Collapse excessive blank lines
+        text = text.replace(Regex("""\n{3,}"""), "\n\n").trim()
+
+        if (text.isBlank()) return null
+
+        val maxChars = 4000
+        return if (text.length > maxChars) {
+            text.take(maxChars - 1).trimEnd() + "…"
+        } else {
+            text
+        }
     }
 
     private fun parseApkAssets(assetsArr: JsonArray?): List<ReleaseApkAsset> {

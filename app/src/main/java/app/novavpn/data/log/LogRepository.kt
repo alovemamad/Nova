@@ -51,6 +51,15 @@ object LogRepository {
         _logs.value = emptyList()
     }
 
+    fun lastLines(maxLines: Int = 200): List<String> {
+        if (maxLines <= 0) return emptyList()
+        val fmt = timeFormatThreadLocal.get()!!
+        val snapshot = _logs.value.takeLast(maxLines)
+        return snapshot.map { entry ->
+            "${fmt.format(Date(entry.timestampMs))} [${entry.level.name}/${entry.tag}] ${entry.message}"
+        }
+    }
+
     fun exportText(): String {
         val fmt = timeFormatThreadLocal.get()!!
         val snapshot = _logs.value

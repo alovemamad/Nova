@@ -43,6 +43,7 @@ biometric = "1.1.0"
 fragmentKtx = "1.8.6"
 zxingCore = "3.5.3"
 kyantBackdrop = "1.0.6"
+coreSplashscreen = "1.0.1"
 
 
 [libraries]
@@ -102,6 +103,7 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 androidx-fragment-ktx = { group = "androidx.fragment", name = "fragment-ktx", version.ref = "fragmentKtx" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 kyant-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "kyantBackdrop" }
+androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "coreSplashscreen" }
 
 
 [plugins]

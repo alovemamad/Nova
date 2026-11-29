@@ -307,6 +307,7 @@ class TunnelStartOrchestrator(
                     val totalCorePhaseMs = android.os.SystemClock.elapsedRealtime() - startOverallMs
                     LogRepository.i("Timing", "Total core+probe phase completed in ${totalCorePhaseMs}ms")
 
+                    val nowEpochMs = System.currentTimeMillis()
                     settingsRepo.updateSettings { s ->
                         s.copy(
                             bestRoutePerNetwork = if (profile.routeChain == RouteChain.SMART_AUTO) {
@@ -323,8 +324,11 @@ class TunnelStartOrchestrator(
                             lastKnownGoodEndpoint = activeEp ?: s.lastKnownGoodEndpoint,
                             lastKnownGoodEndpointProtocol = if (activeEp != null) candidate.profileOverride.aetherProtocol else s.lastKnownGoodEndpointProtocol,
                             lastKnownGoodEndpointNetworkKey = if (activeEp != null) networkKey else s.lastKnownGoodEndpointNetworkKey,
+                            lastKnownGoodEndpointSavedAtMs = if (activeEp != null) nowEpochMs else s.lastKnownGoodEndpointSavedAtMs,
                             lastSuccessfulNetworkKey = networkKey,
-                            lastConnectFailed = false
+                            lastConnectFailed = false,
+                            lastConnectError = "",
+                            lastCoreReadyMs = coreElapsed
                         )
                     }
 
@@ -368,11 +372,14 @@ class TunnelStartOrchestrator(
         }
 
         // Mark failure so next connect skips stale gateway cache immediately
+        val redactedError = app.novavpn.domain.validation.InputValidators.redactSensitiveForLog(lastError)
         runCatching {
             settingsRepo.updateSettings { s ->
                 s.copy(
                     lastConnectFailed = true,
-                    lastKnownGoodEndpoint = ""
+                    lastKnownGoodEndpoint = "",
+                    lastKnownGoodEndpointSavedAtMs = 0L,
+                    lastConnectError = redactedError
                 )
             }
         }

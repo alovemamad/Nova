@@ -333,4 +333,40 @@
     <string name="geo_iran_suggest_title">قوانین پیشنهادی برای iran.dat</string>
     <string name="geo_iran_suggest_body">دسته‌های iran.dat (ads، other، ir) شناسایی شد. از geosite:ads برای مسدودسازی تبلیغات و geosite:other + geosite:ir برای اتصال مستقیم سایت‌های ایرانی استفاده شود؟</string>
     <string name="geo_iran_suggest_apply">اعمال قوانین iran.dat</string>
+
+    <!-- Build Identification, Update Notes & TV Hint -->
+    <string name="about_variant_phone">گوشی</string>
+    <string name="about_variant_tv">تلویزیون</string>
+    <string name="about_abi">معماری فعال (ABI)</string>
+    <string name="about_device_type">نوع دستگاه</string>
+    <string name="update_target_asset">فایل نصبی مقصد: %1$s (%2$s) · %3$s</string>
+    <string name="update_target_asset_nosize">فایل نصبی مقصد: %1$s (%2$s)</string>
+    <string name="update_platform_phone">گوشی</string>
+    <string name="update_platform_tv">تلویزیون</string>
+    <string name="update_whats_new">تغییرات نسخه %1$s</string>
+    <string name="tv_build_hint_title">نسخه تلویزیون روی گوشی</string>
+    <string name="tv_build_hint_body">این نسخه مخصوص تلویزیون است. هنگام به‌روزرسانی، نسخه گوشی به صورت خودکار نصب خواهد شد.</string>
+    <string name="common_dismiss">بستن</string>
+
+    <!-- Enhanced Diagnostics v2 -->
+    <string name="stats_diag_last_run">آخرین بررسی: %1$s</string>
+    <string name="stats_diag_cancelled">عیب‌یابی لغو شد</string>
+    <string name="stats_diag_cancel">لغو</string>
+    <string name="stats_diag_rerun_failed">اجرای مجدد موارد ناموفق</string>
+    <string name="stats_diag_running_progress">در حال اجرای بررسی‌ها (%1$d/%2$d)…</string>
+    <string name="stats_diag_copy_report">کپی گزارش</string>
+    <string name="stats_diag_share_report">اشتراک‌گذاری گزارش</string>
+    <string name="stats_diag_report_copied">گزارش عیب‌یابی کپی شد (آی‌پی و کلیدها سانسور شدند)</string>
+    <string name="stats_diag_share_chooser">اشتراک‌گذاری گزارش عیب‌یابی Nova VPN</string>
+    <string name="stats_speed_title">تست سرعت و بافربلوت</string>
+    <string name="stats_speed_sub">دانلود حدود ۴ مگابایت از کلودفلر به درخواست شما و سنجش تاخیر زیر بار</string>
+    <string name="stats_speed_run">اجرای تست سرعت</string>
+    <string name="stats_speed_cancel">لغو تست سرعت</string>
+    <string name="stats_speed_running">در حال تست سرعت دانلود… %1$d%%</string>
+    <string name="stats_speed_result">%1$s مگابیت/ثانیه (%2$s در %3$s میلی‌ثانیه)</string>
+    <string name="stats_speed_bufferbloat">تاخیر زیر بار: %1$s میلی‌ثانیه (حالت عادی %2$s میلی‌ثانیه، اختلاف %3$s میلی‌ثانیه)</string>
+    <string name="stats_diag_status_ok">سالم</string>
+    <string name="stats_diag_status_warn">هشدار</string>
+    <string name="stats_diag_status_fail">خطا</string>
+    <string name="stats_diag_status_running">در حال اجرا</string>
 </resources>

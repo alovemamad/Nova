@@ -333,4 +333,40 @@
     <string name="geo_iran_suggest_title">Suggested rules for iran.dat</string>
     <string name="geo_iran_suggest_body">Detected iran.dat categories (ads, other, ir). Use geosite:ads to block ads and geosite:other + geosite:ir for direct Iranian sites?</string>
     <string name="geo_iran_suggest_apply">Apply iran.dat Rules</string>
+
+    <!-- Build Identification, Update Notes & TV Hint -->
+    <string name="about_variant_phone">Phone</string>
+    <string name="about_variant_tv">TV</string>
+    <string name="about_abi">Running ABI</string>
+    <string name="about_device_type">Device Type</string>
+    <string name="update_target_asset">Target APK: %1$s (%2$s) · %3$s</string>
+    <string name="update_target_asset_nosize">Target APK: %1$s (%2$s)</string>
+    <string name="update_platform_phone">phone</string>
+    <string name="update_platform_tv">TV</string>
+    <string name="update_whats_new">What\'s new in %1$s</string>
+    <string name="tv_build_hint_title">TV Build on Phone</string>
+    <string name="tv_build_hint_body">This is the TV build. Updating will install the phone build automatically.</string>
+    <string name="common_dismiss">Dismiss</string>
+
+    <!-- Enhanced Diagnostics v2 -->
+    <string name="stats_diag_last_run">Last run: %1$s</string>
+    <string name="stats_diag_cancelled">Diagnostics cancelled</string>
+    <string name="stats_diag_cancel">Cancel</string>
+    <string name="stats_diag_rerun_failed">Re-run failed only</string>
+    <string name="stats_diag_running_progress">Running checks (%1$d/%2$d)…</string>
+    <string name="stats_diag_copy_report">Copy report</string>
+    <string name="stats_diag_share_report">Share report</string>
+    <string name="stats_diag_report_copied">Diagnostic report copied (IPs &amp; keys masked)</string>
+    <string name="stats_diag_share_chooser">Share Nova VPN Diagnostic Report</string>
+    <string name="stats_speed_title">Speed &amp; Bufferbloat Test</string>
+    <string name="stats_speed_sub">Downloads ~4 MB from Cloudflare on demand and checks latency under load</string>
+    <string name="stats_speed_run">Run Speed Test</string>
+    <string name="stats_speed_cancel">Cancel Speed Test</string>
+    <string name="stats_speed_running">Downloading speed probe… %1$d%%</string>
+    <string name="stats_speed_result">%1$s Mbps (%2$s in %3$s ms)</string>
+    <string name="stats_speed_bufferbloat">Latency under load: %1$s ms (idle %2$s ms, delta %3$s ms)</string>
+    <string name="stats_diag_status_ok">OK</string>
+    <string name="stats_diag_status_warn">Warning</string>
+    <string name="stats_diag_status_fail">Fail</string>
+    <string name="stats_diag_status_running">Running</string>
 </resources>

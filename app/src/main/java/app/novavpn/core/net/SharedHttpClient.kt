@@ -34,12 +34,14 @@ object SharedHttpClient {
         connectMs: Long = 12_000L,
         readMs: Long = 15_000L,
         writeMs: Long = 15_000L,
+        callMs: Long = 0L,
         followRedirects: Boolean = true
     ): OkHttpClient {
         return base.newBuilder()
             .connectTimeout(connectMs.coerceIn(2_000L, 60_000L), TimeUnit.MILLISECONDS)
             .readTimeout(readMs.coerceIn(2_000L, 120_000L), TimeUnit.MILLISECONDS)
-            .writeTimeout(writeMs.coerceIn(2_000L, 60_000L), TimeUnit.MILLISECONDS)
+            .writeTimeout(writeMs.coerceIn(2_000L, 120_000L), TimeUnit.MILLISECONDS)
+            .callTimeout(callMs.coerceIn(0L, 180_000L), TimeUnit.MILLISECONDS)
             .followRedirects(followRedirects)
             .followSslRedirects(followRedirects)
             .build()
@@ -48,15 +50,21 @@ object SharedHttpClient {
     fun forProxy(
         dns: Dns,
         socketFactory: SocketFactory,
-        timeoutMs: Long = 9_000L
+        timeoutMs: Long = 9_000L,
+        readTimeoutMs: Long = timeoutMs,
+        writeTimeoutMs: Long = timeoutMs,
+        callTimeoutMs: Long = 0L
     ): OkHttpClient {
-        val clamped = timeoutMs.coerceIn(3_000L, 45_000L)
+        val connectClamped = timeoutMs.coerceIn(3_000L, 60_000L)
+        val readClamped = readTimeoutMs.coerceIn(3_000L, 120_000L)
+        val writeClamped = writeTimeoutMs.coerceIn(3_000L, 120_000L)
         return base.newBuilder()
             .dns(dns)
             .socketFactory(socketFactory)
-            .connectTimeout(clamped, TimeUnit.MILLISECONDS)
-            .readTimeout(clamped, TimeUnit.MILLISECONDS)
-            .writeTimeout(clamped, TimeUnit.MILLISECONDS)
+            .connectTimeout(connectClamped, TimeUnit.MILLISECONDS)
+            .readTimeout(readClamped, TimeUnit.MILLISECONDS)
+            .writeTimeout(writeClamped, TimeUnit.MILLISECONDS)
+            .callTimeout(callTimeoutMs.coerceIn(0L, 180_000L), TimeUnit.MILLISECONDS)
             .build()
     }
 }

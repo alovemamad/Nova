@@ -5,9 +5,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,11 +19,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,17 +58,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.TunEngineManager
 import app.novavpn.core.tun.displayLabel
+import app.novavpn.domain.model.BufferbloatGrade
 import app.novavpn.domain.model.DataUsageDay
 import app.novavpn.domain.model.DiagnosticCheckRow
 import app.novavpn.domain.model.DiagnosticCheckStatus
+import app.novavpn.domain.model.DiagnosticFixAction
+import app.novavpn.domain.model.DiagnosticGroup
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.TunEnginePreference
@@ -79,7 +98,9 @@ import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
+import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
+import app.novavpn.ui.settings.accordionChevronRotation
 import app.novavpn.ui.theme.JetBrainsMonoFamily
 import app.novavpn.ui.theme.countryCodeToFlag
 import app.novavpn.ui.theme.fmtDigits
@@ -103,12 +124,16 @@ fun StatsScreen(
     diagnosticReport: DiagnosticReport,
     activeTunEngine: TunEngineType = TunEngineType.NONE,
     tunEnginePreference: TunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
+    undoAvailable: Boolean = false,
     onRunDiagnostics: () -> Unit,
     onRerunFailedDiagnostics: () -> Unit = {},
     onCancelDiagnostics: () -> Unit = {},
     onRunSpeedTest: () -> Unit = {},
     onCancelSpeedTest: () -> Unit = {},
     onApplySafeFix: () -> Unit,
+    onApplyDiagnosticFix: (DiagnosticCheckRow) -> Unit = {},
+    onApplyAllFixes: () -> Unit = onApplySafeFix,
+    onUndoDiagnosticFix: () -> Unit = {},
     onBuildDiagnosticReport: () -> String = { "" },
     onPostMessage: (String) -> Unit = {},
     onClearStats: () -> Unit,
@@ -128,6 +153,12 @@ fun StatsScreen(
 
     var subTab by remember { mutableStateOf(StatsSubTab.USAGE) }
     var period by remember { mutableStateOf(UsagePeriod.WEEKLY) }
+    var userGroupOverrides by remember { mutableStateOf<Map<DiagnosticGroup, Boolean>>(emptyMap()) }
+    LaunchedEffect(diagnosticReport.running) {
+        if (diagnosticReport.running) {
+            userGroupOverrides = emptyMap()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -290,7 +321,7 @@ fun StatsScreen(
                     }
                 } else {
                     // 1. Diagnostics Header & Controls Card
-                    item {
+                    item(key = "diag_header") {
                         GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -351,8 +382,32 @@ fun StatsScreen(
                                                 onClick = onRerunFailedDiagnostics,
                                                 modifier = Modifier.testTag("rerun_failed_diagnostics_button")
                                             )
+                                            GlassCapsuleButton(
+                                                text = stringResource(R.string.diag_fix_all),
+                                                icon = GlassIcons.Wand,
+                                                prominent = true,
+                                                onClick = onApplyAllFixes,
+                                                modifier = Modifier.testTag("fix_all_diagnostics_button")
+                                            )
+                                        }
+                                        if (undoAvailable) {
+                                            GlassCapsuleButton(
+                                                text = stringResource(R.string.diag_undo),
+                                                icon = GlassIcons.Refresh,
+                                                onClick = onUndoDiagnosticFix,
+                                                modifier = Modifier.testTag("undo_diagnostic_fix_button")
+                                            )
                                         }
                                     }
+                                }
+
+                                diagnosticReport.safeFixAppliedNote?.let { note ->
+                                    Text(
+                                        text = note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.success,
+                                        modifier = Modifier.testTag("diag_fix_summary_note")
+                                    )
                                 }
 
                                 if (diagnosticReport.cancelled) {
@@ -392,59 +447,85 @@ fun StatsScreen(
                         }
                     }
 
-                    // 2. Per-check result cards (live streamed via Semaphore(4))
+                    // 2. Collapsible Diagnostic Groups (Connection, Routing & Geo, Leaks & DNS, Device)
+                    val groupedChecks = DiagnosticsEngine.groupDiagnosticChecks(diagnosticReport.checks)
+                    val nonSpeedGroups = listOf(
+                        DiagnosticGroup.CONNECTION,
+                        DiagnosticGroup.ROUTING_GEO,
+                        DiagnosticGroup.LEAKS_DNS,
+                        DiagnosticGroup.DEVICE
+                    )
                     if (diagnosticReport.checks.isNotEmpty()) {
-                        items(diagnosticReport.checks, key = { it.id.name }) { check ->
-                            DiagnosticCheckCard(
-                                check = check,
-                                modifier = Modifier
-                                    .widthIn(max = contentMaxWidth)
-                                    .fillMaxWidth()
-                            )
-                        }
-                    } else if (diagnosticReport.timestampMs > 0L) {
-                        // Legacy summary fallback if checks list wasn't populated
-                        item {
-                            GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    val exitLabel = if (diagnosticReport.exitIp != null) {
-                                        "${countryCodeToFlag(diagnosticReport.exitCountry)} ${diagnosticReport.exitIp} ${diagnosticReport.exitCity?.let { "($it)" } ?: ""}"
-                                    } else {
-                                        stringResource(R.string.stats_unreachable)
+                        nonSpeedGroups.forEach { group ->
+                            val rows = groupedChecks[group].orEmpty()
+                            if (rows.isNotEmpty()) {
+                                item(key = "diag_group_${group.name}") {
+                                    val autoExpand = DiagnosticsEngine.shouldExpandDiagnosticGroup(rows)
+                                    val expanded = userGroupOverrides[group] ?: autoExpand
+                                    val groupStatus = when {
+                                        rows.any { it.status == DiagnosticCheckStatus.FAIL } -> DiagnosticCheckStatus.FAIL
+                                        rows.any { it.status == DiagnosticCheckStatus.WARNING } -> DiagnosticCheckStatus.WARNING
+                                        rows.any { it.status == DiagnosticCheckStatus.RUNNING } -> DiagnosticCheckStatus.RUNNING
+                                        else -> DiagnosticCheckStatus.OK
                                     }
-                                    GlassRow(
-                                        title = stringResource(R.string.stats_exit_ip),
-                                        subtitle = exitLabel,
-                                        icon = GlassIcons.Globe
-                                    )
-                                    GlassDivider()
-                                    DiagnosticStatusRow(
-                                        title = stringResource(R.string.stats_dns_check),
-                                        summary = diagnosticReport.dnsSummary,
-                                        safe = diagnosticReport.dnsLeakSafe
-                                    )
-                                    GlassDivider()
-                                    DiagnosticStatusRow(
-                                        title = stringResource(R.string.stats_ipv6_check),
-                                        summary = diagnosticReport.ipv6Summary,
-                                        safe = diagnosticReport.ipv6LeakSafe
-                                    )
+                                    DiagnosticGroupAccordionCard(
+                                        group = group,
+                                        status = groupStatus,
+                                        expanded = expanded,
+                                        onToggle = {
+                                            userGroupOverrides = userGroupOverrides.toMutableMap().apply {
+                                                put(group, !expanded)
+                                            }
+                                        },
+                                        modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()
+                                    ) {
+                                        rows.forEachIndexed { idx, check ->
+                                            if (idx > 0) GlassDivider()
+                                            DiagnosticFindingItem(
+                                                check = check,
+                                                onApplyFix = { onApplyDiagnosticFix(check) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // 3. Opt-in Speed & Bufferbloat Test Card
-                    item {
-                        GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 3. Group 5: Speed & Bufferbloat (Opt-in, collapsed by default when idle/OK)
+                    item(key = "diag_group_SPEED") {
+                        val speedResult = diagnosticReport.speedTestResult
+                        val speedAutoExpand = DiagnosticsEngine.shouldExpandDiagnosticGroup(
+                            checks = emptyList(),
+                            speedTestError = diagnosticReport.speedTestError,
+                            speedTestRunning = diagnosticReport.speedTestRunning
+                        ) || speedResult != null
+                        val speedExpanded = userGroupOverrides[DiagnosticGroup.SPEED] ?: speedAutoExpand
+                        val speedGroupStatus = when {
+                            diagnosticReport.speedTestRunning -> DiagnosticCheckStatus.RUNNING
+                            !diagnosticReport.speedTestError.isNullOrBlank() ||
+                                speedResult?.errorMessage != null ||
+                                speedResult?.bufferbloatGrade == BufferbloatGrade.BAD ||
+                                speedResult?.uploadBufferbloatGrade == BufferbloatGrade.BAD -> DiagnosticCheckStatus.WARNING
+                            else -> DiagnosticCheckStatus.OK
+                        }
+                        DiagnosticGroupAccordionCard(
+                            group = DiagnosticGroup.SPEED,
+                            status = speedGroupStatus,
+                            expanded = speedExpanded,
+                            onToggle = {
+                                userGroupOverrides = userGroupOverrides.toMutableMap().apply {
+                                    put(DiagnosticGroup.SPEED, !speedExpanded)
+                                }
+                            },
+                            modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Text(
-                                    text = stringResource(R.string.stats_speed_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = look.textPrimary
-                                )
-                                Text(
-                                    text = stringResource(R.string.stats_speed_sub),
+                                    text = stringResource(R.string.stats_speed_sub_v2),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = look.textSecondary
                                 )
@@ -477,12 +558,16 @@ fun StatsScreen(
                                         text = stringResource(R.string.stats_speed_run),
                                         icon = GlassIcons.Speed,
                                         prominent = true,
-                                        onClick = onRunSpeedTest,
+                                        onClick = {
+                                            userGroupOverrides = userGroupOverrides + (DiagnosticGroup.SPEED to true)
+                                            onRunSpeedTest()
+                                        },
                                         modifier = Modifier.testTag("run_speed_test_button")
                                     )
                                 }
 
-                                diagnosticReport.speedTestError?.let { err ->
+                                val speedErr = diagnosticReport.speedTestError ?: speedResult?.errorMessage
+                                speedErr?.let { err ->
                                     Text(
                                         text = err,
                                         style = MaterialTheme.typography.bodySmall,
@@ -490,33 +575,70 @@ fun StatsScreen(
                                     )
                                 }
 
-                                diagnosticReport.speedTestResult?.let { speed ->
+                                speedResult?.let { speed ->
                                     GlassDivider()
-                                    val mbpsText = fmtDigits(String.format(Locale.US, "%.2f", speed.downloadMbps))
-                                    val bytesText = fmtDigits(formatBytes(speed.bytesDownloaded))
-                                    val durText = fmtDigits(speed.durationMs.toString())
                                     Text(
-                                        text = stringResource(R.string.stats_speed_result, mbpsText, bytesText, durText),
-                                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                        text = stringResource(
+                                            if (speed.viaTunnel) R.string.speed_path_tunnel
+                                            else R.string.speed_path_direct
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = look.textSecondary
+                                    )
+                                    val dlMbps = fmtDigits(String.format(Locale.US, "%.2f", speed.downloadMbps))
+                                    val dlBytes = fmtDigits(formatBytes(speed.bytesDownloaded))
+                                    val dlDur = fmtDigits(speed.durationMs.toString())
+                                    Text(
+                                        text = stringResource(R.string.speed_download_label, dlMbps, dlBytes, dlDur),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
                                         color = look.accent
                                     )
+                                    if (speed.bytesUploaded > 0L) {
+                                        val ulMbps = fmtDigits(String.format(Locale.US, "%.2f", speed.uploadMbps))
+                                        val ulBytes = fmtDigits(formatBytes(speed.bytesUploaded))
+                                        val ulDur = fmtDigits(speed.uploadDurationMs.toString())
+                                        Text(
+                                            text = stringResource(R.string.speed_upload_label, ulMbps, ulBytes, ulDur),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            color = look.secondaryAccent
+                                        )
+                                    }
                                     if (speed.loadedLatencyMs != null && speed.baselineLatencyMs != null && speed.bufferbloatDeltaMs != null) {
-                                        val deltaText = if (speed.bufferbloatDeltaMs >= 0) {
-                                            "+${speed.bufferbloatDeltaMs}"
-                                        } else {
-                                            speed.bufferbloatDeltaMs.toString()
-                                        }
+                                        val gradeLabel = bufferbloatGradeLabel(speed.bufferbloatGrade)
+                                        val gradeColor = bufferbloatGradeColor(speed.bufferbloatGrade)
                                         Text(
                                             text = fmtDigits(
                                                 stringResource(
-                                                    R.string.stats_speed_bufferbloat,
+                                                    R.string.speed_bufferbloat_line,
+                                                    stringResource(R.string.speed_phase_dl),
                                                     speed.loadedLatencyMs.toString(),
+                                                    (speed.loadedLatencyP90Ms ?: speed.loadedLatencyMs).toString(),
                                                     speed.baselineLatencyMs.toString(),
-                                                    deltaText
+                                                    speed.bufferbloatDeltaMs.toString(),
+                                                    gradeLabel
                                                 )
                                             ),
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (speed.bufferbloatDeltaMs > 150) look.warning else look.textSecondary
+                                            color = gradeColor
+                                        )
+                                    }
+                                    if (speed.uploadLoadedLatencyMs != null && speed.baselineLatencyMs != null && speed.uploadBufferbloatDeltaMs != null) {
+                                        val gradeLabel = bufferbloatGradeLabel(speed.uploadBufferbloatGrade)
+                                        val gradeColor = bufferbloatGradeColor(speed.uploadBufferbloatGrade)
+                                        Text(
+                                            text = fmtDigits(
+                                                stringResource(
+                                                    R.string.speed_bufferbloat_line,
+                                                    stringResource(R.string.speed_phase_ul),
+                                                    speed.uploadLoadedLatencyMs.toString(),
+                                                    (speed.uploadLoadedLatencyP90Ms ?: speed.uploadLoadedLatencyMs).toString(),
+                                                    speed.baselineLatencyMs.toString(),
+                                                    speed.uploadBufferbloatDeltaMs.toString(),
+                                                    gradeLabel
+                                                )
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = gradeColor
                                         )
                                     }
                                 }
@@ -524,23 +646,11 @@ fun StatsScreen(
                         }
                     }
 
-                    // 4. Safe Connection Fix + Copy/Share Masked Report Card
+                    // 4. Copy/Share Masked Report Card
                     if (diagnosticReport.timestampMs > 0L || diagnosticReport.checks.isNotEmpty() || diagnosticReport.speedTestResult != null) {
-                        item {
+                        item(key = "diag_share_card") {
                             GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    GlassCapsuleButton(
-                                        text = stringResource(R.string.stats_fix_conn),
-                                        icon = GlassIcons.Wand,
-                                        prominent = true,
-                                        onClick = onApplySafeFix,
-                                        modifier = Modifier.fillMaxWidth().testTag("fix_connection_button")
-                                    )
-                                    diagnosticReport.safeFixAppliedNote?.let { note ->
-                                        Text(note, style = MaterialTheme.typography.bodySmall, color = look.success)
-                                    }
-
-                                    GlassDivider()
                                     val copiedMsg = stringResource(R.string.stats_diag_report_copied)
                                     val shareChooserTitle = stringResource(R.string.stats_diag_share_chooser)
                                     val noAppMsg = stringResource(R.string.msg_no_app_available)
@@ -587,9 +697,153 @@ fun StatsScreen(
 }
 
 @Composable
-private fun DiagnosticCheckCard(
+private fun bufferbloatGradeLabel(grade: BufferbloatGrade?): String = when (grade) {
+    BufferbloatGrade.GOOD -> stringResource(R.string.speed_grade_good)
+    BufferbloatGrade.MODERATE -> stringResource(R.string.speed_grade_moderate)
+    BufferbloatGrade.BAD -> stringResource(R.string.speed_grade_bad)
+    null -> "-"
+}
+
+@Composable
+private fun bufferbloatGradeColor(grade: BufferbloatGrade?): Color {
+    val look = LocalGlassLook.current
+    return when (grade) {
+        BufferbloatGrade.GOOD -> look.success
+        BufferbloatGrade.MODERATE -> look.warning
+        BufferbloatGrade.BAD -> look.danger
+        null -> look.textSecondary
+    }
+}
+
+@Composable
+private fun diagnosticGroupMeta(group: DiagnosticGroup): Pair<String, ImageVector> = when (group) {
+    DiagnosticGroup.CONNECTION -> stringResource(R.string.diag_group_connection) to GlassIcons.Server
+    DiagnosticGroup.ROUTING_GEO -> stringResource(R.string.diag_group_routing_geo) to GlassIcons.Routing
+    DiagnosticGroup.LEAKS_DNS -> stringResource(R.string.diag_group_leaks_dns) to GlassIcons.LockShield
+    DiagnosticGroup.DEVICE -> stringResource(R.string.diag_group_device) to GlassIcons.Shield
+    DiagnosticGroup.SPEED -> stringResource(R.string.diag_group_speed) to GlassIcons.Speed
+}
+
+@Composable
+private fun DiagnosticGroupAccordionCard(
+    group: DiagnosticGroup,
+    status: DiagnosticCheckStatus,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val look = LocalGlassLook.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val (title, icon) = diagnosticGroupMeta(group)
+    val stateLabel = stringResource(
+        if (expanded) R.string.settings_section_expanded else R.string.settings_section_collapsed
+    )
+    val (statusColor, statusLabel) = when (status) {
+        DiagnosticCheckStatus.OK -> look.success to stringResource(R.string.stats_diag_status_ok)
+        DiagnosticCheckStatus.WARNING -> look.warning to stringResource(R.string.stats_diag_status_warn)
+        DiagnosticCheckStatus.FAIL -> look.danger to stringResource(R.string.stats_diag_status_fail)
+        DiagnosticCheckStatus.RUNNING -> look.accent to stringResource(R.string.stats_diag_status_running)
+    }
+    val chevronRot by animateFloatAsState(
+        targetValue = accordionChevronRotation(expanded = expanded, isRtl = isRtl),
+        animationSpec = tween(durationMillis = 220),
+        label = "diag_group_chevron_${group.name}"
+    )
+    val headerShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+
+    GlassCard(modifier = modifier) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .tvFocusable(
+                        shape = headerShape,
+                        scaleOnFocus = 1.015f,
+                        role = Role.Button,
+                        onClick = onToggle
+                    )
+                    .semantics {
+                        stateDescription = stateLabel
+                        contentDescription = "$title, $statusLabel, $stateLabel"
+                    }
+                    .testTag("diag_group_header_${group.name.lowercase(Locale.US)}")
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = look.textPrimary
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassBadge(text = statusLabel, color = statusColor)
+                    Icon(
+                        imageVector = GlassIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = look.textSecondary,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer { rotationZ = chevronRot }
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    GlassDivider()
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun fixButtonLabel(check: DiagnosticCheckRow): String? = when (check.fixAction) {
+    DiagnosticFixAction.APPLY_IRAN_DAT_PRESET -> stringResource(R.string.diag_fix_apply_iran_dat)
+    DiagnosticFixAction.SWITCH_DNS_DOH -> stringResource(R.string.diag_fix_switch_doh)
+    DiagnosticFixAction.ENFORCE_IPV6_DROP -> stringResource(R.string.diag_fix_enforce_ipv6_drop)
+    DiagnosticFixAction.APPLY_PROBED_MTU -> {
+        val mtu = check.fixValue?.toIntOrNull() ?: 1280
+        fmtDigits(stringResource(R.string.diag_fix_set_mtu, mtu))
+    }
+    DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT -> stringResource(R.string.diag_fix_clear_gateway)
+    DiagnosticFixAction.REQUEST_BATTERY_EXEMPT -> stringResource(R.string.diag_fix_battery)
+    DiagnosticFixAction.REQUEST_NOTIFICATIONS -> stringResource(R.string.diag_fix_notifications)
+    DiagnosticFixAction.OPEN_VPN_SETTINGS -> stringResource(R.string.diag_fix_open_vpn_settings)
+    DiagnosticFixAction.OPEN_DATE_SETTINGS -> stringResource(R.string.diag_fix_open_date_settings)
+    DiagnosticFixAction.NONE,
+    DiagnosticFixAction.MANUAL,
+    DiagnosticFixAction.EXPLAIN_MISSING_BINARY -> null
+}
+
+@Composable
+private fun DiagnosticFindingItem(
     check: DiagnosticCheckRow,
-    modifier: Modifier = Modifier
+    onApplyFix: () -> Unit
 ) {
     val look = LocalGlassLook.current
     val statusColor: Color
@@ -613,98 +867,107 @@ private fun DiagnosticCheckCard(
         }
     }
 
-    GlassCard(
-        modifier = modifier
-            .tvReadOnlyFocusable(RoundedCornerShape(24.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvReadOnlyFocusable(RoundedCornerShape(16.dp))
             .testTag("diag_check_${check.id.name.lowercase(Locale.US)}")
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (check.status == DiagnosticCheckStatus.RUNNING) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = look.accent
-                        )
-                    } else {
-                        Icon(
-                            imageVector = when (check.status) {
-                                DiagnosticCheckStatus.OK -> GlassIcons.CheckCircle
-                                DiagnosticCheckStatus.WARNING -> GlassIcons.Warning
-                                DiagnosticCheckStatus.FAIL -> GlassIcons.Close
-                                DiagnosticCheckStatus.RUNNING -> GlassIcons.Refresh
-                            },
-                            contentDescription = statusLabel,
-                            tint = statusColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = check.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = look.textPrimary
+                if (check.status == DiagnosticCheckStatus.RUNNING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = look.accent
+                    )
+                } else {
+                    Icon(
+                        imageVector = when (check.status) {
+                            DiagnosticCheckStatus.OK -> GlassIcons.CheckCircle
+                            DiagnosticCheckStatus.WARNING -> GlassIcons.Warning
+                            DiagnosticCheckStatus.FAIL -> GlassIcons.Close
+                            DiagnosticCheckStatus.RUNNING -> GlassIcons.Refresh
+                        },
+                        contentDescription = statusLabel,
+                        tint = statusColor,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    check.durationMs?.let { ms ->
-                        Text(
-                            text = fmtDigits("${ms} ms"),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = look.textMuted
-                        )
-                    }
+                Text(
+                    text = check.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = look.textPrimary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                check.durationMs?.let { ms ->
+                    Text(
+                        text = fmtDigits("${ms} ms"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = look.textMuted
+                    )
+                }
+                if (check.fixApplied && check.status == DiagnosticCheckStatus.OK) {
+                    GlassBadge(text = stringResource(R.string.diag_fixed_badge), color = look.success)
+                } else {
                     GlassBadge(text = statusLabel, color = statusColor)
                 }
             }
+        }
 
+        Text(
+            text = fmtDigits(check.summary),
+            style = MaterialTheme.typography.bodyMedium,
+            color = look.textPrimary
+        )
+
+        if (check.status != DiagnosticCheckStatus.OK && check.explanation.isNotBlank()) {
             Text(
-                text = fmtDigits(check.summary),
-                style = MaterialTheme.typography.bodyMedium,
-                color = look.textPrimary
+                text = check.explanation,
+                style = MaterialTheme.typography.bodySmall,
+                color = look.textSecondary
             )
+        }
 
-            if (check.explanation.isNotBlank()) {
+        val actionLabel = if (check.status != DiagnosticCheckStatus.OK) fixButtonLabel(check) else null
+        if (actionLabel != null) {
+            GlassCapsuleButton(
+                text = actionLabel,
+                icon = GlassIcons.Wand,
+                prominent = true,
+                onClick = onApplyFix,
+                modifier = Modifier.testTag("diag_fix_${check.id.name.lowercase(Locale.US)}")
+            )
+        } else if (check.status != DiagnosticCheckStatus.OK && !check.suggestedFix.isNullOrBlank()) {
+            val fixShape = RoundedCornerShape(12.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(fixShape)
+                    .background(statusColor.copy(alpha = 0.12f), fixShape)
+                    .border(0.8.dp, statusColor.copy(alpha = 0.35f), fixShape)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
                 Text(
-                    text = check.explanation,
+                    text = check.suggestedFix,
                     style = MaterialTheme.typography.bodySmall,
-                    color = look.textSecondary
+                    color = look.textPrimary
                 )
-            }
-
-            if (!check.suggestedFix.isNullOrBlank()) {
-                val fixShape = RoundedCornerShape(12.dp)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(fixShape)
-                        .background(statusColor.copy(alpha = 0.12f), fixShape)
-                        .border(0.8.dp, statusColor.copy(alpha = 0.35f), fixShape)
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = check.suggestedFix,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textPrimary
-                    )
-                }
             }
         }
     }

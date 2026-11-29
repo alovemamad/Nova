@@ -59,6 +59,8 @@ class CoreProcessManager(
     @Volatile
     private var shuttingDown = false
 
+    private val adoptedOut = AtomicBoolean(false)
+
     @Volatile
     var psiphonSlot: Int = 0
         private set
@@ -67,7 +69,44 @@ class CoreProcessManager(
 
     fun workDir(): File = File(context.filesDir, "nova_core").apply { mkdirs() }
 
+    fun raceWorkDir(slotIndex: Int): File {
+        val dir = File(workDir(), "race_$slotIndex").apply { mkdirs() }
+        val mainToml = File(workDir(), "aether.toml")
+        val slotToml = File(dir, "aether.toml")
+        if (mainToml.exists() && !slotToml.exists()) {
+            runCatching { mainToml.copyTo(slotToml, overwrite = false) }
+        }
+        return dir
+    }
+
     fun nonVpnDnsServers(): List<String> = ConnectivityHelper.nonVpnIpv4DnsServers(context)
+
+    fun createRaceSlot(): CoreProcessManager = CoreProcessManager(
+        context = context,
+        scope = scope,
+        onUnexpectedExit = onUnexpectedExit,
+        onFatalTunnelError = onFatalTunnelError
+    )
+
+    suspend fun adoptFrom(other: CoreProcessManager) = mutex.withLock {
+        other.adoptedOut.set(true)
+        val (procs, jobs) = synchronized(other.procLock) {
+            val p = other.activeProcesses.toList()
+            val j = other.readerJobs.toList()
+            other.activeProcesses.clear()
+            other.readerJobs.clear()
+            p to j
+        }
+        shuttingDown = false
+        synchronized(procLock) {
+            activeProcesses.addAll(procs)
+            readerJobs.addAll(jobs)
+        }
+    }
+
+    suspend fun cleanupOrphansNow() {
+        killOrphanedHelpers()
+    }
 
     /**
      * Immediately interrupts any in-flight readiness wait and destroys live processes
@@ -91,10 +130,16 @@ class CoreProcessManager(
         }
     }
 
-    suspend fun startPlan(plan: BuiltLaunchPlan, bindHost: String): CoreStartResult = mutex.withLock {
+    suspend fun startPlan(
+        plan: BuiltLaunchPlan,
+        bindHost: String,
+        cleanupOrphans: Boolean = true
+    ): CoreStartResult = mutex.withLock {
         shuttingDown = true
         stopInternal()
-        killOrphanedHelpers()
+        if (cleanupOrphans) {
+            killOrphanedHelpers()
+        }
 
         // Pre-check all required native binaries for every stage
         for (stage in plan.stages) {
@@ -137,10 +182,11 @@ class CoreProcessManager(
             val readinessHardCapMs = readinessStartMs + stage.readinessTimeoutMs + stage.progressExtensionMs
             var progressExtended = false
             val lastErrorLine = AtomicReference<String?>(null)
+            val effectiveDir = (plan.workDir ?: workDir()).apply { mkdirs() }
             val pb = ProcessBuilder(stage.args)
-                .directory(workDir())
+                .directory(effectiveDir)
                 .redirectErrorStream(true)
-            pb.environment()["HOME"] = workDir().absolutePath
+            pb.environment()["HOME"] = effectiveDir.absolutePath
             pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
             stage.envVars.forEach { (k, v) -> pb.environment()[k] = v }
 
@@ -269,12 +315,15 @@ class CoreProcessManager(
         CoreStartResult.Ready(plan.finalSocksPort, plan.finalHttpPort, lastDetectedEndpoint.get())
     }
 
-    suspend fun stopAll() = mutex.withLock {
+    suspend fun stopAll(killOrphans: Boolean = true) = mutex.withLock {
+        if (adoptedOut.get()) return@withLock
         shuttingDown = true
         activeGeneration.incrementAndGet()
         currentReadyDeferred?.complete(Result.failure(CancellationException("Stopped")))
         stopInternal()
-        killOrphanedHelpers()
+        if (killOrphans) {
+            killOrphanedHelpers()
+        }
     }
 
     private suspend fun stopInternal() = withContext(Dispatchers.IO) {

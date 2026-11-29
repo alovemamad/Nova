@@ -139,4 +139,42 @@ class SingBoxConfigTest {
         assertTrue(hevWithAuth.contains("username: 'nova_user'"))
         assertTrue(hevWithAuth.contains("password: 'p@ss\"word\\test'"))
     }
+
+    @Test
+    fun `ipv6Disabled keeps TUN default route capture while dropping captured IPv6 in sing-box and hev`() {
+        assertTrue(TunIpv6Policy.shouldConfigureTunIpv6Capture(ipv6Enabled = false))
+        assertTrue(TunIpv6Policy.shouldDropIpv6InEngine(ipv6Enabled = false))
+        assertFalse(TunIpv6Policy.shouldDropIpv6InEngine(ipv6Enabled = true))
+
+        val noV6Profile = VpnProfile(id = "nov6", name = "NoV6", ipv6Enabled = false)
+        val singNoV6 = Json.parseToJsonElement(
+            SingBoxTunEngine.buildSingBoxConfig("127.0.0.1", 24808, null, noV6Profile)
+        ).jsonObject
+        val dnsStrategy = singNoV6["dns"]!!.jsonObject["strategy"]!!.jsonPrimitive.content
+        assertEquals("ipv4_only", dnsStrategy)
+        val rulesNoV6 = singNoV6["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(
+            rulesNoV6.any {
+                it["ip_cidr"]?.toString()?.contains("::/0") == true &&
+                    it["action"]?.jsonPrimitive?.content == "reject"
+            }
+        )
+
+        val hevNoV6 = HevSocks5TunEngine.buildHevYaml("127.0.0.1", 24808, null, noV6Profile)
+        assertFalse(hevNoV6.contains("ipv6:"))
+
+        val withV6Profile = VpnProfile(id = "v6", name = "WithV6", ipv6Enabled = true)
+        val singWithV6 = Json.parseToJsonElement(
+            SingBoxTunEngine.buildSingBoxConfig("127.0.0.1", 24808, null, withV6Profile)
+        ).jsonObject
+        val rulesWithV6 = singWithV6["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertFalse(
+            rulesWithV6.any {
+                it["ip_cidr"]?.toString()?.contains("::/0") == true &&
+                    it["action"]?.jsonPrimitive?.content == "reject"
+            }
+        )
+        val hevWithV6 = HevSocks5TunEngine.buildHevYaml("127.0.0.1", 24808, null, withV6Profile)
+        assertTrue(hevWithV6.contains("ipv6: 'fd00::1'"))
+    }
 }

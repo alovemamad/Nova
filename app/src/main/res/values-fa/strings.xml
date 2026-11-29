@@ -369,4 +369,54 @@
     <string name="stats_diag_status_warn">هشدار</string>
     <string name="stats_diag_status_fail">خطا</string>
     <string name="stats_diag_status_running">در حال اجرا</string>
+
+    <!-- Settings Accordions -->
+    <string name="settings_expand_all">باز کردن همه</string>
+    <string name="settings_collapse_all">بستن همه</string>
+    <string name="settings_section_expanded">باز</string>
+    <string name="settings_section_collapsed">بسته</string>
+
+    <!-- Diagnostics 5-Group & Per-Finding Fix Actions -->
+    <string name="diag_group_connection">اتصال</string>
+    <string name="diag_group_routing_geo">مسیریابی و Geo</string>
+    <string name="diag_group_leaks_dns">نشت و DNS</string>
+    <string name="diag_group_device">دستگاه</string>
+    <string name="diag_group_speed">سرعت</string>
+    <string name="diag_fix_all">رفع خودکار همه</string>
+    <string name="diag_undo">بازگردانی</string>
+    <string name="diag_fixed_badge">رفع شد</string>
+    <string name="diag_fix_action">رفع</string>
+    <string name="diag_fix_apply_iran_dat">اعمال پیش‌فرض iran.dat</string>
+    <string name="diag_fix_switch_doh">تغییر DNS به DoH</string>
+    <string name="diag_fix_enforce_ipv6_drop">مسدودسازی IPv6 در TUN</string>
+    <string name="diag_fix_set_mtu">تنظیم MTU روی %1$d</string>
+    <string name="diag_fix_clear_gateway">پاکسازی کش و اتصال مجدد</string>
+    <string name="diag_fix_battery">درخواست معافیت باتری</string>
+    <string name="diag_fix_notifications">فعال‌سازی اعلان</string>
+    <string name="diag_fix_open_vpn_settings">تنظیمات VPN</string>
+    <string name="diag_fix_open_date_settings">تنظیمات ساعت</string>
+
+    <!-- Speed & Upload Bufferbloat -->
+    <string name="stats_speed_sub_v2">دانلود حدود ۴ مگابایت و آپلود حدود ۱٫۵ مگابایت برای سنجش سرعت و تاخیر زیر بار</string>
+    <string name="speed_download_label">دانلود: %1$s مگابیت/ثانیه (%2$s در %3$s میلی‌ثانیه)</string>
+    <string name="speed_upload_label">آپلود: %1$s مگابیت/ثانیه (%2$s در %3$s میلی‌ثانیه)</string>
+    <string name="speed_path_tunnel">مسیر: از طریق تونل</string>
+    <string name="speed_path_direct">مسیر: مستقیم (VPN خاموش)</string>
+    <string name="speed_bufferbloat_line">تاخیر %1$s: %2$s میلی‌ثانیه (p90: %3$s، عادی: %4$s، اختلاف +%5$s میلی‌ثانیه · %6$s)</string>
+    <string name="speed_phase_dl">دانلود</string>
+    <string name="speed_phase_ul">آپلود</string>
+    <string name="speed_grade_good">عالی</string>
+    <string name="speed_grade_moderate">متوسط</string>
+    <string name="speed_grade_bad">ضعیف</string>
+
+    <!-- Battery Exemption & Compact Update Dialog -->
+    <string name="msg_battery_already_exempt">برنامه از محدودیت باتری معاف است</string>
+    <string name="msg_battery_granted">معافیت بهینه‌سازی باتری تایید شد</string>
+    <string name="msg_battery_not_granted">معافیت بهینه‌سازی باتری تایید نشد</string>
+    <string name="onb_battery_perm">بهینه‌سازی باتری</string>
+    <string name="onb_battery_granted">معاف شده</string>
+    <string name="onb_battery_required">برای اجرای پایدار پس‌زمینه تایید کنید</string>
+    <string name="update_version_transition">v%1$s  →  v%2$s</string>
+    <string name="update_empty_notes">رفع اشکالات و بهبود عملکرد</string>
+    <string name="update_asset_compact">%1$s · %2$s</string>
 </resources>

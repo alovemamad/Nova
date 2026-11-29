@@ -49,6 +49,8 @@ object GitHubUpdater {
     const val REPO_HTML_URL = "https://github.com/$REPO_OWNER/$REPO_NAME"
     const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
 
+    const val RELEASES_LIST_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=10"
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun httpClient(readTimeoutSec: Long = 20L): OkHttpClient =
@@ -65,6 +67,7 @@ object GitHubUpdater {
         isTv: Boolean,
         languageCode: String = Locale.getDefault().language
     ): UpdateInfo = withContext(Dispatchers.IO) {
+        val cleanCurrent = currentVersion.trim().removePrefix("v").removePrefix("V")
         runCatchingCancellable {
             val client = httpClient()
             val req = Request.Builder()
@@ -75,7 +78,7 @@ object GitHubUpdater {
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 404) {
                     val listReq = Request.Builder()
-                        .url("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=1")
+                        .url(RELEASES_LIST_API_URL)
                         .header("Accept", "application/vnd.github+json")
                         .header("User-Agent", "NovaVPN/$currentVersion")
                         .build()
@@ -85,39 +88,78 @@ object GitHubUpdater {
                             val arr = runCatching { json.parseToJsonElement(arrBody).jsonArray }.getOrNull()
                             val firstObj = arr?.firstOrNull() as? JsonObject
                             if (firstObj != null) {
-                                return@withContext parseLatestReleaseJson(
+                                val parsed = parseLatestReleaseJson(
                                     firstObj.toString(),
                                     currentVersion,
                                     supportedAbis,
                                     isTv = isTv,
                                     languageCode = languageCode
                                 )
+                                val merged = if (parsed.updateAvailable && !parsed.latestTag.isNullOrBlank()) {
+                                    mergeReleaseNotesFromJsonArray(arrBody, cleanCurrent, parsed.latestTag, languageCode)
+                                } else null
+                                return@withContext parsed.copy(
+                                    releaseNotes = merged ?: parsed.releaseNotes ?: defaultEmptyReleaseNotes(languageCode)
+                                )
                             }
                         }
                     }
                     return@withContext UpdateInfo(
                         checking = false,
+                        installedVersion = cleanCurrent,
                         error = "No published GitHub release found yet ($REPO_OWNER/$REPO_NAME)."
                     )
                 }
                 if (!resp.isSuccessful) {
                     return@withContext UpdateInfo(
                         checking = false,
+                        installedVersion = cleanCurrent,
                         error = "GitHub returned HTTP ${resp.code}"
                     )
                 }
                 val body = resp.body?.string() ?: error("Empty response from GitHub")
-                parseLatestReleaseJson(
+                val latestInfo = parseLatestReleaseJson(
                     body = body,
                     currentVersion = currentVersion,
                     supportedAbis = supportedAbis,
                     isTv = isTv,
                     languageCode = languageCode
                 )
+                val mergedNotes = if (latestInfo.updateAvailable && !latestInfo.latestTag.isNullOrBlank()) {
+                    runCatchingCancellable {
+                        val listReq = Request.Builder()
+                            .url(RELEASES_LIST_API_URL)
+                            .header("Accept", "application/vnd.github+json")
+                            .header("User-Agent", "NovaVPN/$currentVersion")
+                            .build()
+                        client.newCall(listReq).execute().use { listResp ->
+                            if (listResp.isSuccessful) {
+                                val arrBody = listResp.body?.string().orEmpty()
+                                mergeReleaseNotesFromJsonArray(arrBody, cleanCurrent, latestInfo.latestTag, languageCode)
+                            } else {
+                                null
+                            }
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                latestInfo.copy(
+                    releaseNotes = mergedNotes ?: latestInfo.releaseNotes ?: defaultEmptyReleaseNotes(languageCode)
+                )
             }
         }.getOrElse { err ->
-            UpdateInfo(checking = false, error = err.message ?: "Update check failed")
+            UpdateInfo(
+                checking = false,
+                installedVersion = cleanCurrent,
+                error = err.message ?: "Update check failed"
+            )
         }
+    }
+
+    internal fun defaultEmptyReleaseNotes(languageCode: String): String {
+        val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
+        return if (isFa) "رفع اشکالات و بهبود عملکرد" else "Bug fixes and improvements"
     }
 
     internal fun parseLatestReleaseJson(
@@ -143,15 +185,73 @@ object GitHubUpdater {
 
         return UpdateInfo(
             checking = false,
+            installedVersion = cleanCurrent,
             latestTag = tag.ifBlank { null },
             releaseUrl = htmlUrl,
-            releaseNotes = parsedNotes,
+            releaseNotes = parsedNotes ?: defaultEmptyReleaseNotes(languageCode),
             updateAvailable = available,
             apkDownloadUrl = matchedAsset?.downloadUrl,
             apkAssetName = matchedAsset?.name,
             apkSizeBytes = matchedAsset?.sizeBytes,
             expectedSha256 = expectedSha
         )
+    }
+
+    internal fun mergeReleaseNotesFromJsonArray(
+        releasesJsonArray: String,
+        currentVersion: String,
+        latestVersion: String,
+        languageCode: String
+    ): String? {
+        val arr = runCatching { json.parseToJsonElement(releasesJsonArray).jsonArray }.getOrNull() ?: return null
+        val cleanCurrent = currentVersion.trim().removePrefix("v").removePrefix("V")
+        val cleanLatest = latestVersion.trim().removePrefix("v").removePrefix("V")
+        if (cleanLatest.isBlank()) return null
+
+        data class ParsedRel(val cleanVer: String, val notes: String)
+        val matched = arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val tag = obj["tag_name"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val cleanVer = tag.removePrefix("v").removePrefix("V")
+            if (cleanVer.isBlank()) return@mapNotNull null
+            val isDraft = obj["draft"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+            val isPre = obj["prerelease"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+            if (isDraft || (isPre && cleanVer != cleanLatest)) return@mapNotNull null
+            if (compareSemVer(cleanVer, cleanCurrent) <= 0 || compareSemVer(cleanVer, cleanLatest) > 0) {
+                return@mapNotNull null
+            }
+            val parsed = parseReleaseNotes(obj["body"]?.jsonPrimitive?.content.orEmpty(), languageCode)
+                ?: return@mapNotNull null
+            ParsedRel(cleanVer, parsed)
+        }.sortedWith { a, b -> compareSemVer(b.cleanVer, a.cleanVer) }
+
+        if (matched.isEmpty()) return null
+
+        val seenKeys = HashSet<String>()
+        val groups = mutableListOf<Pair<String, List<String>>>()
+
+        for (rel in matched) {
+            val uniqueLines = mutableListOf<String>()
+            for (line in rel.notes.lines()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                val key = trimmed.removePrefix("•").trim().lowercase(Locale.US)
+                if (key.isNotEmpty() && seenKeys.add(key)) {
+                    uniqueLines.add(trimmed)
+                }
+            }
+            if (uniqueLines.isNotEmpty()) {
+                groups += rel.cleanVer to uniqueLines
+            }
+        }
+
+        if (groups.isEmpty()) return null
+        if (groups.size == 1) {
+            return groups.first().second.joinToString("\n")
+        }
+        return groups.joinToString("\n\n") { (ver, lines) ->
+            "v$ver\n" + lines.joinToString("\n")
+        }
     }
 
     internal fun parseReleaseNotes(rawBody: String, languageCode: String): String? {
@@ -187,13 +287,14 @@ object GitHubUpdater {
             normalizedBody
         }
 
-        // Remove CI-appended tables, Full Changelog footer, SHA checksum lines, and markdown noise
+        // Remove CI-appended tables, Full Changelog footer, What's Changed / New Contributors, hashes, and markdown noise
         val cleanedLines = mutableListOf<String>()
         var inTable = false
+        var skipContributorsBlock = false
         for (rawLine in selectedSection.lines()) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) {
-                if (!inTable && cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
+                if (!inTable && !skipContributorsBlock && cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
                     cleanedLines.add("")
                 }
                 inTable = false
@@ -208,24 +309,44 @@ object GitHubUpdater {
             }
             inTable = false
 
-            // Drop Full Changelog link line and raw SHA256SUMS / checksum lines
-            if (trimmed.contains("Full Changelog", ignoreCase = true) &&
-                (trimmed.contains("http", ignoreCase = true) || trimmed.contains("/compare/", ignoreCase = true))
-            ) {
+            if (Regex("""^#{1,6}\s*(Downloads?|Checksums?|SHA256SUMS|Assets?)\s*$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                if (matches.isNotEmpty()) break
                 continue
             }
-            if (Regex("""^[0-9a-fA-F]{64}\s+\S+\.apk$""").matches(trimmed)) {
+            if (Regex("""^#{1,6}\s*New Contributors\s*$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                skipContributorsBlock = true
                 continue
             }
-            if (Regex("""^#{1,6}\s*(Downloads?|Checksums?|SHA256SUMS|What's Changed)\s*$""", RegexOption.IGNORE_CASE).matches(trimmed) &&
-                matches.isNotEmpty()
-            ) {
-                // Stop if CI appended trailing auto-generated Downloads / Checksums / What's Changed section inside last block
-                if (Regex("""^#{1,6}\s*(Downloads?|Checksums?|SHA256SUMS)\s*$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
-                    break
+            if (skipContributorsBlock) {
+                if (trimmed.startsWith("#")) {
+                    skipContributorsBlock = false
+                } else if (trimmed.contains("made their first contribution", ignoreCase = true) || trimmed.startsWith("* @") || trimmed.startsWith("- @")) {
+                    continue
                 }
             }
-            cleanedLines.add(rawLine)
+            if (Regex("""^#{1,6}\s*(What's Changed|Changelog)\s*$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                continue
+            }
+            if (trimmed.contains("Full Changelog", ignoreCase = true)) {
+                continue
+            }
+            if (Regex("""^[0-9a-fA-F]{64}\s+\S+$""").matches(trimmed)) {
+                continue
+            }
+            if (Regex("""^[0-9a-f]{7,40}$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                continue
+            }
+            if (trimmed.startsWith("Android TV: download NovaVPN-TV-", ignoreCase = true)) {
+                continue
+            }
+            if (trimmed.contains("made their first contribution in", ignoreCase = true)) {
+                continue
+            }
+            // Strip PR/contributor attribution suffixes cleanly: " by @author in https://..."
+            val withoutAttribution = rawLine
+                .replace(Regex("""\s+by\s+@[A-Za-z0-9_-]+\s+in\s+https?://\S+"""), "")
+                .replace(Regex("""\s+in\s+https?://github\.com/\S+/pull/\d+"""), "")
+            cleanedLines.add(withoutAttribution)
         }
 
         var text = cleanedLines.joinToString("\n")
@@ -243,6 +364,23 @@ object GitHubUpdater {
             .replace("`", "")
         // Normalize bullet spacing cleanly
         text = text.replace(Regex("""(?m)^\s*[-*]\s+"""), "• ")
+        // Deduplicate identical bullets within the same release
+        val dedupedLines = mutableListOf<String>()
+        val seen = HashSet<String>()
+        for (line in text.lines()) {
+            val t = line.trim()
+            if (t.isEmpty()) {
+                if (dedupedLines.isNotEmpty() && dedupedLines.last().isNotEmpty()) dedupedLines.add("")
+                continue
+            }
+            if (t.startsWith("• ")) {
+                val key = t.removePrefix("• ").trim().lowercase(Locale.US)
+                if (seen.add(key)) dedupedLines.add(t)
+            } else {
+                dedupedLines.add(line)
+            }
+        }
+        text = dedupedLines.joinToString("\n")
         // Collapse excessive blank lines
         text = text.replace(Regex("""\n{3,}"""), "\n\n").trim()
 

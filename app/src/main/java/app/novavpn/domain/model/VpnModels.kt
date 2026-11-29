@@ -258,6 +258,9 @@ data class AppSettings(
     val language: AppLanguage = AppLanguage.SYSTEM,
     val digitMode: DigitMode = DigitMode.LOCALE,
     val glass: GlassPrefs = GlassPrefs(),
+    val smartAutoScores: Map<String, List<SmartAutoRouteScore>> = emptyMap(),
+    val lastSmartAutoDecisionReason: String = "",
+    val expandedSettingsSections: Set<String> = setOf("connection"),
     val bestRoutePerNetwork: Map<String, RouteChain> = emptyMap(),
     val bestCarrierPerNetwork: Map<String, CarrierHint> = emptyMap(),
     val lastKnownGoodEndpoint: String = "",
@@ -280,6 +283,20 @@ data class AppSettings(
     }
 }
 
+@Serializable
+data class SmartAutoRouteScore(
+    val route: RouteChain,
+    val protocol: AetherProtocol,
+    val masqueOverH2: Boolean = true,
+    val tlsFragment: Boolean = false,
+    val lastSuccessMs: Long = 0L,
+    val connectTimeMs: Long = 0L,
+    val probeLatencyMs: Int = 0,
+    val throughputKbps: Int = 0,
+    val consecutiveFailures: Int = 0,
+    val demotedUntilMs: Long = 0L
+)
+
 data class VpnRuntimeStatus(
     val state: VpnState = VpnState.DISCONNECTED,
     val activeProfileName: String = "Nova Smart",
@@ -300,6 +317,7 @@ data class VpnRuntimeStatus(
     val suggestedFix: SuggestedFixAction = SuggestedFixAction.NONE,
     val reconnectAttempt: Int = 0,
     val smartProbeStatus: String? = null,
+    val smartAutoDecisionReason: String? = null,
     val socksPort: Int = 24808,
     val httpPort: Int? = null,
     val lanShareActive: Boolean = false,
@@ -341,6 +359,35 @@ enum class DiagnosticCheckStatus {
     RUNNING
 }
 
+enum class DiagnosticGroup {
+    CONNECTION,
+    ROUTING_GEO,
+    LEAKS_DNS,
+    DEVICE,
+    SPEED
+}
+
+enum class DiagnosticFixAction {
+    NONE,
+    APPLY_IRAN_DAT_PRESET,
+    ENFORCE_IPV6_DROP,
+    SWITCH_DNS_DOH,
+    REQUEST_BATTERY_EXEMPT,
+    REQUEST_NOTIFICATIONS,
+    OPEN_VPN_SETTINGS,
+    OPEN_DATE_SETTINGS,
+    EXPLAIN_MISSING_BINARY,
+    APPLY_PROBED_MTU,
+    CLEAR_STALE_GATEWAY_RECONNECT,
+    MANUAL
+}
+
+enum class BufferbloatGrade {
+    GOOD,
+    MODERATE,
+    BAD
+}
+
 enum class DiagnosticCheckId {
     ENVIRONMENT,
     CORE_HEALTH,
@@ -350,6 +397,10 @@ enum class DiagnosticCheckId {
     CAPTIVE_PORTAL,
     TIME_SYNC,
     IPV6_LEAK,
+    DEVICE_VPN_PERMISSION,
+    DEVICE_NOTIFICATIONS,
+    DEVICE_BATTERY,
+    DEVICE_ALWAYS_ON,
     LATENCY,
     MTU_PROBE,
     SPEED_TEST
@@ -363,7 +414,11 @@ data class DiagnosticCheckRow(
     val explanation: String = "",
     val suggestedFix: String? = null,
     val durationMs: Long? = null,
-    val details: String? = null
+    val details: String? = null,
+    val group: DiagnosticGroup = DiagnosticGroup.CONNECTION,
+    val fixAction: DiagnosticFixAction = DiagnosticFixAction.NONE,
+    val fixValue: String? = null,
+    val fixApplied: Boolean = false
 )
 
 data class SpeedTestResult(
@@ -372,7 +427,18 @@ data class SpeedTestResult(
     val durationMs: Long,
     val baselineLatencyMs: Int? = null,
     val loadedLatencyMs: Int? = null,
-    val bufferbloatDeltaMs: Int? = null
+    val bufferbloatDeltaMs: Int? = null,
+    val loadedLatencyP90Ms: Int? = null,
+    val bufferbloatGrade: BufferbloatGrade? = null,
+    val uploadMbps: Double = 0.0,
+    val bytesUploaded: Long = 0L,
+    val uploadDurationMs: Long = 0L,
+    val uploadLoadedLatencyMs: Int? = null,
+    val uploadLoadedLatencyP90Ms: Int? = null,
+    val uploadBufferbloatDeltaMs: Int? = null,
+    val uploadBufferbloatGrade: BufferbloatGrade? = null,
+    val viaTunnel: Boolean = false,
+    val errorMessage: String? = null
 )
 
 data class DiagnosticReport(
@@ -389,6 +455,7 @@ data class DiagnosticReport(
     val mtuSummary: String = "",
     val timestampMs: Long = 0L,
     val safeFixAppliedNote: String? = null,
+    val smartAutoWhy: String? = null,
     val checks: List<DiagnosticCheckRow> = emptyList(),
     val speedTestResult: SpeedTestResult? = null,
     val speedTestRunning: Boolean = false,
@@ -400,6 +467,7 @@ data class DiagnosticReport(
 
 data class UpdateInfo(
     val checking: Boolean = false,
+    val installedVersion: String = "",
     val latestTag: String? = null,
     val releaseUrl: String? = null,
     val releaseNotes: String? = null,

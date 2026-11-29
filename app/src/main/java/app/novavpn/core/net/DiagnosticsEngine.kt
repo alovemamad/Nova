@@ -14,14 +14,19 @@ import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.runCatchingCancellable
 import app.novavpn.core.tun.SingBoxTunEngine
+import app.novavpn.core.tun.SplitTunnelPlanner
 import app.novavpn.core.tun.TunEngineManager
+import app.novavpn.core.tun.TunIpv6Policy
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.GeoResourceRepository
 import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.BufferbloatGrade
 import app.novavpn.domain.model.DiagnosticCheckId
 import app.novavpn.domain.model.DiagnosticCheckRow
 import app.novavpn.domain.model.DiagnosticCheckStatus
+import app.novavpn.domain.model.DiagnosticFixAction
+import app.novavpn.domain.model.DiagnosticGroup
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.EndpointLatencyResult
@@ -43,6 +48,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -53,10 +60,16 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Dns
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -67,16 +80,27 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.system.measureTimeMillis
 
 data class ExitGeoInfo(
     val ip: String,
     val countryCode: String?,
     val city: String?
+)
+
+data class Ipv6Evaluation(
+    val status: DiagnosticCheckStatus,
+    val safe: Boolean?,
+    val summary: String,
+    val explanation: String,
+    val suggestedFix: String? = null,
+    val fixAction: DiagnosticFixAction = DiagnosticFixAction.NONE
 )
 
 /**
@@ -104,9 +128,17 @@ private class Socks5AuthSocketFactory(
         private val proxyPort: Int,
         private val auth: SessionProxyAuth?
     ) : Socket() {
+        private fun readByteChecked(inp: InputStream): Int {
+            val b = inp.read()
+            if (b < 0) throw EOFException("SOCKS5 proxy closed connection unexpectedly")
+            return b
+        }
+
         override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
             val target = endpoint as? InetSocketAddress ?: throw IOException("Unsupported address")
-            super.connect(InetSocketAddress(proxyHost, proxyPort), if (timeout > 0) timeout else 5000)
+            val effectiveTimeout = if (timeout > 0) timeout else 10_000
+            super.connect(InetSocketAddress(proxyHost, proxyPort), effectiveTimeout)
+            soTimeout = effectiveTimeout
             val out = getOutputStream()
             val inp = getInputStream()
 
@@ -117,8 +149,8 @@ private class Socks5AuthSocketFactory(
             }
             out.flush()
 
-            val ver = inp.read()
-            val method = inp.read()
+            val ver = readByteChecked(inp)
+            val method = readByteChecked(inp)
             if (ver != 0x05 || method == 0xFF) throw IOException("SOCKS5 handshake rejected")
 
             if (method == 0x02) {
@@ -133,39 +165,66 @@ private class Socks5AuthSocketFactory(
                 System.arraycopy(pBytes, 0, authPkt, 3 + uBytes.size, pBytes.size)
                 out.write(authPkt)
                 out.flush()
-                val authVer = inp.read()
-                val authStatus = inp.read()
+                val authVer = readByteChecked(inp)
+                val authStatus = readByteChecked(inp)
                 if (authVer != 0x01 || authStatus != 0x00) throw IOException("SOCKS5 auth failed")
             }
 
-            // CONNECT command with domain name (0x03)
             val hostStr = target.hostString
             val port = target.port
-            val hostBytes = hostStr.toByteArray(Charsets.UTF_8)
-            val req = ByteArray(7 + hostBytes.size)
-            req[0] = 0x05
-            req[1] = 0x01
-            req[2] = 0x00
-            req[3] = 0x03
-            req[4] = hostBytes.size.toByte()
-            System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
-            req[5 + hostBytes.size] = ((port ushr 8) and 0xFF).toByte()
-            req[6 + hostBytes.size] = (port and 0xFF).toByte()
+            val resolvedAddr = target.address
+            val req = if (!target.isUnresolved && resolvedAddr is Inet4Address && InputValidators.isValidIpv4(hostStr)) {
+                val ipBytes = resolvedAddr.address
+                ByteArray(10).apply {
+                    this[0] = 0x05
+                    this[1] = 0x01
+                    this[2] = 0x00
+                    this[3] = 0x01
+                    System.arraycopy(ipBytes, 0, this, 4, 4)
+                    this[8] = ((port ushr 8) and 0xFF).toByte()
+                    this[9] = (port and 0xFF).toByte()
+                }
+            } else if (!target.isUnresolved && resolvedAddr is Inet6Address && hostStr.contains(':')) {
+                val ipBytes = resolvedAddr.address
+                ByteArray(22).apply {
+                    this[0] = 0x05
+                    this[1] = 0x01
+                    this[2] = 0x00
+                    this[3] = 0x04
+                    System.arraycopy(ipBytes, 0, this, 4, 16)
+                    this[20] = ((port ushr 8) and 0xFF).toByte()
+                    this[21] = (port and 0xFF).toByte()
+                }
+            } else {
+                val hostBytes = hostStr.toByteArray(Charsets.UTF_8)
+                ByteArray(7 + hostBytes.size).apply {
+                    this[0] = 0x05
+                    this[1] = 0x01
+                    this[2] = 0x00
+                    this[3] = 0x03
+                    this[4] = hostBytes.size.toByte()
+                    System.arraycopy(hostBytes, 0, this, 5, hostBytes.size)
+                    this[5 + hostBytes.size] = ((port ushr 8) and 0xFF).toByte()
+                    this[6 + hostBytes.size] = (port and 0xFF).toByte()
+                }
+            }
             out.write(req)
             out.flush()
 
-            val rVer = inp.read()
-            val rep = inp.read()
-            inp.read() // rsv
-            val atyp = inp.read()
+            val rVer = readByteChecked(inp)
+            val rep = readByteChecked(inp)
+            readByteChecked(inp) // rsv
+            val atyp = readByteChecked(inp)
             if (rVer != 0x05 || rep != 0x00) throw IOException("SOCKS5 connect failed (rep=$rep)")
             val skipBytes = when (atyp) {
                 0x01 -> 4 + 2
                 0x04 -> 16 + 2
-                0x03 -> (inp.read().coerceAtLeast(0)) + 2
+                0x03 -> readByteChecked(inp) + 2
                 else -> 6
             }
-            repeat(skipBytes) { inp.read() }
+            repeat(skipBytes) { readByteChecked(inp) }
+            // Reset soTimeout so OkHttp controls readTimeout cleanly
+            soTimeout = 0
         }
     }
 }
@@ -194,14 +253,20 @@ class DiagnosticsEngine {
         socksPort: Int?,
         auth: SessionProxyAuth?,
         timeoutMs: Long = 9_000L,
+        readTimeoutMs: Long = timeoutMs,
+        writeTimeoutMs: Long = timeoutMs,
+        callTimeoutMs: Long = 0L,
         followRedirects: Boolean = true
     ): OkHttpClient {
-        val clamped = timeoutMs.coerceIn(3_000L, 45_000L)
+        val connectClamped = timeoutMs.coerceIn(3_000L, 60_000L)
         return if (socksPort != null) {
             val proxied = SharedHttpClient.forProxy(
                 dns = Socks5RemoteDns,
                 socketFactory = Socks5AuthSocketFactory("127.0.0.1", socksPort, auth),
-                timeoutMs = clamped
+                timeoutMs = connectClamped,
+                readTimeoutMs = readTimeoutMs,
+                writeTimeoutMs = writeTimeoutMs,
+                callTimeoutMs = callTimeoutMs
             )
             if (followRedirects) {
                 proxied
@@ -213,9 +278,10 @@ class DiagnosticsEngine {
             }
         } else {
             SharedHttpClient.forTimeout(
-                connectMs = clamped,
-                readMs = clamped,
-                writeMs = clamped,
+                connectMs = connectClamped,
+                readMs = readTimeoutMs,
+                writeMs = writeTimeoutMs,
+                callMs = callTimeoutMs,
                 followRedirects = followRedirects
             )
         }
@@ -375,41 +441,49 @@ class DiagnosticsEngine {
         onProgress: (DiagnosticReport) -> Unit = {}
     ): DiagnosticReport = withContext(Dispatchers.IO) {
         val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
-        val effectiveProxyPort = if (vpnConnected) socksPort else null
-        val effectiveAuth = if (vpnConnected) auth else null
+        val effectiveProxyPort = if (vpnConnected && socksPort != null && socksPort > 0) socksPort else null
+        val effectiveAuth = if (effectiveProxyPort != null) auth else null
 
-        val checkOrder = listOf(
-            DiagnosticCheckId.ENVIRONMENT,
-            DiagnosticCheckId.CORE_HEALTH,
-            DiagnosticCheckId.ROUTING_GEO,
-            DiagnosticCheckId.EXIT_IP,
-            DiagnosticCheckId.DNS_LEAK,
-            DiagnosticCheckId.CAPTIVE_PORTAL,
-            DiagnosticCheckId.TIME_SYNC,
-            DiagnosticCheckId.IPV6_LEAK,
-            DiagnosticCheckId.LATENCY,
-            DiagnosticCheckId.MTU_PROBE
-        )
+        val smartAutoWhy = runtimeStatus.smartAutoDecisionReason
+            ?: appSettings.lastSmartAutoDecisionReason.takeIf { it.isNotBlank() }
+
+        val baseCheckOrder = buildList {
+            add(DiagnosticCheckId.CORE_HEALTH)
+            add(DiagnosticCheckId.ROUTING_GEO)
+            add(DiagnosticCheckId.DNS_LEAK)
+            add(DiagnosticCheckId.IPV6_LEAK)
+            add(DiagnosticCheckId.DEVICE_VPN_PERMISSION)
+            add(DiagnosticCheckId.DEVICE_NOTIFICATIONS)
+            add(DiagnosticCheckId.DEVICE_BATTERY)
+            add(DiagnosticCheckId.DEVICE_ALWAYS_ON)
+            add(DiagnosticCheckId.TIME_SYNC)
+            if (!vpnConnected) {
+                add(DiagnosticCheckId.CAPTIVE_PORTAL)
+            }
+            add(DiagnosticCheckId.MTU_PROBE)
+        }
+
         val checksToRun = if (failedOnlyIds.isNullOrEmpty()) {
-            checkOrder.toSet()
+            baseCheckOrder.toSet()
         } else {
-            failedOnlyIds.filter { it in checkOrder }.toSet().ifEmpty { checkOrder.toSet() }
+            failedOnlyIds.filter { it in baseCheckOrder }.toSet().ifEmpty { baseCheckOrder.toSet() }
         }
 
         val stateMutex = Mutex()
         val rowMap = linkedMapOf<DiagnosticCheckId, DiagnosticCheckRow>()
         val prevRowsById = previousReport?.checks.orEmpty().associateBy { it.id }
 
-        for (id in checkOrder) {
+        for (id in baseCheckOrder) {
             val prev = prevRowsById[id]
             if (id !in checksToRun && prev != null) {
                 rowMap[id] = prev
-            } else {
+            } else if (id != DiagnosticCheckId.MTU_PROBE) {
                 rowMap[id] = DiagnosticCheckRow(
                     id = id,
                     title = checkTitle(id, isFa),
                     status = DiagnosticCheckStatus.RUNNING,
-                    summary = if (isFa) "در حال بررسی…" else "Checking…"
+                    summary = if (isFa) "در حال بررسی…" else "Checking…",
+                    group = groupForCheck(id)
                 )
             }
         }
@@ -421,13 +495,12 @@ class DiagnosticsEngine {
         val dnsSummaryRef = AtomicReference(previousReport?.dnsSummary.orEmpty())
         val ipv6SafeRef = AtomicReference(previousReport?.ipv6LeakSafe)
         val ipv6SummaryRef = AtomicReference(previousReport?.ipv6Summary.orEmpty())
-        val latenciesRef = AtomicReference(previousReport?.latencies.orEmpty())
         val recMtuRef = AtomicReference(previousReport?.recommendedMtu)
         val mtuSummaryRef = AtomicReference(previousReport?.mtuSummary.orEmpty())
         val probedHttpDateRef = AtomicReference<String?>(null)
 
         fun snapshotReport(running: Boolean, cancelled: Boolean = false): DiagnosticReport {
-            val orderedRows = checkOrder.mapNotNull { rowMap[it] }
+            val orderedRows = baseCheckOrder.mapNotNull { rowMap[it] }
             val hasFailed = orderedRows.any {
                 it.status == DiagnosticCheckStatus.FAIL || it.status == DiagnosticCheckStatus.WARNING
             }
@@ -441,11 +514,12 @@ class DiagnosticsEngine {
                 dnsSummary = dnsSummaryRef.get(),
                 ipv6LeakSafe = ipv6SafeRef.get(),
                 ipv6Summary = ipv6SummaryRef.get(),
-                latencies = latenciesRef.get(),
+                latencies = emptyList(),
                 recommendedMtu = recMtuRef.get(),
                 mtuSummary = mtuSummaryRef.get(),
                 timestampMs = if (running && previousReport != null) previousReport.timestampMs else System.currentTimeMillis(),
                 safeFixAppliedNote = previousReport?.safeFixAppliedNote,
+                smartAutoWhy = smartAutoWhy,
                 checks = orderedRows,
                 speedTestResult = previousReport?.speedTestResult,
                 speedTestRunning = previousReport?.speedTestRunning ?: false,
@@ -460,7 +534,7 @@ class DiagnosticsEngine {
 
         val semaphore = Semaphore(MAX_CONCURRENT_CHECKS)
 
-        suspend fun runCheck(id: DiagnosticCheckId, block: suspend () -> DiagnosticCheckRow) {
+        suspend fun runCheck(id: DiagnosticCheckId, block: suspend () -> DiagnosticCheckRow?) {
             if (id !in checksToRun) return
             semaphore.withPermit {
                 val started = System.currentTimeMillis()
@@ -475,11 +549,16 @@ class DiagnosticsEngine {
                         status = DiagnosticCheckStatus.FAIL,
                         summary = t.message ?: if (isFa) "خطای غیرمنتظره" else "Unexpected error",
                         explanation = if (isFa) "اجرای بررسی با خطا متوقف شد." else "Check failed with an exception.",
-                        durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                        durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                        group = groupForCheck(id)
                     )
                 }
                 stateMutex.withLock {
-                    rowMap[id] = row
+                    if (row != null) {
+                        rowMap[id] = row
+                    } else {
+                        rowMap.remove(id)
+                    }
                     onProgress(snapshotReport(running = true))
                 }
             }
@@ -489,13 +568,19 @@ class DiagnosticsEngine {
             coroutineScope {
                 val tasks = listOf(
                     async {
-                        runCheck(DiagnosticCheckId.ENVIRONMENT) {
-                            runEnvironmentCheck(context, appSettings, isFa)
-                        }
-                    },
-                    async {
                         runCheck(DiagnosticCheckId.CORE_HEALTH) {
-                            runCoreHealthCheck(context, profile, appSettings, runtimeStatus, vpnConnected, isFa)
+                            runMergedConnectionCheck(
+                                context = context,
+                                profile = profile,
+                                appSettings = appSettings,
+                                runtimeStatus = runtimeStatus,
+                                effectiveProxyPort = effectiveProxyPort,
+                                effectiveAuth = effectiveAuth,
+                                vpnConnected = vpnConnected,
+                                smartAutoWhy = smartAutoWhy,
+                                isFa = isFa,
+                                onExitResolved = { exitInfoRef.set(it) }
+                            )
                         }
                     },
                     async {
@@ -504,129 +589,57 @@ class DiagnosticsEngine {
                         }
                     },
                     async {
-                        runCheck(DiagnosticCheckId.EXIT_IP) {
-                            val t0 = System.currentTimeMillis()
-                            val info = fetchExitIpInfo(effectiveProxyPort, effectiveAuth)
-                            val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                            exitInfoRef.set(info)
-                            if (info != null) {
-                                val loc = listOfNotNull(info.countryCode, info.city).joinToString(", ")
-                                DiagnosticCheckRow(
-                                    id = DiagnosticCheckId.EXIT_IP,
-                                    title = checkTitle(DiagnosticCheckId.EXIT_IP, isFa),
-                                    status = DiagnosticCheckStatus.OK,
-                                    summary = "${info.ip}${if (loc.isNotBlank()) " ($loc)" else ""}",
-                                    explanation = if (isFa) "آی‌پی خروجی عمومی با موفقیت دریافت شد." else "Public exit IP resolved.",
-                                    durationMs = ms
-                                )
-                            } else {
-                                DiagnosticCheckRow(
-                                    id = DiagnosticCheckId.EXIT_IP,
-                                    title = checkTitle(DiagnosticCheckId.EXIT_IP, isFa),
-                                    status = DiagnosticCheckStatus.FAIL,
-                                    summary = if (isFa) "در دسترس نیست" else "Unreachable",
-                                    explanation = if (isFa) "دسترسی به سرویس استعلام آی‌پی برقرار نشد." else "Could not reach public IP probe.",
-                                    suggestedFix = if (isFa) "اتصال اینترنت یا مسیر VPN را بررسی کنید." else "Check network connectivity or try Fresh Scan.",
-                                    durationMs = ms
-                                )
-                            }
-                        }
-                    },
-                    async {
                         runCheck(DiagnosticCheckId.DNS_LEAK) {
-                            val t0 = System.currentTimeMillis()
-                            val (safe, summary, details) = checkDnsAndResolution(profile, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
-                            val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                            dnsSafeRef.set(safe)
-                            dnsSummaryRef.set(summary)
-                            DiagnosticCheckRow(
-                                id = DiagnosticCheckId.DNS_LEAK,
-                                title = checkTitle(DiagnosticCheckId.DNS_LEAK, isFa),
-                                status = if (safe) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.WARNING,
-                                summary = summary,
-                                explanation = if (safe) {
-                                    if (isFa) "DNS رمزنگاری‌شده بدون نشت فعال است." else "Encrypted DNS is active cleanly."
-                                } else {
-                                    if (isFa) "خطر نشت یا اختلال در DNS محلی." else "DNS leak risk or resolution failure."
-                                },
-                                suggestedFix = if (!safe) {
-                                    if (isFa) "از دکمه اصلاح خودکار برای فعال‌سازی DoH استفاده کنید." else "Apply Safe Fix to enforce Cloudflare DoH."
-                                } else null,
-                                durationMs = ms,
-                                details = details
-                            )
-                        }
-                    },
-                    async {
-                        runCheck(DiagnosticCheckId.CAPTIVE_PORTAL) {
-                            runCaptivePortalAndDateCheck(effectiveProxyPort, effectiveAuth, isFa) { dateHeader ->
-                                if (!dateHeader.isNullOrBlank()) {
-                                    probedHttpDateRef.compareAndSet(null, dateHeader)
-                                }
-                            }
+                            runDnsCheckRow(profile, effectiveProxyPort, effectiveAuth, vpnConnected, isFa).also { (_, safe, summary) ->
+                                dnsSafeRef.set(safe)
+                                dnsSummaryRef.set(summary)
+                            }.first
                         }
                     },
                     async {
                         runCheck(DiagnosticCheckId.IPV6_LEAK) {
-                            val t0 = System.currentTimeMillis()
-                            val (safe, summary) = checkIpv6Leak(profile, effectiveProxyPort, effectiveAuth, vpnConnected)
-                            val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                            ipv6SafeRef.set(safe)
-                            ipv6SummaryRef.set(summary)
-                            DiagnosticCheckRow(
-                                id = DiagnosticCheckId.IPV6_LEAK,
-                                title = checkTitle(DiagnosticCheckId.IPV6_LEAK, isFa),
-                                status = if (safe) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.FAIL,
-                                summary = summary,
-                                explanation = if (safe) {
-                                    if (isFa) "ترافیک IPv6 نشت نمی‌کند." else "No unintended IPv6 bypass detected."
-                                } else {
-                                    if (isFa) "ترافیک IPv6 از کنار تونل عبور می‌کند." else "IPv6 traffic is bypassing the tunnel."
-                                },
-                                suggestedFix = if (!safe) {
-                                    if (isFa) "IPv6 را در پروفایل ببندید و Always-on VPN را روشن کنید." else "Disable IPv6 or enable System Always-on VPN."
-                                } else null,
-                                durationMs = ms
-                            )
+                            runIpv6LeakRow(
+                                context = context,
+                                profile = profile,
+                                appSettings = appSettings,
+                                vpnConnected = vpnConnected,
+                                exitIp = exitInfoRef.get()?.ip,
+                                isFa = isFa
+                            ).also { (row, safe) ->
+                                ipv6SafeRef.set(safe)
+                                ipv6SummaryRef.set(row.summary)
+                            }.first
                         }
                     },
                     async {
-                        runCheck(DiagnosticCheckId.LATENCY) {
-                            val t0 = System.currentTimeMillis()
-                            val endpoints = listOf(
-                                "Cloudflare" to "1.1.1.1",
-                                "Google DNS" to "8.8.8.8",
-                                "Quad9" to "9.9.9.9"
-                            )
-                            val results = endpoints.map { (label, host) ->
-                                measureTcpLatency(label, host, 443, effectiveProxyPort, effectiveAuth)
+                        runCheck(DiagnosticCheckId.DEVICE_VPN_PERMISSION) {
+                            runVpnPermissionCheck(context, appSettings, isFa)
+                        }
+                    },
+                    async {
+                        runCheck(DiagnosticCheckId.DEVICE_NOTIFICATIONS) {
+                            runNotificationsCheck(context, isFa)
+                        }
+                    },
+                    async {
+                        runCheck(DiagnosticCheckId.DEVICE_BATTERY) {
+                            runBatteryOptimizationCheck(context, isFa)
+                        }
+                    },
+                    async {
+                        runCheck(DiagnosticCheckId.DEVICE_ALWAYS_ON) {
+                            runAlwaysOnCheck(context, isFa)
+                        }
+                    },
+                    async {
+                        if (!vpnConnected && DiagnosticCheckId.CAPTIVE_PORTAL in checksToRun) {
+                            runCheck(DiagnosticCheckId.CAPTIVE_PORTAL) {
+                                runCaptivePortalCheck(isFa) { dateHeader ->
+                                    if (!dateHeader.isNullOrBlank()) {
+                                        probedHttpDateRef.compareAndSet(null, dateHeader)
+                                    }
+                                }
                             }
-                            val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                            latenciesRef.set(results)
-                            val reachableCount = results.count { it.reachable }
-                            val avgMs = results.mapNotNull { it.latencyMs }.takeIf { it.isNotEmpty() }?.average()?.toInt()
-                            val summary = results.joinToString(" · ") { ep ->
-                                "${ep.label}: ${ep.latencyMs?.let { "${it}ms" } ?: "timeout"}"
-                            }
-                            DiagnosticCheckRow(
-                                id = DiagnosticCheckId.LATENCY,
-                                title = checkTitle(DiagnosticCheckId.LATENCY, isFa),
-                                status = when {
-                                    reachableCount == results.size -> DiagnosticCheckStatus.OK
-                                    reachableCount > 0 -> DiagnosticCheckStatus.WARNING
-                                    else -> DiagnosticCheckStatus.FAIL
-                                },
-                                summary = summary,
-                                explanation = if (avgMs != null) {
-                                    if (isFa) "میانگین تاخیر TCP به سرورهای مرجع: $avgMs میلی‌ثانیه." else "Average TCP handshake latency: ${avgMs}ms."
-                                } else {
-                                    if (isFa) "هیچ‌یک از سرورهای مرجع پاسخ ندادند." else "None of the reference endpoints responded."
-                                },
-                                suggestedFix = if (reachableCount == 0) {
-                                    if (isFa) "دوباره متصل شوید یا مسیر Smart Auto را امتحان کنید." else "Reconnect or switch to Smart Auto routing."
-                                } else null,
-                                durationMs = ms
-                            )
                         }
                     },
                     async {
@@ -636,39 +649,67 @@ class DiagnosticsEngine {
                             val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                             recMtuRef.set(recMtu)
                             mtuSummaryRef.set(mtuSummary)
-                            val optimal = profile.mtu <= recMtu
-                            DiagnosticCheckRow(
-                                id = DiagnosticCheckId.MTU_PROBE,
-                                title = checkTitle(DiagnosticCheckId.MTU_PROBE, isFa),
-                                status = if (optimal) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.WARNING,
-                                summary = mtuSummary,
-                                explanation = if (optimal) {
-                                    if (isFa) "اندازه بسته (MTU) با شبکه سازگار است." else "MTU fits path without fragmentation."
-                                } else {
-                                    if (isFa) "مقدار MTU فعلی ممکن است باعث قطع‌شدن بسته‌ها شود." else "Current MTU may cause packet fragmentation."
-                                },
-                                suggestedFix = if (!optimal) {
-                                    if (isFa) "مقدار MTU را روی $recMtu تنظیم کنید." else "Lower profile MTU to $recMtu (or tap Fix Connection)."
-                                } else null,
-                                durationMs = ms
-                            )
+                            // Emit MTU row ONLY when probed working MTU is strictly smaller than profile.mtu
+                            if (recMtu < profile.mtu) {
+                                DiagnosticCheckRow(
+                                    id = DiagnosticCheckId.MTU_PROBE,
+                                    title = checkTitle(DiagnosticCheckId.MTU_PROBE, isFa),
+                                    status = DiagnosticCheckStatus.WARNING,
+                                    summary = mtuSummary,
+                                    explanation = if (isFa) {
+                                        "حداکثر MTU پایدار شبکه ($recMtu) کوچک‌تر از مقدار فعلی پروفایل (${profile.mtu}) است."
+                                    } else {
+                                        "Path working MTU ($recMtu) is smaller than profile MTU (${profile.mtu})."
+                                    },
+                                    suggestedFix = if (isFa) {
+                                        "مقدار MTU را روی $recMtu تنظیم کنید."
+                                    } else {
+                                        "Set profile MTU to $recMtu."
+                                    },
+                                    durationMs = ms,
+                                    group = DiagnosticGroup.CONNECTION,
+                                    fixAction = DiagnosticFixAction.APPLY_PROBED_MTU,
+                                    fixValue = recMtu.toString()
+                                )
+                            } else {
+                                null
+                            }
                         }
                     }
                 )
                 tasks.awaitAll()
 
-                // Time sync runs right after HTTP probes so it can reuse captured Date header or fetch fresh one
                 runCheck(DiagnosticCheckId.TIME_SYNC) {
                     runTimeSkewCheck(probedHttpDateRef.get(), effectiveProxyPort, effectiveAuth, isFa)
                 }
             }
+
+            // Re-run IPv6 leak comparison once Exit IP is definitely populated if self was not excluded
+            if (!vpnConnected || !(context?.let { SplitTunnelPlanner.isSelfExcluded(it.packageName, appSettings) } ?: false)) {
+                if (DiagnosticCheckId.IPV6_LEAK in checksToRun && exitInfoRef.get()?.ip != null) {
+                    val (updatedV6, safe) = runIpv6LeakRow(
+                        context = context,
+                        profile = profile,
+                        appSettings = appSettings,
+                        vpnConnected = vpnConnected,
+                        exitIp = exitInfoRef.get()?.ip,
+                        isFa = isFa
+                    )
+                    stateMutex.withLock {
+                        rowMap[DiagnosticCheckId.IPV6_LEAK] = updatedV6
+                        ipv6SafeRef.set(safe)
+                        ipv6SummaryRef.set(updatedV6.summary)
+                    }
+                }
+            }
+
             val finalReport = snapshotReport(running = false, cancelled = false)
             onProgress(finalReport)
             finalReport
         } catch (ce: CancellationException) {
             cancelActiveDiagnostics()
             val cancelledReport = stateMutex.withLock {
-                for (id in checkOrder) {
+                for (id in baseCheckOrder) {
                     val cur = rowMap[id]
                     if (cur?.status == DiagnosticCheckStatus.RUNNING) {
                         rowMap[id] = cur.copy(
@@ -684,17 +725,168 @@ class DiagnosticsEngine {
         }
     }
 
-    private fun runEnvironmentCheck(
+    /**
+     * Re-runs ONLY a single check [checkId] and splices its refreshed row into [currentReport].
+     */
+    suspend fun runSingleDiagnosticCheck(
+        checkId: DiagnosticCheckId,
         context: Context?,
+        profile: VpnProfile,
         appSettings: AppSettings,
-        isFa: Boolean
+        runtimeStatus: VpnRuntimeStatus,
+        geoRepo: GeoResourceRepository?,
+        socksPort: Int?,
+        auth: SessionProxyAuth?,
+        vpnConnected: Boolean,
+        languageCode: String,
+        currentReport: DiagnosticReport,
+        markFixedIfOk: Boolean = true
+    ): DiagnosticReport = withContext(Dispatchers.IO) {
+        val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
+        val effectiveProxyPort = if (vpnConnected && socksPort != null && socksPort > 0) socksPort else null
+        val effectiveAuth = if (effectiveProxyPort != null) auth else null
+        val smartAutoWhy = runtimeStatus.smartAutoDecisionReason
+            ?: appSettings.lastSmartAutoDecisionReason.takeIf { it.isNotBlank() }
+
+        var exitInfo: ExitGeoInfo? = currentReport.exitIp?.let {
+            ExitGeoInfo(it, currentReport.exitCountry, currentReport.exitCity)
+        }
+        var dnsSafe = currentReport.dnsLeakSafe
+        var dnsSummary = currentReport.dnsSummary
+        var ipv6Safe = currentReport.ipv6LeakSafe
+        var ipv6Summary = currentReport.ipv6Summary
+        var recMtu = currentReport.recommendedMtu
+        var mtuSummary = currentReport.mtuSummary
+
+        val newRow: DiagnosticCheckRow? = when (checkId) {
+            DiagnosticCheckId.CORE_HEALTH, DiagnosticCheckId.ENVIRONMENT, DiagnosticCheckId.EXIT_IP -> {
+                runMergedConnectionCheck(
+                    context = context,
+                    profile = profile,
+                    appSettings = appSettings,
+                    runtimeStatus = runtimeStatus,
+                    effectiveProxyPort = effectiveProxyPort,
+                    effectiveAuth = effectiveAuth,
+                    vpnConnected = vpnConnected,
+                    smartAutoWhy = smartAutoWhy,
+                    isFa = isFa,
+                    onExitResolved = { exitInfo = it }
+                )
+            }
+            DiagnosticCheckId.ROUTING_GEO -> {
+                runRoutingGeoCheck(profile, geoRepo, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
+            }
+            DiagnosticCheckId.DNS_LEAK -> {
+                val (row, safe, summary) = runDnsCheckRow(profile, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
+                dnsSafe = safe
+                dnsSummary = summary
+                row
+            }
+            DiagnosticCheckId.IPV6_LEAK -> {
+                val (row, safe) = runIpv6LeakRow(
+                    context = context,
+                    profile = profile,
+                    appSettings = appSettings,
+                    vpnConnected = vpnConnected,
+                    exitIp = exitInfo?.ip,
+                    isFa = isFa
+                )
+                ipv6Safe = safe
+                ipv6Summary = row.summary
+                row
+            }
+            DiagnosticCheckId.DEVICE_VPN_PERMISSION -> runVpnPermissionCheck(context, appSettings, isFa)
+            DiagnosticCheckId.DEVICE_NOTIFICATIONS -> runNotificationsCheck(context, isFa)
+            DiagnosticCheckId.DEVICE_BATTERY -> runBatteryOptimizationCheck(context, isFa)
+            DiagnosticCheckId.DEVICE_ALWAYS_ON -> runAlwaysOnCheck(context, isFa)
+            DiagnosticCheckId.TIME_SYNC -> runTimeSkewCheck(null, effectiveProxyPort, effectiveAuth, isFa)
+            DiagnosticCheckId.CAPTIVE_PORTAL -> if (!vpnConnected) runCaptivePortalCheck(isFa) {} else null
+            DiagnosticCheckId.MTU_PROBE -> {
+                val t0 = System.currentTimeMillis()
+                val (mtu, sum) = probeMtu(effectiveProxyPort, effectiveAuth, profile.mtu)
+                recMtu = mtu
+                mtuSummary = sum
+                if (mtu < profile.mtu) {
+                    DiagnosticCheckRow(
+                        id = DiagnosticCheckId.MTU_PROBE,
+                        title = checkTitle(DiagnosticCheckId.MTU_PROBE, isFa),
+                        status = DiagnosticCheckStatus.WARNING,
+                        summary = sum,
+                        explanation = if (isFa) "حداکثر MTU پایدار ($mtu) از پروفایل (${profile.mtu}) کمتر است." else "Path MTU ($mtu) is smaller than profile MTU (${profile.mtu}).",
+                        suggestedFix = if (isFa) "MTU را روی $mtu بگذارید." else "Set MTU to $mtu.",
+                        durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                        group = DiagnosticGroup.CONNECTION,
+                        fixAction = DiagnosticFixAction.APPLY_PROBED_MTU,
+                        fixValue = mtu.toString()
+                    )
+                } else {
+                    DiagnosticCheckRow(
+                        id = DiagnosticCheckId.MTU_PROBE,
+                        title = checkTitle(DiagnosticCheckId.MTU_PROBE, isFa),
+                        status = DiagnosticCheckStatus.OK,
+                        summary = if (isFa) "تغییر MTU اعمال شد (${profile.mtu})" else "MTU updated cleanly (${profile.mtu})",
+                        durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                        group = DiagnosticGroup.CONNECTION,
+                        fixApplied = true
+                    )
+                }
+            }
+            DiagnosticCheckId.LATENCY, DiagnosticCheckId.SPEED_TEST -> null
+        }
+
+        val finalRow = newRow?.let { r ->
+            if (markFixedIfOk && r.status == DiagnosticCheckStatus.OK) r.copy(fixApplied = true) else r
+        }
+
+        val updatedChecks = buildList {
+            var replaced = false
+            for (existing in currentReport.checks) {
+                if (existing.id == checkId) {
+                    replaced = true
+                    if (finalRow != null) add(finalRow)
+                } else {
+                    add(existing)
+                }
+            }
+            if (!replaced && finalRow != null) {
+                add(finalRow)
+            }
+        }
+
+        currentReport.copy(
+            exitIp = exitInfo?.ip,
+            exitCountry = exitInfo?.countryCode,
+            exitCity = exitInfo?.city,
+            dnsLeakSafe = dnsSafe,
+            dnsSummary = dnsSummary,
+            ipv6LeakSafe = ipv6Safe,
+            ipv6Summary = ipv6Summary,
+            recommendedMtu = recMtu,
+            mtuSummary = mtuSummary,
+            smartAutoWhy = smartAutoWhy,
+            checks = updatedChecks,
+            hasFailedChecks = updatedChecks.any {
+                it.status == DiagnosticCheckStatus.FAIL || it.status == DiagnosticCheckStatus.WARNING
+            }
+        )
+    }
+
+    private suspend fun runMergedConnectionCheck(
+        context: Context?,
+        profile: VpnProfile,
+        appSettings: AppSettings,
+        runtimeStatus: VpnRuntimeStatus,
+        effectiveProxyPort: Int?,
+        effectiveAuth: SessionProxyAuth?,
+        vpnConnected: Boolean,
+        smartAutoWhy: String?,
+        isFa: Boolean,
+        onExitResolved: (ExitGeoInfo?) -> Unit
     ): DiagnosticCheckRow {
         val t0 = System.currentTimeMillis()
         val androidVer = "${Build.VERSION.RELEASE ?: "?"} (API ${Build.VERSION.SDK_INT})"
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
         val variantLabel = if (BuildConfig.IS_TV) "TV" else "Phone"
-        val appVer = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-
         val realIsTv = context?.let { runCatching { DevicePlatform.isTv(it) }.getOrDefault(BuildConfig.IS_TV) } ?: BuildConfig.IS_TV
         val tvOnPhoneMismatch = BuildConfig.IS_TV && !realIsTv
 
@@ -712,121 +904,9 @@ class DiagnosticsEngine {
             }.getOrDefault("Unknown")
         } else "Unknown"
 
-        val vpnGranted = if (context != null) {
-            runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
-        } else false
-
-        val alwaysOnState = if (context != null) {
-            runCatching {
-                val pkg = Settings.Secure.getString(context.contentResolver, "always_on_vpn_app")
-                val lockdown = Settings.Secure.getInt(context.contentResolver, "always_on_vpn_lockdown", 0) == 1
-                when {
-                    pkg == context.packageName && lockdown -> if (isFa) "روشن + قفل" else "On + Block without VPN"
-                    pkg == context.packageName -> if (isFa) "روشن" else "Enabled"
-                    !pkg.isNullOrBlank() -> if (isFa) "برنامه دیگر" else "Other app"
-                    else -> if (isFa) "خاموش" else "Off"
-                }
-            }.getOrElse {
-                if (isFa) "محدودشده توسط سیستم" else "Restricted by OS"
-            }
-        } else "Unknown"
-
-        val batteryExempt = if (context != null) {
-            runCatching {
-                val pm = context.getSystemService(PowerManager::class.java)
-                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-            }.getOrDefault(false)
-        } else false
-
-        val notifAllowed = if (context != null) {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-                } else {
-                    true
-                }
-            }.getOrDefault(false)
-        } else false
-
-        val issues = mutableListOf<String>()
-        if (tvOnPhoneMismatch) {
-            issues += if (isFa) "نسخه تلویزیون روی گوشی نصب شده است" else "TV build running on Phone"
-        }
-        if (appSettings.vpnMode == VpnMode.VPN && !vpnGranted) {
-            issues += if (isFa) "مجوز VPN تایید نشده" else "VPN permission missing"
-        }
-        if (!batteryExempt) {
-            issues += if (isFa) "بهینه‌سازی باتری محدود است" else "Battery optimization not exempted"
-        }
-        if (!notifAllowed) {
-            issues += if (isFa) "مجوز اعلان غیرفعال است" else "Notifications denied"
-        }
-
-        val summary = buildString {
-            append("Android $androidVer · $abi · $variantLabel ($appVer) · $networkType\n")
-            append(
-                if (isFa) {
-                    "مجوز VPN: ${yesNo(vpnGranted, true)} · Always-on: $alwaysOnState · باتری معاف: ${yesNo(batteryExempt, true)} · اعلان: ${yesNo(notifAllowed, true)}"
-                } else {
-                    "VPN perm: ${yesNo(vpnGranted, false)} · Always-on: $alwaysOnState · Battery exempt: ${yesNo(batteryExempt, false)} · Notif: ${yesNo(notifAllowed, false)}"
-                }
-            )
-            if (tvOnPhoneMismatch) {
-                append("\n")
-                append(
-                    if (isFa) {
-                        "هشدار: این نسخه مخصوص تلویزیون است؛ هنگام آپدیت نسخه گوشی نصب می‌شود."
-                    } else {
-                        "Warning: This is the TV build. Updating will install the phone build automatically."
-                    }
-                )
-            }
-        }
-
-        val status = when {
-            appSettings.vpnMode == VpnMode.VPN && !vpnGranted -> DiagnosticCheckStatus.FAIL
-            issues.isNotEmpty() -> DiagnosticCheckStatus.WARNING
-            else -> DiagnosticCheckStatus.OK
-        }
-        val explanation = if (issues.isEmpty()) {
-            if (isFa) "محیط دستگاه و مجوزهای ضروری آماده هستند." else "Device environment and permissions look healthy."
-        } else {
-            issues.joinToString(" · ")
-        }
-        val fix = when {
-            tvOnPhoneMismatch -> if (isFa) "از بخش بروزرسانی نسخه گوشی را نصب کنید." else "Update from Settings to switch automatically to Phone build."
-            !batteryExempt -> if (isFa) "در تنظیمات باتری، برنامه را بدون محدودیت (Unrestricted) کنید." else "Exempt Nova VPN from battery optimization in Settings."
-            !vpnGranted -> if (isFa) "روی دکمه اتصال بزنید و مجوز VPN را تایید کنید." else "Tap Connect and accept the Android VPN prompt."
-            !notifAllowed -> if (isFa) "مجوز اعلان را در تنظیمات اندروید فعال کنید." else "Allow notification permission for background reliability."
-            else -> null
-        }
-
-        return DiagnosticCheckRow(
-            id = DiagnosticCheckId.ENVIRONMENT,
-            title = checkTitle(DiagnosticCheckId.ENVIRONMENT, isFa),
-            status = status,
-            summary = summary,
-            explanation = explanation,
-            suggestedFix = fix,
-            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-        )
-    }
-
-    private fun runCoreHealthCheck(
-        context: Context?,
-        profile: VpnProfile,
-        appSettings: AppSettings,
-        runtimeStatus: VpnRuntimeStatus,
-        vpnConnected: Boolean,
-        isFa: Boolean
-    ): DiagnosticCheckRow {
-        val t0 = System.currentTimeMillis()
         val nativeDir = context?.applicationInfo?.nativeLibraryDir?.let(::File)
         val bins = listOf("libaether.so", "libpsiphon.so", "libtor.so", "liblyrebird.so")
-        val presentBins = bins.filter { name ->
-            nativeDir != null && File(nativeDir, name).exists()
-        }
-        val missingBins = bins - presentBins.toSet()
+        val presentBins = bins.filter { name -> nativeDir != null && File(nativeDir, name).exists() }
 
         val activeTun = if (runtimeStatus.activeTunEngine != TunEngineType.NONE) {
             runtimeStatus.activeTunEngine.displayLabel()
@@ -844,7 +924,6 @@ class DiagnosticsEngine {
         } else {
             if (isFa) "ندارد" else "None"
         }
-
         val readyTiming = if (appSettings.lastCoreReadyMs > 0L) "${appSettings.lastCoreReadyMs}ms" else (if (isFa) "ثبت نشده" else "N/A")
         val lastFail = appSettings.lastConnectError.takeIf { it.isNotBlank() }
 
@@ -858,29 +937,49 @@ class DiagnosticsEngine {
         }
         val missingRequired = requiredForProfile.filter { it !in presentBins }
 
+        val exitT0 = System.currentTimeMillis()
+        val exitInfo = if (missingRequired.isEmpty()) {
+            fetchExitIpInfo(effectiveProxyPort, effectiveAuth)
+        } else {
+            null
+        }
+        val exitValidationMs = (System.currentTimeMillis() - exitT0).coerceAtLeast(1L)
+        onExitResolved(exitInfo)
+
         val binSummary = if (presentBins.isEmpty()) {
-            if (isFa) "هیچ باینری یافت نشد" else "No core binaries present"
+            if (isFa) "یافت نشد" else "none"
         } else {
             presentBins.joinToString(", ") { it.removePrefix("lib").removeSuffix(".so") }
         }
+        val exitText = if (exitInfo != null) {
+            val loc = listOfNotNull(exitInfo.countryCode, exitInfo.city).joinToString(", ")
+            "${exitInfo.ip}${if (loc.isNotBlank()) " ($loc)" else ""} · ${exitValidationMs}ms"
+        } else {
+            if (isFa) "در دسترس نیست" else "Unreachable"
+        }
 
         val summary = buildString {
+            append("$variantLabel v${BuildConfig.VERSION_NAME} · Android $androidVer · $abi · $networkType\n")
             append(
                 if (isFa) {
-                    "باینری‌ها: $binSummary · مسیر: $activeRoute · موتور TUN: $activeTun"
+                    "مسیر: $activeRoute · موتور TUN: $activeTun · هسته‌ها: $binSummary\n"
                 } else {
-                    "Binaries: $binSummary · Route: $activeRoute · TUN: $activeTun"
+                    "Route: $activeRoute · TUN: $activeTun · Binaries: $binSummary\n"
                 }
             )
-            append("\n")
             append(
                 if (isFa) {
-                    "دروازه ذخیره‌شده: $savedAgeStr · آخرین Core ready: $readyTiming"
+                    "دروازه ذخیره‌شده: $savedAgeStr · Core ready: $readyTiming · اعتبارسنجی: ${exitValidationMs}ms\n"
                 } else {
-                    "Saved gateway age: $savedAgeStr · Last Core ready: $readyTiming"
+                    "Saved gateway age: $savedAgeStr · Core ready: $readyTiming · Validation: ${exitValidationMs}ms\n"
                 }
             )
-            if (lastFail != null) {
+            append(if (isFa) "خروجی: $exitText" else "Exit: $exitText")
+            if (!smartAutoWhy.isNullOrBlank()) {
+                append("\n")
+                append(smartAutoWhy)
+            }
+            if (lastFail != null && !vpnConnected) {
                 append("\n")
                 append(if (isFa) "آخرین خطا: $lastFail" else "Last failure: $lastFail")
             }
@@ -888,30 +987,47 @@ class DiagnosticsEngine {
 
         val status = when {
             missingRequired.isNotEmpty() -> DiagnosticCheckStatus.FAIL
-            appSettings.lastConnectFailed && !vpnConnected -> DiagnosticCheckStatus.WARNING
-            missingBins.isNotEmpty() || lastFail != null -> DiagnosticCheckStatus.WARNING
+            vpnConnected && exitInfo == null -> DiagnosticCheckStatus.FAIL
+            tvOnPhoneMismatch || (appSettings.lastConnectFailed && !vpnConnected) || exitInfo == null -> DiagnosticCheckStatus.WARNING
             else -> DiagnosticCheckStatus.OK
         }
+
         val explanation = when {
             missingRequired.isNotEmpty() -> {
                 if (isFa) "باینری ضروری موجود نیست: ${missingRequired.joinToString()}"
                 else "Missing required binary for ${profile.routeChain.name}: ${missingRequired.joinToString()}"
             }
+            vpnConnected && exitInfo == null -> {
+                if (isFa) "درخواست استعلام آی‌پی خروجی از طریق تونل پاسخ نداد." else "Exit IP probe failed through the active tunnel."
+            }
+            tvOnPhoneMismatch -> {
+                if (isFa) "نسخه تلویزیون روی گوشی نصب شده است." else "TV APK build detected on a phone."
+            }
             appSettings.lastConnectFailed && !vpnConnected -> {
-                if (isFa) "آخرین تلاش اتصال ناموفق بود." else "Previous connection attempt failed."
+                if (isFa) "آخرین تلاش اتصال ناموفق بود (احتمال دروازه قدیمی)." else "Previous connection attempt failed (stale gateway cache likely)."
             }
-            else -> {
-                if (isFa) "باینری‌های هسته و موتور TUN آماده هستند." else "Core binaries and TUN engine are ready."
+            exitInfo == null -> {
+                if (isFa) "استعلام آی‌پی عمومی در دسترس نبود." else "Public exit IP check was unreachable."
             }
+            else -> ""
         }
-        val fix = when {
-            missingRequired.isNotEmpty() -> {
-                if (isFa) "فایل APK کامل با باینری‌های بومی نصب کنید." else "Install full release APK containing native core binaries."
+
+        val (fixAction, fixText) = when {
+            missingRequired.isNotEmpty() -> DiagnosticFixAction.EXPLAIN_MISSING_BINARY to (
+                if (isFa) "فایل APK کامل حاوی باینری‌های بومی را نصب کنید." else "Install a full release APK containing native core libraries."
+            )
+            (appSettings.lastConnectFailed && !vpnConnected) || (vpnConnected && exitInfo == null) -> {
+                DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT to (
+                    if (isFa) "کش دروازه را پاک کرده و با اسکن تازه متصل شوید." else "Clear saved gateway cache and reconnect with a fresh scan."
+                )
             }
-            appSettings.lastConnectFailed -> {
-                if (isFa) "اسکن تازه دروازه (Fresh Scan) را امتحان کنید." else "Try Fresh Gateway Scan or switch route."
-            }
-            else -> null
+            tvOnPhoneMismatch -> DiagnosticFixAction.MANUAL to (
+                if (isFa) "از بخش به‌روزرسانی، نسخه گوشی را نصب کنید." else "Install the Phone build from Settings -> Updates."
+            )
+            exitInfo == null -> DiagnosticFixAction.MANUAL to (
+                if (isFa) "اتصال اینترنت دستگاه را بررسی کنید." else "Check device internet connectivity."
+            )
+            else -> DiagnosticFixAction.NONE to null
         }
 
         return DiagnosticCheckRow(
@@ -920,13 +1036,161 @@ class DiagnosticsEngine {
             status = status,
             summary = summary,
             explanation = explanation,
-            suggestedFix = fix,
-            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            suggestedFix = fixText,
+            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+            group = DiagnosticGroup.CONNECTION,
+            fixAction = fixAction
         )
     }
 
-    private fun yesNo(value: Boolean, isFa: Boolean): String =
-        if (isFa) (if (value) "بله" else "خیر") else (if (value) "Yes" else "No")
+    private fun runVpnPermissionCheck(
+        context: Context?,
+        appSettings: AppSettings,
+        isFa: Boolean
+    ): DiagnosticCheckRow {
+        val t0 = System.currentTimeMillis()
+        if (appSettings.vpnMode == VpnMode.PROXY_ONLY) {
+            return DiagnosticCheckRow(
+                id = DiagnosticCheckId.DEVICE_VPN_PERMISSION,
+                title = checkTitle(DiagnosticCheckId.DEVICE_VPN_PERMISSION, isFa),
+                status = DiagnosticCheckStatus.OK,
+                summary = if (isFa) "حالت پروکسی محلی فعال است (بدون نیاز به VPN)" else "Proxy-only mode active (VPN consent not required)",
+                durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                group = DiagnosticGroup.DEVICE
+            )
+        }
+        val granted = context?.let { runCatching { VpnService.prepare(it) == null }.getOrDefault(false) } ?: false
+        return DiagnosticCheckRow(
+            id = DiagnosticCheckId.DEVICE_VPN_PERMISSION,
+            title = checkTitle(DiagnosticCheckId.DEVICE_VPN_PERMISSION, isFa),
+            status = if (granted) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.FAIL,
+            summary = if (granted) {
+                if (isFa) "مجوز VPN تایید شده است" else "VPN permission granted"
+            } else {
+                if (isFa) "مجوز VPN صادر نشده است" else "VPN permission not granted"
+            },
+            explanation = if (granted) "" else {
+                if (isFa) "برای ایجاد رابط تونل اندروید تایید کاربر لازم است." else "Android requires user consent before opening the TUN interface."
+            },
+            suggestedFix = if (granted) null else {
+                if (isFa) "دکمه اتصال را در صفحه اصلی بزنید تا پنجره مجوز باز شود." else "Tap Connect on the Home screen and accept the Android VPN dialog."
+            },
+            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+            group = DiagnosticGroup.DEVICE,
+            fixAction = if (granted) DiagnosticFixAction.NONE else DiagnosticFixAction.MANUAL
+        )
+    }
+
+    private fun runNotificationsCheck(context: Context?, isFa: Boolean): DiagnosticCheckRow {
+        val t0 = System.currentTimeMillis()
+        val allowed = if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            true
+        } else {
+            runCatching {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+        }
+        return DiagnosticCheckRow(
+            id = DiagnosticCheckId.DEVICE_NOTIFICATIONS,
+            title = checkTitle(DiagnosticCheckId.DEVICE_NOTIFICATIONS, isFa),
+            status = if (allowed) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.WARNING,
+            summary = if (allowed) {
+                if (isFa) "مجوز اعلان فعال است" else "Notifications enabled"
+            } else {
+                if (isFa) "مجوز اعلان داده نشده است" else "Notifications permission denied"
+            },
+            explanation = if (allowed) "" else {
+                if (isFa) "برای نمایش وضعیت پایدار سرویس VPN در پس‌زمینه اعلان لازم است." else "Notification access helps keep the foreground VPN service visible and reliable."
+            },
+            suggestedFix = if (allowed) null else {
+                if (isFa) "اعلان‌های برنامه را فعال کنید." else "Request POST_NOTIFICATIONS permission."
+            },
+            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+            group = DiagnosticGroup.DEVICE,
+            fixAction = if (allowed) DiagnosticFixAction.NONE else DiagnosticFixAction.REQUEST_NOTIFICATIONS
+        )
+    }
+
+    private fun runBatteryOptimizationCheck(context: Context?, isFa: Boolean): DiagnosticCheckRow {
+        val t0 = System.currentTimeMillis()
+        val exempt = if (context != null) {
+            runCatching {
+                val pm = context.getSystemService(PowerManager::class.java)
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }.getOrDefault(false)
+        } else {
+            true
+        }
+        return DiagnosticCheckRow(
+            id = DiagnosticCheckId.DEVICE_BATTERY,
+            title = checkTitle(DiagnosticCheckId.DEVICE_BATTERY, isFa),
+            status = if (exempt) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.WARNING,
+            summary = if (exempt) {
+                if (isFa) "برنامه از محدودیت باتری معاف است" else "Exempt from battery optimization"
+            } else {
+                if (isFa) "بهینه‌سازی باتری فعال است (خطر قطع در پس‌زمینه)" else "Battery optimization active (may kill VPN in background)"
+            },
+            explanation = if (exempt) "" else {
+                if (isFa) "سیستم ممکن است هسته VPN را هنگام قفل صفحه متوقف کند." else "Android Doze may suspend background tunnel sockets while the screen is off."
+            },
+            suggestedFix = if (exempt) null else {
+                if (isFa) "درخواست مستقیم معافیت باتری را بزنید." else "Grant direct battery optimization exemption."
+            },
+            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+            group = DiagnosticGroup.DEVICE,
+            fixAction = if (exempt) DiagnosticFixAction.NONE else DiagnosticFixAction.REQUEST_BATTERY_EXEMPT
+        )
+    }
+
+    private fun runAlwaysOnCheck(context: Context?, isFa: Boolean): DiagnosticCheckRow {
+        val t0 = System.currentTimeMillis()
+        val (status, summary, suggestion) = if (context == null) {
+            Triple(DiagnosticCheckStatus.OK, "Unknown", null)
+        } else {
+            runCatching {
+                val pkg = Settings.Secure.getString(context.contentResolver, "always_on_vpn_app")
+                val lockdown = Settings.Secure.getInt(context.contentResolver, "always_on_vpn_lockdown", 0) == 1
+                when {
+                    pkg == context.packageName && lockdown -> Triple(
+                        DiagnosticCheckStatus.OK,
+                        if (isFa) "روشن + مسدودکردن بدون VPN" else "On + Block connections without VPN",
+                        null
+                    )
+                    pkg == context.packageName -> Triple(
+                        DiagnosticCheckStatus.OK,
+                        if (isFa) "VPN همیشگی فعال است" else "Always-on VPN enabled",
+                        null
+                    )
+                    !pkg.isNullOrBlank() -> Triple(
+                        DiagnosticCheckStatus.WARNING,
+                        if (isFa) "روی برنامه دیگری تنظیم شده ($pkg)" else "Configured for another app ($pkg)",
+                        if (isFa) "تنظیمات VPN اندروید را برای تغییر به Nova باز کنید." else "Open Android VPN settings if you want Nova as Always-on VPN."
+                    )
+                    else -> Triple(
+                        DiagnosticCheckStatus.OK,
+                        if (isFa) "خاموش (اختیاری)" else "Off (optional)",
+                        null
+                    )
+                }
+            }.getOrElse {
+                Triple(
+                    DiagnosticCheckStatus.OK,
+                    if (isFa) "توسط سیستم مدیریت می‌شود" else "Managed by system",
+                    null
+                )
+            }
+        }
+        return DiagnosticCheckRow(
+            id = DiagnosticCheckId.DEVICE_ALWAYS_ON,
+            title = checkTitle(DiagnosticCheckId.DEVICE_ALWAYS_ON, isFa),
+            status = status,
+            summary = summary,
+            suggestedFix = suggestion,
+            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+            group = DiagnosticGroup.DEVICE,
+            fixAction = if (status == DiagnosticCheckStatus.WARNING) DiagnosticFixAction.OPEN_VPN_SETTINGS else DiagnosticFixAction.NONE
+        )
+    }
 
     private suspend fun runRoutingGeoCheck(
         profile: VpnProfile,
@@ -938,6 +1202,7 @@ class DiagnosticsEngine {
     ): DiagnosticCheckRow {
         val t0 = System.currentTimeMillis()
         val compiled = runCatching { geoRepo?.compileRulesForProfile(profile) }.getOrNull()
+        val geoDiag = runCatching { geoRepo?.inspectGeoDiagnostics(listOf(profile), profile) }.getOrNull()
         val directCount = compiled?.directRules?.size ?: 0
         val blockCount = compiled?.blockRules?.size ?: 0
         val zeroTokens = compiled?.tokenEntryCounts.orEmpty()
@@ -945,7 +1210,6 @@ class DiagnosticsEngine {
             .keys
             .sorted()
 
-        // Live direct test: neutral Iranian host bypassing tunnel (socksPort = null)
         val directHosts = listOf("https://www.aparat.com", "https://www.digikala.com")
         var irMs: Long? = null
         var irCode: Int? = null
@@ -979,7 +1243,6 @@ class DiagnosticsEngine {
             }
         }
 
-        // Foreign host via tunnel (when VPN connected) or direct (when disconnected)
         val foreignClient = createClient(socksPort = effectiveProxyPort, auth = effectiveAuth, timeoutMs = 6_000L)
         var foreignMs: Long? = null
         var foreignOk = false
@@ -1000,9 +1263,9 @@ class DiagnosticsEngine {
 
         val irLabel = if (isFa) "سایت ایرانی (مستقیم)" else "Iranian site (direct)"
         val irStatusStr = if (irMs != null) {
-            "$irLabel [$irHostUsed]: ${irMs}ms (HTTP $irCode, path=direct)"
+            "$irLabel [$irHostUsed]: ${irMs}ms (HTTP $irCode)"
         } else {
-            "$irLabel [$irHostUsed]: ${if (isFa) "ناموفق" else "failed"} (path=direct)"
+            "$irLabel [$irHostUsed]: ${if (isFa) "ناموفق" else "failed"}"
         }
         val foreignPath = if (vpnConnected) "tunnel" else "direct (VPN off)"
         val foreignLabel = if (isFa) "سایت خارجی ($foreignPath)" else "Foreign site ($foreignPath)"
@@ -1017,43 +1280,66 @@ class DiagnosticsEngine {
             else "\n0-entry tokens: ${zeroTokens.joinToString(", ")}"
         } else ""
 
+        val blockInactiveNote = if (blockCount == 0) {
+            if (isFa) "\nمسدودسازی تبلیغات غیرفعال است (block=0)"
+            else "\nAd-blocking inactive (block=0)"
+        } else ""
+
         val summary = buildString {
             append(
                 if (isFa) "قوانین کامپایل‌شده: direct=$directCount، block=$blockCount"
                 else "Compiled geo rules: direct=$directCount, block=$blockCount"
             )
+            append(blockInactiveNote)
             append(zeroWarning)
             append("\n$irStatusStr")
             append("\n$foreignStatusStr")
         }
 
+        val suggestPreset = geoDiag?.suggestIranDatPreset == true
         val status = when {
             vpnConnected && !foreignOk -> DiagnosticCheckStatus.FAIL
-            zeroTokens.isNotEmpty() || irMs == null -> DiagnosticCheckStatus.WARNING
+            suggestPreset || zeroTokens.isNotEmpty() || blockCount == 0 || irMs == null -> DiagnosticCheckStatus.WARNING
             else -> DiagnosticCheckStatus.OK
         }
         val explanation = when {
             vpnConnected && !foreignOk -> {
                 if (isFa) "درخواست سایت خارجی از طریق تونل پاسخ نداد." else "Foreign host check failed through active tunnel."
             }
+            suggestPreset -> {
+                if (isFa) {
+                    "فایل iran.dat با برچسب‌های ads و ir در دسترس است اما قوانین پروفایل هنوز از آن استفاده نمی‌کنند (مسدودسازی تبلیغات غیرفعال است)."
+                } else {
+                    "iran.dat tags (ads, ir, other) are imported, but profile rules aren't using them yet (ad-blocking inactive)."
+                }
+            }
             zeroTokens.isNotEmpty() -> {
                 if (isFa) "برخی قوانین Geo با ۰ مدخل نادیده گرفته شدند." else "Some geo tokens matched 0 rules in .dat files."
+            }
+            blockCount == 0 -> {
+                if (isFa) "هیچ قانون block فعالی وجود ندارد؛ تبلیغات مسدود نمی‌شوند." else "No block rules compiled; ad-blocking is inactive."
             }
             irMs == null -> {
                 if (isFa) "تست مستقیم سایت ایرانی با خطا مواجه شد." else "Direct Iranian host probe did not respond."
             }
-            else -> {
-                if (isFa) "مسیریابی مستقیم و تونل به‌درستی کار می‌کنند." else "Direct bypass and tunnel paths responded properly."
-            }
+            else -> ""
         }
-        val fix = when {
-            zeroTokens.isNotEmpty() -> {
-                if (isFa) "فایل .dat مناسب را در مدیریت Geo وارد یا بروزرسانی کنید." else "Import matching .dat file or update Geo-Resources in Settings."
-            }
-            vpnConnected && !foreignOk -> {
-                if (isFa) "مسیر یا MTU را بررسی کنید و یا Fix Connection را بزنید." else "Try Fresh Scan or Fix Connection."
-            }
-            else -> null
+
+        val (fixAction, fixText) = when {
+            suggestPreset -> DiagnosticFixAction.APPLY_IRAN_DAT_PRESET to (
+                if (isFa) "اعمال الگوی iran.dat (تبلیغات -> ads، مستقیم -> ir, other)."
+                else "Apply iran.dat preset (block: ads, direct: ir, other)."
+            )
+            zeroTokens.isNotEmpty() -> DiagnosticFixAction.MANUAL to (
+                if (isFa) "فایل .dat مناسب را در تنظیمات Geo-Resources وارد کنید." else "Import matching .dat file in Settings -> Geo-Resources."
+            )
+            vpnConnected && !foreignOk -> DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT to (
+                if (isFa) "دروازه ذخیره‌شده را پاک کرده و با اسکن تازه متصل شوید." else "Clear saved gateway and reconnect with a fresh scan."
+            )
+            blockCount == 0 -> DiagnosticFixAction.MANUAL to (
+                if (isFa) "در پروفایل قوانین مسدودسازی یا فایل iran.dat را اضافه کنید." else "Import iran.dat or add block rules to your profile."
+            )
+            else -> DiagnosticFixAction.NONE to null
         }
 
         return DiagnosticCheckRow(
@@ -1062,9 +1348,40 @@ class DiagnosticsEngine {
             status = status,
             summary = summary,
             explanation = explanation,
-            suggestedFix = fix,
-            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            suggestedFix = fixText,
+            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+            group = DiagnosticGroup.ROUTING_GEO,
+            fixAction = fixAction
         )
+    }
+
+    private fun runDnsCheckRow(
+        profile: VpnProfile,
+        socksPort: Int?,
+        auth: SessionProxyAuth?,
+        vpnConnected: Boolean,
+        isFa: Boolean
+    ): Triple<DiagnosticCheckRow, Boolean, String> {
+        val t0 = System.currentTimeMillis()
+        val (safe, summary, details) = checkDnsAndResolution(profile, socksPort, auth, vpnConnected, isFa)
+        val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        val row = DiagnosticCheckRow(
+            id = DiagnosticCheckId.DNS_LEAK,
+            title = checkTitle(DiagnosticCheckId.DNS_LEAK, isFa),
+            status = if (safe) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.WARNING,
+            summary = summary,
+            explanation = if (safe) "" else {
+                if (isFa) "DNS رمزنگاری‌نشده یا خطا در پرس‌وجوی DoH." else "Unencrypted DNS configured or DoH probe failed."
+            },
+            suggestedFix = if (!safe) {
+                if (isFa) "تغییر حالت DNS به DoH کلودفلر روی تونل." else "Switch DNS mode to Cloudflare DoH over tunnel."
+            } else null,
+            durationMs = ms,
+            details = details,
+            group = DiagnosticGroup.LEAKS_DNS,
+            fixAction = if (!safe) DiagnosticFixAction.SWITCH_DNS_DOH else DiagnosticFixAction.NONE
+        )
+        return Triple(row, safe, summary)
     }
 
     private fun checkDnsAndResolution(
@@ -1095,30 +1412,17 @@ class DiagnosticsEngine {
                 )
             }
 
-            // Compare DoH direct vs tunnel lookup timing
-            val directClient = createClient(socksPort = null, auth = null, timeoutMs = 5_000L)
-            val directDohMs = runCatching {
-                measureTimeMillis {
-                    val req = Request.Builder()
-                        .url("https://cloudflare-dns.com/dns-query?name=example.com&type=A")
-                        .header("Accept", "application/dns-json")
-                        .build()
-                    executeTracked(activeDiagnosticCalls, directClient, req) { }
-                }.coerceAtLeast(1L)
-            }.getOrNull()
-
-            val timingDetail = if (directDohMs != null) {
-                if (isFa) "زمان پاسخ ${if (vpnConnected) "تونل" else "مستقیم"}: ${dohViaTunnelMs}ms · DoH مستقیم: ${directDohMs}ms"
-                else "${if (vpnConnected) "Tunnel" else "Direct"} query: ${dohViaTunnelMs}ms · Direct DoH: ${directDohMs}ms"
+            val timingDetail = if (vpnConnected) {
+                if (isFa) "زمان پاسخ DoH از تونل: ${dohViaTunnelMs}ms" else "Tunnel DoH query: ${dohViaTunnelMs}ms"
             } else {
-                "${if (vpnConnected) "Tunnel" else "Direct"} query: ${dohViaTunnelMs}ms"
+                if (isFa) "زمان پاسخ DoH مستقیم: ${dohViaTunnelMs}ms" else "Direct DoH query: ${dohViaTunnelMs}ms"
             }
 
             when {
                 !vpnConnected -> Triple(
                     true,
-                    if (isFa) "متصل نیست؛ DoH مستقیم در دسترس است (${dohViaTunnelMs}ms)"
-                    else "Not connected; DoH reachable directly (${dohViaTunnelMs}ms)",
+                    if (isFa) "متصل نیست؛ DoH در دسترس است (${dohViaTunnelMs}ms)"
+                    else "Not connected; DoH reachable (${dohViaTunnelMs}ms)",
                     timingDetail
                 )
                 profile.dnsMode == DnsMode.DOH || profile.dnsMode == DnsMode.DOT -> Triple(
@@ -1145,14 +1449,61 @@ class DiagnosticsEngine {
         }
     }
 
-    private fun runCaptivePortalAndDateCheck(
-        socksPort: Int?,
-        auth: SessionProxyAuth?,
+    private fun runIpv6LeakRow(
+        context: Context?,
+        profile: VpnProfile,
+        appSettings: AppSettings,
+        vpnConnected: Boolean,
+        exitIp: String?,
+        isFa: Boolean
+    ): Pair<DiagnosticCheckRow, Boolean?> {
+        val t0 = System.currentTimeMillis()
+        val selfExcluded = vpnConnected && (context?.let {
+            SplitTunnelPlanner.isSelfExcluded(it.packageName, appSettings)
+        } ?: false)
+
+        var directV6Reachable = false
+        var directV6Ip: String? = null
+        if (vpnConnected && !selfExcluded && !profile.ipv6Enabled) {
+            // Direct (no-proxy) request from the app process to check real leak outside tunnel
+            val directClient = createClient(socksPort = null, auth = null, timeoutMs = 4_000L)
+            directV6Ip = runCatching {
+                val req = Request.Builder().url("https://v6.ident.me/").build()
+                executeTracked(activeDiagnosticCalls, directClient, req) { resp ->
+                    if (resp.isSuccessful) resp.body?.string()?.trim()?.takeIf { it.contains(':') } else null
+                }
+            }.getOrNull()
+            directV6Reachable = directV6Ip != null
+        }
+
+        val eval = evaluateIpv6LeakResult(
+            vpnConnected = vpnConnected,
+            ipv6Enabled = profile.ipv6Enabled,
+            selfExcludedFromVpn = selfExcluded,
+            directIpv6Reachable = directV6Reachable,
+            directIpv6Ip = directV6Ip,
+            tunnelExitIp = exitIp,
+            isFa = isFa
+        )
+        val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        return DiagnosticCheckRow(
+            id = DiagnosticCheckId.IPV6_LEAK,
+            title = checkTitle(DiagnosticCheckId.IPV6_LEAK, isFa),
+            status = eval.status,
+            summary = eval.summary,
+            explanation = eval.explanation,
+            suggestedFix = eval.suggestedFix,
+            durationMs = ms,
+            group = DiagnosticGroup.LEAKS_DNS,
+            fixAction = eval.fixAction
+        ) to eval.safe
+    }
+
+    private fun runCaptivePortalCheck(
         isFa: Boolean,
         onDateHeader: (String?) -> Unit
     ): DiagnosticCheckRow {
         val t0 = System.currentTimeMillis()
-        // Use non-redirecting client so captive portal 302 redirects are detected cleanly
         val directClient = createClient(socksPort = null, auth = null, timeoutMs = 5_000L, followRedirects = false)
         var code: Int? = null
         var location: String? = null
@@ -1182,18 +1533,6 @@ class DiagnosticsEngine {
             }
         }
 
-        // Also capture Date from tunneled endpoint if direct returned null
-        if (code == null && socksPort != null) {
-            val tunClient = createClient(socksPort, auth, timeoutMs = 5_000L, followRedirects = false)
-            runCatching {
-                val req = Request.Builder().url("https://cp.cloudflare.com/generate_204").build()
-                executeTracked(activeDiagnosticCalls, tunClient, req) { resp ->
-                    onDateHeader(resp.header("Date"))
-                    code = resp.code
-                }
-            }
-        }
-
         val status = classifyCaptivePortalHttpCode(code)
         val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
         val summary = when (status) {
@@ -1205,12 +1544,12 @@ class DiagnosticsEngine {
             else -> if (isFa) "بررسی پورتال ناموفق: ${errMsg ?: "تایم‌اوت"}" else "Portal check unreachable: ${errMsg ?: "timeout"}"
         }
         val explanation = when (status) {
-            DiagnosticCheckStatus.OK -> if (isFa) "شبکه بدون صفحه لاگین اینترنت آزاد دارد." else "Network has open internet without login interception."
+            DiagnosticCheckStatus.OK -> ""
             DiagnosticCheckStatus.WARNING -> if (isFa) "وای‌فای یا شبکه نیازمند ورود در مرورگر است." else "Network is redirecting HTTP traffic to a login page."
             else -> if (isFa) "درخواست ۲٠۴ پاسخی دریافت نکرد." else "Connectivity 204 probe did not return a response."
         }
         val fix = if (status == DiagnosticCheckStatus.WARNING) {
-            if (isFa) "ابتدا VPN را قطع کرده و در مرورگر صفحه ورود وای‌فای را تایید کنید." else "Pause/disconnect VPN and complete the Wi-Fi portal sign-in first."
+            if (isFa) "ابتدا در مرورگر صفحه ورود وای‌فای را تایید کرده سپس VPN را وصل کنید." else "Complete the Wi-Fi portal sign-in in your browser before connecting VPN."
         } else null
 
         return DiagnosticCheckRow(
@@ -1220,7 +1559,9 @@ class DiagnosticsEngine {
             summary = summary,
             explanation = explanation,
             suggestedFix = fix,
-            durationMs = ms
+            durationMs = ms,
+            group = DiagnosticGroup.DEVICE,
+            fixAction = if (status == DiagnosticCheckStatus.WARNING) DiagnosticFixAction.MANUAL else DiagnosticFixAction.NONE
         )
     }
 
@@ -1247,10 +1588,10 @@ class DiagnosticsEngine {
             return DiagnosticCheckRow(
                 id = DiagnosticCheckId.TIME_SYNC,
                 title = checkTitle(DiagnosticCheckId.TIME_SYNC, isFa),
-                status = DiagnosticCheckStatus.WARNING,
-                summary = if (isFa) "ساعت سرور دریافت نشد" else "Server HTTP Date header unavailable",
-                explanation = if (isFa) "امکان مقایسه ساعت دستگاه نبود." else "Could not verify clock against server Date header.",
-                durationMs = ms
+                status = DiagnosticCheckStatus.OK,
+                summary = if (isFa) "هدر زمان سرور دریافت نشد (بررسی نشده)" else "Server Date header unavailable (skipped)",
+                durationMs = ms,
+                group = DiagnosticGroup.DEVICE
             )
         }
         val absSec = abs(skewMs) / 1000L
@@ -1263,13 +1604,13 @@ class DiagnosticsEngine {
             explanation = if (tooSkewed) {
                 if (isFa) "اختلاف بیش از ۲ دقیقه باعث خطای TLS و WireGuard می‌شود."
                 else "Clock differs by > 2 minutes; TLS and WireGuard handshakes may fail."
-            } else {
-                if (isFa) "ساعت دستگاه دقیق است." else "Device clock is synchronized."
-            },
+            } else "",
             suggestedFix = if (tooSkewed) {
-                if (isFa) "تنظیم خودکار تاریخ و ساعت اندروید را روشن کنید." else "Enable Automatic date & time in Android system settings."
+                if (isFa) "تنظیم خودکار تاریخ و ساعت اندروید را روشن کنید." else "Enable Automatic date & time in Android Settings."
             } else null,
-            durationMs = ms
+            durationMs = ms,
+            group = DiagnosticGroup.DEVICE,
+            fixAction = if (tooSkewed) DiagnosticFixAction.OPEN_DATE_SETTINGS else DiagnosticFixAction.NONE
         )
     }
 
@@ -1277,130 +1618,250 @@ class DiagnosticsEngine {
         socksPort: Int?,
         auth: SessionProxyAuth?,
         vpnConnected: Boolean,
-        baselineLatencyMs: Int?,
+        baselineLatencyMs: Int? = null,
+        probeUrl: String = "https://cp.cloudflare.com/generate_204",
+        downloadUrl: String = "https://speed.cloudflare.com/__down?bytes=4000000",
+        uploadUrl: String = "https://speed.cloudflare.com/__up",
+        downloadTargetBytes: Long = 4_000_000L,
+        uploadTargetBytes: Long = 1_500_000L,
         onProgress: (Float) -> Unit
     ): Result<SpeedTestResult> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
+            if (vpnConnected && (socksPort == null || socksPort <= 0)) {
+                error("VPN is connected but local proxy port is unavailable; try reconnecting.")
+            }
             val effectivePort = if (vpnConnected) socksPort else null
-            val effectiveAuth = if (vpnConnected) auth else null
-            val client = createClient(effectivePort, effectiveAuth, timeoutMs = 20_000L)
+            val effectiveAuth = if (effectivePort != null) auth else null
+            val viaTunnel = effectivePort != null
+            val client = createClient(
+                socksPort = effectivePort,
+                auth = effectiveAuth,
+                timeoutMs = 15_000L,
+                readTimeoutMs = 45_000L,
+                writeTimeoutMs = 45_000L,
+                callTimeoutMs = 60_000L
+            )
 
-            val resolvedBaseline = baselineLatencyMs ?: runCatching {
-                var code = 0
-                val ms = measureTimeMillis {
-                    val req = Request.Builder().url("https://cp.cloudflare.com/generate_204").build()
-                    executeTracked(activeSpeedCalls, client, req) { resp -> code = resp.code }
+            // 1. Warm up socket / TLS / HTTP2 / tunnel path before measuring baseline
+            onProgress(0.03f)
+            runCatching {
+                val warmReq = Request.Builder()
+                    .url(probeUrl)
+                    .header("User-Agent", "NovaVPN/1.0")
+                    .build()
+                executeTracked(activeSpeedCalls, client, warmReq) { resp ->
+                    resp.body?.close()
+                    if (resp.code !in 200..299) error("Warmup HTTP ${resp.code}")
                 }
-                if (code in 200..299) ms.toInt().coerceAtLeast(1) else null
-            }.getOrNull()
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                throw IOException("Test server unreachable (${if (viaTunnel) "via tunnel" else "direct"}): ${err.message ?: "connection failed"}", err)
+            }
 
-            coroutineScope {
-                val loadedLatencyDeferred = async {
-                    delay(450L)
-                    runCatching {
-                        var ok = false
-                        val ms = measureTimeMillis {
-                            val req = Request.Builder().url("https://cp.cloudflare.com/generate_204").build()
-                            executeTracked(activeSpeedCalls, client, req) { resp -> ok = resp.isSuccessful }
+            // 2. Idle latency baseline: 4 samples on kept-alive client -> median
+            val idleSamples = mutableListOf<Int>()
+            repeat(4) { idx ->
+                val sample = runCatching {
+                    var ok = false
+                    val ms = measureTimeMillis {
+                        val req = Request.Builder().url(probeUrl).header("User-Agent", "NovaVPN/1.0").build()
+                        executeTracked(activeSpeedCalls, client, req) { resp ->
+                            ok = resp.code in 200..299
+                            resp.body?.close()
                         }
-                        if (ok) ms.toInt().coerceAtLeast(1) else null
-                    }.getOrNull()
+                    }
+                    if (ok) ms.toInt().coerceAtLeast(1) else null
+                }.getOrNull()
+                if (sample != null) idleSamples += sample
+                onProgress(0.04f + (idx + 1) * 0.02f)
+                if (idx < 3) delay(40L)
+            }
+            val idleMedianMs = medianInt(idleSamples) ?: baselineLatencyMs
+
+            // 3. Download test + concurrent latency under download load (~300ms spacing)
+            val dlSamples = Collections.synchronizedList(mutableListOf<Int>())
+            val dlRunning = AtomicBoolean(true)
+            var totalDownloaded = 0L
+            val dlElapsedMs = coroutineScope {
+                val sampler = launch {
+                    var first = true
+                    while (isActive && dlRunning.get() && dlSamples.size < 4) {
+                        delay(if (first) 15L else 300L)
+                        first = false
+                        if (!dlRunning.get() && dlSamples.isNotEmpty()) break
+                        runCatching {
+                            var ok = false
+                            val ms = measureTimeMillis {
+                                val req = Request.Builder().url(probeUrl).header("User-Agent", "NovaVPN/1.0").build()
+                                executeTracked(activeSpeedCalls, client, req) { resp ->
+                                    ok = resp.code in 200..299
+                                    resp.body?.close()
+                                }
+                            }
+                            if (ok) dlSamples += ms.toInt().coerceAtLeast(1)
+                        }
+                    }
                 }
 
-                val targetBytes = 4_000_000L
                 val dlReq = Request.Builder()
-                    .url("https://speed.cloudflare.com/__down?bytes=$targetBytes")
+                    .url(downloadUrl)
                     .header("User-Agent", "NovaVPN/1.0")
                     .build()
 
-                var totalBytes = 0L
-                val elapsedMs = measureTimeMillis {
-                    executeTracked(activeSpeedCalls, client, dlReq) { resp ->
-                        if (!resp.isSuccessful) error("Speed test failed (HTTP ${resp.code})")
-                        val body = resp.body ?: error("Empty speed test response")
-                        val contentLen = body.contentLength().takeIf { it > 0L } ?: targetBytes
-                        val buf = ByteArray(16 * 1024)
-                        var lastPct = -1f
-                        body.byteStream().use { inp ->
-                            while (true) {
-                                val read = inp.read(buf)
-                                if (read <= 0) break
-                                totalBytes += read
-                                val pct = (totalBytes.toFloat() / contentLen.toFloat()).coerceIn(0f, 0.99f)
-                                if (pct - lastPct >= 0.03f) {
+                val elapsed = try {
+                    measureTimeMillis {
+                        executeTracked(activeSpeedCalls, client, dlReq) { resp ->
+                            if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
+                            val body = resp.body ?: error("Empty download response")
+                            val contentLen = body.contentLength().takeIf { it > 0L } ?: downloadTargetBytes
+                            val buf = ByteArray(16 * 1024)
+                            var lastPct = 0.12f
+                            body.byteStream().use { inp ->
+                                while (true) {
+                                    val read = inp.read(buf)
+                                    if (read <= 0) break
+                                    totalDownloaded += read
+                                    val ratio = (totalDownloaded.toFloat() / contentLen.toFloat()).coerceIn(0f, 1f)
+                                    val pct = 0.12f + ratio * 0.43f
+                                    if (pct - lastPct >= 0.02f) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
+                                }
+                            }
+                        }
+                    }.coerceAtLeast(1L)
+                } finally {
+                    dlRunning.set(false)
+                }
+                sampler.join()
+                elapsed
+            }
+            onProgress(0.55f)
+
+            // 4. Upload test (POST) + concurrent latency under upload load (~300ms spacing)
+            val ulSamples = Collections.synchronizedList(mutableListOf<Int>())
+            val ulRunning = AtomicBoolean(true)
+            var bytesUploaded = 0L
+            var uploadElapsedMs = 0L
+            var uploadErrorMsg: String? = null
+
+            val uploadAttempt = runCatchingCancellable {
+                coroutineScope {
+                    val sampler = launch {
+                        var first = true
+                        while (isActive && ulRunning.get() && ulSamples.size < 4) {
+                            delay(if (first) 15L else 300L)
+                            first = false
+                            if (!ulRunning.get() && ulSamples.isNotEmpty()) break
+                            runCatching {
+                                var ok = false
+                                val ms = measureTimeMillis {
+                                    val req = Request.Builder().url(probeUrl).header("User-Agent", "NovaVPN/1.0").build()
+                                    executeTracked(activeSpeedCalls, client, req) { resp ->
+                                        ok = resp.code in 200..299
+                                        resp.body?.close()
+                                    }
+                                }
+                                if (ok) ulSamples += ms.toInt().coerceAtLeast(1)
+                            }
+                        }
+                    }
+
+                    val chunk = ByteArray(16 * 1024) { 0x4E.toByte() }
+                    val streamingBody = object : RequestBody() {
+                        override fun contentType() = "application/octet-stream".toMediaType()
+                        override fun contentLength(): Long = uploadTargetBytes
+                        override fun writeTo(sink: BufferedSink) {
+                            var remaining = uploadTargetBytes
+                            var sent = 0L
+                            var lastPct = 0.55f
+                            while (remaining > 0L) {
+                                val toWrite = minOf(chunk.size.toLong(), remaining).toInt()
+                                sink.write(chunk, 0, toWrite)
+                                remaining -= toWrite
+                                sent += toWrite
+                                val ratio = (sent.toFloat() / uploadTargetBytes.toFloat()).coerceIn(0f, 1f)
+                                val pct = 0.55f + ratio * 0.43f
+                                if (pct - lastPct >= 0.02f) {
                                     lastPct = pct
                                     onProgress(pct)
                                 }
                             }
+                            sink.flush()
                         }
                     }
-                }.coerceAtLeast(1L)
-                onProgress(1f)
 
-                val loadedLatencyMs = loadedLatencyDeferred.await()
-                val mbps = calculateMbps(totalBytes, elapsedMs)
-                val delta = computeBufferbloatDeltaMs(resolvedBaseline, loadedLatencyMs)
-                SpeedTestResult(
-                    downloadMbps = mbps,
-                    bytesDownloaded = totalBytes,
-                    durationMs = elapsedMs,
-                    baselineLatencyMs = resolvedBaseline,
-                    loadedLatencyMs = loadedLatencyMs,
-                    bufferbloatDeltaMs = delta
-                )
+                    val ulReq = Request.Builder()
+                        .url(uploadUrl)
+                        .post(streamingBody)
+                        .header("User-Agent", "NovaVPN/1.0")
+                        .build()
+
+                    val elapsed = try {
+                        measureTimeMillis {
+                            executeTracked(activeSpeedCalls, client, ulReq) { resp ->
+                                if (!resp.isSuccessful) error("Upload failed (HTTP ${resp.code})")
+                                resp.body?.close()
+                            }
+                        }.coerceAtLeast(1L)
+                    } finally {
+                        ulRunning.set(false)
+                    }
+                    sampler.join()
+                    bytesUploaded = uploadTargetBytes
+                    elapsed
+                }
             }
-        }
-    }
 
-    private fun checkIpv6Leak(
-        profile: VpnProfile,
-        socksPort: Int?,
-        auth: SessionProxyAuth?,
-        vpnConnected: Boolean
-    ): Pair<Boolean, String> {
-        if (!vpnConnected) {
-            val hasLocalV6 = runCatching {
-                InetAddress.getAllByName("ipv6.google.com").any { it is Inet6Address }
-            }.getOrDefault(false)
-            return true to if (hasLocalV6) "Device has IPv6; connect VPN with IPv6 blocked or tunneled" else "No active IPv6 route detected"
-        }
-        return if (!profile.ipv6Enabled) {
-            val client = createClient(socksPort, auth)
-            val reachableV6 = runCatching {
-                val req = Request.Builder().url("https://v6.ident.me/").build()
-                executeTracked(activeDiagnosticCalls, client, req) { it.isSuccessful }
-            }.getOrDefault(false)
-            if (reachableV6) {
-                false to "IPv6 reachable despite IPv6 disabled — enable System Always-on VPN"
+            if (uploadAttempt.isSuccess) {
+                uploadElapsedMs = uploadAttempt.getOrThrow()
             } else {
-                true to "No IPv6 leak detected (IPv6 suppressed)"
+                val ex = uploadAttempt.exceptionOrNull()
+                if (ex is CancellationException) throw ex
+                uploadErrorMsg = ex?.message ?: "Upload test failed"
             }
-        } else {
-            true to "IPv6 enabled and routed through tunnel"
-        }
-    }
 
-    private fun measureTcpLatency(
-        label: String,
-        host: String,
-        port: Int,
-        socksPort: Int?,
-        auth: SessionProxyAuth?
-    ): EndpointLatencyResult {
-        return try {
-            val ms = measureTimeMillis {
-                val socket = if (socksPort != null) {
-                    Socks5AuthSocketFactory("127.0.0.1", socksPort, auth).createSocket()
-                } else {
-                    Socket()
-                }
-                socket.use {
-                    it.connect(InetSocketAddress.createUnresolved(host, port), 3500)
-                }
+            onProgress(1f)
+
+            val dlList = dlSamples.toList()
+            val ulList = ulSamples.toList()
+            val dlMbps = calculateMbps(totalDownloaded, dlElapsedMs)
+            val ulMbps = if (uploadErrorMsg == null && bytesUploaded > 0L && uploadElapsedMs > 0L) {
+                calculateMbps(bytesUploaded, uploadElapsedMs)
+            } else {
+                0.0
             }
-            EndpointLatencyResult(label, host, ms.toInt().coerceAtLeast(1), true)
-        } catch (_: Exception) {
-            EndpointLatencyResult(label, host, null, false)
+
+            val dlMedian = medianInt(dlList)
+            val dlP90 = percentile90Int(dlList)
+            val dlDelta = computeBufferbloatDeltaMs(idleMedianMs, dlMedian)
+            val dlGrade = classifyBufferbloatGrade(dlDelta)
+
+            val ulMedian = medianInt(ulList)
+            val ulP90 = percentile90Int(ulList)
+            val ulDelta = computeBufferbloatDeltaMs(idleMedianMs, ulMedian)
+            val ulGrade = classifyBufferbloatGrade(ulDelta)
+
+            SpeedTestResult(
+                downloadMbps = dlMbps,
+                bytesDownloaded = totalDownloaded,
+                durationMs = dlElapsedMs,
+                baselineLatencyMs = idleMedianMs,
+                loadedLatencyMs = dlMedian,
+                bufferbloatDeltaMs = dlDelta,
+                loadedLatencyP90Ms = dlP90,
+                bufferbloatGrade = dlGrade,
+                uploadMbps = ulMbps,
+                bytesUploaded = bytesUploaded,
+                uploadDurationMs = uploadElapsedMs,
+                uploadLoadedLatencyMs = ulMedian,
+                uploadLoadedLatencyP90Ms = ulP90,
+                uploadBufferbloatDeltaMs = ulDelta,
+                uploadBufferbloatGrade = ulGrade,
+                viaTunnel = viaTunnel,
+                errorMessage = uploadErrorMsg
+            )
         }
     }
 
@@ -1456,15 +1917,130 @@ class DiagnosticsEngine {
             "https://www.gstatic.com/generate_204"
         )
 
+        internal fun groupForCheck(id: DiagnosticCheckId): DiagnosticGroup = when (id) {
+            DiagnosticCheckId.ENVIRONMENT,
+            DiagnosticCheckId.CORE_HEALTH,
+            DiagnosticCheckId.EXIT_IP,
+            DiagnosticCheckId.MTU_PROBE -> DiagnosticGroup.CONNECTION
+            DiagnosticCheckId.ROUTING_GEO -> DiagnosticGroup.ROUTING_GEO
+            DiagnosticCheckId.DNS_LEAK,
+            DiagnosticCheckId.IPV6_LEAK -> DiagnosticGroup.LEAKS_DNS
+            DiagnosticCheckId.DEVICE_VPN_PERMISSION,
+            DiagnosticCheckId.DEVICE_NOTIFICATIONS,
+            DiagnosticCheckId.DEVICE_BATTERY,
+            DiagnosticCheckId.DEVICE_ALWAYS_ON,
+            DiagnosticCheckId.CAPTIVE_PORTAL,
+            DiagnosticCheckId.TIME_SYNC -> DiagnosticGroup.DEVICE
+            DiagnosticCheckId.LATENCY,
+            DiagnosticCheckId.SPEED_TEST -> DiagnosticGroup.SPEED
+        }
+
+        internal fun shouldExpandDiagnosticGroup(
+            checks: List<DiagnosticCheckRow>,
+            speedTestError: String? = null,
+            speedTestRunning: Boolean = false
+        ): Boolean {
+            if (speedTestRunning || !speedTestError.isNullOrBlank()) return true
+            return checks.any {
+                it.status == DiagnosticCheckStatus.FAIL || it.status == DiagnosticCheckStatus.WARNING
+            }
+        }
+
+        internal fun groupDiagnosticChecks(checks: List<DiagnosticCheckRow>): Map<DiagnosticGroup, List<DiagnosticCheckRow>> {
+            return checks.groupBy { it.group }
+        }
+
+        internal fun evaluateIpv6LeakResult(
+            vpnConnected: Boolean,
+            ipv6Enabled: Boolean,
+            selfExcludedFromVpn: Boolean,
+            directIpv6Reachable: Boolean,
+            directIpv6Ip: String?,
+            tunnelExitIp: String?,
+            isFa: Boolean
+        ): Ipv6Evaluation {
+            if (!vpnConnected) {
+                return Ipv6Evaluation(
+                    status = DiagnosticCheckStatus.OK,
+                    safe = true,
+                    summary = if (isFa) "متصل نیست؛ هنگام اتصال، TUN مسیر ::/0 را ضبط و کنترل می‌کند" else "Not connected; TUN captures ::/0 on connect",
+                    explanation = ""
+                )
+            }
+
+            if (selfExcludedFromVpn) {
+                return Ipv6Evaluation(
+                    status = DiagnosticCheckStatus.WARNING,
+                    safe = null,
+                    summary = if (isFa) {
+                        "از داخل برنامه قابل آزمایش نیست (پردازش برنامه از VPN مستثنی است)"
+                    } else {
+                        "Not testable from app process (app is excluded from VPN)"
+                    },
+                    explanation = if (isFa) {
+                        if (ipv6Enabled) {
+                            "برای تست دقیق IPv6 از مرورگر دستگاه استفاده کنید."
+                        } else {
+                            "رابط TUN مسیر ::/0 را دریافت کرده و موتور TUN ترافیک IPv6 سایر برنامه‌ها را مسدود می‌کند؛ برای اطمینان از مرورگر تست کنید."
+                        }
+                    } else {
+                        if (ipv6Enabled) {
+                            "Verify IPv6 routing from a separate app such as your browser."
+                        } else {
+                            "TUN still captures ::/0 and drops IPv6 inside the engine for other apps; test from a browser to verify."
+                        }
+                    },
+                    suggestedFix = if (isFa) {
+                        "برای بررسی نشت واقعی، یک سایت تست IPv6 را در مرورگر باز کنید."
+                    } else {
+                        "Open an IPv6 check page in a browser outside Nova to confirm."
+                    },
+                    fixAction = DiagnosticFixAction.MANUAL
+                )
+            }
+
+            if (ipv6Enabled) {
+                return Ipv6Evaluation(
+                    status = DiagnosticCheckStatus.OK,
+                    safe = true,
+                    summary = if (isFa) "IPv6 فعال و از طریق تونل مسیریابی شده است" else "IPv6 enabled and routed through tunnel",
+                    explanation = ""
+                )
+            }
+
+            val leaked = directIpv6Reachable && (tunnelExitIp == null || directIpv6Ip != tunnelExitIp)
+            return if (leaked) {
+                Ipv6Evaluation(
+                    status = DiagnosticCheckStatus.FAIL,
+                    safe = false,
+                    summary = if (isFa) "نشت مستقیم IPv6 تشخیص داده شد ($directIpv6Ip)" else "Direct IPv6 reachable despite IPv6 disabled ($directIpv6Ip)",
+                    explanation = if (isFa) "ترافیک مستقیم IPv6 خارج از تونل پاسخ داد." else "Direct IPv6 traffic bypassed the tunnel.",
+                    suggestedFix = if (isFa) "مسدودسازی IPv6 در TUN را اجباری کرده و دوباره متصل شوید." else "Enforce TUN IPv6 capture + drop and reconnect.",
+                    fixAction = DiagnosticFixAction.ENFORCE_IPV6_DROP
+                )
+            } else {
+                Ipv6Evaluation(
+                    status = DiagnosticCheckStatus.OK,
+                    safe = true,
+                    summary = if (isFa) "نشتی در IPv6 یافت نشد (IPv6 مسدود است)" else "No IPv6 leak detected (IPv6 blocked)",
+                    explanation = ""
+                )
+            }
+        }
+
         internal fun checkTitle(id: DiagnosticCheckId, isFa: Boolean): String = when (id) {
             DiagnosticCheckId.ENVIRONMENT -> if (isFa) "محیط و مجوزها" else "Environment & Permissions"
-            DiagnosticCheckId.CORE_HEALTH -> if (isFa) "سلامت هسته‌ها و TUN" else "Core Health & TUN"
+            DiagnosticCheckId.CORE_HEALTH -> if (isFa) "اتصال و هسته" else "Connection & Core"
             DiagnosticCheckId.ROUTING_GEO -> if (isFa) "مسیریابی و فایل Geo" else "Routing & Geo Rules"
             DiagnosticCheckId.EXIT_IP -> if (isFa) "آی‌پی و کشور خروجی" else "Exit IP & Location"
             DiagnosticCheckId.DNS_LEAK -> if (isFa) "بررسی نشت و سرعت DNS" else "DNS Leak & Timing"
             DiagnosticCheckId.CAPTIVE_PORTAL -> if (isFa) "تشخیص Captive Portal" else "Captive Portal Check"
             DiagnosticCheckId.TIME_SYNC -> if (isFa) "همگام‌سازی ساعت دستگاه" else "Device Clock Sync"
             DiagnosticCheckId.IPV6_LEAK -> if (isFa) "بررسی نشت IPv6" else "IPv6 Leak Check"
+            DiagnosticCheckId.DEVICE_VPN_PERMISSION -> if (isFa) "مجوز VPN" else "VPN Permission"
+            DiagnosticCheckId.DEVICE_NOTIFICATIONS -> if (isFa) "مجوز اعلان" else "Notifications"
+            DiagnosticCheckId.DEVICE_BATTERY -> if (isFa) "بهینه‌سازی باتری" else "Battery Optimization"
+            DiagnosticCheckId.DEVICE_ALWAYS_ON -> if (isFa) "VPN همیشگی (Always-on)" else "Always-on VPN"
             DiagnosticCheckId.LATENCY -> if (isFa) "تاخیر ۳ سرور مرجع" else "Endpoint Latency"
             DiagnosticCheckId.MTU_PROBE -> if (isFa) "بررسی MTU مسیر" else "Path MTU Probe"
             DiagnosticCheckId.SPEED_TEST -> if (isFa) "تست سرعت و بافربلوت" else "Speed & Bufferbloat"
@@ -1484,14 +2060,39 @@ class DiagnosticsEngine {
             else -> DiagnosticCheckStatus.FAIL
         }
 
-        internal fun calculateMbps(bytesDownloaded: Long, durationMs: Long): Double {
-            if (bytesDownloaded <= 0L || durationMs <= 0L) return 0.0
-            return (bytesDownloaded.toDouble() * 8.0) / (durationMs.toDouble() * 1_000.0)
+        internal fun calculateMbps(bytesTransferred: Long, durationMs: Long): Double {
+            if (bytesTransferred <= 0L || durationMs <= 0L) return 0.0
+            return (bytesTransferred.toDouble() * 8.0) / (durationMs.toDouble() * 1_000.0)
+        }
+
+        internal fun medianInt(values: List<Int>): Int? {
+            if (values.isEmpty()) return null
+            val sorted = values.sorted()
+            val mid = sorted.size / 2
+            return if (sorted.size % 2 == 1) {
+                sorted[mid]
+            } else {
+                ((sorted[mid - 1] + sorted[mid]) / 2.0).toInt()
+            }
+        }
+
+        internal fun percentile90Int(values: List<Int>): Int? {
+            if (values.isEmpty()) return null
+            val sorted = values.sorted()
+            val idx = (ceil(sorted.size * 0.9).toInt() - 1).coerceIn(0, sorted.lastIndex)
+            return sorted[idx]
         }
 
         internal fun computeBufferbloatDeltaMs(baselineLatencyMs: Int?, loadedLatencyMs: Int?): Int? {
             if (baselineLatencyMs == null || loadedLatencyMs == null) return null
-            return loadedLatencyMs - baselineLatencyMs
+            return (loadedLatencyMs - baselineLatencyMs).coerceAtLeast(0)
+        }
+
+        internal fun classifyBufferbloatGrade(deltaMs: Int?): BufferbloatGrade? = when {
+            deltaMs == null -> null
+            deltaMs < 30 -> BufferbloatGrade.GOOD
+            deltaMs <= 100 -> BufferbloatGrade.MODERATE
+            else -> BufferbloatGrade.BAD
         }
 
         private val PEM_KEY_REGEX = Regex(
@@ -1501,9 +2102,34 @@ class DiagnosticsEngine {
         private val SECRET_KV_REGEX = Regex(
             """(?i)\b(PrivateKey|PublicKey|Password|Pass|Secret|Api[_-]?Key|Auth[_-]?Token|Token|Authorization|Bearer|WireGuardKey|PresharedKey)\s*([:=])\s*([^\s,;]+)""",
         )
-        private val IPV6_REGEX = Regex(
-            """(?i)\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}\b|(?:[0-9a-f]{1,4}:)*::(?:[0-9a-f]{1,4}:?){0,6}[0-9a-f]{0,4}"""
+        private val CANDIDATE_IPV6_TOKEN_REGEX = Regex(
+            """(?<![A-Za-z0-9_:])(\[?[0-9A-Fa-f:]{3,45}\]?)(?![A-Za-z0-9_:])"""
         )
+
+        internal fun isStrictIpv6Literal(token: String): Boolean {
+            if (!token.contains(':')) return false
+            if (token == "::" || token == "::1") return true
+            if (token.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' && it != ':' }) {
+                return false
+            }
+            val doubleColonCount = token.windowed(2).count { it == "::" }
+            if (doubleColonCount > 1) return false
+
+            return if (doubleColonCount == 1) {
+                val halves = token.split("::")
+                if (halves.size != 2) return false
+                val leftGroups = if (halves[0].isEmpty()) emptyList() else halves[0].split(':')
+                val rightGroups = if (halves[1].isEmpty()) emptyList() else halves[1].split(':')
+                val allGroups = leftGroups + rightGroups
+                allGroups.isNotEmpty() &&
+                    allGroups.size <= 7 &&
+                    allGroups.all { it.length in 1..4 }
+            } else {
+                val groups = token.split(':')
+                // Require 8 standard IPv6 hextets (at least >= 4 groups would still reject 3-group HH:MM:SS timestamps)
+                groups.size == 8 && groups.all { it.length in 1..4 }
+            }
+        }
 
         internal fun maskSensitiveReportText(raw: String): String {
             var masked = InputValidators.redactSensitiveForLog(raw)
@@ -1511,20 +2137,21 @@ class DiagnosticsEngine {
             masked = SECRET_KV_REGEX.replace(masked) { m ->
                 "${m.groupValues[1]}${m.groupValues[2]}[REDACTED]"
             }
-            // Mask Authorization: Bearer <token> or Basic <token>
             masked = masked.replace(Regex("""(?i)(Authorization\s*:\s*\S+\s+)\S+"""), "$1[REDACTED]")
-            // Mask non-loopback IPv6 addresses
-            masked = IPV6_REGEX.replace(masked) { m ->
-                val v6 = m.value
-                if (v6 == "::1" || v6 == "::" || !v6.contains(':')) {
-                    v6
+            masked = CANDIDATE_IPV6_TOKEN_REGEX.replace(masked) { m ->
+                val full = m.groupValues[1]
+                val bracketed = full.startsWith("[") && full.endsWith("]")
+                val inner = if (bracketed) full.substring(1, full.length - 1) else full
+                if (!isStrictIpv6Literal(inner) || inner == "::1" || inner == "::") {
+                    full
                 } else {
-                    val parts = v6.split(':')
-                    if (parts.size >= 2 && parts[0].isNotBlank()) {
+                    val parts = inner.split(':')
+                    val replacement = if (parts.size >= 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
                         "${parts[0]}:${parts[1]}:x:x::x"
                     } else {
                         "[MASKED_IPV6]"
                     }
+                    if (bracketed) "[$replacement]" else replacement
                 }
             }
             return masked
@@ -1550,6 +2177,9 @@ class DiagnosticsEngine {
                 if (!report.exitIp.isNullOrBlank()) {
                     appendLine("Exit IP: ${report.exitIp} (${report.exitCountry ?: "?"}${report.exitCity?.let { ", $it" } ?: ""})")
                 }
+                if (!report.smartAutoWhy.isNullOrBlank()) {
+                    appendLine("Smart Auto: ${report.smartAutoWhy}")
+                }
                 if (report.recommendedMtu != null) {
                     appendLine("Recommended MTU: ${report.recommendedMtu}")
                 }
@@ -1561,7 +2191,8 @@ class DiagnosticsEngine {
                     row.summary.lines().forEach { line ->
                         appendLine("  $line")
                     }
-                    if (row.explanation.isNotBlank()) {
+                    // Omit redundant Info lines for OK checks
+                    if (row.status != DiagnosticCheckStatus.OK && row.explanation.isNotBlank()) {
                         appendLine("  Info: ${row.explanation}")
                     }
                     if (!row.suggestedFix.isNullOrBlank()) {
@@ -1570,10 +2201,23 @@ class DiagnosticsEngine {
                 }
                 report.speedTestResult?.let { sp ->
                     appendLine()
-                    appendLine("--- Speed & Bufferbloat ---")
+                    appendLine("--- Speed & Bufferbloat (${if (sp.viaTunnel) "via tunnel" else "direct"}) ---")
                     appendLine(String.format(Locale.US, "Download: %.2f Mbps (%d bytes in %d ms)", sp.downloadMbps, sp.bytesDownloaded, sp.durationMs))
+                    if (sp.bytesUploaded > 0L) {
+                        appendLine(String.format(Locale.US, "Upload: %.2f Mbps (%d bytes in %d ms)", sp.uploadMbps, sp.bytesUploaded, sp.uploadDurationMs))
+                    }
                     if (sp.bufferbloatDeltaMs != null) {
-                        appendLine("Latency under load: ${sp.loadedLatencyMs}ms (idle ${sp.baselineLatencyMs}ms, delta ${sp.bufferbloatDeltaMs}ms)")
+                        appendLine(
+                            "Download latency under load: ${sp.loadedLatencyMs}ms (p90 ${sp.loadedLatencyP90Ms ?: sp.loadedLatencyMs}ms, idle ${sp.baselineLatencyMs}ms, delta +${sp.bufferbloatDeltaMs}ms, ${sp.bufferbloatGrade?.name ?: "N/A"})"
+                        )
+                    }
+                    if (sp.uploadBufferbloatDeltaMs != null) {
+                        appendLine(
+                            "Upload latency under load: ${sp.uploadLoadedLatencyMs}ms (p90 ${sp.uploadLoadedLatencyP90Ms ?: sp.uploadLoadedLatencyMs}ms, idle ${sp.baselineLatencyMs}ms, delta +${sp.uploadBufferbloatDeltaMs}ms, ${sp.uploadBufferbloatGrade?.name ?: "N/A"})"
+                        )
+                    }
+                    if (!sp.errorMessage.isNullOrBlank()) {
+                        appendLine("Speed error: ${sp.errorMessage}")
                     }
                 }
                 appendLine()

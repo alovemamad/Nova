@@ -226,6 +226,14 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
                         put("action", "reject")
                     })
                 }
+                // Explicit IPv6 drop when ipv6Enabled == false: TUN still captures ::/0 on dual-stack networks
+                // so other apps cannot bypass the VPN, and sing-box immediately drops IPv6 traffic here.
+                if (TunIpv6Policy.shouldDropIpv6InEngine(profile.ipv6Enabled)) {
+                    add(buildJsonObject {
+                        put("ip_cidr", buildJsonArray { add("::/0") })
+                        put("action", "reject")
+                    })
+                }
 
                 if (blockRules.isNotEmpty() || extraBlockCidrs.isNotEmpty() || extraBlockDomains.isNotEmpty()) {
                     addRuleGroup(
@@ -267,7 +275,9 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
                         put("interface_name", "tun0")
                         put("address", buildJsonArray {
                             add("10.10.0.1/24")
-                            if (profile.ipv6Enabled) add("fd00::1/64")
+                            if (TunIpv6Policy.shouldConfigureTunIpv6Capture(profile.ipv6Enabled)) {
+                                add(TunIpv6Policy.TUN_IPV6_CIDR)
+                            }
                         })
                         put("mtu", profile.mtu)
                         put("stack", "gvisor")
@@ -503,8 +513,10 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
             appendLine("tunnel:")
             appendLine("  mtu: ${profile.mtu}")
             appendLine("  ipv4: 10.10.0.1")
+            // Omit tunnel.ipv6 when ipv6Enabled == false so hev-socks5-tunnel's lwIP stack drops
+            // captured IPv6 packets instead of forwarding or leaking them.
             if (profile.ipv6Enabled) {
-                appendLine("  ipv6: 'fd00::1'")
+                appendLine("  ipv6: '${TunIpv6Policy.TUN_IPV6_ADDRESS}'")
             }
             appendLine("socks5:")
             appendLine("  port: $socksPort")

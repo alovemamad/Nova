@@ -234,23 +234,10 @@ jobs:
           TMP_NOTES="$(mktemp)"
           trap 'rm -f "${TMP_NOTES}"' EXIT
 
-          build_footer() {
-            echo ""
-            echo "### Downloads & Checksums"
-            echo "| File | SHA-256 |"
-            echo "| --- | --- |"
-            while read -r sum file; do
-              echo "| \`${file}\` | \`${sum}\` |"
-            done < dist/SHA256SUMS.txt
-            echo ""
-            echo "Android TV: download NovaVPN-TV-${TAG}-a64.apk (most TV boxes), -a32.apk (older boxes), or -all.apk (universal)."
-          }
-
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/*.apk dist/SHA256SUMS.txt --clobber
           elif [[ -f "${NOTES_FILE}" && -s "${NOTES_FILE}" ]]; then
             cp "${NOTES_FILE}" "${TMP_NOTES}"
-            build_footer >> "${TMP_NOTES}"
             gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
               --title "Nova VPN ${TAG}" \
               --notes-file "${TMP_NOTES}" \
@@ -259,26 +246,23 @@ jobs:
             PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "${TAG}" | head -n 1 || true)"
             COMMIT_RANGE="${PREV_TAG:+${PREV_TAG}..}HEAD"
             COMMIT_SUBJECTS="$(git log --no-merges --pretty=format:'- %s' "${COMMIT_RANGE}" | grep -vE 'chore\(release\)' | head -n 40 || true)"
-            if [[ -n "${COMMIT_SUBJECTS}" ]]; then
-              {
-                echo "<!-- en -->"
+            {
+              echo "<!-- en -->"
+              if [[ -n "${COMMIT_SUBJECTS}" ]]; then
                 echo "${COMMIT_SUBJECTS}"
-                build_footer
-              } > "${TMP_NOTES}"
-              gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
-                --title "Nova VPN ${TAG}" \
-                --notes-file "${TMP_NOTES}" \
-                --generate-notes \
-                --latest || \
-              gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
-                --title "Nova VPN ${TAG}" \
-                --notes-file "${TMP_NOTES}" \
-                --latest
-            else
-              gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
-                --title "Nova VPN ${TAG}" \
-                --notes "Android TV: download NovaVPN-TV-${TAG}-a64.apk (most TV boxes), -a32.apk (older boxes), or -all.apk (universal)." \
-                --generate-notes \
-                --latest
-            fi
+              else
+                echo "- Bug fixes and improvements"
+              fi
+              echo ""
+              echo "<!-- fa -->"
+              if [[ -n "${COMMIT_SUBJECTS}" ]]; then
+                echo "${COMMIT_SUBJECTS}"
+              else
+                echo "- رفع اشکالات و بهبود عملکرد"
+              fi
+            } > "${TMP_NOTES}"
+            gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
+              --title "Nova VPN ${TAG}" \
+              --notes-file "${TMP_NOTES}" \
+              --latest
           fi

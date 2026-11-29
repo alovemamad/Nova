@@ -1,9 +1,11 @@
 package app.novavpn.core.tun
 
+import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SplitTunnelMode
 import app.novavpn.domain.model.TunEnginePreference
+import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 
 data class VpnInterfacePlan(
@@ -14,6 +16,18 @@ data class VpnInterfacePlan(
 )
 
 object SplitTunnelPlanner {
+
+    /**
+     * In VPN mode, Nova's own process is always excluded from TUN (added to `disallowedPackages`
+     * or omitted from `allowedPackages`) so core sockets can connect outside the TUN loop.
+     */
+    fun isSelfExcluded(selfPackage: String, settings: AppSettings): Boolean {
+        if (settings.vpnMode != VpnMode.VPN) return true
+        return when (settings.splitTunnelMode) {
+            SplitTunnelMode.INCLUDE -> selfPackage !in settings.splitTunnelPackages
+            SplitTunnelMode.EXCLUDE, SplitTunnelMode.DISABLED -> true
+        }
+    }
 
     /**
      * Computes non-conflicting allowed vs disallowed package lists for VpnService.Builder:

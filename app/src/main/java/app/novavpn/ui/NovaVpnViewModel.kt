@@ -13,6 +13,7 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.novavpn.ServiceLocator
+import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
@@ -30,8 +31,12 @@ import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DataUsageDay
+import app.novavpn.domain.model.DiagnosticCheckId
+import app.novavpn.domain.model.DiagnosticCheckRow
 import app.novavpn.domain.model.DiagnosticCheckStatus
+import app.novavpn.domain.model.DiagnosticFixAction
 import app.novavpn.domain.model.DiagnosticReport
+import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
@@ -147,6 +152,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     private val _batteryOptimizationIgnored = MutableStateFlow(false)
     val batteryOptimizationIgnored: StateFlow<Boolean> = _batteryOptimizationIgnored.asStateFlow()
+
+    private val _undoDiagnosticProfile = MutableStateFlow<VpnProfile?>(null)
+    val undoDiagnosticProfile: StateFlow<VpnProfile?> = _undoDiagnosticProfile.asStateFlow()
 
     private val _uiMessage = MutableStateFlow<String?>(null)
     val uiMessage: StateFlow<String?> = _uiMessage.asStateFlow()
@@ -689,10 +697,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         speedTestJob?.cancel()
         speedTestJob = viewModelScope.launch {
             val prev = _diagnosticReport.value
-            val baselineMs = prev.latencies
-                .filter { it.reachable && it.latencyMs != null }
-                .mapNotNull { it.latencyMs }
-                .minOrNull()
             _diagnosticReport.value = prev.copy(
                 speedTestRunning = true,
                 speedTestProgress = 0f,
@@ -706,7 +710,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 socksPort = port,
                 auth = auth,
                 vpnConnected = isConnected,
-                baselineLatencyMs = baselineMs,
+                baselineLatencyMs = null,
                 onProgress = { pct ->
                     _diagnosticReport.value = _diagnosticReport.value.copy(speedTestProgress = pct)
                 }
@@ -716,7 +720,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     speedTestRunning = false,
                     speedTestProgress = 1f,
                     speedTestResult = speed,
-                    speedTestError = null
+                    speedTestError = speed.errorMessage
                 )
             }.onFailure { err ->
                 _diagnosticReport.value = _diagnosticReport.value.copy(
@@ -751,14 +755,227 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun applySafeConnectionFix() {
+    fun toggleSettingsSection(sectionId: String) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                val next = s.expandedSettingsSections.toMutableSet()
+                if (!next.add(sectionId)) next.remove(sectionId)
+                s.copy(expandedSettingsSections = next)
+            }
+        }
+    }
+
+    fun setAllSettingsSectionsExpanded(expandAll: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                s.copy(
+                    expandedSettingsSections = if (expandAll) {
+                        ALL_SETTINGS_SECTION_KEYS.toSet()
+                    } else {
+                        emptySet()
+                    }
+                )
+            }
+        }
+    }
+
+    fun refreshBatteryOptimizationCheckIfPresent() {
+        refreshBatteryOptimizationState()
+        if (_diagnosticReport.value.checks.any { it.id == DiagnosticCheckId.DEVICE_BATTERY }) {
+            viewModelScope.launch {
+                rerunSingleDiagnosticCheckLocked(DiagnosticCheckId.DEVICE_BATTERY, markFixedIfOk = true)
+            }
+        }
+    }
+
+    fun refreshNotificationsCheckIfPresent() {
+        if (_diagnosticReport.value.checks.any { it.id == DiagnosticCheckId.DEVICE_NOTIFICATIONS }) {
+            viewModelScope.launch {
+                rerunSingleDiagnosticCheckLocked(DiagnosticCheckId.DEVICE_NOTIFICATIONS, markFixedIfOk = true)
+            }
+        }
+    }
+
+    private suspend fun rerunSingleDiagnosticCheckLocked(
+        checkId: DiagnosticCheckId,
+        markFixedIfOk: Boolean = true
+    ) {
+        val prof = settingsRepo.getActiveProfile()
+        val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+        val status = runtimeStatus.value
+        val isConnected = status.state == VpnState.CONNECTED
+        val port = if (isConnected) status.socksPort else null
+        val auth = if (isConnected) vpnController.currentProxyAuth() else null
+        val updated = diagnosticsEngine.runSingleDiagnosticCheck(
+            checkId = checkId,
+            context = appCtx,
+            profile = prof,
+            appSettings = currentSettings,
+            runtimeStatus = status,
+            geoRepo = geoResourceRepo,
+            socksPort = port,
+            auth = auth,
+            vpnConnected = isConnected,
+            languageCode = resolveLanguageCode(currentSettings.language),
+            currentReport = _diagnosticReport.value,
+            markFixedIfOk = markFixedIfOk
+        )
+        _diagnosticReport.value = updated
+    }
+
+    fun applyDiagnosticFix(
+        row: DiagnosticCheckRow,
+        onRequestNotifications: () -> Unit = {},
+        onRequestBatteryExempt: () -> Unit = {},
+        onOpenVpnSettings: () -> Unit = { openVpnSystemSettings() },
+        onOpenDateSettings: () -> Unit = { openSystemDateSettings() }
+    ) {
+        val isFa = activeLanguageCode().startsWith("fa")
+        when (row.fixAction) {
+            DiagnosticFixAction.REQUEST_BATTERY_EXEMPT -> {
+                onRequestBatteryExempt()
+                return
+            }
+            DiagnosticFixAction.REQUEST_NOTIFICATIONS -> {
+                onRequestNotifications()
+                return
+            }
+            DiagnosticFixAction.OPEN_VPN_SETTINGS -> {
+                onOpenVpnSettings()
+                return
+            }
+            DiagnosticFixAction.OPEN_DATE_SETTINGS -> {
+                onOpenDateSettings()
+                return
+            }
+            DiagnosticFixAction.EXPLAIN_MISSING_BINARY, DiagnosticFixAction.MANUAL, DiagnosticFixAction.NONE -> {
+                val hint = row.suggestedFix ?: row.explanation
+                if (hint.isNotBlank()) _uiMessage.value = hint
+                return
+            }
+            else -> Unit
+        }
+
         viewModelScope.launch {
             val prof = settingsRepo.getActiveProfile()
-            val (fixed, note) = diagnosticsEngine.applySafeFix(prof)
-            settingsRepo.saveProfile(fixed, setActive = true)
+            val fixedResult = applySingleSafeFixToState(prof, row.fixAction, row.fixValue, isFa)
+            if (fixedResult.changed) {
+                rerunSingleDiagnosticCheckLocked(row.id, markFixedIfOk = true)
+                _diagnosticReport.value = _diagnosticReport.value.copy(
+                    safeFixAppliedNote = fixedResult.logSummary
+                )
+                _uiMessage.value = fixedResult.logSummary
+            }
+        }
+    }
+
+    fun applyAllSafeDiagnosticFixes(
+        onRequestNotifications: () -> Unit = {},
+        onRequestBatteryExempt: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val isFa = activeLanguageCode().startsWith("fa")
+            val rows = _diagnosticReport.value.checks.filter {
+                it.status == DiagnosticCheckStatus.FAIL || it.status == DiagnosticCheckStatus.WARNING
+            }
+            var fixedCount = 0
+            var manualCount = 0
+
+            for (row in rows) {
+                if (isSafeAutomaticDiagnosticFix(row.fixAction)) {
+                    val currentProf = settingsRepo.getActiveProfile()
+                    val res = applySingleSafeFixToState(currentProf, row.fixAction, row.fixValue, isFa)
+                    if (res.changed) {
+                        fixedCount++
+                        rerunSingleDiagnosticCheckLocked(row.id, markFixedIfOk = true)
+                    } else {
+                        manualCount++
+                    }
+                } else {
+                    manualCount++
+                }
+            }
+
+            val summary = formatFixAllSummary(fixedCount, manualCount, isFa)
+            _diagnosticReport.value = _diagnosticReport.value.copy(safeFixAppliedNote = summary)
+            _uiMessage.value = summary
+            LogRepository.i("DiagnosticsFix", summary)
+        }
+    }
+
+    fun undoDiagnosticProfileChange() {
+        val snapshot = _undoDiagnosticProfile.value ?: return
+        viewModelScope.launch {
+            val isFa = activeLanguageCode().startsWith("fa")
+            settingsRepo.saveProfile(snapshot, setActive = true)
+            _undoDiagnosticProfile.value = null
+            val note = if (isFa) "تغییرات پروفایل به حالت قبل بازگردانده شد." else "Reverted diagnostic profile changes."
+            LogRepository.i("DiagnosticsFix", note)
             _diagnosticReport.value = _diagnosticReport.value.copy(safeFixAppliedNote = note)
             _uiMessage.value = note
+            val idsToRefresh = listOf(
+                DiagnosticCheckId.ROUTING_GEO,
+                DiagnosticCheckId.DNS_LEAK,
+                DiagnosticCheckId.IPV6_LEAK,
+                DiagnosticCheckId.MTU_PROBE
+            ).filter { id -> _diagnosticReport.value.checks.any { it.id == id } }
+            for (id in idsToRefresh) {
+                rerunSingleDiagnosticCheckLocked(id, markFixedIfOk = false)
+            }
         }
+    }
+
+    private data class SingleFixApplyOutcome(
+        val changed: Boolean,
+        val logSummary: String
+    )
+
+    private suspend fun applySingleSafeFixToState(
+        prof: VpnProfile,
+        action: DiagnosticFixAction,
+        fixValue: String?,
+        isFa: Boolean
+    ): SingleFixApplyOutcome {
+        return when (action) {
+            DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT -> {
+                settingsRepo.updateSettings { s ->
+                    s.copy(
+                        lastKnownGoodEndpoint = "",
+                        lastKnownGoodEndpointSavedAtMs = 0L,
+                        lastConnectFailed = false,
+                        lastConnectError = ""
+                    )
+                }
+                val msg = if (isFa) {
+                    "دروازه ذخیره‌شده پاک شد و اسکن تازه آغاز می‌شود."
+                } else {
+                    "Cleared saved gateway cache and triggered fresh scan."
+                }
+                LogRepository.i("DiagnosticsFix", "CLEAR_STALE_GATEWAY_RECONNECT: cleared cached endpoint")
+                val state = runtimeStatus.value.state
+                if (state == VpnState.CONNECTED || state == VpnState.RECONNECTING) {
+                    vpnController.reconnectFreshScan()
+                }
+                SingleFixApplyOutcome(true, msg)
+            }
+            else -> {
+                val (updated, desc) = applyProfileFixForFinding(prof, action, fixValue, isFa)
+                    ?: return SingleFixApplyOutcome(false, "")
+                if (_undoDiagnosticProfile.value == null) {
+                    _undoDiagnosticProfile.value = prof
+                }
+                settingsRepo.saveProfile(updated, setActive = true)
+                if (action == DiagnosticFixAction.APPLY_IRAN_DAT_PRESET) {
+                    runCatching { geoResourceRepo.compileRulesForProfile(updated) }
+                }
+                LogRepository.i("DiagnosticsFix", desc)
+                SingleFixApplyOutcome(true, desc)
+            }
+        }
+    }
+
+    fun applySafeConnectionFix() {
+        applyAllSafeDiagnosticFixes()
     }
 
     fun resetLocalPorts() {
@@ -991,15 +1208,104 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun openBatteryOptimizationSettings() {
-        val pkgUri = Uri.parse("package:${appCtx.packageName}")
-        val candidates = listOf(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri),
-            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        )
-        for (candidate in candidates) {
-            if (DevicePlatform.safeStartActivity(appCtx, candidate)) return
+    fun openSystemDateSettings() {
+        val launched = DevicePlatform.safeStartActivity(appCtx, Intent(Settings.ACTION_DATE_SETTINGS))
+        if (!launched) {
+            _uiMessage.value = appCtx.getString(R.string.msg_system_settings_unavailable)
         }
-        _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
+    }
+
+    fun openBatteryOptimizationSettings() {
+        if (BatteryOptimizationPlanner.isIgnoringBatteryOptimizations(appCtx)) {
+            _batteryOptimizationIgnored.value = true
+            _uiMessage.value = appCtx.getString(R.string.msg_battery_already_exempt)
+            return
+        }
+        val pkgUri = Uri.parse("package:${appCtx.packageName}")
+        val intents = BatteryOptimizationPlanner.buildCandidateIntents(appCtx)
+        for (intent in intents) {
+            if (DevicePlatform.safeStartActivity(appCtx, intent)) return
+        }
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+        if (!DevicePlatform.safeStartActivity(appCtx, fallback)) {
+            _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
+        }
+    }
+
+    companion object {
+        val ALL_SETTINGS_SECTION_KEYS = listOf(
+            "connection",
+            "network",
+            "appearance",
+            "privacy",
+            "updates",
+            "about"
+        )
+
+        internal fun isSafeAutomaticDiagnosticFix(action: DiagnosticFixAction): Boolean =
+            action in setOf(
+                DiagnosticFixAction.APPLY_IRAN_DAT_PRESET,
+                DiagnosticFixAction.ENFORCE_IPV6_DROP,
+                DiagnosticFixAction.SWITCH_DNS_DOH,
+                DiagnosticFixAction.APPLY_PROBED_MTU,
+                DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT
+            )
+
+        internal fun applyProfileFixForFinding(
+            profile: VpnProfile,
+            action: DiagnosticFixAction,
+            fixValue: String?,
+            isFa: Boolean = false
+        ): Pair<VpnProfile, String>? = when (action) {
+            DiagnosticFixAction.APPLY_IRAN_DAT_PRESET -> {
+                val updated = GeoResourceRepository.applyIranDatSuggestionToProfile(profile)
+                val msg = if (isFa) {
+                    "قوانین iran.dat اعمال شد (block: geosite:ads، direct: geosite:ir, geosite:other)."
+                } else {
+                    "Applied iran.dat preset (block: geosite:ads, direct: geosite:ir, geosite:other)."
+                }
+                updated to msg
+            }
+            DiagnosticFixAction.ENFORCE_IPV6_DROP -> {
+                val updated = profile.copy(ipv6Enabled = false)
+                val msg = if (isFa) {
+                    "IPv6 روی پروفایل خاموش شد؛ TUN مسیر ::/0 را گرفته و در موتور مسدود می‌کند."
+                } else {
+                    "Disabled IPv6 egress so TUN captures ::/0 and drops IPv6 inside the engine."
+                }
+                updated to msg
+            }
+            DiagnosticFixAction.SWITCH_DNS_DOH -> {
+                val updated = profile.copy(
+                    dnsMode = DnsMode.DOH,
+                    customDnsPrimary = "https://cloudflare-dns.com/dns-query",
+                    customDnsSecondary = "1.1.1.1"
+                )
+                val msg = if (isFa) {
+                    "حالت DNS به DoH کلودفلر تغییر یافت."
+                } else {
+                    "Switched DNS mode to Cloudflare DoH."
+                }
+                updated to msg
+            }
+            DiagnosticFixAction.APPLY_PROBED_MTU -> {
+                val parsedMtu = fixValue?.toIntOrNull()?.coerceIn(576, 1500) ?: 1280
+                val updated = profile.copy(mtu = parsedMtu)
+                val msg = if (isFa) {
+                    "مقدار MTU پروفایل به $parsedMtu تغییر یافت."
+                } else {
+                    "Updated profile MTU to $parsedMtu."
+                }
+                updated to msg
+            }
+            else -> null
+        }
+
+        internal fun formatFixAllSummary(fixedCount: Int, manualCount: Int, isFa: Boolean): String =
+            if (isFa) {
+                "$fixedCount مورد رفع شد، $manualCount مورد نیاز به اقدام دستی دارد"
+            } else {
+                "$fixedCount fixed, $manualCount need manual action"
+            }
     }
 }

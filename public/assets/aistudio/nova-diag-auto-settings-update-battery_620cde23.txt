@@ -1,0 +1,70 @@
+TASK: 5 improvements for Nova VPN (current main, v1.0.14). Do not touch signing/secrets or Aether core flags unless stated. Phone and TV builds must both keep working (D-pad focus on every new control). Strings in English + Persian (StringResourcesParityTest must pass). Add unit tests for every pure logic piece.
+
+======================================================================
+1) DIAGNOSTICS: remove useless checks, make "Fix" really fix, and fix wrong results
+======================================================================
+Evidence from a real report (v1.0.14, VPN connected, MASQUE/H2, hev engine):
+ a) IPv6 check says FAIL "IPv6 reachable despite IPv6 disabled". Cause in code: DiagnosticsEngine.checkIpv6Leak sends the request THROUGH the SOCKS proxy (createClient(socksPort, auth)) to https://v6.ident.me/. Reaching IPv6 through the tunnel is not a leak (the WARP exit has IPv6), so this is a false positive. The REAL leak risk is different: NovaVpnService builds the TUN with IPv4 only when profile.ipv6Enabled=false (no ::/0 route), so on a dual-stack network other apps' IPv6 traffic bypasses the VPN. Fix both:
+     - TUN: when ipv6Enabled=false still add `addAddress("fd00::1",64)` + `addRoute("::",0)` so IPv6 is captured by the TUN, and make sure the engine DROPS it (hev config without ipv6 / sing-box ipv4_only) instead of leaking. Check what the TUN engines do with captured IPv6 when ipv6 is off, and make the drop explicit. Keep behaviour unchanged when ipv6Enabled=true.
+     - Check: do a DIRECT (no proxy) IPv6 request from the app process and a DIRECT IPv4 request; compare with the tunnel exit. Verify first whether the app's own process is inside or excluded from the VPN (addDisallowedApplication/protect) and make the check valid for that case; if the app is excluded and a valid leak test is impossible, report "not testable" instead of FAIL.
+ b) Geo row shows "direct=0, block=0" and the Fix text says "import a .dat file" although iran.dat IS imported (log: "geosite:category-ads-all not found in imported geo files; available: ads, all, ir, other, proxy, tld-ir"). The fix must be an action button: "Apply iran.dat preset" (use the same function the Geo dialog banner uses: block -> the `ads` tag, direct -> the `ir` tag using the app's token syntax), then recompile and re-check that direct>0 and block>0. Also block=0 means ad-blocking is not active at all - show that explicitly.
+ c) Speed test: "Latency under load 182ms (idle 689ms, delta -507ms)" is nonsense: the idle baseline was taken cold (new connection + TLS + tunnel warm-up) and the loaded probe reused a warm connection. Fix the method: warm up the client, take 3-5 idle samples on a kept-alive connection and use the median; during the 4 MB download take 3-5 samples (spaced ~300 ms) and use the median/p90; bufferbloat delta = loaded - idle, clamped at >= 0; label the result (Good < 30 ms, Moderate 30-100, Bad > 100). Also add a short UPLOAD test (e.g. POST 1-2 MB to https://speed.cloudflare.com/__up) with latency under upload load, because the user's real problem is download collapsing while uploading. Show which path was measured (via tunnel / direct) and make it work when the VPN is connected AND when it is disconnected. The user reports the speed test "does not run when the VPN is on": investigate the UI path (button disabled/hidden while connected? effectivePort null? cancelled by the diagnostics run? shared OkHttp dispatcher limit?), reproduce with a unit/fake test where possible and fix. Add a clear error message if it fails (not a silent empty result).
+ d) Report text bug: the privacy masking regex mangles timestamps ("2026-11-29 18:13:x:x::x", log lines "18:12:x:x::x.583") and corrupts words ("aether[MASKED_IPV6]xitloc"). Fix the IPv6 masking so it only matches real IPv6 addresses (require at least 3 groups and hex-only, never match HH:MM:SS or `::` inside "aether::exitloc"), add tests with those exact strings. Mask IPv4 as already done.
+ e) Remove or merge useless rows. Final structure (5 groups, each collapsed by default when everything inside is OK, expanded automatically when something is wrong):
+      1. Connection: core/route/engine, binaries present, saved gateway age, last Core ready time, exit IP/country, validation time. (Merge "Environment", "Core health", "Exit IP".)
+      2. Routing & Geo: rules counts, tags with 0 entries, direct test (Iranian site direct) vs foreign via tunnel.
+      3. Leaks & DNS: DNS leak (DoH through tunnel), IPv6 (fixed check above).
+      4. Device: VPN permission, notifications, battery optimization, always-on, clock skew (warn only if > 2 min). Captive portal check only when NOT connected.
+      5. Speed (opt-in button): download, upload, latency under load.
+    DELETE: the "3 endpoint latency" row (it duplicates the speed test and always says OK), and the MTU row unless the probe finds a SMALLER working MTU than the profile's (then it is a real finding). Do not show "Info:" lines that just restate OK ("environment is ready").
+ f) "Fix Connection" / applySafeFix currently blindly rewrites MTU=1280, IPv6 off, DoH Cloudflare, obfuscation AUTO, ping settings even if the user's values were fine. Replace it with a per-finding FIX BUTTON system:
+      - Each failing/warning row has ONE concrete fix action; rows with no automatic fix show a short manual instruction.
+      - After the user taps a fix, apply only that change, then RE-RUN only that check and show the new result (Fixed / still failing). Log what was changed. Offer "Undo" for profile changes (keep previous profile copy for the session).
+      - Fix actions: geo preset (b); IPv6 -> enable the TUN capture+drop (a); DNS leak -> switch DNS mode to DoH over the tunnel; battery -> direct request (see section 5); notifications -> request POST_NOTIFICATIONS; always-on -> open VPN settings; clock -> open Date & time settings; missing binary -> explain; MTU -> set only to the probed working value; stale saved gateway -> clear lastKnownGoodEndpoint and reconnect with a fresh scan.
+      - A top "Fix all" button runs the safe subset sequentially and shows a final "N fixed, M need manual action" summary.
+ g) Tests for: masking regex, bufferbloat computation (idle/loaded medians, clamp), fix actions on a fake profile/settings, IPv6 builder logic (ipv6Enabled false -> ::/0 route present and engine drops), and the diagnostics grouping (OK groups collapsed, failing groups expanded).
+
+======================================================================
+2) Settings screen: collapsible sections
+======================================================================
+Settings is long (SettingsScreen.kt ~1100 lines). Make every section header a collapsible row (accordion): tap the section title to expand/collapse with a smooth animation and an arrow indicator that flips (RTL aware). Default: all collapsed except the first one; remember the expanded sections across launches in DataStore (simple string set), add a small "Expand all / Collapse all" action at the top. D-pad on TV: the header is focusable, OK toggles, focus stays on the header after toggling, contents are reachable with DOWN. Keep search/anchors if any exist. Use the glass look already used (GlassKit). Accessibility: expandedState semantics + contentDescription.
+
+======================================================================
+3) Smart Auto is not really automatic
+======================================================================
+Current logic (TunnelStartOrchestrator.resolveCandidateRoutes): cached best route for the network first, then a fixed order AETHER, AETHER_PSIPHON, PSIPHON_ONLY, AETHER_TOR, TOR_ONLY; the README claims it "probes candidate routes", but it does not race or measure anything. It basically reconnects to the last thing that worked. Improve it WITHOUT slowing the fast path (cached gateway success must still connect in ~1-7 s):
+ - Keep the fast path: try the cached best route/endpoint first with the existing short timeouts.
+ - If it fails, or if the connection is slow/degraded (probe latency or measured throughput much worse than the stored score), run a bounded parallel race: start up to 2 candidates concurrently (e.g. Aether MASQUE/H2 vs Aether WireGuard, or Aether vs Psiphon) with isolated ports, take the first that passes the end-to-end data-plane validation, cancel the loser and clean up processes. Never start Tor in the race (heavy); keep Tor as last resort.
+ - Score memory per network key: store for each (route, protocol, carrier) the last success time, connect time, probe latency and a failure counter. Choose the order by score with time decay (results older than ~24 h lose weight; 3 consecutive failures demote it for 30 minutes). Do not keep returning to an old "winner" that is now failing.
+ - Re-evaluate on network change (Wi-Fi <-> mobile, new SSID/carrier): use that network's own scores, never reuse another network's winner.
+ - Add a "why" line in the UI/logs: "Smart Auto chose AETHER/MASQUE (cached 6.7 s, score X); alternatives tried: ...". Add it to the diagnostics Connection group.
+ - Keep resource use sane (battery): max 2 concurrent candidates, race only on failure/degradation, never in the background loop.
+ - Unit tests with fake clocks/launchers: fast path wins, race picks the first valid, loser is cancelled, decay and demotion, per-network isolation, no Tor in race.
+ - Update README (Smart Auto section) to describe exactly what is implemented.
+
+======================================================================
+4) In-app update dialog: show only the version change and the new changes
+======================================================================
+Currently the update area shows too much (the whole GitHub release body, auto-generated text, all assets/versions). Required:
+ - Title line: "v1.0.14  ->  v1.0.15" (installed -> new) and nothing else in the header. The installed version comes from BuildConfig.VERSION_NAME.
+ - Body: ONLY the user-facing change list, in the user's language (use the <!-- en --> / <!-- fa --> markers from release-notes/<tag>.md if present). If the user skipped several releases (installed 1.0.12, latest 1.0.15), fetch the releases between (GET /releases?per_page=10), keep only versions > installed and <= latest, and show their lists merged under one list, newest first, duplicates removed, with a small version tag before each group. No "Full Changelog" links, no asset tables, no checksums, no commit hashes, no auto-generated "What's changed / contributors" text, no other versions' download info.
+ - Buttons: Download & Install (+ progress) and Later. Show the chosen file name/size in one small line under the buttons.
+ - Same compact content in Settings -> Updates. Long lists scroll inside the dialog with the buttons pinned; D-pad focusable on TV.
+ - Parser tests: markers, no markers (fallback strips markdown/boilerplate), multi-release merge, duplicates, empty notes (show "Bug fixes and improvements" localized).
+ - CI release step: make sure release-notes/<tag>.md is used as the whole release body when it exists and that `--generate-notes` is NOT appended (it adds the noisy text). If the file is missing, generate a minimal English+Persian body from commit subjects (exclude chore(release)).
+
+======================================================================
+5) Battery optimization button must request the exemption directly
+======================================================================
+Current openBatteryOptimizationSettings() only opens the app-details / generic battery settings screen. Required (phone only; on TV keep the existing safe fallback):
+ - Add `<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />` to the main manifest.
+ - If PowerManager.isIgnoringBatteryOptimizations(packageName) is already true: show "Already exempt" and do nothing.
+ - Otherwise launch `Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))` (the system shows the one-tap Allow dialog). Only if that Intent cannot be resolved/fails, fall back to ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, then ACTION_APPLICATION_DETAILS_SETTINGS, each guarded by DevicePlatform.safeStartActivity and try/catch.
+ - Use an ActivityResult launcher (or re-check in onResume) to refresh the state after returning; update the onboarding step, Settings row and the diagnostics Device group immediately (granted / not granted), with a short message.
+ - Same behaviour from the Onboarding battery step, Settings, and the diagnostics fix button.
+ - Test the decision logic in a pure function (already exempt / intent resolvable / fallbacks).
+
+======================================================================
+FINAL
+======================================================================
+Run ./gradlew testDebugUnitTest and assembleDebug for phone and -PtvBuild=true. List changed files, and say plainly what could not be tested (real device, real dual-stack IPv6 network, race behaviour on a real network, system battery dialog).

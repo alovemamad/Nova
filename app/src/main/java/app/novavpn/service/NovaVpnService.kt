@@ -321,6 +321,7 @@ class NovaVpnService : VpnService() {
                         activeProtocol = profile.aetherProtocol,
                         errorMessage = null,
                         suggestedFix = SuggestedFixAction.NONE,
+                        smartAutoDecisionReason = null,
                         sessionProxyUser = null,
                         sessionProxyPass = null
                     )
@@ -490,6 +491,7 @@ class NovaVpnService : VpnService() {
                         activeTunEngine = tunEngine,
                         pingMs = pingMs ?: it.pingMs,
                         smartProbeStatus = null,
+                        smartAutoDecisionReason = probeMeta?.smartAutoDecisionReason ?: it.smartAutoDecisionReason,
                         reconnectAttempt = 0,
                         socksPort = socksPort,
                         httpPort = httpPort,
@@ -829,9 +831,15 @@ class NovaVpnService : VpnService() {
                 .addAddress("10.10.0.1", 24)
                 .addRoute("0.0.0.0", 0)
 
-            if (profile.ipv6Enabled) {
-                builder.addAddress("fd00::1", 64)
-                builder.addRoute("::", 0)
+            if (app.novavpn.core.tun.TunIpv6Policy.shouldConfigureTunIpv6Capture(profile.ipv6Enabled)) {
+                builder.addAddress(
+                    app.novavpn.core.tun.TunIpv6Policy.TUN_IPV6_ADDRESS,
+                    app.novavpn.core.tun.TunIpv6Policy.TUN_IPV6_PREFIX
+                )
+                builder.addRoute(
+                    app.novavpn.core.tun.TunIpv6Policy.TUN_IPV6_DEFAULT_ROUTE,
+                    app.novavpn.core.tun.TunIpv6Policy.TUN_IPV6_DEFAULT_ROUTE_PREFIX
+                )
             }
 
             builder.addDnsServer(plan.primaryDnsServer)

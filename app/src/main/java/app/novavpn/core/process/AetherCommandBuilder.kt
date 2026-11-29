@@ -32,7 +32,8 @@ data class BuiltLaunchPlan(
     val finalSocksPort: Int,
     val finalHttpPort: Int?,
     val sessionAuth: SessionProxyAuth?,
-    val generatedConfigFiles: List<File>
+    val generatedConfigFiles: List<File>,
+    val workDir: File? = null
 ) {
     val aetherArgs: List<String>? get() = stages.firstOrNull { it.adapter == AetherCoreAdapter }?.args
 }
@@ -62,12 +63,20 @@ object AetherCommandBuilder {
         forceQuickReconnect: Boolean? = null,
         endpointOverride: String? = null,
         scanLevelOverride: Int? = null,
-        readinessTimeoutOverrideMs: Long? = null
+        readinessTimeoutOverrideMs: Long? = null,
+        socksPortOverride: Int? = null,
+        httpPortOverride: Int? = null,
+        workDirOverride: File? = null
     ): Result<BuiltLaunchPlan> = runCatching {
-        val socksPort = settings.localSocksPort
+        val effectiveWorkDir = (workDirOverride ?: workDir).apply { mkdirs() }
+        val socksPort = socksPortOverride ?: settings.localSocksPort
         require(InputValidators.validatePort(socksPort).isValid) { "Invalid local SOCKS5 port: $socksPort" }
 
-        val httpPort = if (settings.vpnMode == VpnMode.PROXY_ONLY) settings.localHttpPort else null
+        val httpPort = if (settings.vpnMode == VpnMode.PROXY_ONLY) {
+            httpPortOverride ?: settings.localHttpPort
+        } else {
+            null
+        }
         if (httpPort != null) {
             require(InputValidators.validatePort(httpPort).isValid) { "Invalid local HTTP port: $httpPort" }
             require(httpPort != socksPort) { "SOCKS5 and HTTP ports must be distinct" }
@@ -125,7 +134,7 @@ object AetherCommandBuilder {
             RouteChain.AETHER, RouteChain.SMART_AUTO -> {
                 val args = AetherCoreAdapter.buildTunnelArgs(
                     nativeDir = nativeDir,
-                    workDir = workDir,
+                    workDir = effectiveWorkDir,
                     socksBindAddress = "$bindHost:$socksPort",
                     httpBindAddress = httpPort?.let { "$bindHost:$it" },
                     profile = profile,
@@ -156,7 +165,7 @@ object AetherCommandBuilder {
             RouteChain.PSIPHON_ONLY -> {
                 val args = AetherCoreAdapter.buildTunnelArgs(
                     nativeDir = nativeDir,
-                    workDir = workDir,
+                    workDir = effectiveWorkDir,
                     socksBindAddress = "$bindHost:$socksPort",
                     httpBindAddress = httpPort?.let { "$bindHost:$it" },
                     profile = profile,
@@ -180,7 +189,7 @@ object AetherCommandBuilder {
             RouteChain.AETHER_PSIPHON -> {
                 val args = AetherCoreAdapter.buildTunnelArgs(
                     nativeDir = nativeDir,
-                    workDir = workDir,
+                    workDir = effectiveWorkDir,
                     socksBindAddress = "127.0.0.1:$aetherInternalPort",
                     httpBindAddress = null,
                     profile = profile,
@@ -211,7 +220,7 @@ object AetherCommandBuilder {
             RouteChain.TOR_ONLY -> {
                 val args = AetherCoreAdapter.buildTunnelArgs(
                     nativeDir = nativeDir,
-                    workDir = workDir,
+                    workDir = effectiveWorkDir,
                     socksBindAddress = "$bindHost:$socksPort",
                     httpBindAddress = httpPort?.let { "$bindHost:$it" },
                     profile = profile,
@@ -235,7 +244,7 @@ object AetherCommandBuilder {
             RouteChain.AETHER_TOR -> {
                 val args = AetherCoreAdapter.buildTunnelArgs(
                     nativeDir = nativeDir,
-                    workDir = workDir,
+                    workDir = effectiveWorkDir,
                     socksBindAddress = "127.0.0.1:$aetherInternalPort",
                     httpBindAddress = null,
                     profile = profile,
@@ -271,9 +280,10 @@ object AetherCommandBuilder {
             finalHttpPort = httpPort,
             sessionAuth = sessionAuth,
             generatedConfigFiles = listOfNotNull(
-                File(workDir, "psiphon-config.json").takeIf { it.exists() },
-                File(workDir, "tor-bridges.txt").takeIf { it.exists() }
-            )
+                File(effectiveWorkDir, "psiphon-config.json").takeIf { it.exists() },
+                File(effectiveWorkDir, "tor-bridges.txt").takeIf { it.exists() }
+            ),
+            workDir = effectiveWorkDir
         )
     }
 }

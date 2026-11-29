@@ -4,17 +4,25 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,10 +57,18 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -77,10 +93,11 @@ import app.novavpn.domain.model.LogEntry
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.UpdateInfo
 import app.novavpn.domain.model.VpnMode
+import app.novavpn.ui.NovaVpnViewModel
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
+import app.novavpn.ui.glass.GlassCard
 import app.novavpn.ui.glass.GlassDivider
-import app.novavpn.ui.glass.GlassGroup
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
 import app.novavpn.ui.glass.GlassRow
@@ -112,6 +129,20 @@ fun SettingsScreen(
     geoActionError: String? = null,
     onRefreshBatteryOptimizationState: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onToggleSection: (String) -> Unit = { sectionId ->
+        onUpdateSettings { s ->
+            val next = s.expandedSettingsSections.toMutableSet()
+            if (!next.add(sectionId)) next.remove(sectionId)
+            s.copy(expandedSettingsSections = next)
+        }
+    },
+    onSetAllSectionsExpanded: (Boolean) -> Unit = { expandAll ->
+        onUpdateSettings { s ->
+            s.copy(
+                expandedSettingsSections = if (expandAll) NovaVpnViewModel.ALL_SETTINGS_SECTION_KEYS.toSet() else emptySet()
+            )
+        }
+    },
     onLoadApps: () -> Unit,
     onExportBackup: ((String) -> Unit) -> Unit,
     onImportBackup: (String) -> Unit,
@@ -166,6 +197,9 @@ fun SettingsScreen(
     var showSystemKillSwitchDialog by remember { mutableStateOf(false) }
     var showGeoResourcesDialog by remember { mutableStateOf(false) }
 
+    val expandedSections = settings.expandedSettingsSections
+    val allExpanded = NovaVpnViewModel.ALL_SETTINGS_SECTION_KEYS.all { it in expandedSections }
+
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -177,21 +211,36 @@ fun SettingsScreen(
             PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
         },
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Text(
-                text = stringResource(R.string.settings_title),
-                style = MaterialTheme.typography.headlineMedium,
-                color = look.textPrimary,
-                modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = look.textPrimary
+                )
+                GlassCapsuleButton(
+                    text = stringResource(if (allExpanded) R.string.settings_collapse_all else R.string.settings_expand_all),
+                    onClick = { onSetAllSectionsExpanded(!allExpanded) },
+                    modifier = Modifier.testTag("settings_expand_collapse_all")
+                )
+            }
         }
 
         // 1. CONNECTION
-        item {
-            GlassGroup(
+        item(key = "section_connection") {
+            GlassAccordionSection(
+                sectionId = "connection",
                 title = stringResource(R.string.settings_cat_connection),
+                icon = GlassIcons.Bolt,
+                expanded = "connection" in expandedSections,
+                onToggle = { onToggleSection("connection") },
+                headerFocusRequester = firstSettingFocus,
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -208,7 +257,6 @@ fun SettingsScreen(
                         ),
                         selected = settings.vpnMode,
                         onSelect = { mode -> onUpdateSettings { it.copy(vpnMode = mode) } },
-                        firstOptionFocusRequester = firstSettingFocus,
                         modifier = Modifier.testTag("settings_mode_segmented")
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -309,9 +357,13 @@ fun SettingsScreen(
         }
 
         // 2. NETWORK
-        item {
-            GlassGroup(
+        item(key = "section_network") {
+            GlassAccordionSection(
+                sectionId = "network",
                 title = stringResource(R.string.settings_cat_network),
+                icon = GlassIcons.Globe,
+                expanded = "network" in expandedSections,
+                onToggle = { onToggleSection("network") },
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
                 GlassRow(
@@ -367,9 +419,13 @@ fun SettingsScreen(
         }
 
         // 3. APPEARANCE
-        item {
-            GlassGroup(
+        item(key = "section_appearance") {
+            GlassAccordionSection(
+                sectionId = "appearance",
                 title = stringResource(R.string.settings_cat_appearance),
+                icon = GlassIcons.Palette,
+                expanded = "appearance" in expandedSections,
+                onToggle = { onToggleSection("appearance") },
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
                 Column(
@@ -552,9 +608,13 @@ fun SettingsScreen(
         }
 
         // 4. PRIVACY (App Lock & Hide from Recents intentionally removed)
-        item {
-            GlassGroup(
+        item(key = "section_privacy") {
+            GlassAccordionSection(
+                sectionId = "privacy",
                 title = stringResource(R.string.settings_cat_privacy),
+                icon = GlassIcons.LockShield,
+                expanded = "privacy" in expandedSections,
+                onToggle = { onToggleSection("privacy") },
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
                 GlassSwitchRow(
@@ -597,9 +657,13 @@ fun SettingsScreen(
         }
 
         // 5. UPDATES (GitHub alovemamad/Nova)
-        item {
-            GlassGroup(
+        item(key = "section_updates") {
+            GlassAccordionSection(
+                sectionId = "updates",
                 title = stringResource(R.string.settings_cat_updates),
+                icon = GlassIcons.Download,
+                expanded = "updates" in expandedSections,
+                onToggle = { onToggleSection("updates") },
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
                 Column(
@@ -716,67 +780,30 @@ fun SettingsScreen(
                                     )
                                 }
                                 updateInfo.updateAvailable && updateInfo.latestTag != null -> {
-                                    GlassBadge(
-                                        text = fmtDigits(stringResource(R.string.updates_available, updateInfo.latestTag)),
+                                    val cleanInstalled = (updateInfo.installedVersion.ifBlank { BuildConfig.VERSION_NAME })
+                                        .trim().removePrefix("v").removePrefix("V")
+                                    val cleanLatest = updateInfo.latestTag.trim().removePrefix("v").removePrefix("V")
+                                    Text(
+                                        text = fmtDigits(stringResource(R.string.update_version_transition, cleanInstalled, cleanLatest)),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
                                         color = look.accent
                                     )
-                                    if (!updateInfo.apkAssetName.isNullOrBlank()) {
-                                        val targetIsTv = updateInfo.apkAssetName.contains("-TV-", ignoreCase = true)
-                                        val platformLabel = stringResource(
-                                            if (targetIsTv) R.string.update_platform_tv
-                                            else R.string.update_platform_phone
-                                        )
-                                        val targetSize = updateInfo.apkSizeBytes
-                                            ?.takeIf { it > 0L }
-                                            ?.let { fmtDigits(formatBytes(it)) }
-                                        Text(
-                                            text = if (targetSize != null) {
-                                                fmtDigits(
-                                                    stringResource(
-                                                        R.string.update_target_asset,
-                                                        updateInfo.apkAssetName,
-                                                        platformLabel,
-                                                        targetSize
-                                                    )
-                                                )
-                                            } else {
-                                                fmtDigits(
-                                                    stringResource(
-                                                        R.string.update_target_asset_nosize,
-                                                        updateInfo.apkAssetName,
-                                                        platformLabel
-                                                    )
-                                                )
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = look.textSecondary
-                                        )
-                                    }
-                                    if (!updateInfo.releaseNotes.isNullOrBlank()) {
-                                        Text(
-                                            text = fmtDigits(
-                                                stringResource(
-                                                    R.string.update_whats_new,
-                                                    updateInfo.latestTag
-                                                )
-                                            ),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = look.accent
-                                        )
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(max = 220.dp)
-                                                .verticalScroll(rememberScrollState())
-                                                .tvReadOnlyFocusable(RoundedCornerShape(12.dp))
-                                        ) {
-                                            SelectionContainer {
-                                                Text(
-                                                    text = updateInfo.releaseNotes,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = look.textSecondary
-                                                )
-                                            }
+                                    val notesText = updateInfo.releaseNotes?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.update_empty_notes)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .tvReadOnlyFocusable(RoundedCornerShape(12.dp))
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = notesText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = look.textSecondary
+                                            )
                                         }
                                     }
                                     if (updateInfo.downloading) {
@@ -838,19 +865,34 @@ fun SettingsScreen(
                                                         modifier = Modifier.testTag("settings_download_update_button")
                                                     )
                                                 }
-                                            }
-                                            if (!updateInfo.releaseUrl.isNullOrBlank()) {
-                                                GlassCapsuleButton(
-                                                    text = stringResource(R.string.updates_open_github),
-                                                    icon = GlassIcons.Link,
-                                                    onClick = {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.releaseUrl))
-                                                        if (!DevicePlatform.safeStartActivity(context, intent)) {
-                                                            onPostMessage(context.getString(R.string.msg_no_app_available))
+                                                !updateInfo.releaseUrl.isNullOrBlank() -> {
+                                                    GlassCapsuleButton(
+                                                        text = stringResource(R.string.updates_open_github),
+                                                        icon = GlassIcons.Link,
+                                                        prominent = true,
+                                                        onClick = {
+                                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.releaseUrl))
+                                                            if (!DevicePlatform.safeStartActivity(context, intent)) {
+                                                                onPostMessage(context.getString(R.string.msg_no_app_available))
+                                                            }
                                                         }
-                                                    }
-                                                )
+                                                    )
+                                                }
                                             }
+                                        }
+                                        if (!updateInfo.apkAssetName.isNullOrBlank()) {
+                                            val sizeLabel = updateInfo.apkSizeBytes
+                                                ?.takeIf { it > 0L }
+                                                ?.let { fmtDigits(formatBytes(it)) }
+                                            Text(
+                                                text = if (sizeLabel != null) {
+                                                    fmtDigits(stringResource(R.string.update_asset_compact, updateInfo.apkAssetName, sizeLabel))
+                                                } else {
+                                                    updateInfo.apkAssetName
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = look.textMuted
+                                            )
                                         }
                                     }
                                 }
@@ -878,9 +920,13 @@ fun SettingsScreen(
         }
 
         // 6. ABOUT
-        item {
-            GlassGroup(
+        item(key = "section_about") {
+            GlassAccordionSection(
+                sectionId = "about",
                 title = stringResource(R.string.settings_cat_about),
+                icon = GlassIcons.Info,
+                expanded = "about" in expandedSections,
+                onToggle = { onToggleSection("about") },
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
                 val buildVariantLabel = stringResource(
@@ -1105,5 +1151,99 @@ private fun SettingsOptionPill(
             color = if (selected) look.textPrimary else look.textSecondary,
             maxLines = 1
         )
+    }
+}
+
+internal fun accordionChevronRotation(expanded: Boolean, isRtl: Boolean): Float =
+    if (!expanded) 0f else if (isRtl) -90f else 90f
+
+@Composable
+private fun GlassAccordionSection(
+    sectionId: String,
+    title: String,
+    icon: ImageVector,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    headerFocusRequester: FocusRequester? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val look = LocalGlassLook.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val stateLabel = stringResource(
+        if (expanded) R.string.settings_section_expanded else R.string.settings_section_collapsed
+    )
+    val chevronRot by animateFloatAsState(
+        targetValue = accordionChevronRotation(expanded = expanded, isRtl = isRtl),
+        animationSpec = tween(durationMillis = 220),
+        label = "accordion_chevron_$sectionId"
+    )
+    val headerShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+
+    GlassCard(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .tvFocusable(
+                        shape = headerShape,
+                        scaleOnFocus = 1.015f,
+                        role = Role.Button,
+                        focusRequester = headerFocusRequester,
+                        onClick = onToggle
+                    )
+                    .semantics {
+                        stateDescription = stateLabel
+                        contentDescription = "$title, $stateLabel"
+                    }
+                    .testTag("settings_accordion_$sectionId")
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (expanded) look.accent else look.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = look.textPrimary
+                    )
+                }
+                Icon(
+                    imageVector = GlassIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = look.textSecondary,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = chevronRot }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                ) {
+                    GlassDivider()
+                    content()
+                }
+            }
+        }
     }
 }

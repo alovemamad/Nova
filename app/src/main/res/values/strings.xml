@@ -369,4 +369,54 @@
     <string name="stats_diag_status_warn">Warning</string>
     <string name="stats_diag_status_fail">Fail</string>
     <string name="stats_diag_status_running">Running</string>
+
+    <!-- Settings Accordions -->
+    <string name="settings_expand_all">Expand all</string>
+    <string name="settings_collapse_all">Collapse all</string>
+    <string name="settings_section_expanded">Expanded</string>
+    <string name="settings_section_collapsed">Collapsed</string>
+
+    <!-- Diagnostics 5-Group & Per-Finding Fix Actions -->
+    <string name="diag_group_connection">Connection</string>
+    <string name="diag_group_routing_geo">Routing &amp; Geo</string>
+    <string name="diag_group_leaks_dns">Leaks &amp; DNS</string>
+    <string name="diag_group_device">Device</string>
+    <string name="diag_group_speed">Speed</string>
+    <string name="diag_fix_all">Fix all</string>
+    <string name="diag_undo">Undo</string>
+    <string name="diag_fixed_badge">Fixed</string>
+    <string name="diag_fix_action">Fix</string>
+    <string name="diag_fix_apply_iran_dat">Apply iran.dat preset</string>
+    <string name="diag_fix_switch_doh">Switch DNS to DoH</string>
+    <string name="diag_fix_enforce_ipv6_drop">Enforce IPv6 drop</string>
+    <string name="diag_fix_set_mtu">Set MTU to %1$d</string>
+    <string name="diag_fix_clear_gateway">Clear cache &amp; reconnect</string>
+    <string name="diag_fix_battery">Request exemption</string>
+    <string name="diag_fix_notifications">Allow notifications</string>
+    <string name="diag_fix_open_vpn_settings">Open VPN Settings</string>
+    <string name="diag_fix_open_date_settings">Open Date Settings</string>
+
+    <!-- Speed & Upload Bufferbloat -->
+    <string name="stats_speed_sub_v2">Downloads ~4 MB and uploads ~1.5 MB on demand to measure throughput and latency under load</string>
+    <string name="speed_download_label">Download: %1$s Mbps (%2$s in %3$s ms)</string>
+    <string name="speed_upload_label">Upload: %1$s Mbps (%2$s in %3$s ms)</string>
+    <string name="speed_path_tunnel">Path: Via tunnel</string>
+    <string name="speed_path_direct">Path: Direct (VPN off)</string>
+    <string name="speed_bufferbloat_line">%1$s load: %2$s ms (p90 %3$s ms, idle %4$s ms, delta +%5$s ms · %6$s)</string>
+    <string name="speed_phase_dl">Download</string>
+    <string name="speed_phase_ul">Upload</string>
+    <string name="speed_grade_good">Good</string>
+    <string name="speed_grade_moderate">Moderate</string>
+    <string name="speed_grade_bad">Bad</string>
+
+    <!-- Battery Exemption & Compact Update Dialog -->
+    <string name="msg_battery_already_exempt">Already exempt from battery optimization</string>
+    <string name="msg_battery_granted">Battery optimization exemption granted</string>
+    <string name="msg_battery_not_granted">Battery optimization exemption not granted</string>
+    <string name="onb_battery_perm">Battery Optimization</string>
+    <string name="onb_battery_granted">Exempted</string>
+    <string name="onb_battery_required">Tap to allow unrestricted background run</string>
+    <string name="update_version_transition">v%1$s  →  v%2$s</string>
+    <string name="update_empty_notes">Bug fixes and improvements</string>
+    <string name="update_asset_compact">%1$s · %2$s</string>
 </resources>

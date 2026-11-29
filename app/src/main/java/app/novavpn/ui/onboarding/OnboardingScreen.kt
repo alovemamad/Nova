@@ -2,10 +2,12 @@ package app.novavpn.ui.onboarding
 
 import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -65,6 +67,7 @@ import com.example.R
 @Composable
 fun OnboardingScreen(
     prepareVpnIntent: () -> android.content.Intent?,
+    batteryOptimizationIgnored: Boolean = false,
     onOpenBatterySettings: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     onPostMessage: (String) -> Unit = {},
@@ -76,7 +79,12 @@ fun OnboardingScreen(
     val continueFocus = remember { FocusRequester() }
     var page by remember { mutableIntStateOf(0) }
     var vpnGranted by remember { mutableStateOf(prepareVpnIntent() == null) }
-    var notifGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) }
+    var notifGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
 
     BackHandler(enabled = page > 0) {
         page--
@@ -250,22 +258,30 @@ fun OnboardingScreen(
                                         }
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                GlassDivider()
+                                GlassRow(
+                                    title = stringResource(R.string.onb_battery_perm),
+                                    subtitle = stringResource(
+                                        if (batteryOptimizationIgnored) R.string.onb_battery_granted
+                                        else R.string.onb_battery_required
+                                    ),
+                                    icon = GlassIcons.Shield,
+                                    iconTint = if (batteryOptimizationIgnored) look.success else look.warning,
+                                    onClick = onOpenBatterySettings,
+                                    modifier = Modifier.testTag("onboarding_battery_row")
                                 ) {
-                                    GlassCapsuleButton(
-                                        text = stringResource(R.string.onb_battery),
-                                        onClick = onOpenBatterySettings,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    GlassCapsuleButton(
-                                        text = stringResource(R.string.onb_always_on),
-                                        onClick = onOpenVpnSettings,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    if (batteryOptimizationIgnored) {
+                                        Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
+                                    } else {
+                                        Text(stringResource(R.string.onb_allow), color = look.accent, fontWeight = FontWeight.Bold)
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.onb_always_on),
+                                    onClick = onOpenVpnSettings,
+                                    modifier = Modifier.fillMaxWidth().testTag("onboarding_always_on_button")
+                                )
                             }
                         }
                     }

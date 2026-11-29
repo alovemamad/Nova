@@ -163,4 +163,249 @@ class DiagnosticsEngineTest {
         assertTrue("Loopback IPv4 should remain readable", formatted.contains("127.0.0.1"))
         assertTrue("Report should preserve Speed result", formatted.contains("25.50 Mbps"))
     }
+
+    @Test
+    fun `maskSensitiveReportText preserves timestamps and colons in identifiers while masking IPv6`() {
+        val sample = """
+            Generated: 2026-11-29 18:13:45
+            18:12:45.583 I/SmartAuto: carrier aether::exitloc ready
+            Peer v6=2001:0db8:85a3:0000:0000:8a2e:0370:7334 and [2606:4700::1111]
+        """.trimIndent()
+
+        val masked = DiagnosticsEngine.maskSensitiveReportText(sample)
+        assertTrue("Timestamp date/time mangled: $masked", masked.contains("2026-11-29 18:13:45"))
+        assertTrue("Log timestamp HH:MM:SS.mmm mangled: $masked", masked.contains("18:12:45.583"))
+        assertTrue("Double-colon identifier mangled: $masked", masked.contains("aether::exitloc"))
+        assertFalse("Full IPv6 leaked: $masked", masked.contains("0370:7334"))
+        assertFalse("Compressed IPv6 leaked: $masked", masked.contains("1111"))
+    }
+
+    @Test
+    fun `median p90 clamped delta and bufferbloat grade calculations are exact`() {
+        assertEquals(45, DiagnosticsEngine.medianInt(listOf(100, 30, 40, 50)))
+        assertEquals(45, DiagnosticsEngine.medianInt(listOf(10, 45, 90)))
+        assertEquals(90, DiagnosticsEngine.percentile90Int(listOf(10, 20, 30, 40, 50, 60, 70, 80, 90, 100)))
+        assertEquals(0, DiagnosticsEngine.computeBufferbloatDeltaMs(50, 35))
+        assertEquals(app.novavpn.domain.model.BufferbloatGrade.GOOD, DiagnosticsEngine.classifyBufferbloatGrade(25))
+        assertEquals(app.novavpn.domain.model.BufferbloatGrade.MODERATE, DiagnosticsEngine.classifyBufferbloatGrade(30))
+        assertEquals(app.novavpn.domain.model.BufferbloatGrade.BAD, DiagnosticsEngine.classifyBufferbloatGrade(120))
+    }
+
+    @Test
+    fun `evaluateIpv6LeakResult returns WARNING when app is self-excluded and FAIL on real leak`() {
+        val excluded = DiagnosticsEngine.evaluateIpv6LeakResult(
+            vpnConnected = true,
+            ipv6Enabled = false,
+            selfExcludedFromVpn = true,
+            directIpv6Reachable = true,
+            directIpv6Ip = "2001:db8::1",
+            tunnelExitIp = "203.0.113.5",
+            isFa = false
+        )
+        assertEquals(DiagnosticCheckStatus.WARNING, excluded.status)
+        assertNull(excluded.safe)
+        assertTrue(excluded.summary.contains("Not testable", ignoreCase = true))
+
+        val leaked = DiagnosticsEngine.evaluateIpv6LeakResult(
+            vpnConnected = true,
+            ipv6Enabled = false,
+            selfExcludedFromVpn = false,
+            directIpv6Reachable = true,
+            directIpv6Ip = "2001:db8::1",
+            tunnelExitIp = "203.0.113.5",
+            isFa = false
+        )
+        assertEquals(DiagnosticCheckStatus.FAIL, leaked.status)
+        assertEquals(false, leaked.safe)
+        assertEquals(app.novavpn.domain.model.DiagnosticFixAction.ENFORCE_IPV6_DROP, leaked.fixAction)
+
+        val protectedRow = DiagnosticsEngine.evaluateIpv6LeakResult(
+            vpnConnected = true,
+            ipv6Enabled = false,
+            selfExcludedFromVpn = false,
+            directIpv6Reachable = false,
+            directIpv6Ip = null,
+            tunnelExitIp = "203.0.113.5",
+            isFa = false
+        )
+        assertEquals(DiagnosticCheckStatus.OK, protectedRow.status)
+        assertEquals(true, protectedRow.safe)
+    }
+
+    @Test
+    fun `5-group mapping auto-expand helper and plain-text Info omission work as expected`() {
+        assertEquals(app.novavpn.domain.model.DiagnosticGroup.CONNECTION, DiagnosticsEngine.groupForCheck(DiagnosticCheckId.CORE_HEALTH))
+        assertEquals(app.novavpn.domain.model.DiagnosticGroup.ROUTING_GEO, DiagnosticsEngine.groupForCheck(DiagnosticCheckId.ROUTING_GEO))
+        assertEquals(app.novavpn.domain.model.DiagnosticGroup.LEAKS_DNS, DiagnosticsEngine.groupForCheck(DiagnosticCheckId.IPV6_LEAK))
+        assertEquals(app.novavpn.domain.model.DiagnosticGroup.DEVICE, DiagnosticsEngine.groupForCheck(DiagnosticCheckId.DEVICE_BATTERY))
+        assertEquals(app.novavpn.domain.model.DiagnosticGroup.SPEED, DiagnosticsEngine.groupForCheck(DiagnosticCheckId.SPEED_TEST))
+
+        val okRow = DiagnosticCheckRow(
+            id = DiagnosticCheckId.DNS_LEAK,
+            title = "DNS Leak",
+            status = DiagnosticCheckStatus.OK,
+            summary = "DoH active",
+            explanation = "Redundant explanation on OK check",
+            group = app.novavpn.domain.model.DiagnosticGroup.LEAKS_DNS
+        )
+        val warnRow = DiagnosticCheckRow(
+            id = DiagnosticCheckId.DEVICE_BATTERY,
+            title = "Battery",
+            status = DiagnosticCheckStatus.WARNING,
+            summary = "Optimization active",
+            explanation = "Doze may pause sockets",
+            group = app.novavpn.domain.model.DiagnosticGroup.DEVICE
+        )
+        assertFalse(DiagnosticsEngine.shouldExpandDiagnosticGroup(listOf(okRow)))
+        assertTrue(DiagnosticsEngine.shouldExpandDiagnosticGroup(listOf(okRow, warnRow)))
+        assertTrue(DiagnosticsEngine.shouldExpandDiagnosticGroup(emptyList(), speedTestError = "timeout"))
+
+        val formatted = DiagnosticsEngine.formatPlainTextReport(
+            DiagnosticReport(checks = listOf(okRow, warnRow), timestampMs = 1_750_000_000_000L),
+            logLines = emptyList(),
+            languageCode = "en"
+        )
+        assertFalse("OK row should omit Info line", formatted.contains("Redundant explanation on OK check"))
+        assertTrue("Warning row should preserve Info line", formatted.contains("Info: Doze may pause sockets"))
+    }
+
+    @Test
+    fun `runSpeedAndBufferbloatTest measures download and upload throughput and reports unreachable errors`() = runBlocking {
+        val server = ServerSocket(0)
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                while (!server.isClosed) {
+                    val sock = server.accept()
+                    thread(isDaemon = true) {
+                        sock.use { s ->
+                            val input = s.getInputStream()
+                            val headerBuf = StringBuilder()
+                            var prev = -1
+                            var matched = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) break
+                                headerBuf.append(b.toChar())
+                                if ((matched == 0 && b == '\r'.code) ||
+                                    (matched == 1 && prev == '\r'.code && b == '\n'.code) ||
+                                    (matched == 2 && prev == '\n'.code && b == '\r'.code) ||
+                                    (matched == 3 && prev == '\r'.code && b == '\n'.code)
+                                ) {
+                                    matched++
+                                    if (matched == 4) break
+                                } else {
+                                    matched = if (b == '\r'.code) 1 else 0
+                                }
+                                prev = b
+                            }
+                            val reqHeader = headerBuf.toString()
+                            val contentLength = Regex("""(?im)^Content-Length:\s*(\d+)""")
+                                .find(reqHeader)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                            if (contentLength > 0) {
+                                val drain = ByteArray(8192)
+                                var left = contentLength
+                                while (left > 0) {
+                                    val r = input.read(drain, 0, minOf(drain.size, left))
+                                    if (r <= 0) break
+                                    left -= r
+                                }
+                            }
+                            val out = s.getOutputStream()
+                            when {
+                                reqHeader.startsWith("GET /__down") -> {
+                                    val payload = ByteArray(128 * 1024) { 0x41 }
+                                    out.write("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                                    out.write(payload)
+                                }
+                                reqHeader.startsWith("POST /__up") -> {
+                                    out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray())
+                                }
+                                else -> {
+                                    out.write("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                }
+                            }
+                            out.flush()
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val engine = DiagnosticsEngine()
+            val port = server.localPort
+            val res = engine.runSpeedAndBufferbloatTest(
+                socksPort = null,
+                auth = null,
+                vpnConnected = false,
+                probeUrl = "http://127.0.0.1:$port/generate_204",
+                downloadUrl = "http://127.0.0.1:$port/__down",
+                uploadUrl = "http://127.0.0.1:$port/__up",
+                downloadTargetBytes = 128L * 1024L,
+                uploadTargetBytes = 64L * 1024L,
+                onProgress = {}
+            )
+            assertTrue("Expected success, got $res", res.isSuccess)
+            val speed = res.getOrThrow()
+            assertEquals(128L * 1024L, speed.bytesDownloaded)
+            assertEquals(64L * 1024L, speed.bytesUploaded)
+            assertTrue(speed.downloadMbps > 0.0)
+            assertTrue(speed.uploadMbps > 0.0)
+            assertFalse(speed.viaTunnel)
+            assertNull(speed.errorMessage)
+        } finally {
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
+
+        // Unreachable endpoint surfaces explicit failure (no stale baseline)
+        val deadServer = ServerSocket(0)
+        val deadPort = deadServer.localPort
+        deadServer.close()
+        val failRes = DiagnosticsEngine().runSpeedAndBufferbloatTest(
+            socksPort = null,
+            auth = null,
+            vpnConnected = false,
+            probeUrl = "http://127.0.0.1:$deadPort/generate_204",
+            downloadUrl = "http://127.0.0.1:$deadPort/__down",
+            uploadUrl = "http://127.0.0.1:$deadPort/__up",
+            onProgress = {}
+        )
+        assertTrue(failRes.isFailure)
+    }
+
+    @Test
+    fun `safe diagnostic fix helpers modify profile deterministically and format summary`() {
+        val prof = app.novavpn.domain.model.VpnProfile(
+            id = "fix1",
+            name = "FixTest",
+            mtu = 1400,
+            ipv6Enabled = true,
+            dnsMode = app.novavpn.domain.model.DnsMode.PLAIN
+        )
+        val (noV6, _) = app.novavpn.ui.NovaVpnViewModel.applyProfileFixForFinding(
+            prof,
+            app.novavpn.domain.model.DiagnosticFixAction.ENFORCE_IPV6_DROP,
+            null
+        )!!
+        assertFalse(noV6.ipv6Enabled)
+
+        val (dohProf, _) = app.novavpn.ui.NovaVpnViewModel.applyProfileFixForFinding(
+            prof,
+            app.novavpn.domain.model.DiagnosticFixAction.SWITCH_DNS_DOH,
+            null
+        )!!
+        assertEquals(app.novavpn.domain.model.DnsMode.DOH, dohProf.dnsMode)
+
+        val (mtuProf, _) = app.novavpn.ui.NovaVpnViewModel.applyProfileFixForFinding(
+            prof,
+            app.novavpn.domain.model.DiagnosticFixAction.APPLY_PROBED_MTU,
+            "1280"
+        )!!
+        assertEquals(1280, mtuProf.mtu)
+
+        assertTrue(app.novavpn.ui.NovaVpnViewModel.isSafeAutomaticDiagnosticFix(app.novavpn.domain.model.DiagnosticFixAction.ENFORCE_IPV6_DROP))
+        assertFalse(app.novavpn.ui.NovaVpnViewModel.isSafeAutomaticDiagnosticFix(app.novavpn.domain.model.DiagnosticFixAction.REQUEST_BATTERY_EXEMPT))
+        assertEquals("2 fixed, 1 need manual action", app.novavpn.ui.NovaVpnViewModel.formatFixAllSummary(2, 1, isFa = false))
+    }
 }

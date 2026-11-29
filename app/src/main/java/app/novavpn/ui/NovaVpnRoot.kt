@@ -1,8 +1,10 @@
 package app.novavpn.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +40,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,12 +49,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -59,6 +65,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import app.novavpn.core.BatteryExemptResolution
+import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.SuggestedFixAction
@@ -148,8 +156,21 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val geoActionError by viewModel.geoActionError.collectAsStateWithLifecycle()
         val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
         val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
+        val undoDiagnosticProfile by viewModel.undoDiagnosticProfile.collectAsStateWithLifecycle()
 
         val context = LocalContext.current
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    viewModel.refreshBatteryOptimizationCheckIfPresent()
+                    viewModel.refreshNotificationsCheckIfPresent()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
         val snackbarHostState = remember { SnackbarHostState() }
         LaunchedEffect(uiMessage) {
             val msg = uiMessage
@@ -237,6 +258,82 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             }
         }
 
+        var awaitingBatteryDirectResult by remember { mutableStateOf(false) }
+        val batteryLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { _ ->
+            viewModel.refreshBatteryOptimizationCheckIfPresent()
+            val exemptNow = BatteryOptimizationPlanner.isIgnoringBatteryOptimizations(context)
+            if (awaitingBatteryDirectResult) {
+                awaitingBatteryDirectResult = false
+                viewModel.postMessage(
+                    context.getString(
+                        if (exemptNow) R.string.msg_battery_granted else R.string.msg_battery_not_granted
+                    )
+                )
+            }
+        }
+
+        val notificationPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { _ ->
+            viewModel.refreshNotificationsCheckIfPresent()
+        }
+
+        val handleRequestNotifications: () -> Unit = remember(notificationPermissionLauncher) {
+            {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    runCatching {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+        }
+
+        val handleRequestBatteryExemption: () -> Unit = remember(viewModel, batteryLauncher, context) {
+            {
+                val pkg = context.packageName
+                val isTvDevice = DevicePlatform.isTv(context)
+                val alreadyExempt = BatteryOptimizationPlanner.isIgnoringBatteryOptimizations(context)
+                val directIntent = BatteryOptimizationPlanner.directRequestIntent(pkg)
+                val ignoreListIntent = BatteryOptimizationPlanner.ignoreListIntent()
+                val detailsIntent = BatteryOptimizationPlanner.appDetailsIntent(pkg)
+                val resolution = BatteryOptimizationPlanner.resolveAction(
+                    isTv = isTvDevice,
+                    isAlreadyExempt = alreadyExempt,
+                    canResolveDirect = BatteryOptimizationPlanner.canResolve(context, directIntent),
+                    canResolveIgnoreList = BatteryOptimizationPlanner.canResolve(context, ignoreListIntent),
+                    canResolveAppDetails = BatteryOptimizationPlanner.canResolve(context, detailsIntent)
+                )
+                when (resolution) {
+                    BatteryExemptResolution.ALREADY_EXEMPT -> {
+                        viewModel.refreshBatteryOptimizationCheckIfPresent()
+                        viewModel.postMessage(context.getString(R.string.msg_battery_already_exempt))
+                    }
+                    BatteryExemptResolution.LAUNCH_DIRECT_REQUEST -> {
+                        awaitingBatteryDirectResult = true
+                        runCatching { batteryLauncher.launch(directIntent) }.onFailure {
+                            awaitingBatteryDirectResult = false
+                            viewModel.openBatteryOptimizationSettings()
+                        }
+                    }
+                    BatteryExemptResolution.FALLBACK_IGNORE_LIST -> {
+                        runCatching { batteryLauncher.launch(ignoreListIntent) }.onFailure {
+                            viewModel.openBatteryOptimizationSettings()
+                        }
+                    }
+                    BatteryExemptResolution.FALLBACK_APP_DETAILS -> {
+                        runCatching { batteryLauncher.launch(detailsIntent) }.onFailure {
+                            viewModel.openBatteryOptimizationSettings()
+                        }
+                    }
+                    BatteryExemptResolution.UNAVAILABLE -> {
+                        viewModel.postMessage(context.getString(R.string.msg_battery_settings_unavailable))
+                    }
+                }
+            }
+        }
+
         NovaVpnTheme(settings = settings) {
             val isTv = LocalIsTv.current
             val look = LocalGlassLook.current
@@ -262,7 +359,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                     if (!completed) {
                         OnboardingScreen(
                             prepareVpnIntent = { viewModel.prepareVpnIntent() },
-                            onOpenBatterySettings = { viewModel.openBatteryOptimizationSettings() },
+                            batteryOptimizationIgnored = batteryIgnored,
+                            onOpenBatterySettings = handleRequestBatteryExemption,
                             onOpenVpnSettings = { viewModel.openVpnSystemSettings() },
                             onPostMessage = { msg -> viewModel.postMessage(msg) },
                             onFinish = { viewModel.completeOnboarding() }
@@ -375,7 +473,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {
                                                                 SuggestedFixAction.GRANT_VPN_PERMISSION -> handleConnectOrFix()
-                                                                SuggestedFixAction.OPEN_BATTERY_SETTINGS -> viewModel.openBatteryOptimizationSettings()
+                                                                SuggestedFixAction.OPEN_BATTERY_SETTINGS -> handleRequestBatteryExemption()
                                                                 SuggestedFixAction.OPEN_VPN_SETTINGS -> viewModel.openVpnSystemSettings()
                                                                 SuggestedFixAction.RUN_DIAGNOSTICS -> {
                                                                     viewModel.runDiagnostics()
@@ -416,12 +514,27 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         diagnosticReport = diagReport,
                                                         activeTunEngine = status.activeTunEngine,
                                                         tunEnginePreference = settings.tunEnginePreference,
+                                                        undoAvailable = undoDiagnosticProfile != null,
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
                                                         onRerunFailedDiagnostics = { viewModel.rerunFailedDiagnostics() },
                                                         onCancelDiagnostics = { viewModel.cancelDiagnostics() },
                                                         onRunSpeedTest = { viewModel.runSpeedTest() },
                                                         onCancelSpeedTest = { viewModel.cancelSpeedTest() },
                                                         onApplySafeFix = { viewModel.applySafeConnectionFix() },
+                                                        onApplyDiagnosticFix = { row ->
+                                                            viewModel.applyDiagnosticFix(
+                                                                row = row,
+                                                                onRequestNotifications = handleRequestNotifications,
+                                                                onRequestBatteryExempt = handleRequestBatteryExemption
+                                                            )
+                                                        },
+                                                        onApplyAllFixes = {
+                                                            viewModel.applyAllSafeDiagnosticFixes(
+                                                                onRequestNotifications = handleRequestNotifications,
+                                                                onRequestBatteryExempt = handleRequestBatteryExemption
+                                                            )
+                                                        },
+                                                        onUndoDiagnosticFix = { viewModel.undoDiagnosticProfileChange() },
                                                         onBuildDiagnosticReport = { viewModel.buildDiagnosticsReportText() },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onClearStats = { viewModel.clearUsageStats() },
@@ -442,6 +555,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         geoActionError = geoActionError,
                                                         onRefreshBatteryOptimizationState = { viewModel.refreshBatteryOptimizationState() },
                                                         onUpdateSettings = { t -> viewModel.updateSettings(t) },
+                                                        onToggleSection = { sectionId -> viewModel.toggleSettingsSection(sectionId) },
+                                                        onSetAllSectionsExpanded = { expandAll -> viewModel.setAllSettingsSectionsExpanded(expandAll) },
                                                         onLoadApps = { viewModel.loadInstalledApps() },
                                                         onExportBackup = { cb -> viewModel.exportBackupJson(cb) },
                                                         onImportBackup = { raw -> viewModel.importBackupJson(raw) },
@@ -450,7 +565,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onDownloadUpdate = { viewModel.downloadAndInstallUpdate() },
                                                         onRetryInstallUpdate = { viewModel.retryInstallDownloadedApk() },
                                                         onOpenVpnSettings = { viewModel.openVpnSystemSettings() },
-                                                        onOpenBatterySettings = { viewModel.openBatteryOptimizationSettings() },
+                                                        onOpenBatterySettings = handleRequestBatteryExemption,
                                                         onDismissTvBuildHint = { viewModel.dismissTvBuildHint() },
                                                         onClearGeoError = { viewModel.clearGeoActionError() },
                                                         onAddGeoFromUri = { uri -> viewModel.addGeoResourceFromUri(uri) },
@@ -534,85 +649,33 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
                         if (updateInfo.isAutoPrompt && updateInfo.updateAvailable) {
                             val updateFocus = remember { FocusRequester() }
+                            val cleanInstalled = (updateInfo.installedVersion.ifBlank { BuildConfig.VERSION_NAME })
+                                .trim().removePrefix("v").removePrefix("V")
+                            val cleanLatest = updateInfo.latestTag.orEmpty()
+                                .trim().removePrefix("v").removePrefix("V")
+                            val notesText = updateInfo.releaseNotes?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.update_empty_notes)
                             GlassModalDialog(
                                 onDismissRequest = {
                                     if (!updateInfo.downloading) viewModel.snoozeUpdatePrompt()
                                 },
-                                title = stringResource(R.string.update_modal_title),
+                                title = fmtDigits(stringResource(R.string.update_version_transition, cleanInstalled, cleanLatest)),
                                 icon = GlassIcons.Download,
                                 initialFocusRequester = updateFocus
                             ) {
-                                Text(
-                                    text = fmtDigits(
-                                        stringResource(
-                                            R.string.update_modal_body,
-                                            updateInfo.latestTag.orEmpty()
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .tvReadOnlyFocusable(RoundedCornerShape(12.dp))
+                                ) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = notesText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = look.textSecondary
                                         )
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = look.textPrimary
-                                )
-                                if (!updateInfo.apkAssetName.isNullOrBlank()) {
-                                    val targetIsTv = updateInfo.apkAssetName?.contains("-TV-", ignoreCase = true)
-                                        ?: DevicePlatform.isTv(context)
-                                    val platformLabel = stringResource(
-                                        if (targetIsTv) R.string.update_platform_tv
-                                        else R.string.update_platform_phone
-                                    )
-                                    val sizeLabel = updateInfo.apkSizeBytes
-                                        ?.takeIf { it > 0L }
-                                        ?.let { fmtDigits(formatBytes(it)) }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = if (sizeLabel != null) {
-                                            fmtDigits(
-                                                stringResource(
-                                                    R.string.update_target_asset,
-                                                    updateInfo.apkAssetName.orEmpty(),
-                                                    platformLabel,
-                                                    sizeLabel
-                                                )
-                                            )
-                                        } else {
-                                            fmtDigits(
-                                                stringResource(
-                                                    R.string.update_target_asset_nosize,
-                                                    updateInfo.apkAssetName.orEmpty(),
-                                                    platformLabel
-                                                )
-                                            )
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = look.textSecondary
-                                    )
-                                }
-                                if (!updateInfo.releaseNotes.isNullOrBlank()) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Text(
-                                        text = fmtDigits(
-                                            stringResource(
-                                                R.string.update_whats_new,
-                                                updateInfo.latestTag.orEmpty()
-                                            )
-                                        ),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = look.accent
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 220.dp)
-                                            .verticalScroll(rememberScrollState())
-                                            .tvReadOnlyFocusable(RoundedCornerShape(12.dp))
-                                    ) {
-                                        SelectionContainer {
-                                            Text(
-                                                text = updateInfo.releaseNotes.orEmpty(),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = look.textSecondary
-                                            )
-                                        }
                                     }
                                 }
                                 if (updateInfo.downloading) {
@@ -702,6 +765,28 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                 )
                                             }
                                         }
+                                    }
+                                    if (!updateInfo.apkAssetName.isNullOrBlank()) {
+                                        val sizeLabel = updateInfo.apkSizeBytes
+                                            ?.takeIf { it > 0L }
+                                            ?.let { fmtDigits(formatBytes(it)) }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = if (sizeLabel != null) {
+                                                fmtDigits(
+                                                    stringResource(
+                                                        R.string.update_asset_compact,
+                                                        updateInfo.apkAssetName.orEmpty(),
+                                                        sizeLabel
+                                                    )
+                                                )
+                                            } else {
+                                                updateInfo.apkAssetName.orEmpty()
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = look.textMuted,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }

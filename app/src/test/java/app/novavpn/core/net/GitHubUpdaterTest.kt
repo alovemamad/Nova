@@ -305,4 +305,120 @@ class GitHubUpdaterTest {
         assertEquals(4000, parsedOverLimit!!.length)
         assertTrue(parsedOverLimit.endsWith("…"))
     }
+
+    @Test
+    fun `mergeReleaseNotesFromJsonArray merges skipped releases newest-first deduplicates bullets and ignores drafts`() {
+        val releasesJson = """
+            [
+              {
+                "tag_name": "v1.0.16-rc1",
+                "draft": false,
+                "prerelease": true,
+                "body": "<!-- en -->\n- Prerelease item"
+              },
+              {
+                "tag_name": "v1.0.15",
+                "draft": false,
+                "prerelease": false,
+                "body": "<!-- en -->\n- Faster Smart Auto parallel race by @alovemamad in https://github.com/alovemamad/Nova/pull/42\n- Direct battery exemption prompt\n<!-- fa -->\n- رقابت هوشمند سریع‌تر\n- درخواست مستقیم معافیت باتری"
+              },
+              {
+                "tag_name": "v1.0.14-draft",
+                "draft": true,
+                "prerelease": false,
+                "body": "Draft secret note"
+              },
+              {
+                "tag_name": "v1.0.14",
+                "draft": false,
+                "prerelease": false,
+                "body": "<!-- en -->\n- Direct battery exemption prompt\n- Fixed IPv6 leak reporting\n<!-- fa -->\n- درخواست مستقیم معافیت باتری\n- رفع نشت IPv6"
+              },
+              {
+                "tag_name": "v1.0.13",
+                "draft": false,
+                "prerelease": false,
+                "body": "<!-- en -->\n- Settings accordions\n## New Contributors\n* @alice made their first contribution in https://github.com/alovemamad/Nova/pull/30\n**Full Changelog**: https://github.com/alovemamad/Nova/compare/v1.0.12...v1.0.13"
+              },
+              {
+                "tag_name": "v1.0.12",
+                "draft": false,
+                "prerelease": false,
+                "body": "<!-- en -->\n- Old release already installed"
+              }
+            ]
+        """.trimIndent()
+
+        val mergedEn = GitHubUpdater.mergeReleaseNotesFromJsonArray(
+            releasesJsonArray = releasesJson,
+            currentVersion = "1.0.12",
+            latestVersion = "1.0.15",
+            languageCode = "en"
+        )
+        assertNotNull(mergedEn)
+        val textEn = mergedEn!!
+        // Newest-first version headings
+        val idx15 = textEn.indexOf("v1.0.15")
+        val idx14 = textEn.indexOf("v1.0.14")
+        val idx13 = textEn.indexOf("v1.0.13")
+        assertTrue(idx15 in 0 until idx14)
+        assertTrue(idx14 < idx13)
+        // Stripped PR attribution, drafts, prereleases, old version, and New Contributors noise
+        assertTrue(textEn.contains("• Faster Smart Auto parallel race"))
+        assertFalse(textEn.contains("@alovemamad"))
+        assertFalse(textEn.contains("pull/42"))
+        assertFalse(textEn.contains("Prerelease item"))
+        assertFalse(textEn.contains("Draft secret note"))
+        assertFalse(textEn.contains("Old release already installed"))
+        assertFalse(textEn.contains("New Contributors"))
+        assertFalse(textEn.contains("@alice"))
+        assertFalse(textEn.contains("Full Changelog"))
+        // Deduplicated shared bullet across 1.0.15 and 1.0.14
+        val firstOcc = textEn.indexOf("Direct battery exemption prompt")
+        assertTrue(firstOcc >= 0)
+        assertEquals(-1, textEn.indexOf("Direct battery exemption prompt", firstOcc + 1))
+
+        val mergedFa = GitHubUpdater.mergeReleaseNotesFromJsonArray(
+            releasesJsonArray = releasesJson,
+            currentVersion = "1.0.12",
+            latestVersion = "1.0.15",
+            languageCode = "fa"
+        )
+        assertNotNull(mergedFa)
+        assertTrue(mergedFa!!.contains("رقابت هوشمند سریع‌تر"))
+        assertTrue(mergedFa.contains("رفع نشت IPv6"))
+        assertFalse(mergedFa.contains("Faster Smart Auto parallel race"))
+    }
+
+    @Test
+    fun `empty release body uses localized fallback notes and populates installedVersion cleanly`() {
+        val emptyBodyJson = """
+            {
+              "tag_name": "v1.0.15",
+              "html_url": "https://github.com/alovemamad/Nova/releases/tag/v1.0.15",
+              "body": "   ",
+              "assets": []
+            }
+        """.trimIndent()
+
+        val enInfo = GitHubUpdater.parseLatestReleaseJson(
+            body = emptyBodyJson,
+            currentVersion = "v1.0.12",
+            supportedAbis = listOf("arm64-v8a"),
+            isTv = false,
+            languageCode = "en"
+        )
+        assertEquals("1.0.12", enInfo.installedVersion)
+        assertEquals("Bug fixes and improvements", enInfo.releaseNotes)
+
+        val faInfo = GitHubUpdater.parseLatestReleaseJson(
+            body = emptyBodyJson,
+            currentVersion = "1.0.12",
+            supportedAbis = listOf("arm64-v8a"),
+            isTv = false,
+            languageCode = "fa"
+        )
+        assertEquals("1.0.12", faInfo.installedVersion)
+        assertEquals("رفع اشکالات و بهبود عملکرد", faInfo.releaseNotes)
+    }
 }

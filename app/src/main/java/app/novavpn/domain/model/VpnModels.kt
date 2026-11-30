@@ -275,7 +275,12 @@ data class AppSettings(
     val snoozedUpdateTag: String? = null,
     val snoozedUpdateUntilMs: Long = 0L,
     val tvBuildHintDismissed: Boolean = false,
-    val wasVpnActiveBeforeKill: Boolean = false
+    val wasVpnActiveBeforeKill: Boolean = false,
+    val excludedGeoRules: Set<String> = emptySet(),
+    val disableAllGeoDirectRules: Boolean = false,
+    val useFullIranDatDirectList: Boolean = false,
+    val applyGeoDirectOnChainedRoutes: Boolean = false,
+    val debugConnections: Boolean = false
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 6
@@ -509,3 +514,68 @@ data class NovaBackupPayload(
     val settings: AppSettings,
     val profiles: List<VpnProfile>
 )
+
+enum class CompiledRuleDirection {
+    DIRECT,
+    BLOCK
+}
+
+data class CompiledRuleEntry(
+    val rule: String,
+    val direction: CompiledRuleDirection,
+    val sourceTag: String
+)
+
+data class TagCompilationStat(
+    val tag: String,
+    val direction: CompiledRuleDirection,
+    val includedCount: Int,
+    val totalAvailable: Int,
+    val truncated: Boolean
+)
+
+enum class DomainRuleAction {
+    DIRECT,
+    BLOCK,
+    PROXY
+}
+
+data class DomainRuleMatch(
+    val action: DomainRuleAction,
+    val matchedRule: String?,
+    val sourceLabel: String
+)
+
+enum class DomainFetchErrorType {
+    NONE,
+    RESET,
+    TIMEOUT,
+    TLS_ERROR,
+    HTTP_CODE,
+    DNS_BLOCK_PAGE,
+    NETWORK_ERROR
+}
+
+data class DomainFetchOutcome(
+    val reachable: Boolean,
+    val httpCode: Int? = null,
+    val latencyMs: Long? = null,
+    val errorType: DomainFetchErrorType = DomainFetchErrorType.NONE,
+    val errorDetail: String? = null
+)
+
+data class DomainTestResult(
+    val queryDomain: String,
+    val ruleMatch: DomainRuleMatch,
+    val systemResolvedIps: List<String> = emptyList(),
+    val systemDnsIspBlocked: Boolean = false,
+    val tunnelResolvedIps: List<String> = emptyList(),
+    val tunnelDnsIspBlocked: Boolean = false,
+    val tunnelFetch: DomainFetchOutcome? = null,
+    val directFetch: DomainFetchOutcome? = null,
+    val verdictWarning: Boolean = false,
+    val verdictMessage: String = "",
+    val canExcludeFromDirect: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+

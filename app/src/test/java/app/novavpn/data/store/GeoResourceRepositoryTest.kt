@@ -18,6 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicInteger
@@ -25,6 +26,7 @@ import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class GeoResourceRepositoryTest {
 
     private lateinit var tempDir: File

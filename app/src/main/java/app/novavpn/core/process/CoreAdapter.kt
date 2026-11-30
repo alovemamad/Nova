@@ -6,6 +6,7 @@ import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.ObfuscationProfile
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.routing.GeoRulePolicy
 import app.novavpn.domain.routing.RuleKind
 import app.novavpn.domain.routing.RoutingRuleParser
 import app.novavpn.domain.validation.InputValidators
@@ -224,11 +225,26 @@ object AetherCoreAdapter : CoreAdapter {
 
         appendUpstream(args, profile)
 
-        val directCsv = formatRoutingRulesCsv(profile.directRules, extraCompiledDirectRules)
+        val skipGeoDirectForChain = GeoRulePolicy.shouldSkipGeoDirectForChain(routeChain, settings)
+        val effectiveExtraDirect = if (skipGeoDirectForChain || settings.disableAllGeoDirectRules) {
+            emptyList()
+        } else {
+            extraCompiledDirectRules
+        }
+        val directCsv = formatRoutingRulesCsv(
+            rawRules = profile.directRules,
+            extraCompiledRules = effectiveExtraDirect,
+            excludedRules = settings.excludedGeoRules,
+            safeDefaultsOnly = skipGeoDirectForChain
+        )
         if (directCsv.isNotEmpty()) {
             args.addAll(listOf("--route-direct", directCsv))
         }
-        val blockCsv = formatRoutingRulesCsv(profile.blockRules, extraCompiledBlockRules)
+        val blockCsv = formatRoutingRulesCsv(
+            rawRules = profile.blockRules,
+            extraCompiledRules = extraCompiledBlockRules,
+            excludedRules = settings.excludedGeoRules
+        )
         if (blockCsv.isNotEmpty()) {
             args.addAll(listOf("--route-block", blockCsv))
         }
@@ -356,21 +372,34 @@ object AetherCoreAdapter : CoreAdapter {
     internal fun formatRoutingRulesCsv(
         rawRules: String,
         extraCompiledRules: List<String> = emptyList(),
-        maxCsvChars: Int = 32_000
+        maxCsvChars: Int = 32_000,
+        excludedRules: Set<String> = emptySet(),
+        safeDefaultsOnly: Boolean = false
     ): String {
-        val parsed = RoutingRuleParser.parse(rawRules)
         val combined = LinkedHashSet<String>()
-        parsed.validRules.forEach { rule ->
-            when (rule.kind) {
-                RuleKind.IP_CIDR, RuleKind.DOMAIN, RuleKind.DOMAIN_SUFFIX -> combined.add(rule.rawLine)
-                RuleKind.PORT -> combined.add("port:${rule.value}")
-                RuleKind.GEOIP, RuleKind.GEOSITE -> if (rule.value == "private") combined.add("private")
+        if (safeDefaultsOnly) {
+            GeoRulePolicy.BUILTIN_SAFE_DIRECT_RULES.forEach { safe ->
+                if (!GeoRulePolicy.isRuleExcluded(safe, excludedRules)) {
+                    combined.add(safe)
+                }
             }
-        }
-        extraCompiledRules.forEach { entry ->
-            val clean = entry.trim()
-            if (clean.isNotEmpty() && !clean.contains(',')) {
-                combined.add(clean)
+        } else {
+            val parsed = RoutingRuleParser.parse(rawRules)
+            parsed.validRules.forEach { rule ->
+                val token = when (rule.kind) {
+                    RuleKind.IP_CIDR, RuleKind.DOMAIN, RuleKind.DOMAIN_SUFFIX -> rule.rawLine
+                    RuleKind.PORT -> "port:${rule.value}"
+                    RuleKind.GEOIP, RuleKind.GEOSITE -> if (rule.value == "private") "private" else null
+                }
+                if (token != null && !GeoRulePolicy.isRuleExcluded(token, excludedRules)) {
+                    combined.add(token)
+                }
+            }
+            extraCompiledRules.forEach { entry ->
+                val clean = entry.trim()
+                if (clean.isNotEmpty() && !clean.contains(',') && !GeoRulePolicy.isRuleExcluded(clean, excludedRules)) {
+                    combined.add(clean)
+                }
             }
         }
         if (combined.isEmpty()) return ""

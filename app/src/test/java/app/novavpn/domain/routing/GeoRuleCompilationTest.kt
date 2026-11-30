@@ -122,12 +122,15 @@ class GeoRuleCompilationTest {
         )
 
         assertTrue(compiled.unresolvedTags.isEmpty())
-        assertTrue(compiled.directDomains.contains("*.snapp.ir"))
-        assertTrue(compiled.directDomains.contains("*.bankmellat.ir"))
+        // Default mode: .ir domains are deduplicated under *.ir; curated non-.ir Iranian services populate directDomains
+        assertFalse(compiled.directDomains.contains("*.snapp.ir"))
+        assertFalse(compiled.directDomains.contains("*.bankmellat.ir"))
+        assertTrue(compiled.directDomains.contains("*.digikala.com"))
+        assertTrue(compiled.directDomains.contains("*.aparat.com"))
         assertTrue(compiled.blockDomains.contains("*.tapsell.ir"))
         assertTrue(compiled.blockDomains.contains("ad.tracker.ir"))
-        assertTrue(logs.any { !it.first && it.third.contains("geosite:other -> 2 entries found") })
-        assertTrue(logs.any { !it.first && it.third.contains("geosite:ir -> 3 entries found") })
+        assertTrue(logs.any { !it.first && it.third.contains("geosite:other -> 2 entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)") })
+        assertTrue(logs.any { !it.first && it.third.contains("geosite:ir -> 3 entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)") })
         assertTrue(logs.any { !it.first && it.third.contains("geosite:ads -> 2 entries found") })
 
         // Verify Aether CLI receives compiled rules in --route-direct and --route-block
@@ -152,7 +155,7 @@ class GeoRuleCompilationTest {
         val directCsv = args[routeDirectIdx + 1]
         val blockCsv = args[routeBlockIdx + 1]
         assertTrue(directCsv.contains("*.ir"))
-        assertTrue(directCsv.contains("*.snapp.ir"))
+        assertTrue(directCsv.contains("*.digikala.com"))
         assertTrue(directCsv.contains("mycustom.example.org"))
         assertTrue(blockCsv.contains("*.tapsell.ir"))
         assertTrue(blockCsv.contains("myblocked.example.com"))
@@ -177,8 +180,8 @@ class GeoRuleCompilationTest {
             it["outbound"]?.jsonPrimitive?.content == "direct" && it.containsKey("domain_suffix")
         }
         val directSuffixes = directRuleObj["domain_suffix"]!!.jsonArray.map { it.jsonPrimitive.content }
-        assertTrue(directSuffixes.contains("snapp.ir"))
-        assertTrue(directSuffixes.contains("bankmellat.ir"))
+        assertTrue(directSuffixes.contains("digikala.com"))
+        assertTrue(directSuffixes.contains("aparat.com"))
         assertTrue(directSuffixes.contains("ir"))
 
         val rejectRuleObj = singBoxRules.first {
@@ -190,16 +193,16 @@ class GeoRuleCompilationTest {
 
     @Test
     fun `prioritizes domain suffixes over full domains and logs truncation warning when over limit`() {
-        val fullDomains = (1..12).map { 3 to "host$it.example.ir" } // Type 3 = Full
-        val suffixDomains = (1..600).map { 2 to "site$it.ir" }     // Type 2 = RootDomain -> *.siteX.ir
-        val bytes = GeoDatParserTest.buildGeoSiteList("ir" to (fullDomains + suffixDomains))
-        val file = File(tempFolder.root, "large_ir.dat").apply { writeBytes(bytes) }
+        val fullDomains = (1..12).map { 3 to "host$it.example.com" } // Type 3 = Full (non-.ir)
+        val suffixDomains = (1..600).map { 2 to "site$it.iranapp.com" } // Type 2 = RootDomain -> *.siteX.iranapp.com
+        val bytes = GeoDatParserTest.buildGeoSiteList("other" to (fullDomains + suffixDomains))
+        val file = File(tempFolder.root, "large_other.dat").apply { writeBytes(bytes) }
         val item = GeoResourceItem(
             id = "geo-large",
-            name = "large_ir.dat",
+            name = "large_other.dat",
             sourceType = GeoSourceType.LOCAL_FILE,
             sourceUrl = null,
-            localFileName = "large_ir.dat",
+            localFileName = "large_other.dat",
             sizeBytes = file.length(),
             sha256 = "sha-large",
             lastUpdatedMs = 1_000L,
@@ -210,7 +213,7 @@ class GeoRuleCompilationTest {
         val profile = VpnProfile(
             id = "p-large",
             name = "Large",
-            directRules = "geosite:ir",
+            directRules = "geosite:other",
             blockRules = ""
         )
 
@@ -219,6 +222,8 @@ class GeoRuleCompilationTest {
             profile = profile,
             readyItems = listOf(item),
             resolveFile = { file },
+            settings = AppSettings(useFullIranDatDirectList = true),
+            curatedIranList = emptyList(),
             maxPerDirection = 512,
             logSink = { isWarn, tag, msg -> logs += Triple(isWarn, tag, msg) }
         )
@@ -230,5 +235,140 @@ class GeoRuleCompilationTest {
                 warn && msg.contains("truncated 512 of 612")
             }
         )
+    }
+
+    @Test
+    fun `deny-list and proxy category entries are never included in compiled direct rules`() {
+        val bytes = GeoDatParserTest.buildGeoSiteList(
+            "other" to listOf(
+                2 to "google.com",
+                2 to "telegram.org",
+                2 to "cloudflare.com",
+                2 to "github.com",
+                2 to "myproxyonly.example.org",
+                2 to "safeiran.example.com"
+            ),
+            "proxy" to listOf(
+                2 to "myproxyonly.example.org"
+            )
+        )
+        val file = File(tempFolder.root, "iran_denylist.dat").apply { writeBytes(bytes) }
+        val item = GeoResourceItem(
+            id = "geo-deny",
+            name = "iran.dat",
+            sourceType = GeoSourceType.LOCAL_FILE,
+            sourceUrl = null,
+            localFileName = "iran_denylist.dat",
+            sizeBytes = file.length(),
+            sha256 = "sha-deny",
+            lastUpdatedMs = 1_000L,
+            status = GeoResourceStatus.READY,
+            format = GeoResourceFormat.V2RAY_GEOSITE,
+            entryCount = 2
+        )
+        val profile = VpnProfile(
+            id = "p-deny",
+            name = "DenyTest",
+            directRules = "*.ir\ngeosite:other",
+            blockRules = ""
+        )
+        val compiled = GeoResourceRepository.compileRulesFromItems(
+            profile = profile,
+            readyItems = listOf(item),
+            resolveFile = { file },
+            settings = AppSettings(useFullIranDatDirectList = true),
+            curatedIranList = listOf("digikala.com", "google.com", "myproxyonly.example.org"),
+            maxPerDirection = 512
+        )
+
+        assertFalse(compiled.directDomains.any { it.contains("google.com") })
+        assertFalse(compiled.directDomains.any { it.contains("telegram.org") })
+        assertFalse(compiled.directDomains.any { it.contains("cloudflare.com") })
+        assertFalse(compiled.directDomains.any { it.contains("github.com") })
+        assertFalse(compiled.directDomains.any { it.contains("myproxyonly.example.org") })
+        assertTrue(compiled.forceProxyRules.contains("*.myproxyonly.example.org"))
+        assertTrue(compiled.directDomains.contains("*.digikala.com"))
+        assertTrue(compiled.directDomains.contains("*.safeiran.example.com"))
+    }
+
+    @Test
+    fun `user exclusions apply before cap and individual dot-ir entries are deduplicated`() {
+        val curated = listOf("digikala.com", "aparat.com", "snapp.ir", "excludedservice.com")
+        val datDomains = (1..20).map { 2 to "iranhost$it.com" } + (1..10).map { 2 to "domestic$it.ir" }
+        val bytes = GeoDatParserTest.buildGeoSiteList("other" to datDomains)
+        val file = File(tempFolder.root, "dedupe.dat").apply { writeBytes(bytes) }
+        val item = GeoResourceItem(
+            id = "geo-dedupe",
+            name = "dedupe.dat",
+            sourceType = GeoSourceType.LOCAL_FILE,
+            sourceUrl = null,
+            localFileName = "dedupe.dat",
+            sizeBytes = file.length(),
+            sha256 = "sha-dedupe",
+            lastUpdatedMs = 1_000L,
+            status = GeoResourceStatus.READY,
+            format = GeoResourceFormat.V2RAY_GEOSITE,
+            entryCount = 1
+        )
+        val profile = VpnProfile(id = "p-ex", name = "Ex", directRules = "*.ir\ngeosite:other")
+        val compiled = GeoResourceRepository.compileRulesFromItems(
+            profile = profile,
+            readyItems = listOf(item),
+            resolveFile = { file },
+            settings = AppSettings(
+                useFullIranDatDirectList = true,
+                excludedGeoRules = setOf("*.excludedservice.com", "*.iranhost1.com")
+            ),
+            curatedIranList = curated,
+            maxPerDirection = 5
+        )
+
+        assertEquals(5, compiled.directDomains.size)
+        assertFalse(compiled.directDomains.contains("*.excludedservice.com"))
+        assertFalse(compiled.directDomains.contains("*.iranhost1.com"))
+        assertFalse(compiled.directDomains.any { it.endsWith(".ir") })
+        assertTrue(compiled.directDomains.contains("*.iranhost3.com"))
+    }
+
+    @Test
+    fun `disableAllGeoDirectRules and chained routes skip geo direct rules appropriately`() {
+        val (item, file) = writeFakeIranDat()
+        val aetherProfile = VpnProfile(
+            id = "p-dis",
+            name = "Aether",
+            routeChain = RouteChain.AETHER,
+            directRules = "*.ir\ngeosite:other"
+        )
+        val disabled = GeoResourceRepository.compileRulesFromItems(
+            profile = aetherProfile,
+            readyItems = listOf(item),
+            resolveFile = { file },
+            settings = AppSettings(disableAllGeoDirectRules = true)
+        )
+        assertTrue(disabled.disabledByUser)
+        assertTrue(disabled.directDomains.isEmpty())
+        assertTrue(disabled.directCidrs.isEmpty())
+
+        val chainedProfile = aetherProfile.copy(routeChain = RouteChain.AETHER_PSIPHON)
+        val chainSkipped = GeoResourceRepository.compileRulesFromItems(
+            profile = chainedProfile,
+            readyItems = listOf(item),
+            resolveFile = { file },
+            settings = AppSettings(applyGeoDirectOnChainedRoutes = false),
+            effectiveRoute = RouteChain.AETHER_PSIPHON
+        )
+        assertTrue(chainSkipped.geoDirectSkippedForChain)
+        assertEquals("AETHER_PSIPHON", chainSkipped.skippedChainName)
+        assertTrue(chainSkipped.directDomains.isEmpty())
+
+        val chainForced = GeoResourceRepository.compileRulesFromItems(
+            profile = chainedProfile,
+            readyItems = listOf(item),
+            resolveFile = { file },
+            settings = AppSettings(applyGeoDirectOnChainedRoutes = true),
+            effectiveRoute = RouteChain.AETHER_PSIPHON
+        )
+        assertFalse(chainForced.geoDirectSkippedForChain)
+        assertTrue(chainForced.directDomains.contains("*.digikala.com"))
     }
 }

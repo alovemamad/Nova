@@ -418,4 +418,60 @@ class AetherCommandBuilderTest {
         )
         notProgress.forEach { assertFalse(it, AetherCoreAdapter.isValidationProgressLine(it)) }
     }
+
+    @Test
+    fun `AETHER_PSIPHON skips compiled geo direct rules by default and includes them only when override enabled`() {
+        val nativeDir = tempFolder.newFolder("jni_chain_geo")
+        val workDir = tempFolder.newFolder("work_chain_geo")
+        val profile = VpnProfile(
+            id = "chain-geo",
+            name = "ChainGeo",
+            routeChain = RouteChain.AETHER_PSIPHON,
+            directRules = "*.ir\n192.168.0.0/16\ncustom.example.com"
+        )
+
+        val skippedPlan = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = profile,
+            settings = AppSettings(applyGeoDirectOnChainedRoutes = false),
+            resolvedRoute = RouteChain.AETHER_PSIPHON,
+            useFreshScan = false,
+            extraCompiledDirectRules = listOf("*.digikala.com", "*.aparat.com")
+        ).getOrThrow()
+        val skippedArgs = skippedPlan.aetherArgs!!
+        val skippedCsv = skippedArgs[skippedArgs.indexOf("--route-direct") + 1]
+        assertEquals("10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.ir", skippedCsv)
+        assertFalse(skippedCsv.contains("digikala.com"))
+        assertFalse(skippedCsv.contains("custom.example.com"))
+
+        val overridePlan = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = profile,
+            settings = AppSettings(applyGeoDirectOnChainedRoutes = true),
+            resolvedRoute = RouteChain.AETHER_PSIPHON,
+            useFreshScan = false,
+            extraCompiledDirectRules = listOf("*.digikala.com")
+        ).getOrThrow()
+        val overrideArgs = overridePlan.aetherArgs!!
+        val overrideCsv = overrideArgs[overrideArgs.indexOf("--route-direct") + 1]
+        assertTrue(overrideCsv.contains("*.digikala.com"))
+        assertTrue(overrideCsv.contains("custom.example.com"))
+    }
+
+    @Test
+    fun `ConnectionResetTracker emits throttled warning with redacted destination on repeated resets`() {
+        var now = 10_000L
+        val tracker = ConnectionResetTracker(windowMs = 60_000L, nowMs = { now })
+
+        // First reset does not trigger repeated warning
+        assertNull(tracker.inspectLine("read tcp dst=93.184.216.34:443 connection reset by peer", "AETHER_PSIPHON"))
+
+        // Second reset on same host within window emits warning with redacted IP
+        now += 1_000L
+        val warn = tracker.inspectLine("read tcp dst=93.184.216.34:443 connection reset by peer", "AETHER_PSIPHON")
+        assertTrue(warn != null && warn.contains("Repeated connection reset") && warn.contains("AETHER_PSIPHON"))
+        assertFalse("Public IPv4 should be redacted", warn!!.contains("93.184.216.34"))
+    }
 }

@@ -29,6 +29,11 @@ import app.novavpn.domain.model.DiagnosticFixAction
 import app.novavpn.domain.model.DiagnosticGroup
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.DnsMode
+import app.novavpn.domain.model.DomainFetchErrorType
+import app.novavpn.domain.model.DomainFetchOutcome
+import app.novavpn.domain.model.DomainRuleAction
+import app.novavpn.domain.model.DomainRuleMatch
+import app.novavpn.domain.model.DomainTestResult
 import app.novavpn.domain.model.EndpointLatencyResult
 import app.novavpn.domain.model.ObfuscationProfile
 import app.novavpn.domain.model.RouteChain
@@ -38,6 +43,7 @@ import app.novavpn.domain.model.UpdateInfo
 import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnRuntimeStatus
+import app.novavpn.domain.routing.GeoRulePolicy
 import app.novavpn.domain.validation.InputValidators
 import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
@@ -56,6 +62,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
@@ -74,6 +81,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -84,6 +92,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
+import javax.net.ssl.SSLException
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.system.measureTimeMillis
@@ -585,7 +594,8 @@ class DiagnosticsEngine {
                     },
                     async {
                         runCheck(DiagnosticCheckId.ROUTING_GEO) {
-                            runRoutingGeoCheck(profile, geoRepo, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
+                            val effectiveRoute = if (vpnConnected) runtimeStatus.activeRoute else profile.routeChain
+                            runRoutingGeoCheck(profile, appSettings, effectiveRoute, geoRepo, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
                         }
                     },
                     async {
@@ -774,7 +784,8 @@ class DiagnosticsEngine {
                 )
             }
             DiagnosticCheckId.ROUTING_GEO -> {
-                runRoutingGeoCheck(profile, geoRepo, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
+                val effectiveRoute = if (vpnConnected) runtimeStatus.activeRoute else profile.routeChain
+                runRoutingGeoCheck(profile, appSettings, effectiveRoute, geoRepo, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
             }
             DiagnosticCheckId.DNS_LEAK -> {
                 val (row, safe, summary) = runDnsCheckRow(profile, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
@@ -1194,6 +1205,8 @@ class DiagnosticsEngine {
 
     private suspend fun runRoutingGeoCheck(
         profile: VpnProfile,
+        appSettings: AppSettings,
+        effectiveRoute: RouteChain,
         geoRepo: GeoResourceRepository?,
         effectiveProxyPort: Int?,
         effectiveAuth: SessionProxyAuth?,
@@ -1201,10 +1214,15 @@ class DiagnosticsEngine {
         isFa: Boolean
     ): DiagnosticCheckRow {
         val t0 = System.currentTimeMillis()
-        val compiled = runCatching { geoRepo?.compileRulesForProfile(profile) }.getOrNull()
+        val compiled = runCatching {
+            geoRepo?.compileRulesForProfile(profile, appSettings, effectiveRoute)
+        }.getOrNull()
         val geoDiag = runCatching { geoRepo?.inspectGeoDiagnostics(listOf(profile), profile) }.getOrNull()
         val directCount = compiled?.directRules?.size ?: 0
         val blockCount = compiled?.blockRules?.size ?: 0
+        val skippedForChain = compiled?.geoDirectSkippedForChain
+            ?: GeoRulePolicy.shouldSkipGeoDirectForChain(effectiveRoute, appSettings)
+        val disabledByUser = compiled?.disabledByUser ?: appSettings.disableAllGeoDirectRules
         val zeroTokens = compiled?.tokenEntryCounts.orEmpty()
             .filterValues { it == 0 }
             .keys
@@ -1280,6 +1298,20 @@ class DiagnosticsEngine {
             else "\n0-entry tokens: ${zeroTokens.joinToString(", ")}"
         } else ""
 
+        val chainNotice = when {
+            skippedForChain -> if (isFa) {
+                "\nقوانین مستقیم Geo در مسیر ${effectiveRoute.name} نادیده گرفته شدند (فقط *.ir و رنج‌های خصوصی)"
+            } else {
+                "\nGeo direct rules skipped on ${effectiveRoute.name} chain (built-in *.ir & private CIDRs only)"
+            }
+            disabledByUser -> if (isFa) {
+                "\nقوانین مستقیم Geo توسط کاربر غیرفعال شده‌اند"
+            } else {
+                "\nGeo direct rules disabled by user"
+            }
+            else -> ""
+        }
+
         val blockInactiveNote = if (blockCount == 0) {
             if (isFa) "\nمسدودسازی تبلیغات غیرفعال است (block=0)"
             else "\nAd-blocking inactive (block=0)"
@@ -1290,6 +1322,7 @@ class DiagnosticsEngine {
                 if (isFa) "قوانین کامپایل‌شده: direct=$directCount، block=$blockCount"
                 else "Compiled geo rules: direct=$directCount, block=$blockCount"
             )
+            append(chainNotice)
             append(blockInactiveNote)
             append(zeroWarning)
             append("\n$irStatusStr")
@@ -1355,15 +1388,44 @@ class DiagnosticsEngine {
         )
     }
 
-    private fun runDnsCheckRow(
+    internal fun runDnsCheckRow(
         profile: VpnProfile,
         socksPort: Int?,
         auth: SessionProxyAuth?,
         vpnConnected: Boolean,
-        isFa: Boolean
-    ): Triple<DiagnosticCheckRow, Boolean, String> {
+        isFa: Boolean,
+        systemDnsLookup: (String) -> List<String> = { host ->
+            runCatching { InetAddress.getAllByName(host).mapNotNull { it.hostAddress } }.getOrDefault(emptyList())
+        },
+        dohProbeOverride: (() -> Pair<Int, Long>)? = null
+    ): Triple<DiagnosticCheckRow, Boolean?, String> {
         val t0 = System.currentTimeMillis()
-        val (safe, summary, details) = checkDnsAndResolution(profile, socksPort, auth, vpnConnected, isFa)
+        if (!vpnConnected) {
+            val resolvedIps = runCatching { systemDnsLookup("cloudflare-dns.com") }.getOrDefault(emptyList())
+            val blockEvaluation = evaluateDisconnectedDnsBlockPage(resolvedIps, isFa)
+            if (blockEvaluation != null) {
+                val (warnRowSummary, warnExplanation) = blockEvaluation
+                val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                return Triple(
+                    DiagnosticCheckRow(
+                        id = DiagnosticCheckId.DNS_LEAK,
+                        title = checkTitle(DiagnosticCheckId.DNS_LEAK, isFa),
+                        status = DiagnosticCheckStatus.WARNING,
+                        summary = warnRowSummary,
+                        explanation = warnExplanation,
+                        suggestedFix = null,
+                        durationMs = ms,
+                        details = resolvedIps.joinToString(", "),
+                        group = DiagnosticGroup.LEAKS_DNS,
+                        fixAction = DiagnosticFixAction.NONE
+                    ),
+                    null,
+                    warnRowSummary
+                )
+            }
+        }
+
+        val (safe, summary, details) = checkDnsAndResolution(profile, socksPort, auth, vpnConnected, isFa, dohProbeOverride)
         val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
         val row = DiagnosticCheckRow(
             id = DiagnosticCheckId.DNS_LEAK,
@@ -1389,20 +1451,31 @@ class DiagnosticsEngine {
         socksPort: Int?,
         auth: SessionProxyAuth?,
         vpnConnected: Boolean,
-        isFa: Boolean
+        isFa: Boolean,
+        dohProbeOverride: (() -> Pair<Int, Long>)? = null
     ): Triple<Boolean, String, String?> {
         return try {
-            val tunnelClient = createClient(socksPort, auth, timeoutMs = 6_000L)
-            var tunnelCode = 0
-            val dohViaTunnelMs = measureTimeMillis {
-                val req = Request.Builder()
-                    .url("https://cloudflare-dns.com/dns-query?name=example.com&type=A")
-                    .header("Accept", "application/dns-json")
-                    .build()
-                executeTracked(activeDiagnosticCalls, tunnelClient, req) { resp ->
-                    tunnelCode = resp.code
-                }
-            }.coerceAtLeast(1L)
+            val tunnelCode: Int
+            val dohViaTunnelMs: Long
+            if (dohProbeOverride != null) {
+                val (c, ms) = dohProbeOverride()
+                tunnelCode = c
+                dohViaTunnelMs = ms.coerceAtLeast(1L)
+            } else {
+                val tunnelClient = createClient(socksPort, auth, timeoutMs = 6_000L)
+                var code = 0
+                val elapsed = measureTimeMillis {
+                    val req = Request.Builder()
+                        .url("https://cloudflare-dns.com/dns-query?name=example.com&type=A")
+                        .header("Accept", "application/dns-json")
+                        .build()
+                    executeTracked(activeDiagnosticCalls, tunnelClient, req) { resp ->
+                        code = resp.code
+                    }
+                }.coerceAtLeast(1L)
+                tunnelCode = code
+                dohViaTunnelMs = elapsed
+            }
 
             if (tunnelCode !in 200..299) {
                 return Triple(
@@ -1445,6 +1518,167 @@ class DiagnosticsEngine {
                 false,
                 if (isFa) "تست DNS ناموفق: ${e.message ?: "تایم‌اوت"}" else "DNS probe failed: ${e.message ?: "timeout"}",
                 null
+            )
+        }
+    }
+
+    suspend fun testDomain(
+        rawQuery: String,
+        profile: VpnProfile,
+        appSettings: AppSettings,
+        effectiveRoute: RouteChain,
+        geoRepo: GeoResourceRepository?,
+        socksPort: Int?,
+        auth: SessionProxyAuth?,
+        vpnConnected: Boolean,
+        isFa: Boolean
+    ): DomainTestResult = withContext(Dispatchers.IO) {
+        val host = GeoRulePolicy.normalizeQueryDomain(rawQuery)
+        val compiled = runCatching {
+            geoRepo?.compileRulesForProfile(profile, appSettings, effectiveRoute)
+        }.getOrNull()
+        val ruleMatch = GeoRulePolicy.matchDomainAgainstRules(
+            rawQuery = host,
+            profile = profile,
+            compiledEntries = compiled?.compiledEntries.orEmpty(),
+            settings = appSettings,
+            effectiveRoute = effectiveRoute
+        )
+        if (host.isBlank()) {
+            return@withContext evaluateDomainTestResult(
+                queryDomain = rawQuery.trim(),
+                ruleMatch = ruleMatch,
+                systemIps = emptyList(),
+                tunnelIps = emptyList(),
+                tunnelFetch = null,
+                directFetch = null,
+                vpnConnected = vpnConnected,
+                isFa = isFa
+            )
+        }
+
+        val systemIps = runCatching {
+            InetAddress.getAllByName(host).mapNotNull { it.hostAddress }.distinct()
+        }.getOrDefault(emptyList())
+        val systemIspBlocked = systemIps.any { GeoRulePolicy.isIranIspBlockPageIp(it) }
+
+        val tunnelPort = if (vpnConnected && socksPort != null && socksPort > 0) socksPort else null
+        val tunnelAuth = if (tunnelPort != null) auth else null
+
+        val tunnelIps = if (tunnelPort != null) {
+            queryDohIpsViaTunnel(host, tunnelPort, tunnelAuth)
+        } else {
+            emptyList()
+        }
+
+        val tunnelFetch = if (tunnelPort != null) {
+            probeSingleHttpHost(host, tunnelPort, tunnelAuth, preResolvedIps = tunnelIps)
+        } else {
+            null
+        }
+
+        val directFetch = if (ruleMatch.action == DomainRuleAction.DIRECT || !vpnConnected) {
+            if (systemIspBlocked) {
+                DomainFetchOutcome(
+                    reachable = false,
+                    errorType = DomainFetchErrorType.DNS_BLOCK_PAGE,
+                    errorDetail = systemIps.joinToString(", ")
+                )
+            } else {
+                probeSingleHttpHost(host, socksPort = null, auth = null, preResolvedIps = systemIps)
+            }
+        } else {
+            null
+        }
+
+        evaluateDomainTestResult(
+            queryDomain = host,
+            ruleMatch = ruleMatch,
+            systemIps = systemIps,
+            tunnelIps = tunnelIps,
+            tunnelFetch = tunnelFetch,
+            directFetch = directFetch,
+            vpnConnected = vpnConnected,
+            isFa = isFa
+        )
+    }
+
+    private fun queryDohIpsViaTunnel(
+        host: String,
+        socksPort: Int,
+        auth: SessionProxyAuth?
+    ): List<String> = runCatching {
+        val client = createClient(socksPort, auth, timeoutMs = 6_000L)
+        val req = Request.Builder()
+            .url("https://cloudflare-dns.com/dns-query?name=$host&type=A")
+            .header("Accept", "application/dns-json")
+            .build()
+        executeTracked(activeDiagnosticCalls, client, req) { resp ->
+            if (!resp.isSuccessful) emptyList()
+            else parseDohJsonIps(resp.body?.string().orEmpty())
+        }
+    }.getOrDefault(emptyList())
+
+    private fun probeSingleHttpHost(
+        host: String,
+        socksPort: Int?,
+        auth: SessionProxyAuth?,
+        preResolvedIps: List<String>
+    ): DomainFetchOutcome {
+        if (socksPort == null && preResolvedIps.any { GeoRulePolicy.isIranIspBlockPageIp(it) }) {
+            return DomainFetchOutcome(
+                reachable = false,
+                errorType = DomainFetchErrorType.DNS_BLOCK_PAGE,
+                errorDetail = preResolvedIps.joinToString(", ")
+            )
+        }
+        val client = createClient(socksPort = socksPort, auth = auth, timeoutMs = 6_000L, followRedirects = true)
+        return try {
+            var code = 0
+            var elapsed = measureTimeMillis {
+                val headReq = Request.Builder()
+                    .url("https://$host/")
+                    .head()
+                    .header("User-Agent", "NovaVPN/1.0")
+                    .build()
+                executeTracked(activeDiagnosticCalls, client, headReq) { resp ->
+                    code = resp.code
+                }
+            }.coerceAtLeast(1L)
+            if (code == 405 || code == 501) {
+                elapsed = measureTimeMillis {
+                    val getReq = Request.Builder()
+                        .url("https://$host/")
+                        .get()
+                        .header("User-Agent", "NovaVPN/1.0")
+                        .build()
+                    executeTracked(activeDiagnosticCalls, client, getReq) { resp ->
+                        code = resp.code
+                    }
+                }.coerceAtLeast(1L)
+            }
+            if (code in 200..399) {
+                DomainFetchOutcome(
+                    reachable = true,
+                    httpCode = code,
+                    latencyMs = elapsed
+                )
+            } else {
+                DomainFetchOutcome(
+                    reachable = false,
+                    httpCode = code,
+                    latencyMs = elapsed,
+                    errorType = DomainFetchErrorType.HTTP_CODE,
+                    errorDetail = "HTTP $code"
+                )
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            val errType = classifyFetchException(e)
+            DomainFetchOutcome(
+                reachable = false,
+                errorType = errType,
+                errorDetail = InputValidators.redactSensitiveForLog(e.message ?: e.javaClass.simpleName)
             )
         }
     }
@@ -2229,6 +2463,132 @@ class DiagnosticsEngine {
                 }
             }
             return maskSensitiveReportText(rawText)
+        }
+
+        fun evaluateDisconnectedDnsBlockPage(ips: List<String>, isFa: Boolean): Pair<String, String>? {
+            val blocked = ips.filter { GeoRulePolicy.isIranIspBlockPageIp(it) }
+            if (blocked.isEmpty()) return null
+            val summary = if (isFa) {
+                "DNS توسط ارائه‌دهنده اینترنت فیلتر شده است (در ایران طبیعی است)"
+            } else {
+                "DNS is filtered by your ISP (expected in Iran)"
+            }
+            val explanation = if (isFa) {
+                "DNS سیستم آی‌پی صفحه فیلترینگ (${blocked.joinToString(", ")}) برگرداند. بررسی DoH پس از اتصال VPN انجام می‌شود."
+            } else {
+                "System DNS returned ISP block-page IP (${blocked.joinToString(", ")}). DoH probe is skipped until VPN is connected."
+            }
+            return summary to explanation
+        }
+
+        fun parseDohJsonIps(body: String): List<String> = runCatching {
+            val obj = Json.parseToJsonElement(body).jsonObject
+            val answers = obj["Answer"]?.jsonArray ?: return@runCatching emptyList()
+            answers.mapNotNull { elem ->
+                val item = elem.jsonObject
+                val type = item["type"]?.jsonPrimitive?.content?.toIntOrNull()
+                if (type == 1 || type == 28) {
+                    item["data"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+                } else null
+            }.distinct()
+        }.getOrDefault(emptyList())
+
+        fun classifyFetchException(t: Throwable): DomainFetchErrorType {
+            var cur: Throwable? = t
+            while (cur != null) {
+                val msg = (cur.message ?: "").lowercase(Locale.US)
+                when {
+                    cur is SocketTimeoutException || msg.contains("timeout") || msg.contains("timed out") ->
+                        return DomainFetchErrorType.TIMEOUT
+                    msg.contains("reset") || msg.contains("econnreset") || msg.contains("broken pipe") || cur is EOFException ->
+                        return DomainFetchErrorType.RESET
+                    cur is SSLException || msg.contains("tls") || msg.contains("ssl") || msg.contains("cert") ->
+                        return DomainFetchErrorType.TLS_ERROR
+                }
+                cur = cur.cause
+            }
+            return DomainFetchErrorType.NETWORK_ERROR
+        }
+
+        fun evaluateDomainTestResult(
+            queryDomain: String,
+            ruleMatch: DomainRuleMatch,
+            systemIps: List<String>,
+            tunnelIps: List<String>,
+            tunnelFetch: DomainFetchOutcome?,
+            directFetch: DomainFetchOutcome?,
+            vpnConnected: Boolean,
+            isFa: Boolean
+        ): DomainTestResult {
+            val sysBlocked = systemIps.any { GeoRulePolicy.isIranIspBlockPageIp(it) }
+            val tunBlocked = tunnelIps.any { GeoRulePolicy.isIranIspBlockPageIp(it) }
+
+            val directFailedHard = directFetch != null && !directFetch.reachable &&
+                directFetch.errorType in setOf(
+                    DomainFetchErrorType.RESET,
+                    DomainFetchErrorType.TIMEOUT,
+                    DomainFetchErrorType.TLS_ERROR,
+                    DomainFetchErrorType.DNS_BLOCK_PAGE,
+                    DomainFetchErrorType.NETWORK_ERROR
+                )
+
+            val isDirectResetWarning = ruleMatch.action == DomainRuleAction.DIRECT &&
+                (sysBlocked || directFailedHard)
+
+            val verdictMessage = when {
+                queryDomain.isBlank() -> if (isFa) "دامنه نامعتبر است" else "Enter a valid domain or URL"
+                isDirectResetWarning -> if (isFa) {
+                    "اتصال مستقیم توسط شبکه ریست/مختل می‌شود — این دامنه را از قوانین مستقیم حذف کنید"
+                } else {
+                    "Direct connection is being reset by your network — remove this domain from direct rules"
+                }
+                ruleMatch.action == DomainRuleAction.BLOCK -> if (isFa) {
+                    "مسدودشده توسط قانون (${ruleMatch.matchedRule ?: "block"})"
+                } else {
+                    "Blocked by routing rule (${ruleMatch.matchedRule ?: "block"})"
+                }
+                ruleMatch.action == DomainRuleAction.PROXY -> when {
+                    !vpnConnected -> if (isFa) {
+                        "تطبیق با PROXY (تونل)؛ برای تست از طریق تونل ابتدا VPN را متصل کنید"
+                    } else {
+                        "Matched PROXY (tunnel); connect VPN to verify through tunnel"
+                    }
+                    tunnelFetch?.reachable == true -> if (isFa) {
+                        "از طریق تونل قابل دسترس است (${tunnelFetch.latencyMs ?: 0}ms)"
+                    } else {
+                        "Routed via tunnel and reachable (${tunnelFetch.latencyMs ?: 0}ms)"
+                    }
+                    else -> if (isFa) {
+                        "از طریق تونل ناموفق بود (${tunnelFetch?.errorDetail ?: tunnelFetch?.errorType?.name ?: "error"})"
+                    } else {
+                        "Tunnel fetch failed (${tunnelFetch?.errorDetail ?: tunnelFetch?.errorType?.name ?: "error"})"
+                    }
+                }
+                directFetch?.reachable == true -> if (isFa) {
+                    "تطبیق با DIRECT و اتصال مستقیم برقرار است (${directFetch.latencyMs ?: 0}ms)"
+                } else {
+                    "Matched DIRECT and reachable directly (${directFetch.latencyMs ?: 0}ms)"
+                }
+                else -> if (isFa) {
+                    "نتیجه اتصال مستقیم: ${directFetch?.errorDetail ?: "نامشخص"}"
+                } else {
+                    "Direct check result: ${directFetch?.errorDetail ?: "unknown"}"
+                }
+            }
+
+            return DomainTestResult(
+                queryDomain = queryDomain,
+                ruleMatch = ruleMatch,
+                systemResolvedIps = systemIps,
+                systemDnsIspBlocked = sysBlocked,
+                tunnelResolvedIps = tunnelIps,
+                tunnelDnsIspBlocked = tunBlocked,
+                tunnelFetch = tunnelFetch,
+                directFetch = directFetch,
+                verdictWarning = isDirectResetWarning || (ruleMatch.action == DomainRuleAction.PROXY && vpnConnected && tunnelFetch?.reachable == false),
+                verdictMessage = verdictMessage,
+                canExcludeFromDirect = ruleMatch.action == DomainRuleAction.DIRECT
+            )
         }
     }
 }

@@ -12,11 +12,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,17 +45,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.novavpn.data.store.GeoResourceRepository
+import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.CompiledRuleDirection
 import app.novavpn.domain.model.GeoResourceFormat
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
 import app.novavpn.domain.model.GeoSourceType
+import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCircleButton
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
+import app.novavpn.ui.glass.GlassSegmented
 import app.novavpn.ui.glass.GlassSheet
+import app.novavpn.ui.glass.GlassSwitchRow
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
@@ -68,6 +74,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class GeoPreviewFilter { ALL, DIRECT, BLOCK }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GeoResourcesDialog(
@@ -77,6 +85,8 @@ fun GeoResourcesDialog(
     availableTags: List<String> = emptyList(),
     suggestIranDatPreset: Boolean = false,
     errorMessage: String?,
+    settings: AppSettings = AppSettings(),
+    compiledGeo: GeoDatParser.CompiledProfileGeoRules = GeoDatParser.CompiledProfileGeoRules(),
     onClearError: () -> Unit,
     onAddFromFile: (Uri) -> Unit,
     onAddFromUrl: (String, String?) -> Unit,
@@ -85,6 +95,10 @@ fun GeoResourcesDialog(
     onRefreshSingle: (String) -> Unit,
     onDeleteResource: (String) -> Unit,
     onApplyIranDatSuggestion: () -> Unit = {},
+    onToggleRuleExclusion: (String) -> Unit = {},
+    onSetDisableAllGeoDirect: (Boolean) -> Unit = {},
+    onSetUseFullIranDat: (Boolean) -> Unit = {},
+    onSetApplyOnChainedRoutes: (Boolean) -> Unit = {},
     onPostMessage: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -96,6 +110,9 @@ fun GeoResourcesDialog(
     var urlInput by remember { mutableStateOf("") }
     var customNameInput by remember { mutableStateOf("") }
     var urlValidationError by remember { mutableStateOf<String?>(null) }
+
+    var previewSearch by remember { mutableStateOf("") }
+    var previewFilter by remember { mutableStateOf(GeoPreviewFilter.ALL) }
 
     val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
 
@@ -117,254 +134,440 @@ fun GeoResourcesDialog(
         }
     }
 
+    val filteredPreviewEntries = remember(compiledGeo.compiledEntries, previewSearch, previewFilter) {
+        val q = previewSearch.trim().lowercase(Locale.US)
+        compiledGeo.compiledEntries.filter { entry ->
+            val dirOk = when (previewFilter) {
+                GeoPreviewFilter.ALL -> true
+                GeoPreviewFilter.DIRECT -> entry.direction == CompiledRuleDirection.DIRECT
+                GeoPreviewFilter.BLOCK -> entry.direction == CompiledRuleDirection.BLOCK
+            }
+            val queryOk = q.isEmpty() ||
+                entry.rule.lowercase(Locale.US).contains(q) ||
+                entry.sourceTag.lowercase(Locale.US).contains(q)
+            dirOk && queryOk
+        }.take(200)
+    }
+
+    val excludedRulesSorted = remember(settings.excludedGeoRules, previewSearch) {
+        val q = previewSearch.trim().lowercase(Locale.US)
+        settings.excludedGeoRules
+            .sorted()
+            .filter { q.isEmpty() || it.lowercase(Locale.US).contains(q) }
+    }
+
     GlassSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.geo_title),
         icon = GlassIcons.Globe,
         initialFocusRequester = addUrlFocus
     ) {
-        Text(
-            text = stringResource(R.string.geo_subtitle),
-            style = MaterialTheme.typography.bodySmall,
-            color = look.textSecondary
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Action Buttons (Add File, Add URL, Scan QR)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+            contentPadding = PaddingValues(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            GlassCapsuleButton(
-                text = stringResource(R.string.geo_add_file),
-                icon = GlassIcons.Archive,
-                onClick = {
-                    onClearError()
-                    runCatching {
-                        filePicker.launch(arrayOf("application/octet-stream", "*/*"))
-                    }.onFailure {
-                        onPostMessage(context.getString(R.string.msg_file_picker_unavailable))
-                    }
-                },
-                modifier = Modifier.testTag("geo_add_file_button")
-            )
-            GlassCapsuleButton(
-                text = stringResource(R.string.geo_add_url),
-                icon = GlassIcons.Link,
-                focusRequester = addUrlFocus,
-                onClick = {
-                    onClearError()
-                    urlValidationError = null
-                    showUrlInputDialog = true
-                },
-                modifier = Modifier.testTag("geo_add_url_button")
-            )
-            if (!isTv) {
-                GlassCapsuleButton(
-                    text = stringResource(R.string.geo_scan_qr),
-                    icon = GlassIcons.Qr,
-                    onClick = {
-                        onClearError()
-                        qrPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    modifier = Modifier.testTag("geo_scan_qr_button")
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // "Update Resources" ("به‌روزرسانی منابع") primary batch update button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GlassCapsuleButton(
-                text = if (isUpdatingAll) stringResource(R.string.geo_updating_all) else stringResource(R.string.geo_update_all),
-                icon = GlassIcons.Refresh,
-                prominent = true,
-                onClick = {
-                    if (!isUpdatingAll) onUpdateAll()
-                },
-                modifier = Modifier.testTag("geo_update_all_button")
-            )
-            if (isUpdatingAll) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.dp,
-                    color = look.accent
-                )
-            }
-        }
-
-        AnimatedVisibility(visible = unresolvedTags.isNotEmpty()) {
-            val bannerShape = RoundedCornerShape(16.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .clip(bannerShape)
-                    .background(look.warning.copy(alpha = 0.14f), bannerShape)
-                    .border(0.8.dp, look.warning.copy(alpha = 0.36f), bannerShape)
-                    .testTag("geo_unresolved_warning_banner")
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        imageVector = GlassIcons.Warning,
-                        contentDescription = null,
-                        tint = look.warning,
-                        modifier = Modifier.padding(top = 2.dp).size(18.dp)
+            item(key = "geo_actions_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.geo_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textSecondary
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.geo_unresolved_warning_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = look.warning
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.geo_add_file),
+                            icon = GlassIcons.Archive,
+                            onClick = {
+                                onClearError()
+                                runCatching {
+                                    filePicker.launch(arrayOf("application/octet-stream", "*/*"))
+                                }.onFailure {
+                                    onPostMessage(context.getString(R.string.msg_file_picker_unavailable))
+                                }
+                            },
+                            modifier = Modifier.testTag("geo_add_file_button")
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(
-                                R.string.geo_unresolved_warning_body,
-                                unresolvedTags.joinToString(", ")
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.textPrimary
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.geo_add_url),
+                            icon = GlassIcons.Link,
+                            focusRequester = addUrlFocus,
+                            onClick = {
+                                onClearError()
+                                urlValidationError = null
+                                showUrlInputDialog = true
+                            },
+                            modifier = Modifier.testTag("geo_add_url_button")
                         )
-                        if (availableTags.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = stringResource(
-                                    R.string.geo_available_tags,
-                                    availableTags.joinToString(", ")
-                                ),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                color = look.textSecondary
+                        if (!isTv) {
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.geo_scan_qr),
+                                icon = GlassIcons.Qr,
+                                onClick = {
+                                    onClearError()
+                                    qrPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                modifier = Modifier.testTag("geo_scan_qr_button")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassCapsuleButton(
+                            text = if (isUpdatingAll) stringResource(R.string.geo_updating_all) else stringResource(R.string.geo_update_all),
+                            icon = GlassIcons.Refresh,
+                            prominent = true,
+                            onClick = {
+                                if (!isUpdatingAll) onUpdateAll()
+                            },
+                            modifier = Modifier.testTag("geo_update_all_button")
+                        )
+                        if (isUpdatingAll) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = look.accent
                             )
                         }
                     }
                 }
             }
-        }
 
-        AnimatedVisibility(visible = suggestIranDatPreset) {
-            val suggestShape = RoundedCornerShape(16.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .clip(suggestShape)
-                    .background(look.accent.copy(alpha = 0.14f), suggestShape)
-                    .border(0.8.dp, look.accent.copy(alpha = 0.42f), suggestShape)
-                    .testTag("geo_iran_suggest_banner")
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = GlassIcons.Bolt,
-                            contentDescription = null,
-                            tint = look.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.geo_iran_suggest_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = look.accent
-                        )
+            if (compiledGeo.geoDirectSkippedForChain) {
+                item(key = "geo_chain_skip_banner") {
+                    val bannerShape = RoundedCornerShape(16.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(bannerShape)
+                            .background(look.warning.copy(alpha = 0.14f), bannerShape)
+                            .border(0.8.dp, look.warning.copy(alpha = 0.36f), bannerShape)
+                            .tvReadOnlyFocusable(bannerShape)
+                            .testTag("geo_chain_skip_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = GlassIcons.Warning,
+                                contentDescription = null,
+                                tint = look.warning,
+                                modifier = Modifier.padding(top = 2.dp).size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.geo_chain_skip_title,
+                                        compiledGeo.skippedChainName ?: "Psiphon/Tor"
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = look.warning
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = stringResource(R.string.geo_chain_skip_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textPrimary
+                                )
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.geo_iran_suggest_body),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    GlassCapsuleButton(
-                        text = stringResource(R.string.geo_iran_suggest_apply),
-                        icon = GlassIcons.CheckCircle,
-                        prominent = true,
-                        onClick = onApplyIranDatSuggestion,
-                        modifier = Modifier.testTag("geo_iran_suggest_apply_button")
-                    )
                 }
             }
-        }
 
-        AnimatedVisibility(visible = !errorMessage.isNullOrBlank()) {
-            val errorShape = RoundedCornerShape(16.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .clip(errorShape)
-                    .background(look.danger.copy(alpha = 0.14f), errorShape)
-                    .border(0.8.dp, look.danger.copy(alpha = 0.36f), errorShape)
-                    .testTag("geo_error_banner")
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (unresolvedTags.isNotEmpty()) {
+                item(key = "geo_unresolved_warning") {
+                    val bannerShape = RoundedCornerShape(16.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(bannerShape)
+                            .background(look.warning.copy(alpha = 0.14f), bannerShape)
+                            .border(0.8.dp, look.warning.copy(alpha = 0.36f), bannerShape)
+                            .testTag("geo_unresolved_warning_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = GlassIcons.Warning,
+                                contentDescription = null,
+                                tint = look.warning,
+                                modifier = Modifier.padding(top = 2.dp).size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.geo_unresolved_warning_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = look.warning
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = stringResource(
+                                        R.string.geo_unresolved_warning_body,
+                                        unresolvedTags.joinToString(", ")
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textPrimary
+                                )
+                                if (availableTags.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.geo_available_tags,
+                                            availableTags.joinToString(", ")
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = look.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (suggestIranDatPreset) {
+                item(key = "geo_iran_suggest") {
+                    val suggestShape = RoundedCornerShape(16.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(suggestShape)
+                            .background(look.accent.copy(alpha = 0.14f), suggestShape)
+                            .border(0.8.dp, look.accent.copy(alpha = 0.42f), suggestShape)
+                            .testTag("geo_iran_suggest_banner")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = GlassIcons.Bolt,
+                                    contentDescription = null,
+                                    tint = look.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.geo_iran_suggest_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = look.accent
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.geo_iran_suggest_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.geo_iran_suggest_apply),
+                                icon = GlassIcons.CheckCircle,
+                                prominent = true,
+                                onClick = onApplyIranDatSuggestion,
+                                modifier = Modifier.testTag("geo_iran_suggest_apply_button")
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                item(key = "geo_error") {
+                    val errorShape = RoundedCornerShape(16.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(errorShape)
+                            .background(look.danger.copy(alpha = 0.14f), errorShape)
+                            .border(0.8.dp, look.danger.copy(alpha = 0.36f), errorShape)
+                            .testTag("geo_error_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = GlassIcons.Warning,
+                                contentDescription = null,
+                                tint = look.danger,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "geo_controls_card") {
+                val panelShape = RoundedCornerShape(18.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(panelShape)
+                        .background(look.fill2, panelShape)
+                        .border(0.8.dp, look.separator, panelShape)
                 ) {
-                    Icon(
-                        imageVector = GlassIcons.Warning,
-                        contentDescription = null,
-                        tint = look.danger,
-                        modifier = Modifier.size(18.dp)
+                    GlassSwitchRow(
+                        title = stringResource(R.string.geo_disable_all_direct_toggle),
+                        subtitle = stringResource(R.string.geo_disable_all_direct_desc),
+                        icon = GlassIcons.Shield,
+                        checked = settings.disableAllGeoDirectRules,
+                        onCheckedChange = onSetDisableAllGeoDirect,
+                        modifier = Modifier.testTag("geo_disable_all_direct_switch")
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textPrimary,
-                        modifier = Modifier.weight(1f)
+                    GlassDivider()
+                    GlassSwitchRow(
+                        title = stringResource(R.string.geo_apply_chained_toggle),
+                        subtitle = stringResource(R.string.geo_apply_chained_desc),
+                        icon = GlassIcons.Warning,
+                        checked = settings.applyGeoDirectOnChainedRoutes,
+                        onCheckedChange = onSetApplyOnChainedRoutes,
+                        modifier = Modifier.testTag("geo_apply_chained_switch")
+                    )
+                    GlassDivider()
+                    GlassSwitchRow(
+                        title = stringResource(R.string.geo_use_full_dat_toggle),
+                        subtitle = stringResource(R.string.geo_use_full_dat_desc),
+                        icon = GlassIcons.Routing,
+                        checked = settings.useFullIranDatDirectList,
+                        onCheckedChange = onSetUseFullIranDat,
+                        modifier = Modifier.testTag("geo_use_full_dat_switch")
                     )
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(12.dp))
-        GlassDivider()
-        Spacer(modifier = Modifier.height(10.dp))
-
-        if (resources.isEmpty()) {
-            val emptyShape = RoundedCornerShape(18.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(emptyShape)
-                    .background(look.fill2, emptyShape)
-                    .border(0.8.dp, look.separator, emptyShape)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            item(key = "geo_categories_and_stats") {
+                val panelShape = RoundedCornerShape(18.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(panelShape)
+                        .background(look.fill2, panelShape)
+                        .border(0.8.dp, look.separator, panelShape)
+                        .padding(14.dp)
+                        .tvReadOnlyFocusable(panelShape),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = stringResource(R.string.geo_empty),
-                        style = MaterialTheme.typography.titleMedium,
+                        text = stringResource(R.string.geo_categories_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = look.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = stringResource(R.string.geo_empty_sub),
+                        text = stringResource(R.string.geo_categories_body),
                         style = MaterialTheme.typography.bodySmall,
                         color = look.textSecondary
                     )
+                    GlassDivider(insetStart = 0.dp)
+                    Text(
+                        text = fmtDigits(
+                            stringResource(
+                                R.string.geo_compiled_summary,
+                                compiledGeo.directRules.size,
+                                compiledGeo.maxPerDirection,
+                                compiledGeo.blockRules.size,
+                                compiledGeo.maxPerDirection
+                            )
+                        ),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
+                        color = look.accent,
+                        modifier = Modifier.testTag("geo_compiled_summary_text")
+                    )
+                    if (compiledGeo.tagStats.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            compiledGeo.tagStats.forEach { stat ->
+                                val dirLabel = if (stat.direction == CompiledRuleDirection.DIRECT) {
+                                    stringResource(R.string.geo_dir_direct)
+                                } else {
+                                    stringResource(R.string.geo_dir_block)
+                                }
+                                val text = if (stat.truncated) {
+                                    fmtDigits(
+                                        stringResource(
+                                            R.string.geo_truncated_badge,
+                                            stat.tag,
+                                            dirLabel,
+                                            stat.includedCount,
+                                            stat.totalAvailable
+                                        )
+                                    )
+                                } else {
+                                    fmtDigits(
+                                        stringResource(
+                                            R.string.geo_tag_count_badge,
+                                            stat.tag,
+                                            dirLabel,
+                                            stat.includedCount,
+                                            stat.totalAvailable
+                                        )
+                                    )
+                                }
+                                GlassBadge(
+                                    text = text,
+                                    color = if (stat.truncated) look.warning else look.secondaryAccent
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = if (isTv) 175.dp else 320.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(resources, key = { it.id }) { item ->
+
+            if (resources.isEmpty()) {
+                item(key = "geo_empty") {
+                    val emptyShape = RoundedCornerShape(18.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(emptyShape)
+                            .background(look.fill2, emptyShape)
+                            .border(0.8.dp, look.separator, emptyShape)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = stringResource(R.string.geo_empty),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = look.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.geo_empty_sub),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(resources, key = { "res_${it.id}" }) { item ->
                     val statusColor = when (item.status) {
                         GeoResourceStatus.READY -> look.success
                         GeoResourceStatus.UPDATING -> look.secondaryAccent
@@ -481,7 +684,7 @@ fun GeoResourcesDialog(
                                     GlassCircleButton(
                                         icon = GlassIcons.Refresh,
                                         contentDescription = stringResource(R.string.geo_refresh_single),
-                                        size = 40.dp,
+                                        size = 44.dp,
                                         tint = look.accent,
                                         onClick = { onRefreshSingle(item.id) }
                                     )
@@ -489,11 +692,156 @@ fun GeoResourcesDialog(
                                 GlassCircleButton(
                                     icon = GlassIcons.Trash,
                                     contentDescription = stringResource(R.string.geo_delete),
-                                    size = 40.dp,
+                                    size = 44.dp,
                                     tint = look.danger,
                                     onClick = { onDeleteResource(item.id) }
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            item(key = "geo_preview_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassDivider(insetStart = 0.dp)
+                    Text(
+                        text = stringResource(R.string.geo_preview_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = look.textPrimary
+                    )
+                    OutlinedTextField(
+                        value = previewSearch,
+                        onValueChange = { previewSearch = it },
+                        placeholder = { Text(stringResource(R.string.geo_preview_search_hint)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = GlassIcons.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = novaOutlinedTextFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusVisual(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
+                            .testTag("geo_preview_search_input")
+                    )
+                    GlassSegmented(
+                        options = listOf(
+                            GeoPreviewFilter.ALL to stringResource(R.string.split_all),
+                            GeoPreviewFilter.DIRECT to stringResource(R.string.geo_dir_direct),
+                            GeoPreviewFilter.BLOCK to stringResource(R.string.geo_dir_block)
+                        ),
+                        selected = previewFilter,
+                        onSelect = { previewFilter = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (excludedRulesSorted.isNotEmpty()) {
+                item(key = "geo_excluded_header") {
+                    Text(
+                        text = fmtDigits(stringResource(R.string.geo_preview_excluded_header, excludedRulesSorted.size)),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = look.warning
+                    )
+                }
+                items(excludedRulesSorted, key = { "ex_$it" }) { rule ->
+                    val rowShape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(rowShape)
+                            .background(look.warning.copy(alpha = 0.10f), rowShape)
+                            .border(0.8.dp, look.warning.copy(alpha = 0.30f), rowShape)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = rule,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = look.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.geo_preview_restore),
+                            icon = GlassIcons.Refresh,
+                            onClick = { onToggleRuleExclusion(rule) },
+                            modifier = Modifier.testTag("geo_preview_restore_$rule")
+                        )
+                    }
+                }
+            }
+
+            if (filteredPreviewEntries.isEmpty()) {
+                item(key = "geo_preview_empty") {
+                    Text(
+                        text = stringResource(R.string.geo_preview_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textSecondary,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            } else {
+                items(
+                    items = filteredPreviewEntries,
+                    key = { "prev_${it.direction.name}_${it.rule}_${it.sourceTag}" }
+                ) { entry ->
+                    val rowShape = RoundedCornerShape(14.dp)
+                    val isDirect = entry.direction == CompiledRuleDirection.DIRECT
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(rowShape)
+                            .background(look.fill2, rowShape)
+                            .border(0.8.dp, look.separator, rowShape)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = entry.rule,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                fontWeight = FontWeight.Medium,
+                                color = look.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                GlassBadge(
+                                    text = stringResource(if (isDirect) R.string.geo_dir_direct else R.string.geo_dir_block),
+                                    color = if (isDirect) look.success else look.danger
+                                )
+                                GlassBadge(
+                                    text = entry.sourceTag,
+                                    color = look.secondaryAccent
+                                )
+                            }
+                        }
+                        if (isDirect && entry.sourceTag != "built-in") {
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.geo_preview_exclude),
+                                icon = GlassIcons.Close,
+                                tint = look.warning,
+                                onClick = { onToggleRuleExclusion(entry.rule) },
+                                modifier = Modifier.testTag("geo_preview_exclude_${entry.rule}")
+                            )
                         }
                     }
                 }

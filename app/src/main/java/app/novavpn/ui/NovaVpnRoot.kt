@@ -154,6 +154,9 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val geoDiagnostics by viewModel.geoDiagnostics.collectAsStateWithLifecycle()
         val unresolvedGeoTags by viewModel.unresolvedGeoTags.collectAsStateWithLifecycle()
         val geoActionError by viewModel.geoActionError.collectAsStateWithLifecycle()
+        val compiledGeoPreview by viewModel.compiledGeoPreview.collectAsStateWithLifecycle()
+        val domainTestResult by viewModel.domainTestResult.collectAsStateWithLifecycle()
+        val domainTestRunning by viewModel.domainTestRunning.collectAsStateWithLifecycle()
         val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
         val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
         val undoDiagnosticProfile by viewModel.undoDiagnosticProfile.collectAsStateWithLifecycle()
@@ -512,12 +515,16 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         dailyUsage = dailyUsage,
                                                         sessions = sessions,
                                                         diagnosticReport = diagReport,
+                                                        domainTestResult = domainTestResult,
+                                                        domainTestRunning = domainTestRunning,
                                                         activeTunEngine = status.activeTunEngine,
                                                         tunEnginePreference = settings.tunEnginePreference,
                                                         undoAvailable = undoDiagnosticProfile != null,
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
                                                         onRerunFailedDiagnostics = { viewModel.rerunFailedDiagnostics() },
                                                         onCancelDiagnostics = { viewModel.cancelDiagnostics() },
+                                                        onRunDomainTest = { q -> viewModel.runDomainTest(q) },
+                                                        onExcludeGeoRule = { rule -> viewModel.excludeGeoRule(rule) },
                                                         onRunSpeedTest = { viewModel.runSpeedTest() },
                                                         onCancelSpeedTest = { viewModel.cancelSpeedTest() },
                                                         onApplySafeFix = { viewModel.applySafeConnectionFix() },
@@ -553,6 +560,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         unresolvedGeoTags = unresolvedGeoTags,
                                                         geoDiagnostics = geoDiagnostics,
                                                         geoActionError = geoActionError,
+                                                        compiledGeo = compiledGeoPreview,
                                                         onRefreshBatteryOptimizationState = { viewModel.refreshBatteryOptimizationState() },
                                                         onUpdateSettings = { t -> viewModel.updateSettings(t) },
                                                         onToggleSection = { sectionId -> viewModel.toggleSettingsSection(sectionId) },
@@ -575,6 +583,11 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onRefreshSingleGeoResource = { id -> viewModel.refreshGeoResource(id) },
                                                         onDeleteGeoResource = { id -> viewModel.deleteGeoResource(id) },
                                                         onApplySuggestedIranGeoRules = { viewModel.applySuggestedIranGeoRules() },
+                                                        onToggleGeoRuleExclusion = { rule -> viewModel.toggleGeoRuleExclusion(rule) },
+                                                        onSetDisableAllGeoDirect = { enabled -> viewModel.setDisableAllGeoDirectRules(enabled) },
+                                                        onSetUseFullIranDat = { enabled -> viewModel.setUseFullIranDatDirectList(enabled) },
+                                                        onSetApplyOnChainedRoutes = { enabled -> viewModel.setApplyGeoDirectOnChainedRoutes(enabled) },
+                                                        onSetDebugConnections = { enabled -> viewModel.setDebugConnections(enabled) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )

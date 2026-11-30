@@ -53,7 +53,15 @@ object GeoDatParser {
         val blockDomains: List<String> = emptyList(),
         val unresolvedTags: Set<String> = emptySet(),
         val availableTags: Set<String> = emptySet(),
-        val tokenEntryCounts: Map<String, Int> = emptyMap()
+        val tokenEntryCounts: Map<String, Int> = emptyMap(),
+        val forceProxyRules: Set<String> = emptySet(),
+        val compiledEntries: List<app.novavpn.domain.model.CompiledRuleEntry> = emptyList(),
+        val tagStats: List<app.novavpn.domain.model.TagCompilationStat> = emptyList(),
+        val sourceCounts: Map<String, Int> = emptyMap(),
+        val geoDirectSkippedForChain: Boolean = false,
+        val skippedChainName: String? = null,
+        val disabledByUser: Boolean = false,
+        val maxPerDirection: Int = 512
     )
 
     /**

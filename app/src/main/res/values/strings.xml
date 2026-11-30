@@ -419,4 +419,48 @@
     <string name="update_version_transition">v%1$s  →  v%2$s</string>
     <string name="update_empty_notes">Bug fixes and improvements</string>
     <string name="update_asset_compact">%1$s · %2$s</string>
+
+    <!-- Debug Connections & Geo Routing Controls -->
+    <string name="settings_debug_connections">Debug connections</string>
+    <string name="settings_debug_connections_desc">Log per-connection tunnel activity and resets (off by default)</string>
+
+    <string name="geo_chain_skip_title">Geo direct rules skipped on %1$s chain</string>
+    <string name="geo_chain_skip_body">Only safe built-in defaults (private LAN &amp; *.ir) bypass on Psiphon/Tor chains to prevent ISP resets.</string>
+    <string name="geo_apply_chained_toggle">Apply geo direct rules on this chain anyway</string>
+    <string name="geo_apply_chained_desc">Override safety guard for Psiphon/Tor chained routes (may cause TCP resets if direct rules match blocked hosts)</string>
+    <string name="geo_disable_all_direct_toggle">Disable all geo direct rules</string>
+    <string name="geo_disable_all_direct_desc">Route everything through VPN except built-in private LAN subnets</string>
+    <string name="geo_use_full_dat_toggle">Use full iran.dat list</string>
+    <string name="geo_use_full_dat_desc">Warning: iran.dat contains thousands of alphabetical entries and the tunnel cap is 512; default curated Iranian allow-list is safer.</string>
+    <string name="geo_categories_title">iran.dat category guide</string>
+    <string name="geo_categories_body">ads = trackers/ads (block) · proxy = filtered global sites (never direct) · ir = .ir domains (already covered by *.ir) · other = non-.ir Iranian services · tld-ir = .ir TLDs · all = combined list</string>
+    <string name="geo_compiled_summary">Compiled cap: Direct %1$d/%2$d · Block %3$d/%4$d</string>
+    <string name="geo_truncated_badge">%1$s (%2$s): truncated %3$d of %4$d</string>
+    <string name="geo_tag_count_badge">%1$s (%2$s): %3$d of %4$d</string>
+    <string name="geo_preview_title">Compiled rules preview</string>
+    <string name="geo_preview_search_hint">Search rule or source…</string>
+    <string name="geo_preview_exclude">Exclude</string>
+    <string name="geo_preview_restore">Restore</string>
+    <string name="geo_preview_excluded_header">Excluded rules (%1$d)</string>
+    <string name="geo_preview_empty">No compiled rules match your filter.</string>
+    <string name="geo_dir_direct">DIRECT</string>
+    <string name="geo_dir_block">BLOCK</string>
+    <string name="geo_dir_proxy">PROXY</string>
+
+    <!-- Diagnostics Domain Tester -->
+    <string name="diag_domain_tester_title">Domain Tester</string>
+    <string name="diag_domain_tester_sub">Check routing rule match, ISP DNS block-page, and direct vs tunnel connectivity</string>
+    <string name="diag_domain_tester_hint">e.g. google.com or digikala.com</string>
+    <string name="diag_domain_tester_run">Test</string>
+    <string name="diag_domain_tester_running">Testing domain…</string>
+    <string name="diag_domain_tester_rule">Matched rule: %1$s (%2$s · %3$s)</string>
+    <string name="diag_domain_tester_rule_none">Default route</string>
+    <string name="diag_domain_tester_sys_dns">System DNS: %1$s</string>
+    <string name="diag_domain_tester_tun_dns">Tunnel DoH: %1$s</string>
+    <string name="diag_domain_tester_isp_blocked">ISP block page (10.10.34.x)</string>
+    <string name="diag_domain_tester_direct_fetch">Direct fetch: %1$s</string>
+    <string name="diag_domain_tester_tunnel_fetch">Tunnel fetch: %1$s</string>
+    <string name="diag_domain_tester_exclude_btn">Remove from direct rules</string>
+    <string name="diag_domain_tester_excluded_toast">Excluded %1$s from direct rules (will use VPN)</string>
+    <string name="diag_domain_tester_no_ips">none</string>
 </resources>

@@ -408,4 +408,42 @@ class DiagnosticsEngineTest {
         assertFalse(app.novavpn.ui.NovaVpnViewModel.isSafeAutomaticDiagnosticFix(app.novavpn.domain.model.DiagnosticFixAction.REQUEST_BATTERY_EXEMPT))
         assertEquals("2 fixed, 1 need manual action", app.novavpn.ui.NovaVpnViewModel.formatFixAllSummary(2, 1, isFa = false))
     }
+
+    @Test
+    fun `evaluateDisconnectedDnsBlockPage detects Iran ISP 10_10_34_x block-page IPs`() {
+        val enRes = DiagnosticsEngine.evaluateDisconnectedDnsBlockPage(listOf("10.10.34.35"), isFa = false)
+        assertTrue(enRes != null && enRes.first == "DNS is filtered by your ISP (expected in Iran)")
+
+        val faRes = DiagnosticsEngine.evaluateDisconnectedDnsBlockPage(listOf("10.10.34.34"), isFa = true)
+        assertTrue(faRes != null && faRes.first.contains("فیلتر"))
+
+        assertNull(DiagnosticsEngine.evaluateDisconnectedDnsBlockPage(listOf("104.16.248.249"), isFa = false))
+    }
+
+    @Test
+    fun `evaluateDomainTestResult warns and allows exclude when DIRECT connection is reset or ISP-blocked`() {
+        val res = DiagnosticsEngine.evaluateDomainTestResult(
+            queryDomain = "example.org",
+            ruleMatch = app.novavpn.domain.model.DomainRuleMatch(
+                action = app.novavpn.domain.model.DomainRuleAction.DIRECT,
+                matchedRule = "*.example.org",
+                sourceLabel = "geosite:other"
+            ),
+            systemIps = listOf("10.10.34.36"),
+            tunnelIps = listOf("93.184.216.34"),
+            tunnelFetch = null,
+            directFetch = app.novavpn.domain.model.DomainFetchOutcome(
+                reachable = false,
+                errorType = app.novavpn.domain.model.DomainFetchErrorType.RESET,
+                errorDetail = "Connection reset"
+            ),
+            vpnConnected = true,
+            isFa = false
+        )
+        assertTrue(res.systemDnsIspBlocked)
+        assertFalse(res.tunnelDnsIspBlocked)
+        assertTrue(res.verdictWarning)
+        assertTrue(res.canExcludeFromDirect)
+        assertTrue(res.verdictMessage.contains("reset", ignoreCase = true))
+    }
 }

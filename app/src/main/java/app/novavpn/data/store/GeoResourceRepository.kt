@@ -5,13 +5,19 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import app.novavpn.core.net.SharedHttpClient
 import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.CompiledRuleDirection
+import app.novavpn.domain.model.CompiledRuleEntry
 import app.novavpn.domain.model.GeoBatchUpdateSummary
 import app.novavpn.domain.model.GeoResourceFormat
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
 import app.novavpn.domain.model.GeoSourceType
+import app.novavpn.domain.model.RouteChain
+import app.novavpn.domain.model.TagCompilationStat
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.routing.GeoDatParser
+import app.novavpn.domain.routing.GeoRulePolicy
 import app.novavpn.domain.routing.RoutingRuleParser
 import app.novavpn.domain.routing.RuleKind
 import kotlinx.coroutines.Dispatchers
@@ -404,13 +410,21 @@ class GeoResourceRepository(private val context: Context) {
      */
     suspend fun compileRulesForProfile(
         profile: VpnProfile,
+        settings: AppSettings = AppSettings(),
+        effectiveRoute: RouteChain = profile.routeChain,
         maxPerDirection: Int = 512
     ): GeoDatParser.CompiledProfileGeoRules = withContext(Dispatchers.IO) {
         val readyItems = _resources.value.filter { it.status == GeoResourceStatus.READY }
+        val denyList = GeoRulePolicy.loadDenyList(context)
+        val curatedIranList = GeoRulePolicy.loadCuratedIranList(context)
         compileRulesFromItems(
             profile = profile,
             readyItems = readyItems,
             resolveFile = { item -> File(storageDir, item.localFileName) },
+            settings = settings,
+            effectiveRoute = effectiveRoute,
+            denyList = denyList,
+            curatedIranList = curatedIranList,
             maxPerDirection = maxPerDirection,
             compiledTagCache = compiledTagCache,
             logSink = { isWarn, tag, message ->
@@ -647,10 +661,16 @@ class GeoResourceRepository(private val context: Context) {
             return name.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(64).ifBlank { "resource.dat" }
         }
 
+        private val BIG_IRAN_DAT_SITE_TAGS = setOf("ir", "other", "all", "tld-ir")
+
         internal fun compileRulesFromItems(
             profile: VpnProfile,
             readyItems: List<GeoResourceItem>,
             resolveFile: (GeoResourceItem) -> File,
+            settings: AppSettings = AppSettings(),
+            effectiveRoute: RouteChain = profile.routeChain,
+            denyList: Set<String> = GeoRulePolicy.DEFAULT_DENY_LIST,
+            curatedIranList: List<String> = GeoRulePolicy.DEFAULT_CURATED_IRAN_LIST,
             maxPerDirection: Int = 512,
             compiledTagCache: ConcurrentHashMap<String, GeoDatParser.ExtractedGeoRules>? = null,
             logSink: (isWarn: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> }
@@ -663,21 +683,13 @@ class GeoResourceRepository(private val context: Context) {
             val blockGeoIpTags = blockParsed.filter { it.kind == RuleKind.GEOIP && it.value != "private" }.map { it.value }.toSet()
             val blockGeoSiteTags = blockParsed.filter { it.kind == RuleKind.GEOSITE && it.value != "private" }.map { it.value }.toSet()
 
-            if (directGeoIpTags.isEmpty() && directGeoSiteTags.isEmpty() &&
-                blockGeoIpTags.isEmpty() && blockGeoSiteTags.isEmpty()
-            ) {
-                return GeoDatParser.CompiledProfileGeoRules()
+            val skipForChain = GeoRulePolicy.shouldSkipGeoDirectForChain(effectiveRoute, settings)
+            val disabledAll = settings.disableAllGeoDirectRules
+            if (skipForChain) {
+                logSink(false, "GeoResources", "geo direct rules skipped on ${effectiveRoute.name} chain")
+            } else if (disabledAll) {
+                logSink(false, "GeoResources", "geo direct rules disabled by user setting")
             }
-
-            val directCidrs = LinkedHashSet<String>()
-            val directDomains = LinkedHashSet<String>()
-            val blockCidrs = LinkedHashSet<String>()
-            val blockDomains = LinkedHashSet<String>()
-            val matchedGeoIp = LinkedHashSet<String>()
-            val matchedGeoSite = LinkedHashSet<String>()
-            val availableTags = LinkedHashSet<String>()
-            val totalCountsGeoIp = LinkedHashMap<String, Int>()
-            val totalCountsGeoSite = LinkedHashMap<String, Int>()
 
             fun extractCached(item: GeoResourceItem, wantedTags: Set<String>, limit: Int): GeoDatParser.ExtractedGeoRules {
                 if (wantedTags.isEmpty() || limit <= 0) return GeoDatParser.ExtractedGeoRules()
@@ -698,85 +710,266 @@ class GeoResourceRepository(private val context: Context) {
                 return extracted
             }
 
+            val availableTags = LinkedHashSet<String>()
+            val forceProxyRules = LinkedHashSet<String>()
+
+            // Always extract any `proxy` category from loaded .dat files so proxy-forced domains
+            // can never accidentally enter direct rules.
             for (item in readyItems) {
-                var itemScanned = false
-                if (directGeoIpTags.isNotEmpty() &&
-                    (item.format == GeoResourceFormat.V2RAY_GEOIP || item.format == GeoResourceFormat.TEXT_RULES || item.format == GeoResourceFormat.UNKNOWN)
+                val f = resolveFile(item)
+                if (!f.isFile || f.length() <= 0L) continue
+                val tags = GeoDatParser.inspectAllTags(f, item.name)
+                availableTags.addAll(tags)
+                if ("proxy" in tags &&
+                    (item.format == GeoResourceFormat.V2RAY_GEOSITE ||
+                        item.format == GeoResourceFormat.TEXT_RULES ||
+                        item.format == GeoResourceFormat.UNKNOWN)
                 ) {
-                    val res = extractCached(item, directGeoIpTags, maxPerDirection)
-                    directCidrs.addAll(res.cidrs)
-                    directDomains.addAll(res.domains)
-                    matchedGeoIp.addAll(res.matchedTags)
-                    availableTags.addAll(res.availableTags)
-                    res.totalCountByTag.forEach { (k, v) -> totalCountsGeoIp[k] = (totalCountsGeoIp[k] ?: 0) + v }
-                    itemScanned = true
+                    val proxyExtracted = extractCached(item, setOf("proxy"), 8192)
+                    forceProxyRules.addAll(proxyExtracted.domains.map { GeoRulePolicy.normalizeRuleKey(it) })
                 }
-                if (directGeoSiteTags.isNotEmpty() &&
-                    (item.format == GeoResourceFormat.V2RAY_GEOSITE || item.format == GeoResourceFormat.TEXT_RULES || item.format == GeoResourceFormat.UNKNOWN)
-                ) {
-                    val res = extractCached(item, directGeoSiteTags, maxPerDirection)
-                    directCidrs.addAll(res.cidrs)
-                    directDomains.addAll(res.domains)
-                    matchedGeoSite.addAll(res.matchedTags)
-                    availableTags.addAll(res.availableTags)
-                    res.totalCountByTag.forEach { (k, v) -> totalCountsGeoSite[k] = (totalCountsGeoSite[k] ?: 0) + v }
-                    itemScanned = true
+            }
+            if (forceProxyRules.isNotEmpty()) {
+                logSink(false, "GeoResources", "Loaded ${forceProxyRules.size} force-proxy rules from .dat proxy category")
+            }
+
+            val effectiveForbiddenDirect = LinkedHashSet<String>(denyList.size + forceProxyRules.size).apply {
+                addAll(denyList)
+                addAll(forceProxyRules)
+            }
+
+            val matchedGeoIp = LinkedHashSet<String>()
+            val matchedGeoSite = LinkedHashSet<String>()
+            val totalCountsGeoIp = LinkedHashMap<String, Int>()
+            val totalCountsGeoSite = LinkedHashMap<String, Int>()
+
+            // Ordered direct candidates (value -> sourceTag) collected BEFORE capping at maxPerDirection
+            val directCidrSource = LinkedHashMap<String, String>()
+            val curatedDirectDomainSource = LinkedHashMap<String, String>()
+            val fullDatDirectDomainSource = LinkedHashMap<String, String>()
+
+            fun acceptDirectDomain(rawRule: String, sourceTag: String, into: LinkedHashMap<String, String>) {
+                val norm = GeoRulePolicy.normalizeRuleKey(rawRule)
+                if (norm.isEmpty()) return
+                if (GeoRulePolicy.isCoveredByWildcardIr(norm)) return
+                if (GeoRulePolicy.isDomainMatchedBySet(norm, effectiveForbiddenDirect)) return
+                if (GeoRulePolicy.isRuleExcluded(norm, settings.excludedGeoRules)) return
+                into.putIfAbsent(norm, sourceTag)
+            }
+
+            fun acceptDirectCidr(rawCidr: String, sourceTag: String) {
+                val norm = rawCidr.trim()
+                if (norm.isEmpty()) return
+                if (GeoRulePolicy.isRuleExcluded(norm, settings.excludedGeoRules)) return
+                directCidrSource.putIfAbsent(norm, sourceTag)
+            }
+
+            val extractLimit = (maxPerDirection * 4).coerceAtLeast(1024)
+            val wantsIranCurated = !skipForChain && !disabledAll &&
+                (directGeoSiteTags.any { it in BIG_IRAN_DAT_SITE_TAGS } || "ir" in directGeoIpTags)
+
+            if (wantsIranCurated) {
+                curatedIranList.forEach { domain ->
+                    val suffixPattern = if (domain.startsWith("*.")) domain else "*.$domain"
+                    acceptDirectDomain(suffixPattern, "curated", curatedDirectDomainSource)
                 }
-                if (blockGeoIpTags.isNotEmpty() &&
-                    (item.format == GeoResourceFormat.V2RAY_GEOIP || item.format == GeoResourceFormat.TEXT_RULES || item.format == GeoResourceFormat.UNKNOWN)
-                ) {
-                    val res = extractCached(item, blockGeoIpTags, maxPerDirection)
-                    blockCidrs.addAll(res.cidrs)
-                    blockDomains.addAll(res.domains)
-                    matchedGeoIp.addAll(res.matchedTags)
-                    availableTags.addAll(res.availableTags)
-                    res.totalCountByTag.forEach { (k, v) -> totalCountsGeoIp[k] = (totalCountsGeoIp[k] ?: 0) + v }
-                    itemScanned = true
-                }
-                if (blockGeoSiteTags.isNotEmpty() &&
-                    (item.format == GeoResourceFormat.V2RAY_GEOSITE || item.format == GeoResourceFormat.TEXT_RULES || item.format == GeoResourceFormat.UNKNOWN)
-                ) {
-                    val res = extractCached(item, blockGeoSiteTags, maxPerDirection)
-                    blockCidrs.addAll(res.cidrs)
-                    blockDomains.addAll(res.domains)
-                    matchedGeoSite.addAll(res.matchedTags)
-                    availableTags.addAll(res.availableTags)
-                    res.totalCountByTag.forEach { (k, v) -> totalCountsGeoSite[k] = (totalCountsGeoSite[k] ?: 0) + v }
-                    itemScanned = true
-                }
-                if (!itemScanned) {
-                    val f = resolveFile(item)
-                    if (f.isFile && f.length() > 0L) {
-                        availableTags.addAll(GeoDatParser.inspectAllTags(f, item.name))
+            }
+
+            // Direct GeoIP tags (when chain allows & not disabled)
+            if (!skipForChain && !disabledAll && directGeoIpTags.isNotEmpty()) {
+                for (item in readyItems) {
+                    if (item.format == GeoResourceFormat.V2RAY_GEOIP ||
+                        item.format == GeoResourceFormat.TEXT_RULES ||
+                        item.format == GeoResourceFormat.UNKNOWN
+                    ) {
+                        for (tag in directGeoIpTags) {
+                            val res = extractCached(item, setOf(tag), extractLimit)
+                            matchedGeoIp.addAll(res.matchedTags)
+                            availableTags.addAll(res.availableTags)
+                            res.totalCountByTag.forEach { (k, v) -> totalCountsGeoIp[k] = (totalCountsGeoIp[k] ?: 0) + v }
+                            res.cidrs.forEach { acceptDirectCidr(it, "geoip:$tag") }
+                            res.domains.forEach { acceptDirectDomain(it, "geoip:$tag", curatedDirectDomainSource) }
+                        }
                     }
                 }
             }
 
-            // Ensure domain suffixes (*.domain) always precede full domains across merged results
-            val sortedDirectDomains = directDomains.sortedBy { if (it.startsWith("*.")) 0 else 1 }
-            val sortedBlockDomains = blockDomains.sortedBy { if (it.startsWith("*.")) 0 else 1 }
+            // Direct GeoSite tags: always inspect for availability/unresolved reporting;
+            // only pull big Iran .dat lists (other/all/ir/tld-ir) when useFullIranDatDirectList is explicitly enabled!
+            if (directGeoSiteTags.isNotEmpty()) {
+                val bigTags = directGeoSiteTags.filter { it in BIG_IRAN_DAT_SITE_TAGS }.toSet()
+                val otherDirectTags = directGeoSiteTags.filterNot { it in BIG_IRAN_DAT_SITE_TAGS }.toSet()
 
-            val dCidrs = directCidrs.take(maxPerDirection)
-            val dDomains = sortedDirectDomains.take((maxPerDirection - dCidrs.size).coerceAtLeast(0))
-            val bCidrs = blockCidrs.take(maxPerDirection)
-            val bDomains = sortedBlockDomains.take((maxPerDirection - bCidrs.size).coerceAtLeast(0))
+                if (!skipForChain && !disabledAll && settings.useFullIranDatDirectList && bigTags.isNotEmpty()) {
+                    logSink(
+                        true,
+                        "GeoResources",
+                        "Use full iran.dat list is ON: first-$maxPerDirection cut is alphabetical and may miss popular services or cause ISP resets"
+                    )
+                }
+
+                for (item in readyItems) {
+                    if (item.format == GeoResourceFormat.V2RAY_GEOSITE ||
+                        item.format == GeoResourceFormat.TEXT_RULES ||
+                        item.format == GeoResourceFormat.UNKNOWN
+                    ) {
+                        for (tag in bigTags) {
+                            val res = extractCached(item, setOf(tag), if (!skipForChain && !disabledAll && settings.useFullIranDatDirectList) extractLimit else 1)
+                            matchedGeoSite.addAll(res.matchedTags)
+                            availableTags.addAll(res.availableTags)
+                            res.totalCountByTag.forEach { (k, v) -> totalCountsGeoSite[k] = (totalCountsGeoSite[k] ?: 0) + v }
+                            if (!skipForChain && !disabledAll && settings.useFullIranDatDirectList) {
+                                res.cidrs.forEach { acceptDirectCidr(it, "geosite:$tag") }
+                                res.domains.forEach { acceptDirectDomain(it, "geosite:$tag", fullDatDirectDomainSource) }
+                            }
+                        }
+                        if (!skipForChain && !disabledAll && otherDirectTags.isNotEmpty()) {
+                            for (tag in otherDirectTags) {
+                                val res = extractCached(item, setOf(tag), extractLimit)
+                                matchedGeoSite.addAll(res.matchedTags)
+                                availableTags.addAll(res.availableTags)
+                                res.totalCountByTag.forEach { (k, v) -> totalCountsGeoSite[k] = (totalCountsGeoSite[k] ?: 0) + v }
+                                res.cidrs.forEach { acceptDirectCidr(it, "geosite:$tag") }
+                                res.domains.forEach { acceptDirectDomain(it, "geosite:$tag", curatedDirectDomainSource) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Block GeoIP & GeoSite tags (always compiled, with excludedGeoRules applied before cap)
+            val blockCidrSource = LinkedHashMap<String, String>()
+            val blockDomainSource = LinkedHashMap<String, String>()
+
+            fun acceptBlockCidr(rawCidr: String, sourceTag: String) {
+                val norm = rawCidr.trim()
+                if (norm.isEmpty()) return
+                if (GeoRulePolicy.isRuleExcluded(norm, settings.excludedGeoRules)) return
+                blockCidrSource.putIfAbsent(norm, sourceTag)
+            }
+
+            fun acceptBlockDomain(rawRule: String, sourceTag: String) {
+                val norm = GeoRulePolicy.normalizeRuleKey(rawRule)
+                if (norm.isEmpty()) return
+                if (GeoRulePolicy.isRuleExcluded(norm, settings.excludedGeoRules)) return
+                blockDomainSource.putIfAbsent(norm, sourceTag)
+            }
+
+            for (item in readyItems) {
+                if (blockGeoIpTags.isNotEmpty() &&
+                    (item.format == GeoResourceFormat.V2RAY_GEOIP ||
+                        item.format == GeoResourceFormat.TEXT_RULES ||
+                        item.format == GeoResourceFormat.UNKNOWN)
+                ) {
+                    for (tag in blockGeoIpTags) {
+                        val res = extractCached(item, setOf(tag), extractLimit)
+                        matchedGeoIp.addAll(res.matchedTags)
+                        availableTags.addAll(res.availableTags)
+                        res.totalCountByTag.forEach { (k, v) -> totalCountsGeoIp[k] = (totalCountsGeoIp[k] ?: 0) + v }
+                        res.cidrs.forEach { acceptBlockCidr(it, "geoip:$tag") }
+                        res.domains.forEach { acceptBlockDomain(it, "geoip:$tag") }
+                    }
+                }
+                if (blockGeoSiteTags.isNotEmpty() &&
+                    (item.format == GeoResourceFormat.V2RAY_GEOSITE ||
+                        item.format == GeoResourceFormat.TEXT_RULES ||
+                        item.format == GeoResourceFormat.UNKNOWN)
+                ) {
+                    for (tag in blockGeoSiteTags) {
+                        val res = extractCached(item, setOf(tag), extractLimit)
+                        matchedGeoSite.addAll(res.matchedTags)
+                        availableTags.addAll(res.availableTags)
+                        res.totalCountByTag.forEach { (k, v) -> totalCountsGeoSite[k] = (totalCountsGeoSite[k] ?: 0) + v }
+                        res.cidrs.forEach { acceptBlockCidr(it, "geosite:$tag") }
+                        res.domains.forEach { acceptBlockDomain(it, "geosite:$tag") }
+                    }
+                }
+            }
+
+            // Prioritize curated rules first (with *.domain before full), then full .dat entries if opted in
+            val orderedCuratedDomains = curatedDirectDomainSource.keys
+                .sortedBy { if (it.startsWith("*.")) 0 else 1 }
+            val orderedFullDatDomains = fullDatDirectDomainSource.keys
+                .filterNot { it in curatedDirectDomainSource }
+                .sortedBy { if (it.startsWith("*.")) 0 else 1 }
+            val combinedDirectDomains = orderedCuratedDomains + orderedFullDatDomains
+            val mergedDirectDomainSource = LinkedHashMap<String, String>(
+                curatedDirectDomainSource.size + fullDatDirectDomainSource.size
+            ).apply {
+                putAll(fullDatDirectDomainSource)
+                putAll(curatedDirectDomainSource) // curated wins attribution on overlap
+            }
+
+            val orderedBlockDomains = blockDomainSource.keys
+                .sortedBy { if (it.startsWith("*.")) 0 else 1 }
+
+            val dCidrs = directCidrSource.keys.take(maxPerDirection)
+            val dDomains = combinedDirectDomains.take((maxPerDirection - dCidrs.size).coerceAtLeast(0))
+            val bCidrs = blockCidrSource.keys.take(maxPerDirection)
+            val bDomains = orderedBlockDomains.take((maxPerDirection - bCidrs.size).coerceAtLeast(0))
+
+            // Source attribution & compiled entries for preview UI + Domain Tester
+            val sourceCounts = LinkedHashMap<String, Int>()
+            val compiledEntries = mutableListOf<CompiledRuleEntry>()
+
+            dCidrs.forEach { cidr ->
+                val src = directCidrSource[cidr] ?: "geoip"
+                sourceCounts[src] = (sourceCounts[src] ?: 0) + 1
+                compiledEntries.add(CompiledRuleEntry(cidr, CompiledRuleDirection.DIRECT, src))
+            }
+            dDomains.forEach { dom ->
+                val src = mergedDirectDomainSource[dom] ?: "geosite"
+                sourceCounts[src] = (sourceCounts[src] ?: 0) + 1
+                compiledEntries.add(CompiledRuleEntry(dom, CompiledRuleDirection.DIRECT, src))
+            }
+            bCidrs.forEach { cidr ->
+                val src = blockCidrSource[cidr] ?: "geoip"
+                sourceCounts[src] = (sourceCounts[src] ?: 0) + 1
+                compiledEntries.add(CompiledRuleEntry(cidr, CompiledRuleDirection.BLOCK, src))
+            }
+            bDomains.forEach { dom ->
+                val src = blockDomainSource[dom] ?: "geosite"
+                sourceCounts[src] = (sourceCounts[src] ?: 0) + 1
+                compiledEntries.add(CompiledRuleEntry(dom, CompiledRuleDirection.BLOCK, src))
+            }
 
             val tokenCounts = LinkedHashMap<String, Int>()
+            val tagStats = mutableListOf<TagCompilationStat>()
             val availStr = if (availableTags.isEmpty()) "none" else availableTags.joinToString(", ")
 
-            fun logTokens(prefix: String, tags: Set<String>, totalCounts: Map<String, Int>) {
+            fun logTokens(
+                prefix: String,
+                tags: Set<String>,
+                totalCounts: Map<String, Int>,
+                direction: CompiledRuleDirection
+            ) {
                 for (tag in tags) {
                     val token = "$prefix:$tag"
                     val foundCount = totalCounts[tag] ?: 0
                     tokenCounts[token] = foundCount
+                    val includedForTag = compiledEntries.count { it.direction == direction && it.sourceTag == token }
+                    val truncated = foundCount > includedForTag && (direction == CompiledRuleDirection.BLOCK || settings.useFullIranDatDirectList || tag !in BIG_IRAN_DAT_SITE_TAGS)
                     if (foundCount > 0) {
-                        logSink(false, "GeoResources", "$token -> $foundCount entries found in loaded .dat")
-                        if (foundCount > maxPerDirection) {
-                            logSink(
-                                true,
-                                "GeoResources",
-                                "$token: truncated $maxPerDirection of $foundCount entries (limit=$maxPerDirection, domain suffixes prioritized)"
+                        tagStats.add(
+                            TagCompilationStat(
+                                tag = token,
+                                direction = direction,
+                                includedCount = includedForTag,
+                                totalAvailable = foundCount,
+                                truncated = truncated
                             )
+                        )
+                        if (direction == CompiledRuleDirection.DIRECT && tag in BIG_IRAN_DAT_SITE_TAGS && !settings.useFullIranDatDirectList) {
+                            logSink(false, "GeoResources", "$token -> $foundCount entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)")
+                        } else {
+                            logSink(false, "GeoResources", "$token -> $foundCount entries found in loaded .dat")
+                            if (foundCount > maxPerDirection) {
+                                logSink(
+                                    true,
+                                    "GeoResources",
+                                    "$token: truncated $maxPerDirection of $foundCount entries (limit=$maxPerDirection, domain suffixes prioritized)"
+                                )
+                            }
                         }
                     } else {
                         logSink(
@@ -788,8 +981,19 @@ class GeoResourceRepository(private val context: Context) {
                 }
             }
 
-            logTokens("geoip", directGeoIpTags + blockGeoIpTags, totalCountsGeoIp)
-            logTokens("geosite", directGeoSiteTags + blockGeoSiteTags, totalCountsGeoSite)
+            logTokens("geoip", directGeoIpTags, totalCountsGeoIp, CompiledRuleDirection.DIRECT)
+            logTokens("geosite", directGeoSiteTags, totalCountsGeoSite, CompiledRuleDirection.DIRECT)
+            logTokens("geoip", blockGeoIpTags, totalCountsGeoIp, CompiledRuleDirection.BLOCK)
+            logTokens("geosite", blockGeoSiteTags, totalCountsGeoSite, CompiledRuleDirection.BLOCK)
+
+            if (sourceCounts.isNotEmpty()) {
+                val breakdown = sourceCounts.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                logSink(false, "GeoResources", "Compiled rule counts by source: $breakdown")
+            }
+            val selectedDirectPreview = (dCidrs + dDomains).take(30)
+            if (selectedDirectPreview.isNotEmpty()) {
+                logSink(false, "GeoResources", "First ${selectedDirectPreview.size} direct rules: ${selectedDirectPreview.joinToString(", ")}")
+            }
 
             val unresolved = LinkedHashSet<String>()
             (directGeoSiteTags + blockGeoSiteTags).filterNot { it in matchedGeoSite }.forEach { unresolved.add(it) }
@@ -804,7 +1008,15 @@ class GeoResourceRepository(private val context: Context) {
                 blockDomains = bDomains,
                 unresolvedTags = unresolved,
                 availableTags = availableTags,
-                tokenEntryCounts = tokenCounts
+                tokenEntryCounts = tokenCounts,
+                forceProxyRules = forceProxyRules,
+                compiledEntries = compiledEntries,
+                tagStats = tagStats,
+                sourceCounts = sourceCounts,
+                geoDirectSkippedForChain = skipForChain,
+                skippedChainName = if (skipForChain) effectiveRoute.name else null,
+                disabledByUser = disabledAll,
+                maxPerDirection = maxPerDirection
             )
         }
 

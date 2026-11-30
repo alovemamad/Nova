@@ -93,6 +93,7 @@ import app.novavpn.domain.model.LogEntry
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.UpdateInfo
 import app.novavpn.domain.model.VpnMode
+import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.ui.NovaVpnViewModel
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
@@ -127,6 +128,7 @@ fun SettingsScreen(
     unresolvedGeoTags: List<String> = emptyList(),
     geoDiagnostics: GeoDiagnosticsState = GeoDiagnosticsState(),
     geoActionError: String? = null,
+    compiledGeo: GeoDatParser.CompiledProfileGeoRules = GeoDatParser.CompiledProfileGeoRules(),
     onRefreshBatteryOptimizationState: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleSection: (String) -> Unit = { sectionId ->
@@ -161,6 +163,19 @@ fun SettingsScreen(
     onRefreshSingleGeoResource: (String) -> Unit = {},
     onDeleteGeoResource: (String) -> Unit = {},
     onApplySuggestedIranGeoRules: () -> Unit = {},
+    onToggleGeoRuleExclusion: (String) -> Unit = {},
+    onSetDisableAllGeoDirect: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(disableAllGeoDirectRules = enabled) }
+    },
+    onSetUseFullIranDat: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(useFullIranDatDirectList = enabled) }
+    },
+    onSetApplyOnChainedRoutes: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(applyGeoDirectOnChainedRoutes = enabled) }
+    },
+    onSetDebugConnections: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(debugConnections = enabled) }
+    },
     onPostMessage: (String) -> Unit = {},
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
 ) {
@@ -646,6 +661,15 @@ fun SettingsScreen(
                     }
                 )
                 GlassDivider()
+                GlassSwitchRow(
+                    title = stringResource(R.string.settings_debug_connections),
+                    subtitle = stringResource(R.string.settings_debug_connections_desc),
+                    icon = GlassIcons.Code,
+                    checked = settings.debugConnections,
+                    onCheckedChange = onSetDebugConnections,
+                    modifier = Modifier.testTag("settings_debug_connections_switch")
+                )
+                GlassDivider()
                 GlassRow(
                     title = stringResource(R.string.settings_view_logs),
                     subtitle = fmtDigits(stringResource(R.string.settings_logs_count, logs.size)),
@@ -1106,6 +1130,8 @@ fun SettingsScreen(
             availableTags = geoDiagnostics.availableTags,
             suggestIranDatPreset = geoDiagnostics.suggestIranDatPreset,
             errorMessage = geoActionError,
+            settings = settings,
+            compiledGeo = compiledGeo,
             onClearError = onClearGeoError,
             onAddFromFile = onAddGeoFromUri,
             onAddFromUrl = onAddGeoFromUrl,
@@ -1114,6 +1140,10 @@ fun SettingsScreen(
             onRefreshSingle = onRefreshSingleGeoResource,
             onDeleteResource = onDeleteGeoResource,
             onApplyIranDatSuggestion = onApplySuggestedIranGeoRules,
+            onToggleRuleExclusion = onToggleGeoRuleExclusion,
+            onSetDisableAllGeoDirect = onSetDisableAllGeoDirect,
+            onSetUseFullIranDat = onSetUseFullIranDat,
+            onSetApplyOnChainedRoutes = onSetApplyOnChainedRoutes,
             onPostMessage = onPostMessage,
             onDismiss = {
                 onClearGeoError()

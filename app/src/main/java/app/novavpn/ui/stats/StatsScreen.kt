@@ -42,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -83,6 +84,10 @@ import app.novavpn.domain.model.DiagnosticCheckStatus
 import app.novavpn.domain.model.DiagnosticFixAction
 import app.novavpn.domain.model.DiagnosticGroup
 import app.novavpn.domain.model.DiagnosticReport
+import app.novavpn.domain.model.DomainFetchErrorType
+import app.novavpn.domain.model.DomainFetchOutcome
+import app.novavpn.domain.model.DomainRuleAction
+import app.novavpn.domain.model.DomainTestResult
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.TunEngineType
@@ -98,6 +103,8 @@ import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
+import app.novavpn.ui.glass.novaOutlinedTextFieldColors
+import app.novavpn.ui.glass.tvFocusVisual
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.settings.accordionChevronRotation
@@ -122,12 +129,16 @@ fun StatsScreen(
     dailyUsage: List<DataUsageDay>,
     sessions: List<SessionRecord>,
     diagnosticReport: DiagnosticReport,
+    domainTestResult: DomainTestResult? = null,
+    domainTestRunning: Boolean = false,
     activeTunEngine: TunEngineType = TunEngineType.NONE,
     tunEnginePreference: TunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
     undoAvailable: Boolean = false,
     onRunDiagnostics: () -> Unit,
     onRerunFailedDiagnostics: () -> Unit = {},
     onCancelDiagnostics: () -> Unit = {},
+    onRunDomainTest: (String) -> Unit = {},
+    onExcludeGeoRule: (String) -> Unit = {},
     onRunSpeedTest: () -> Unit = {},
     onCancelSpeedTest: () -> Unit = {},
     onApplySafeFix: () -> Unit,
@@ -153,6 +164,7 @@ fun StatsScreen(
 
     var subTab by remember { mutableStateOf(StatsSubTab.USAGE) }
     var period by remember { mutableStateOf(UsagePeriod.WEEKLY) }
+    var domainQuery by remember { mutableStateOf("") }
     var userGroupOverrides by remember { mutableStateOf<Map<DiagnosticGroup, Boolean>>(emptyMap()) }
     LaunchedEffect(diagnosticReport.running) {
         if (diagnosticReport.running) {
@@ -445,6 +457,19 @@ fun StatsScreen(
                                 )
                             }
                         }
+                    }
+
+                    // 1b. Domain Tester Card
+                    item(key = "diag_domain_tester") {
+                        DomainTesterCard(
+                            query = domainQuery,
+                            onQueryChange = { domainQuery = it },
+                            running = domainTestRunning,
+                            result = domainTestResult,
+                            onRunTest = { onRunDomainTest(domainQuery) },
+                            onExcludeDomain = { onExcludeGeoRule(it) },
+                            modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()
+                        )
                     }
 
                     // 2. Collapsible Diagnostic Groups (Connection, Routing & Geo, Leaks & DNS, Device)
@@ -1018,5 +1043,222 @@ private fun UsageBarChart(days: List<DataUsageDay>) {
                 cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
             )
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DomainTesterCard(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    running: Boolean,
+    result: DomainTestResult?,
+    onRunTest: () -> Unit,
+    onExcludeDomain: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val look = LocalGlassLook.current
+    GlassCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = GlassIcons.Globe,
+                    contentDescription = null,
+                    tint = look.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = stringResource(R.string.diag_domain_tester_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = look.textPrimary
+                )
+            }
+            Text(
+                text = stringResource(R.string.diag_domain_tester_sub),
+                style = MaterialTheme.typography.bodySmall,
+                color = look.textSecondary
+            )
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text(stringResource(R.string.diag_domain_tester_hint)) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = novaOutlinedTextFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusVisual(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
+                    .testTag("domain_tester_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassCapsuleButton(
+                    text = if (running) stringResource(R.string.diag_domain_tester_running) else stringResource(R.string.diag_domain_tester_run),
+                    icon = GlassIcons.Search,
+                    prominent = true,
+                    onClick = { if (!running && query.isNotBlank()) onRunTest() },
+                    modifier = Modifier.testTag("domain_tester_run_button")
+                )
+                if (running) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = look.accent
+                    )
+                }
+            }
+
+            if (result != null) {
+                GlassDivider(insetStart = 0.dp)
+                val actionLabel = when (result.ruleMatch.action) {
+                    DomainRuleAction.DIRECT -> stringResource(R.string.geo_dir_direct)
+                    DomainRuleAction.BLOCK -> stringResource(R.string.geo_dir_block)
+                    DomainRuleAction.PROXY -> stringResource(R.string.geo_dir_proxy)
+                }
+                val actionColor = when (result.ruleMatch.action) {
+                    DomainRuleAction.DIRECT -> look.success
+                    DomainRuleAction.BLOCK -> look.danger
+                    DomainRuleAction.PROXY -> look.accent
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GlassBadge(text = actionLabel, color = actionColor)
+                    if (result.systemDnsIspBlocked) {
+                        GlassBadge(
+                            text = stringResource(R.string.diag_domain_tester_isp_blocked),
+                            color = look.warning
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(
+                        R.string.diag_domain_tester_rule,
+                        result.ruleMatch.matchedRule ?: stringResource(R.string.diag_domain_tester_rule_none),
+                        actionLabel,
+                        result.ruleMatch.sourceLabel
+                    ),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = look.textPrimary
+                )
+
+                val sysIpsText = if (result.systemResolvedIps.isEmpty()) {
+                    stringResource(R.string.diag_domain_tester_no_ips)
+                } else {
+                    result.systemResolvedIps.joinToString(", ")
+                }
+                Text(
+                    text = fmtDigits(stringResource(R.string.diag_domain_tester_sys_dns, sysIpsText)),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = if (result.systemDnsIspBlocked) look.warning else look.textSecondary
+                )
+
+                if (result.tunnelResolvedIps.isNotEmpty()) {
+                    Text(
+                        text = fmtDigits(
+                            stringResource(
+                                R.string.diag_domain_tester_tun_dns,
+                                result.tunnelResolvedIps.joinToString(", ")
+                            )
+                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = look.textSecondary
+                    )
+                }
+
+                result.directFetch?.let { direct ->
+                    Text(
+                        text = fmtDigits(
+                            stringResource(
+                                R.string.diag_domain_tester_direct_fetch,
+                                formatFetchOutcomeLabel(direct)
+                            )
+                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = if (direct.reachable) look.success else look.danger
+                    )
+                }
+
+                result.tunnelFetch?.let { tunnel ->
+                    Text(
+                        text = fmtDigits(
+                            stringResource(
+                                R.string.diag_domain_tester_tunnel_fetch,
+                                formatFetchOutcomeLabel(tunnel)
+                            )
+                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = if (tunnel.reachable) look.success else look.danger
+                    )
+                }
+
+                if (result.verdictMessage.isNotBlank()) {
+                    val bannerColor = if (result.verdictWarning) look.warning else look.success
+                    val bannerShape = RoundedCornerShape(14.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(bannerShape)
+                            .background(bannerColor.copy(alpha = 0.14f), bannerShape)
+                            .border(0.8.dp, bannerColor.copy(alpha = 0.36f), bannerShape)
+                            .padding(12.dp)
+                            .testTag("domain_tester_verdict_banner"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = result.verdictMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = look.textPrimary
+                        )
+                        if (result.canExcludeFromDirect && result.queryDomain.isNotBlank()) {
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.diag_domain_tester_exclude_btn),
+                                icon = GlassIcons.Shield,
+                                prominent = true,
+                                tint = look.warning,
+                                onClick = { onExcludeDomain(result.queryDomain) },
+                                modifier = Modifier.testTag("domain_tester_exclude_button")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatFetchOutcomeLabel(outcome: DomainFetchOutcome): String {
+    val latency = outcome.latencyMs?.let { "${it} ms" }
+    return if (outcome.reachable) {
+        listOfNotNull(
+            outcome.httpCode?.let { "HTTP $it" } ?: "OK",
+            latency
+        ).joinToString(" · ")
+    } else {
+        val codeName = when (outcome.errorType) {
+            DomainFetchErrorType.RESET -> "RESET"
+            DomainFetchErrorType.TIMEOUT -> "TIMEOUT"
+            DomainFetchErrorType.TLS_ERROR -> "TLS_ERROR"
+            DomainFetchErrorType.HTTP_CODE -> outcome.httpCode?.let { "HTTP $it" } ?: "HTTP_ERROR"
+            DomainFetchErrorType.DNS_BLOCK_PAGE -> "DNS_BLOCK_PAGE"
+            DomainFetchErrorType.NETWORK_ERROR -> "NETWORK_ERROR"
+            DomainFetchErrorType.NONE -> "FAILED"
+        }
+        listOfNotNull(codeName, latency, outcome.errorDetail?.take(48)).joinToString(" · ")
     }
 }

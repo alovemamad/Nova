@@ -419,4 +419,48 @@
     <string name="update_version_transition">v%1$s  →  v%2$s</string>
     <string name="update_empty_notes">رفع اشکالات و بهبود عملکرد</string>
     <string name="update_asset_compact">%1$s · %2$s</string>
+
+    <!-- Debug Connections & Geo Routing Controls -->
+    <string name="settings_debug_connections">ثبت جزئیات اتصال‌ها</string>
+    <string name="settings_debug_connections_desc">ثبت رویدادهای اتصال و ریست‌های تونل در گزارش (به صورت پیش‌فرض خاموش)</string>
+
+    <string name="geo_chain_skip_title">قوانین مستقیم Geo روی زنجیره %1$s نادیده گرفته شدند</string>
+    <string name="geo_chain_skip_body">برای جلوگیری از ریست TCP روی زنجیره‌های سایفون/تور، فقط پیش‌فرض‌های امن (شبکه محلی و *.ir) مستقیم می‌مانند.</string>
+    <string name="geo_apply_chained_toggle">اعمال قوانین مستقیم Geo روی این زنجیره با وجود هشدار</string>
+    <string name="geo_apply_chained_desc">لغو محافظ ایمنی در مسیرهای ترکیبی سایفون/تور (در صورت تطبیق سایت‌های فیلترشده ممکن است باعث ریست اتصال شود)</string>
+    <string name="geo_disable_all_direct_toggle">غیرفعال‌سازی همه قوانین مستقیم Geo</string>
+    <string name="geo_disable_all_direct_desc">عبور تمام ترافیک از VPN به جز شبکه‌های محلی خصوصی</string>
+    <string name="geo_use_full_dat_toggle">استفاده از لیست کامل iran.dat</string>
+    <string name="geo_use_full_dat_desc">هشدار: فایل iran.dat هزاران رکورد الفبایی دارد و سقف تونل ۵۱۲ قانون است؛ لیست منتخب سرویس‌های ایرانی امن‌تر است.</string>
+    <string name="geo_categories_title">راهنمای دسته‌های iran.dat</string>
+    <string name="geo_categories_body">ads = تبلیغات/ردیاب (مسدود) · proxy = سایت‌های فیلترشده (هرگز مستقیم نمی‌شوند) · ir = دامنه‌های .ir (با *.ir پوشش داده می‌شوند) · other = سرویس‌های ایرانی غیر .ir · tld-ir = پسوند .ir · all = لیست کامل</string>
+    <string name="geo_compiled_summary">سقف قوانین کامپایل‌شده: مستقیم %1$d/%2$d · مسدود %3$d/%4$d</string>
+    <string name="geo_truncated_badge">%1$s (%2$s): برش‌خورده %3$d از %4$d</string>
+    <string name="geo_tag_count_badge">%1$s (%2$s): %3$d از %4$d</string>
+    <string name="geo_preview_title">پیش‌نمایش قوانین کامپایل‌شده</string>
+    <string name="geo_preview_search_hint">جستجوی دامنه یا منبع…</string>
+    <string name="geo_preview_exclude">حذف از مستقیم</string>
+    <string name="geo_preview_restore">بازگردانی</string>
+    <string name="geo_preview_excluded_header">قوانین استثناشده (%1$d)</string>
+    <string name="geo_preview_empty">قانونی مطابق جستجوی شما یافت نشد.</string>
+    <string name="geo_dir_direct">مستقیم</string>
+    <string name="geo_dir_block">مسدود</string>
+    <string name="geo_dir_proxy">پروکسی</string>
+
+    <!-- Diagnostics Domain Tester -->
+    <string name="diag_domain_tester_title">آزمایشگر دامنه</string>
+    <string name="diag_domain_tester_sub">بررسی قانون مسیریابی، صفحه فیلتر DNS اپراتور و مقایسه اتصال مستقیم و تونل</string>
+    <string name="diag_domain_tester_hint">مثلاً google.com یا digikala.com</string>
+    <string name="diag_domain_tester_run">تست</string>
+    <string name="diag_domain_tester_running">در حال تست دامنه…</string>
+    <string name="diag_domain_tester_rule">قانون منطبق: %1$s (%2$s · %3$s)</string>
+    <string name="diag_domain_tester_rule_none">مسیر پیش‌فرض</string>
+    <string name="diag_domain_tester_sys_dns">DNS سیستم: %1$s</string>
+    <string name="diag_domain_tester_tun_dns">DoH تونل: %1$s</string>
+    <string name="diag_domain_tester_isp_blocked">صفحه مسدودسازی اپراتور (10.10.34.x)</string>
+    <string name="diag_domain_tester_direct_fetch">تست مستقیم: %1$s</string>
+    <string name="diag_domain_tester_tunnel_fetch">تست تونل: %1$s</string>
+    <string name="diag_domain_tester_exclude_btn">حذف از قوانین مستقیم</string>
+    <string name="diag_domain_tester_excluded_toast">دامنه %1$s از قوانین مستقیم حذف شد (از VPN عبور می‌کند)</string>
+    <string name="diag_domain_tester_no_ips">یافت نشد</string>
 </resources>

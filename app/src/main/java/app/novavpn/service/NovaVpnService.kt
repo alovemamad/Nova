@@ -402,6 +402,7 @@ class NovaVpnService : VpnService() {
 
                 val tunStartMs = SystemClock.elapsedRealtime()
                 val geo = latestCompiledGeo
+                val effectiveRoute = latestProbeReady?.route ?: profile.routeChain
                 val tunRes = tunManager.startTun(
                     tunInterface = pfd,
                     socksPort = socksPort,
@@ -412,6 +413,9 @@ class NovaVpnService : VpnService() {
                     extraDirectDomains = geo.directDomains,
                     extraBlockCidrs = geo.blockCidrs,
                     extraBlockDomains = geo.blockDomains,
+                    settings = settings,
+                    effectiveRoute = effectiveRoute,
+                    debugConnections = settings.debugConnections,
                     protectFd = ::protect
                 )
                 if (tunRes.isFailure) {

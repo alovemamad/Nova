@@ -5,10 +5,14 @@ import android.os.ParcelFileDescriptor
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.process.HevCoreAdapter
 import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DnsMode
+import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.TunEngineType
 import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.routing.GeoRulePolicy
+import app.novavpn.domain.routing.ParsedRoutingRule
 import app.novavpn.domain.routing.RuleKind
 import app.novavpn.domain.routing.RoutingRuleParser
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +71,38 @@ interface TunEngine {
         extraBlockCidrs: List<String>,
         extraBlockDomains: List<String>,
         protectFd: (Int) -> Boolean
+    ) {
+        start(
+            tunFd = tunFd,
+            socksHost = socksHost,
+            socksPort = socksPort,
+            auth = auth,
+            profile = profile,
+            extraDirectCidrs = extraDirectCidrs,
+            extraDirectDomains = extraDirectDomains,
+            extraBlockCidrs = extraBlockCidrs,
+            extraBlockDomains = extraBlockDomains,
+            settings = AppSettings(),
+            effectiveRoute = profile.routeChain,
+            debugConnections = false,
+            protectFd = protectFd
+        )
+    }
+
+    suspend fun start(
+        tunFd: Int,
+        socksHost: String,
+        socksPort: Int,
+        auth: SessionProxyAuth?,
+        profile: VpnProfile,
+        extraDirectCidrs: List<String>,
+        extraDirectDomains: List<String>,
+        extraBlockCidrs: List<String>,
+        extraBlockDomains: List<String>,
+        settings: AppSettings = AppSettings(),
+        effectiveRoute: RouteChain = profile.routeChain,
+        debugConnections: Boolean = false,
+        protectFd: (Int) -> Boolean
     )
     suspend fun stop()
 }
@@ -92,6 +128,9 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
         extraDirectDomains: List<String>,
         extraBlockCidrs: List<String>,
         extraBlockDomains: List<String>,
+        settings: AppSettings,
+        effectiveRoute: RouteChain,
+        debugConnections: Boolean,
         protectFd: (Int) -> Boolean
     ) = withContext(Dispatchers.IO) {
         val libboxClass = try {
@@ -108,7 +147,10 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
             extraDirectCidrs = extraDirectCidrs,
             extraDirectDomains = extraDirectDomains,
             extraBlockCidrs = extraBlockCidrs,
-            extraBlockDomains = extraBlockDomains
+            extraBlockDomains = extraBlockDomains,
+            settings = settings,
+            effectiveRoute = effectiveRoute,
+            debugConnections = debugConnections
         )
         val configFile = File(context.filesDir, "nova_core/singbox_tun.json").apply {
             parentFile?.mkdirs()
@@ -198,11 +240,40 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
             extraDirectCidrs: List<String> = emptyList(),
             extraDirectDomains: List<String> = emptyList(),
             extraBlockCidrs: List<String> = emptyList(),
-            extraBlockDomains: List<String> = emptyList()
+            extraBlockDomains: List<String> = emptyList(),
+            settings: AppSettings = AppSettings(),
+            effectiveRoute: RouteChain = profile.routeChain,
+            debugConnections: Boolean = false
         ): String {
             val remoteDnsServer = buildRemoteDnsServer(profile)
+            val excluded = settings.excludedGeoRules
+            val skipGeoDirect = GeoRulePolicy.shouldSkipGeoDirectForChain(effectiveRoute, settings)
+            val disableGeoDirect = settings.disableAllGeoDirectRules
+
             val blockRules = RoutingRuleParser.parse(profile.blockRules).validRules
-            val directRules = RoutingRuleParser.parse(profile.directRules).validRules
+                .filterNot { GeoRulePolicy.isRuleExcluded(it.rawLine, excluded) }
+            val filteredExtraBlockCidrs = extraBlockCidrs.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }
+            val filteredExtraBlockDomains = extraBlockDomains.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }
+
+            val directRules: List<ParsedRoutingRule>
+            val filteredExtraDirectCidrs: List<String>
+            val filteredExtraDirectDomains: List<String>
+            if (skipGeoDirect) {
+                directRules = RoutingRuleParser.parse(GeoRulePolicy.BUILTIN_SAFE_DIRECT_RULES.joinToString("\n")).validRules
+                    .filterNot { GeoRulePolicy.isRuleExcluded(it.rawLine, excluded) }
+                filteredExtraDirectCidrs = emptyList()
+                filteredExtraDirectDomains = emptyList()
+            } else if (disableGeoDirect) {
+                directRules = RoutingRuleParser.parse(profile.directRules).validRules
+                    .filterNot { GeoRulePolicy.isRuleExcluded(it.rawLine, excluded) }
+                filteredExtraDirectCidrs = emptyList()
+                filteredExtraDirectDomains = emptyList()
+            } else {
+                directRules = RoutingRuleParser.parse(profile.directRules).validRules
+                    .filterNot { GeoRulePolicy.isRuleExcluded(it.rawLine, excluded) }
+                filteredExtraDirectCidrs = extraDirectCidrs.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }
+                filteredExtraDirectDomains = extraDirectDomains.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }
+            }
 
             val routeRules = buildJsonArray {
                 // Current sing-box protocol sniffing + DNS hijacking via route action rules
@@ -218,8 +289,8 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
                     put("action", "reject")
                 })
                 // Tor routes carry TCP only; reject all other UDP immediately
-                if (profile.routeChain == app.novavpn.domain.model.RouteChain.TOR_ONLY ||
-                    profile.routeChain == app.novavpn.domain.model.RouteChain.AETHER_TOR
+                if (effectiveRoute == RouteChain.TOR_ONLY ||
+                    effectiveRoute == RouteChain.AETHER_TOR
                 ) {
                     add(buildJsonObject {
                         put("network", "udp")
@@ -235,20 +306,20 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
                     })
                 }
 
-                if (blockRules.isNotEmpty() || extraBlockCidrs.isNotEmpty() || extraBlockDomains.isNotEmpty()) {
+                if (blockRules.isNotEmpty() || filteredExtraBlockCidrs.isNotEmpty() || filteredExtraBlockDomains.isNotEmpty()) {
                     addRuleGroup(
                         rules = blockRules,
-                        extraCidrs = extraBlockCidrs,
-                        extraDomainEntries = extraBlockDomains,
+                        extraCidrs = filteredExtraBlockCidrs,
+                        extraDomainEntries = filteredExtraBlockDomains,
                         action = "reject",
                         outbound = null
                     )
                 }
-                if (directRules.isNotEmpty() || extraDirectCidrs.isNotEmpty() || extraDirectDomains.isNotEmpty()) {
+                if (directRules.isNotEmpty() || filteredExtraDirectCidrs.isNotEmpty() || filteredExtraDirectDomains.isNotEmpty()) {
                     addRuleGroup(
                         rules = directRules,
-                        extraCidrs = extraDirectCidrs,
-                        extraDomainEntries = extraDirectDomains,
+                        extraCidrs = filteredExtraDirectCidrs,
+                        extraDomainEntries = filteredExtraDirectDomains,
                         action = "route",
                         outbound = "direct"
                     )
@@ -256,7 +327,7 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
             }
 
             val root = buildJsonObject {
-                put("log", buildJsonObject { put("level", "warn") })
+                put("log", buildJsonObject { put("level", if (debugConnections) "info" else "warn") })
                 put("dns", buildJsonObject {
                     put("servers", buildJsonArray {
                         add(remoteDnsServer)
@@ -430,11 +501,14 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
         extraDirectDomains: List<String>,
         extraBlockCidrs: List<String>,
         extraBlockDomains: List<String>,
+        settings: AppSettings,
+        effectiveRoute: RouteChain,
+        debugConnections: Boolean,
         protectFd: (Int) -> Boolean
     ) = withContext(Dispatchers.IO) {
         val confFile = File(context.filesDir, "nova_core/hev_socks5.yml").apply {
             parentFile?.mkdirs()
-            writeText(buildHevYaml(socksHost, socksPort, auth, profile))
+            writeText(buildHevYaml(socksHost, socksPort, auth, profile, debugConnections))
         }
         lastConfPath = confFile.absolutePath
 
@@ -502,13 +576,14 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
             socksHost: String,
             socksPort: Int,
             auth: SessionProxyAuth?,
-            profile: VpnProfile
+            profile: VpnProfile,
+            debugConnections: Boolean = false
         ): String = buildString {
             val isSlowRoute = profile.routeChain in setOf(
-                app.novavpn.domain.model.RouteChain.PSIPHON_ONLY,
-                app.novavpn.domain.model.RouteChain.AETHER_PSIPHON,
-                app.novavpn.domain.model.RouteChain.TOR_ONLY,
-                app.novavpn.domain.model.RouteChain.AETHER_TOR
+                RouteChain.PSIPHON_ONLY,
+                RouteChain.AETHER_PSIPHON,
+                RouteChain.TOR_ONLY,
+                RouteChain.AETHER_TOR
             )
             appendLine("tunnel:")
             appendLine("  mtu: ${profile.mtu}")
@@ -541,7 +616,7 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
             appendLine("  tcp-read-write-timeout: 300000")
             appendLine("  udp-read-write-timeout: 60000")
             appendLine("  max-session-count: ${if (isSlowRoute) 1024 else 0}")
-            appendLine("  log-level: warn")
+            appendLine("  log-level: ${if (debugConnections) "info" else "warn"}")
         }
     }
 }
@@ -572,6 +647,9 @@ class TunEngineManager(private val context: Context) {
         extraDirectDomains: List<String> = emptyList(),
         extraBlockCidrs: List<String> = emptyList(),
         extraBlockDomains: List<String> = emptyList(),
+        settings: AppSettings = AppSettings(),
+        effectiveRoute: RouteChain = profile.routeChain,
+        debugConnections: Boolean = false,
         protectFd: (Int) -> Boolean
     ): Result<TunEngineType> {
         stopTun()
@@ -600,6 +678,9 @@ class TunEngineManager(private val context: Context) {
                     extraDirectDomains = extraDirectDomains,
                     extraBlockCidrs = extraBlockCidrs,
                     extraBlockDomains = extraBlockDomains,
+                    settings = settings,
+                    effectiveRoute = effectiveRoute,
+                    debugConnections = debugConnections,
                     protectFd = protectFd
                 )
                 activeEngine = engine

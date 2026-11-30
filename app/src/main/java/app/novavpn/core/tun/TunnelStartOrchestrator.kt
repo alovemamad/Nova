@@ -286,7 +286,11 @@ class TunnelStartOrchestrator(
         verifyHttpsAfterCoreStart: Boolean = true
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
-        val compiledGeo = geoRepo?.compileRulesForProfile(profile) ?: GeoDatParser.CompiledProfileGeoRules()
+        val compiledGeo = geoRepo?.compileRulesForProfile(
+            profile = profile,
+            settings = settings,
+            effectiveRoute = profile.routeChain
+        ) ?: GeoDatParser.CompiledProfileGeoRules()
         if (compiledGeo.directRules.isNotEmpty() || compiledGeo.blockRules.isNotEmpty()) {
             LogRepository.i(
                 "GeoResources",
@@ -409,6 +413,16 @@ class TunnelStartOrchestrator(
                     cleanupOrphans = false
                 }
 
+                val candidateGeo = if (candidate.route == profile.routeChain) {
+                    compiledGeo
+                } else {
+                    geoRepo?.compileRulesForProfile(
+                        profile = candidateProfile,
+                        settings = settings,
+                        effectiveRoute = candidate.route
+                    ) ?: compiledGeo
+                }
+
                 val planResult = AetherCommandBuilder.build(
                     nativeDir = nativeDir,
                     workDir = mainWorkDir,
@@ -419,8 +433,8 @@ class TunnelStartOrchestrator(
                     sessionAuth = null,
                     nonVpnDnsServers = nonVpnDns,
                     psiphonSlot = targetManager.psiphonSlot,
-                    extraCompiledDirectRules = compiledGeo.directRules,
-                    extraCompiledBlockRules = compiledGeo.blockRules,
+                    extraCompiledDirectRules = candidateGeo.directRules,
+                    extraCompiledBlockRules = candidateGeo.blockRules,
                     forceQuickReconnect = if (endpointOverride != null) false else useQuickCache,
                     endpointOverride = endpointOverride,
                     scanLevelOverride = if (candidate.route == RouteChain.AETHER || candidate.route == RouteChain.AETHER_PSIPHON) 1 else null,
@@ -908,6 +922,7 @@ class TunnelStartOrchestrator(
         val carrierKey = "$networkKey:${candidateProfile.aetherProtocol.name}"
         val activeEp = result.detectedEndpoint
 
+        var latestSettings = AppSettings()
         settingsRepo.updateSettings { s ->
             s.copy(
                 bestRoutePerNetwork = s.bestRoutePerNetwork + (networkKey to result.route),
@@ -927,7 +942,17 @@ class TunnelStartOrchestrator(
                 lastConnectFailed = false,
                 lastConnectError = "",
                 lastCoreReadyMs = result.connectElapsedMs
-            )
+            ).also { latestSettings = it }
+        }
+
+        val winningCompiledGeo = if (result.route == profile.routeChain) {
+            compiledGeo
+        } else {
+            geoRepo?.compileRulesForProfile(
+                profile = candidateProfile,
+                settings = latestSettings,
+                effectiveRoute = result.route
+            ) ?: compiledGeo
         }
 
         return CoreProbeOutcome.Ready(
@@ -937,7 +962,7 @@ class TunnelStartOrchestrator(
             httpPort = result.httpPort,
             auth = result.auth,
             initialPingMs = result.pingMs,
-            compiledGeoRules = compiledGeo,
+            compiledGeoRules = winningCompiledGeo,
             carrierLabel = describeCarrier(result.route, candidateProfile),
             usedSavedEndpoint = result.usedSavedEndpoint,
             usedQuickCache = result.usedQuickCache,
@@ -981,6 +1006,16 @@ class TunnelStartOrchestrator(
                 onProbeProgress("Testing route: ${route.name}${candidate.labelSuffix}…")
             }
 
+            val routeCompiledGeo = if (route == profile.routeChain) {
+                compiledGeo
+            } else {
+                geoRepo?.compileRulesForProfile(
+                    profile = candidate.profileOverride,
+                    settings = settings,
+                    effectiveRoute = route
+                ) ?: compiledGeo
+            }
+
             val planResult = AetherCommandBuilder.build(
                 nativeDir = coreManager.nativeDir(),
                 workDir = coreManager.workDir(),
@@ -991,8 +1026,8 @@ class TunnelStartOrchestrator(
                 sessionAuth = auth,
                 nonVpnDnsServers = nonVpnDns,
                 psiphonSlot = coreManager.psiphonSlot,
-                extraCompiledDirectRules = compiledGeo.directRules,
-                extraCompiledBlockRules = compiledGeo.blockRules,
+                extraCompiledDirectRules = routeCompiledGeo.directRules,
+                extraCompiledBlockRules = routeCompiledGeo.blockRules,
                 forceQuickReconnect = candidate.forceQuickReconnect,
                 endpointOverride = candidate.endpointOverride,
                 scanLevelOverride = candidate.scanLevelOverride,

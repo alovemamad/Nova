@@ -177,4 +177,55 @@ class SingBoxConfigTest {
         val hevWithV6 = HevSocks5TunEngine.buildHevYaml("127.0.0.1", 24808, null, withV6Profile)
         assertTrue(hevWithV6.contains("ipv6: 'fd00::1'"))
     }
+
+    @Test
+    fun `hev YAML respects debugConnections log-level while preserving udp tunnel setting`() {
+        val profile = VpnProfile(id = "dbg", name = "Dbg")
+        val normalYaml = HevSocks5TunEngine.buildHevYaml("127.0.0.1", 24808, null, profile, debugConnections = false)
+        assertTrue(normalYaml.contains("log-level: warn"))
+        assertTrue(normalYaml.contains("udp: 'udp'"))
+
+        val debugYaml = HevSocks5TunEngine.buildHevYaml("127.0.0.1", 24808, null, profile, debugConnections = true)
+        assertTrue(debugYaml.contains("log-level: info"))
+        assertTrue(debugYaml.contains("udp: 'udp'"))
+    }
+
+    @Test
+    fun `sing-box omits extra geo direct rules on AETHER_PSIPHON unless applyGeoDirectOnChainedRoutes is true`() {
+        val profile = VpnProfile(
+            id = "sb-chain",
+            name = "Chain",
+            routeChain = app.novavpn.domain.model.RouteChain.AETHER_PSIPHON,
+            directRules = "*.ir\ncustom.example.org"
+        )
+        val skippedJson = Json.parseToJsonElement(
+            SingBoxTunEngine.buildSingBoxConfig(
+                socksHost = "127.0.0.1",
+                socksPort = 24808,
+                auth = null,
+                profile = profile,
+                extraDirectDomains = listOf("*.digikala.com"),
+                settings = app.novavpn.domain.model.AppSettings(applyGeoDirectOnChainedRoutes = false),
+                effectiveRoute = app.novavpn.domain.model.RouteChain.AETHER_PSIPHON
+            )
+        ).jsonObject
+        val skippedRulesText = skippedJson["route"]!!.jsonObject["rules"]!!.toString()
+        assertFalse(skippedRulesText.contains("digikala.com"))
+        assertFalse(skippedRulesText.contains("custom.example.org"))
+        assertTrue(skippedRulesText.contains("\"ir\""))
+
+        val forcedJson = Json.parseToJsonElement(
+            SingBoxTunEngine.buildSingBoxConfig(
+                socksHost = "127.0.0.1",
+                socksPort = 24808,
+                auth = null,
+                profile = profile,
+                extraDirectDomains = listOf("*.digikala.com"),
+                settings = app.novavpn.domain.model.AppSettings(applyGeoDirectOnChainedRoutes = true),
+                effectiveRoute = app.novavpn.domain.model.RouteChain.AETHER_PSIPHON
+            )
+        ).jsonObject
+        val forcedRulesText = forcedJson["route"]!!.jsonObject["rules"]!!.toString()
+        assertTrue(forcedRulesText.contains("digikala.com"))
+    }
 }

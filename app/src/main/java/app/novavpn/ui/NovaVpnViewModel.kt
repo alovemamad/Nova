@@ -37,6 +37,7 @@ import app.novavpn.domain.model.DiagnosticCheckStatus
 import app.novavpn.domain.model.DiagnosticFixAction
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.DnsMode
+import app.novavpn.domain.model.DomainTestResult
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
@@ -48,6 +49,8 @@ import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
+import app.novavpn.domain.routing.GeoDatParser
+import app.novavpn.domain.routing.GeoRulePolicy
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -135,11 +138,36 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         .map { it.unresolvedTags }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    val compiledGeoPreview: StateFlow<GeoDatParser.CompiledProfileGeoRules> = combine(
+        settings,
+        activeProfile,
+        geoResources,
+        runtimeStatus
+    ) { currentSettings, active, _, status ->
+        val profile = active ?: settingsRepo.getActiveProfile()
+        val effectiveRoute = if (status.state == VpnState.CONNECTED) {
+            status.activeRoute
+        } else {
+            profile.routeChain
+        }
+        geoResourceRepo.compileRulesForProfile(
+            profile = profile,
+            settings = currentSettings,
+            effectiveRoute = effectiveRoute
+        )
+    }.stateIn(viewModelScope, SharingStarted.Lazily, GeoDatParser.CompiledProfileGeoRules())
+
     private val _geoActionError = MutableStateFlow<String?>(null)
     val geoActionError: StateFlow<String?> = _geoActionError.asStateFlow()
 
     private val _diagnosticReport = MutableStateFlow(DiagnosticReport())
     val diagnosticReport: StateFlow<DiagnosticReport> = _diagnosticReport.asStateFlow()
+
+    private val _domainTestResult = MutableStateFlow<DomainTestResult?>(null)
+    val domainTestResult: StateFlow<DomainTestResult?> = _domainTestResult.asStateFlow()
+
+    private val _domainTestRunning = MutableStateFlow(false)
+    val domainTestRunning: StateFlow<Boolean> = _domainTestRunning.asStateFlow()
 
     private val _updateInfo = MutableStateFlow(UpdateInfo())
     val updateInfo: StateFlow<UpdateInfo> = _updateInfo.asStateFlow()
@@ -168,6 +196,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val autoUpdateCheckedThisLaunch = AtomicBoolean(false)
     private var diagnosticsJob: Job? = null
     private var speedTestJob: Job? = null
+    private var domainTestJob: Job? = null
 
     private val startupExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e(
@@ -551,6 +580,97 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             if (updated != current) {
                 settingsRepo.saveProfile(updated, setActive = true)
                 _uiMessage.value = "Updated ${updated.name} rules for iran.dat (geosite:other, geosite:ir, geosite:ads)"
+            }
+        }
+    }
+
+    fun toggleGeoRuleExclusion(rawRule: String) {
+        val key = GeoRulePolicy.normalizeRuleKey(rawRule)
+        if (key.isBlank()) return
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                val next = s.excludedGeoRules.toMutableSet()
+                val existing = next.firstOrNull { GeoRulePolicy.isRuleExcluded(key, setOf(it)) }
+                if (existing != null) {
+                    next.remove(existing)
+                } else {
+                    next.add(key)
+                }
+                s.copy(excludedGeoRules = next)
+            }
+        }
+    }
+
+    fun excludeGeoRule(rawRule: String) {
+        val key = GeoRulePolicy.extractHostFromRule(rawRule).ifBlank { GeoRulePolicy.normalizeRuleKey(rawRule) }
+        if (key.isBlank()) return
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                val next = s.excludedGeoRules.toMutableSet()
+                next.add(key)
+                s.copy(excludedGeoRules = next)
+            }
+            _uiMessage.value = appCtx.getString(R.string.diag_domain_tester_excluded_toast, key)
+            val currentTest = _domainTestResult.value
+            if (currentTest != null && GeoRulePolicy.matchesDomain(currentTest.queryDomain, key)) {
+                runDomainTest(currentTest.queryDomain)
+            }
+        }
+    }
+
+    fun setDisableAllGeoDirectRules(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(disableAllGeoDirectRules = enabled) }
+        }
+    }
+
+    fun setUseFullIranDatDirectList(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(useFullIranDatDirectList = enabled) }
+        }
+    }
+
+    fun setApplyGeoDirectOnChainedRoutes(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(applyGeoDirectOnChainedRoutes = enabled) }
+        }
+    }
+
+    fun setDebugConnections(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(debugConnections = enabled) }
+        }
+    }
+
+    fun runDomainTest(rawQuery: String) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isBlank()) return
+        domainTestJob?.cancel()
+        domainTestJob = viewModelScope.launch {
+            _domainTestRunning.value = true
+            try {
+                val prof = settingsRepo.getActiveProfile()
+                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+                val status = runtimeStatus.value
+                val isConnected = status.state == VpnState.CONNECTED
+                val effectiveRoute = if (isConnected) status.activeRoute else prof.routeChain
+                val port = if (isConnected) status.socksPort else null
+                val auth = if (isConnected) vpnController.currentProxyAuth() else null
+                val isFa = resolveLanguageCode(currentSettings.language).startsWith("fa")
+                val result = diagnosticsEngine.testDomain(
+                    rawQuery = trimmed,
+                    profile = prof,
+                    appSettings = currentSettings,
+                    effectiveRoute = effectiveRoute,
+                    geoRepo = geoResourceRepo,
+                    socksPort = port,
+                    auth = auth,
+                    vpnConnected = isConnected,
+                    isFa = isFa
+                )
+                _domainTestResult.value = result
+            } finally {
+                _domainTestRunning.value = false
             }
         }
     }

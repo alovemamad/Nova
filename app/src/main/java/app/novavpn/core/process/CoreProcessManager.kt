@@ -35,6 +35,63 @@ sealed class CoreStartResult {
     data class Failed(val reason: String) : CoreStartResult()
 }
 
+internal class ConnectionResetTracker(
+    private val windowMs: Long = 60_000L,
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
+) {
+    private val recentByDest = LinkedHashMap<String, MutableList<Long>>()
+    private val totalRecent = ArrayDeque<Long>()
+    private var lastWarnMs = 0L
+
+    fun inspectLine(line: String, activeRouteName: String): String? {
+        val kind = detectFailureKind(line) ?: return null
+        val t = nowMs()
+        val rawDest = extractDestination(line) ?: "unknown"
+        val safeDest = InputValidators.redactSensitiveForLog(rawDest)
+
+        val timestamps = recentByDest.getOrPut(safeDest) { mutableListOf() }
+        timestamps.removeAll { t - it > windowMs }
+        timestamps.add(t)
+
+        while (totalRecent.isNotEmpty() && t - totalRecent.first() > windowMs) {
+            totalRecent.removeFirst()
+        }
+        totalRecent.addLast(t)
+
+        val repeatedForDest = safeDest != "unknown" && timestamps.size >= 2
+        val repeatedOverall = totalRecent.size >= 3
+        if ((repeatedForDest || repeatedOverall) && (t - lastWarnMs >= 5_000L)) {
+            lastWarnMs = t
+            val count = if (repeatedForDest) timestamps.size else totalRecent.size
+            return "Repeated $kind ($count in ${windowMs / 1000}s) dest=$safeDest route=$activeRouteName"
+        }
+        return null
+    }
+
+    companion object {
+        private val HOST_PORT_REGEX = Regex("""([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}""")
+        private val KEY_HOST_REGEX = Regex("""(?:host|dst|dest|target|domain)[=:\s]+([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})""", RegexOption.IGNORE_CASE)
+
+        fun detectFailureKind(line: String): String? {
+            val lower = line.lowercase()
+            return when {
+                lower.contains("connection reset") || lower.contains("econnreset") || lower.contains("reset by peer") -> "connection reset"
+                lower.contains("broken pipe") -> "broken pipe"
+                lower.contains("unexpected eof") -> "unexpected EOF"
+                lower.contains("tls handshake") -> "TLS handshake failure"
+                lower.contains("i/o timeout") -> "I/O timeout"
+                else -> null
+            }
+        }
+
+        fun extractDestination(line: String): String? {
+            KEY_HOST_REGEX.find(line)?.groupValues?.getOrNull(1)?.let { return it }
+            HOST_PORT_REGEX.find(line)?.value?.let { return it }
+            return null
+        }
+    }
+}
+
 class CoreProcessManager(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -209,6 +266,7 @@ class CoreProcessManager(
                 return@withLock CoreStartResult.Failed("Aborted during launch of $stageName")
             }
 
+            val resetTracker = ConnectionResetTracker()
             val job = scope.launch(Dispatchers.IO) {
                 var readySignaled = false
                 var fatalSignaled = false
@@ -226,6 +284,9 @@ class CoreProcessManager(
                                 line.contains("error", ignoreCase = true)
                             ) {
                                 lastErrorLine.set(InputValidators.redactSensitiveForLog(line.trim()))
+                            }
+                            resetTracker.inspectLine(line, plan.effectiveRoute.name)?.let { warnMsg ->
+                                LogRepository.w("ConnReset", warnMsg)
                             }
 
                             stage.adapter.extractEndpoint(line)?.let { ep ->

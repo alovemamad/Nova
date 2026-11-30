@@ -145,7 +145,7 @@ class TunnelStartOrchestratorTest {
     }
 
     @Test
-    fun `executeSmartAuto wins fast on cached non-demoted candidate without launching race`() = kotlinx.coroutines.runBlocking {
+    fun `executeSmartAuto accepts working cached fast-path even with slow first probe without tearing down`() = kotlinx.coroutines.runBlocking {
         val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
         val diag = app.novavpn.core.net.DiagnosticsEngine()
         val nowMs = 1_750_000_000_000L
@@ -168,32 +168,32 @@ class TunnelStartOrchestratorTest {
                         tlsFragment = false,
                         lastSuccessMs = nowMs - 10_000L,
                         connectTimeMs = 1_200L,
-                        probeLatencyMs = 95
+                        probeLatencyMs = 95,
+                        sampleCount = 4
                     )
                 )
             )
         )
         val profile = VpnProfile(id = "sa-fast", name = "SA", routeChain = RouteChain.SMART_AUTO, aetherProtocol = AetherProtocol.MASQUE)
 
-        val startedSlots = mutableListOf<Int?>()
-        var raceCleanedUp = false
+        var runCount = 0
+        var stopAllCalled = false
         val backend = object : TunnelStartOrchestrator.SmartAutoBackend {
             override val nativeDir = tempFolder.root
             override val workDir = tempFolder.root
             override fun hasPsiphonBinary() = true
             override fun hasTorBinary() = true
-            override suspend fun cleanupAllBeforeRace() { raceCleanedUp = true }
-            override suspend fun stopMain() {}
+            override suspend fun stopAll(killOrphans: Boolean) { stopAllCalled = true }
             override suspend fun runCandidate(
                 candidate: SmartAutoCandidate,
                 profile: VpnProfile,
                 useQuickCache: Boolean,
                 endpointOverride: String?,
+                scanLevelOverride: Int?,
                 readinessTimeoutOverrideMs: Long?,
-                slotIndex: Int?,
                 verifyHttpsAfterCoreStart: Boolean
             ): TunnelStartOrchestrator.SmartCandidateResult {
-                startedSlots += slotIndex
+                runCount++
                 return TunnelStartOrchestrator.SmartCandidateResult.Success(
                     candidate = candidate,
                     route = candidate.route,
@@ -203,12 +203,11 @@ class TunnelStartOrchestratorTest {
                     auth = null,
                     detectedEndpoint = "162.159.193.1:443",
                     connectElapsedMs = 1_150L,
-                    pingMs = 92,
+                    pingMs = 3_200,
                     usedSavedEndpoint = false,
                     usedQuickCache = useQuickCache
                 )
             }
-            override suspend fun adoptWinnerAndStopLosers(winnerSlotIndex: Int?, loserSlotIndices: List<Int>) {}
         }
 
         val outcome = orchestrator.executeSmartAuto(
@@ -226,14 +225,14 @@ class TunnelStartOrchestratorTest {
 
         assertTrue(outcome is CoreProbeOutcome.Ready)
         val ready = outcome as CoreProbeOutcome.Ready
-        assertEquals(listOf<Int?>(null), startedSlots)
-        assertFalse(raceCleanedUp)
+        assertEquals(1, runCount)
+        assertFalse(stopAllCalled)
         assertEquals(RouteChain.AETHER, ready.route)
         assertTrue(ready.smartAutoDecisionReason?.startsWith("Smart Auto chose ${cachedCand.label}") == true)
     }
 
     @Test
-    fun `executeSmartAuto launches bounded 2-candidate non-Tor race on fast failure and stops only loser`() = kotlinx.coroutines.runBlocking {
+    fun `executeSmartAuto runs sequential fallback without concurrency and keeps Tor strictly last`() = kotlinx.coroutines.runBlocking {
         val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
         val diag = app.novavpn.core.net.DiagnosticsEngine()
         val nowMs = 1_750_000_000_000L
@@ -245,55 +244,57 @@ class TunnelStartOrchestratorTest {
         )
 
         val settings = AppSettings(lastSuccessfulNetworkKey = "cell:lte")
-        val profile = VpnProfile(id = "sa-race", name = "SA", routeChain = RouteChain.SMART_AUTO, aetherProtocol = AetherProtocol.MASQUE)
+        val profile = VpnProfile(
+            id = "sa-seq",
+            name = "SA",
+            routeChain = RouteChain.SMART_AUTO,
+            aetherProtocol = AetherProtocol.MASQUE,
+            scanLevel = 1
+        )
 
-        val racedCandidates = mutableListOf<SmartAutoCandidate>()
-        var adoptedWinner: Int? = -1
-        var stoppedLosers: List<Int> = emptyList()
+        val attempts = mutableListOf<RouteChain>()
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        var maxConcurrent = 0
+        var stopAllCount = 0
 
         val backend = object : TunnelStartOrchestrator.SmartAutoBackend {
             override val nativeDir = tempFolder.root
             override val workDir = tempFolder.root
             override fun hasPsiphonBinary() = true
             override fun hasTorBinary() = true
-            override suspend fun cleanupAllBeforeRace() {}
-            override suspend fun stopMain() {}
+            override suspend fun stopAll(killOrphans: Boolean) { stopAllCount++ }
             override suspend fun runCandidate(
                 candidate: SmartAutoCandidate,
                 profile: VpnProfile,
                 useQuickCache: Boolean,
                 endpointOverride: String?,
+                scanLevelOverride: Int?,
                 readinessTimeoutOverrideMs: Long?,
-                slotIndex: Int?,
                 verifyHttpsAfterCoreStart: Boolean
             ): TunnelStartOrchestrator.SmartCandidateResult {
-                if (slotIndex == null) {
-                    return TunnelStartOrchestrator.SmartCandidateResult.Failed(candidate, "Fast cache timed out")
+                val active = inFlight.incrementAndGet()
+                if (active > maxConcurrent) maxConcurrent = active
+                try {
+                    attempts += candidate.route
+                    if (candidate.route == RouteChain.AETHER_TOR || candidate.route == RouteChain.TOR_ONLY) {
+                        return TunnelStartOrchestrator.SmartCandidateResult.Success(
+                            candidate = candidate,
+                            route = candidate.route,
+                            plan = app.novavpn.core.process.BuiltLaunchPlan(candidate.route, emptyList(), 24808, null, null, emptyList()),
+                            socksPort = 24808,
+                            httpPort = null,
+                            auth = null,
+                            detectedEndpoint = null,
+                            connectElapsedMs = 5_000L,
+                            pingMs = 600,
+                            usedSavedEndpoint = false,
+                            usedQuickCache = false
+                        )
+                    }
+                    return TunnelStartOrchestrator.SmartCandidateResult.Failed(candidate, "Blocked")
+                } finally {
+                    inFlight.decrementAndGet()
                 }
-                racedCandidates += candidate
-                return if (slotIndex == 1) {
-                    kotlinx.coroutines.delay(40L)
-                    TunnelStartOrchestrator.SmartCandidateResult.Success(
-                        candidate = candidate,
-                        route = candidate.route,
-                        plan = app.novavpn.core.process.BuiltLaunchPlan(candidate.route, emptyList(), 25001, null, null, emptyList()),
-                        socksPort = 25001,
-                        httpPort = null,
-                        auth = null,
-                        detectedEndpoint = "162.159.193.2:443",
-                        connectElapsedMs = 900L,
-                        pingMs = 110,
-                        usedSavedEndpoint = false,
-                        usedQuickCache = false
-                    )
-                } else {
-                    kotlinx.coroutines.delay(5_000L)
-                    TunnelStartOrchestrator.SmartCandidateResult.Failed(candidate, "Too slow")
-                }
-            }
-            override suspend fun adoptWinnerAndStopLosers(winnerSlotIndex: Int?, loserSlotIndices: List<Int>) {
-                adoptedWinner = winnerSlotIndex
-                stoppedLosers = loserSlotIndices
             }
         }
 
@@ -312,15 +313,14 @@ class TunnelStartOrchestratorTest {
 
         assertTrue(outcome is CoreProbeOutcome.Ready)
         val ready = outcome as CoreProbeOutcome.Ready
-        assertEquals(2, racedCandidates.size)
-        assertTrue(racedCandidates.none { it.route == RouteChain.TOR_ONLY || it.route == RouteChain.AETHER_TOR })
-        assertEquals(1, adoptedWinner)
-        assertEquals(listOf(0), stoppedLosers)
-        assertTrue(ready.smartAutoDecisionReason?.contains("alternatives tried:") == true)
+        assertEquals(1, maxConcurrent)
+        assertTrue(stopAllCount >= 4)
+        assertTrue(ready.route == RouteChain.AETHER_TOR || ready.route == RouteChain.TOR_ONLY)
+        assertTrue(attempts.dropLast(1).none { it == RouteChain.TOR_ONLY || it == RouteChain.AETHER_TOR })
     }
 
     @Test
-    fun `executeSmartAuto triggers 2-way race when fast path latency is degraded and falls back to Tor only after race fails`() = kotlinx.coroutines.runBlocking {
+    fun `executeSmartAuto retries Aether with profile scanLevel after turbo scan 1 fails`() = kotlinx.coroutines.runBlocking {
         val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
         val diag = app.novavpn.core.net.DiagnosticsEngine()
         val nowMs = 1_750_000_000_000L
@@ -331,84 +331,58 @@ class TunnelStartOrchestratorTest {
             elapsedMsProvider = { 3_000L }
         )
 
-        val settings = AppSettings(
-            lastSuccessfulNetworkKey = "wifi:censored",
-            smartAutoScores = mapOf(
-                "wifi:censored" to listOf(
-                    app.novavpn.domain.model.SmartAutoRouteScore(
-                        route = RouteChain.AETHER,
-                        protocol = AetherProtocol.MASQUE,
-                        masqueOverH2 = true,
-                        tlsFragment = false,
-                        lastSuccessMs = nowMs - 60_000L,
-                        connectTimeMs = 1_000L,
-                        probeLatencyMs = 100
-                    )
-                )
-            )
+        val settings = AppSettings()
+        val profile = VpnProfile(
+            id = "sa-scan",
+            name = "SA",
+            routeChain = RouteChain.SMART_AUTO,
+            aetherProtocol = AetherProtocol.MASQUE,
+            scanLevel = 3
         )
-        val profile = VpnProfile(id = "sa-deg", name = "SA", routeChain = RouteChain.SMART_AUTO, aetherProtocol = AetherProtocol.MASQUE)
 
-        val callRoutes = mutableListOf<Pair<Int?, RouteChain>>()
+        val scanAttempts = mutableListOf<Pair<RouteChain, Int?>>()
         val backend = object : TunnelStartOrchestrator.SmartAutoBackend {
             override val nativeDir = tempFolder.root
             override val workDir = tempFolder.root
             override fun hasPsiphonBinary() = false
-            override fun hasTorBinary() = true
-            override suspend fun cleanupAllBeforeRace() {}
-            override suspend fun stopMain() {}
+            override fun hasTorBinary() = false
+            override suspend fun stopAll(killOrphans: Boolean) {}
             override suspend fun runCandidate(
                 candidate: SmartAutoCandidate,
                 profile: VpnProfile,
                 useQuickCache: Boolean,
                 endpointOverride: String?,
+                scanLevelOverride: Int?,
                 readinessTimeoutOverrideMs: Long?,
-                slotIndex: Int?,
                 verifyHttpsAfterCoreStart: Boolean
             ): TunnelStartOrchestrator.SmartCandidateResult {
-                callRoutes += slotIndex to candidate.route
-                // Fast cached attempt looks badly degraded (3200ms) -> rejected in favor of race
-                if (slotIndex == null && candidate.route == RouteChain.AETHER) {
-                    return TunnelStartOrchestrator.SmartCandidateResult.Success(
+                scanAttempts += candidate.route to scanLevelOverride
+                return if (scanLevelOverride == 3) {
+                    TunnelStartOrchestrator.SmartCandidateResult.Success(
                         candidate = candidate,
                         route = candidate.route,
                         plan = app.novavpn.core.process.BuiltLaunchPlan(candidate.route, emptyList(), 24808, null, null, emptyList()),
                         socksPort = 24808,
                         httpPort = null,
                         auth = null,
-                        detectedEndpoint = null,
-                        connectElapsedMs = 800L,
-                        pingMs = 3_200,
-                        usedSavedEndpoint = false,
-                        usedQuickCache = true
-                    )
-                }
-                if (candidate.route == RouteChain.AETHER_TOR || candidate.route == RouteChain.TOR_ONLY) {
-                    return TunnelStartOrchestrator.SmartCandidateResult.Success(
-                        candidate = candidate,
-                        route = candidate.route,
-                        plan = app.novavpn.core.process.BuiltLaunchPlan(candidate.route, emptyList(), 24808, null, null, emptyList()),
-                        socksPort = 24808,
-                        httpPort = null,
-                        auth = null,
-                        detectedEndpoint = null,
-                        connectElapsedMs = 5_000L,
-                        pingMs = 600,
+                        detectedEndpoint = "162.159.193.5:443",
+                        connectElapsedMs = 4_000L,
+                        pingMs = 140,
                         usedSavedEndpoint = false,
                         usedQuickCache = false
                     )
+                } else {
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(candidate, "Turbo scan missed endpoint")
                 }
-                return TunnelStartOrchestrator.SmartCandidateResult.Failed(candidate, "Blocked")
             }
-            override suspend fun adoptWinnerAndStopLosers(winnerSlotIndex: Int?, loserSlotIndices: List<Int>) {}
         }
 
         val outcome = orchestrator.executeSmartAuto(
             backend = backend,
             settings = settings,
             profile = profile,
-            networkKey = "wifi:censored",
-            useFreshScan = false,
+            networkKey = "wifi:scan",
+            useFreshScan = true,
             compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
             startOverallMs = 3_000L,
             isCancelled = { false },
@@ -417,10 +391,6 @@ class TunnelStartOrchestratorTest {
         )
 
         assertTrue(outcome is CoreProbeOutcome.Ready)
-        val ready = outcome as CoreProbeOutcome.Ready
-        assertTrue(ready.route == RouteChain.AETHER_TOR || ready.route == RouteChain.TOR_ONLY)
-        // Race slots must never contain Tor
-        assertTrue(callRoutes.filter { it.first != null }.none { it.second == RouteChain.TOR_ONLY || it.second == RouteChain.AETHER_TOR })
-        assertTrue(ready.smartAutoDecisionReason?.contains("degraded") == true)
+        assertEquals(listOf(RouteChain.AETHER to 1, RouteChain.AETHER to 3), scanAttempts)
     }
 }

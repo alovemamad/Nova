@@ -297,9 +297,8 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
                         put("action", "reject")
                     })
                 }
-                // Explicit IPv6 drop when ipv6Enabled == false: TUN still captures ::/0 on dual-stack networks
-                // so other apps cannot bypass the VPN, and sing-box immediately drops IPv6 traffic here.
-                if (TunIpv6Policy.shouldDropIpv6InEngine(profile.ipv6Enabled)) {
+                // Only capture & reject ::/0 when ipv6Enabled == false AND opt-in blockIpv6Leak is enabled.
+                if (TunIpv6Policy.shouldDropIpv6InEngine(profile.ipv6Enabled, settings.blockIpv6Leak)) {
                     add(buildJsonObject {
                         put("ip_cidr", buildJsonArray { add("::/0") })
                         put("action", "reject")
@@ -346,7 +345,7 @@ class SingBoxTunEngine(private val context: Context) : TunEngine {
                         put("interface_name", "tun0")
                         put("address", buildJsonArray {
                             add("10.10.0.1/24")
-                            if (TunIpv6Policy.shouldConfigureTunIpv6Capture(profile.ipv6Enabled)) {
+                            if (TunIpv6Policy.shouldConfigureTunIpv6Capture(profile.ipv6Enabled, settings.blockIpv6Leak, TunEngineType.SING_BOX_LIBBOX)) {
                                 add(TunIpv6Policy.TUN_IPV6_CIDR)
                             }
                         })
@@ -588,8 +587,7 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
             appendLine("tunnel:")
             appendLine("  mtu: ${profile.mtu}")
             appendLine("  ipv4: 10.10.0.1")
-            // Omit tunnel.ipv6 when ipv6Enabled == false so hev-socks5-tunnel's lwIP stack drops
-            // captured IPv6 packets instead of forwarding or leaking them.
+            // Omit tunnel.ipv6 when ipv6Enabled == false (matching TUN interface).
             if (profile.ipv6Enabled) {
                 appendLine("  ipv6: '${TunIpv6Policy.TUN_IPV6_ADDRESS}'")
             }

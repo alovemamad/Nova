@@ -332,8 +332,15 @@ class DiagnosticsEngine {
         if (probeUrls.isEmpty()) {
             return@withContext Result.failure(IOException("No HTTPS probe URLs configured"))
         }
-        val client = createClient(socksPort, auth, timeoutMs)
-        val firstSuccess = CompletableDeferred<Result<Int>>()
+        val boundedCallTimeoutMs = (timeoutMs + 2_000L).coerceAtLeast(5_000L)
+        val client = createClient(
+            socksPort = socksPort,
+            auth = auth,
+            timeoutMs = timeoutMs,
+            callTimeoutMs = boundedCallTimeoutMs
+        )
+        data class WinnerProbe(val url: String, val latencyMs: Int, val canReuseConnection: Boolean)
+        val firstSuccess = CompletableDeferred<Result<WinnerProbe>>()
         val remaining = AtomicInteger(probeUrls.size)
         val errors = Collections.synchronizedList(mutableListOf<Throwable>())
         val activeCalls = Collections.synchronizedList(mutableListOf<Call>())
@@ -350,15 +357,17 @@ class DiagnosticsEngine {
                         activeCalls.add(call)
                         try {
                             var code = 0
+                            var canReuse = true
                             val ms = measureTimeMillis {
                                 call.execute().use { resp ->
                                     code = resp.code
+                                    canReuse = !resp.header("Connection").equals("close", ignoreCase = true)
                                 }
                             }
                             if (code !in 200..299) {
                                 error("HTTPS probe ($url) returned HTTP $code")
                             }
-                            ms.toInt().coerceAtLeast(1)
+                            WinnerProbe(url, ms.toInt().coerceAtLeast(1), canReuse)
                         } finally {
                             activeCalls.remove(call)
                         }
@@ -378,13 +387,35 @@ class DiagnosticsEngine {
                     }
                 }
             }
-            val result = try {
+            val firstResult = try {
                 firstSuccess.await()
             } finally {
                 activeCalls.toList().forEach { runCatching { it.cancel() } }
                 coroutineContext.cancelChildren()
             }
-            result
+            firstResult.map { winner ->
+                if (!winner.canReuseConnection) {
+                    winner.latencyMs
+                } else {
+                    // Measure warm tunnel RTT on the pooled TCP+TLS connection without cold handshake overhead.
+                    runCatchingCancellable {
+                        val reuseClient = client.newBuilder()
+                            .callTimeout(minOf(timeoutMs, 3_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .build()
+                        val req = Request.Builder()
+                            .url(winner.url)
+                            .header("User-Agent", "NovaVPN/1.0")
+                            .build()
+                        var reuseCode = 0
+                        val reuseMs = measureTimeMillis {
+                            reuseClient.newCall(req).execute().use { resp ->
+                                reuseCode = resp.code
+                            }
+                        }
+                        if (reuseCode in 200..299) reuseMs.toInt().coerceAtLeast(1) else winner.latencyMs
+                    }.getOrElse { winner.latencyMs }
+                }
+            }
         }
     }
 

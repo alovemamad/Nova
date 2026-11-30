@@ -78,7 +78,9 @@ object SettingsMigrator {
                     schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION,
                     localSocksPort = safeSocks,
                     localHttpPort = safeHttp,
-                    portsInitialized = true
+                    portsInitialized = true,
+                    useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
+                    applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes
                 )
             } else {
                 decoded

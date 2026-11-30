@@ -835,7 +835,16 @@ class NovaVpnService : VpnService() {
                 .addAddress("10.10.0.1", 24)
                 .addRoute("0.0.0.0", 0)
 
-            if (app.novavpn.core.tun.TunIpv6Policy.shouldConfigureTunIpv6Capture(profile.ipv6Enabled)) {
+            val primaryTunEngine = app.novavpn.core.tun.TunEngineManager.resolveEngineTypes(
+                preference = settings.tunEnginePreference,
+                singBoxAvailable = app.novavpn.core.tun.SingBoxTunEngine.isAvailable()
+            ).firstOrNull() ?: TunEngineType.HEV_SOCKS5_TUNNEL
+            if (app.novavpn.core.tun.TunIpv6Policy.shouldConfigureTunIpv6Capture(
+                    ipv6Enabled = profile.ipv6Enabled,
+                    blockIpv6Leak = settings.blockIpv6Leak,
+                    engineType = primaryTunEngine
+                )
+            ) {
                 builder.addAddress(
                     app.novavpn.core.tun.TunIpv6Policy.TUN_IPV6_ADDRESS,
                     app.novavpn.core.tun.TunIpv6Policy.TUN_IPV6_PREFIX

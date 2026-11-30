@@ -53,45 +53,48 @@ class SmartAutoScorerTest {
         assertFalse(SmartAutoScorer.isDemoted(scores.single(), nowMs + SmartAutoScorer.DEMOTION_DURATION_MS + 3_000L))
         assertTrue(SmartAutoScorer.computeScore(scores.single(), nowMs + 2_000L) < -1_000.0)
 
-        // Success resets failure streak & clears demotion
+        // Success resets failure streak, clears demotion, and increments sampleCount
         scores = SmartAutoScorer.recordSuccess(scores, cand, connectTimeMs = 950L, probeLatencyMs = 80, nowMs = nowMs + 5_000L)
         assertEquals(0, scores.single().consecutiveFailures)
         assertEquals(0L, scores.single().demotedUntilMs)
+        assertEquals(1, scores.single().sampleCount)
         assertFalse(SmartAutoScorer.isDemoted(scores.single(), nowMs + 5_000L))
     }
 
     @Test
-    fun `selectRacePair takes at most 2 candidates and strictly excludes Tor`() {
+    fun `selectTorFallbacks keeps Tor routes separated for last-resort sequential fallback`() {
         val nowMs = 1_750_000_000_000L
         val profile = VpnProfile(id = "p", name = "P", aetherProtocol = AetherProtocol.MASQUE)
         val pool = SmartAutoScorer.buildCandidatePool(profile, hasPsiphon = true, hasTor = true)
         val ranked = SmartAutoScorer.rankCandidates(pool, emptyList(), nowMs)
 
-        val racePair = SmartAutoScorer.selectRacePair(
-            rankedPool = ranked,
-            scoresForNetwork = emptyList(),
-            excludeCandidate = pool.first(),
-            nowMs = nowMs
-        )
-        assertEquals(2, racePair.size)
-        assertTrue(racePair.none { it.route == RouteChain.TOR_ONLY || it.route == RouteChain.AETHER_TOR })
-
         val torFallbacks = SmartAutoScorer.selectTorFallbacks(ranked)
         assertEquals(setOf(RouteChain.AETHER_TOR, RouteChain.TOR_ONLY), torFallbacks.map { it.route }.toSet())
+        val nonTorCount = ranked.count { it.route != RouteChain.AETHER_TOR && it.route != RouteChain.TOR_ONLY }
+        assertTrue(nonTorCount > 0)
+        // Non-Tor candidates always rank ahead of Tor when un-demoted
+        assertTrue(ranked.take(nonTorCount).none { it.route == RouteChain.TOR_ONLY || it.route == RouteChain.AETHER_TOR })
     }
 
     @Test
-    fun `isDegraded flags high absolute latency or sharp latency spike over baseline`() {
+    fun `isDegraded requires at least 8000ms absolute latency or 3 samples before spike detection`() {
         val nowMs = 1_750_000_000_000L
-        val baseline = SmartAutoRouteScore(
+        val fewSamplesBaseline = SmartAutoRouteScore(
             route = RouteChain.AETHER,
             protocol = AetherProtocol.MASQUE,
             lastSuccessMs = nowMs - 10_000L,
             connectTimeMs = 1_000L,
-            probeLatencyMs = 100
+            probeLatencyMs = 100,
+            sampleCount = 2
         )
-        assertFalse(SmartAutoScorer.isDegraded(140, baseline, nowMs))
-        assertTrue(SmartAutoScorer.isDegraded(2_600, baseline, nowMs))
-        assertTrue(SmartAutoScorer.isDegraded(1_200, baseline, nowMs))
+        assertFalse(SmartAutoScorer.isDegraded(140, fewSamplesBaseline, nowMs))
+        assertFalse(SmartAutoScorer.isDegraded(1_200, fewSamplesBaseline, nowMs))
+        assertFalse(SmartAutoScorer.isDegraded(3_200, fewSamplesBaseline, nowMs))
+        assertTrue(SmartAutoScorer.isDegraded(8_000, fewSamplesBaseline, nowMs))
+
+        val establishedBaseline = fewSamplesBaseline.copy(sampleCount = 3)
+        assertFalse(SmartAutoScorer.isDegraded(950, establishedBaseline, nowMs))
+        assertTrue(SmartAutoScorer.isDegraded(1_200, establishedBaseline, nowMs))
+        assertTrue(SmartAutoScorer.isDegraded(8_500, establishedBaseline, nowMs))
     }
 }

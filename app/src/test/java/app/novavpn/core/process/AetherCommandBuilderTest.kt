@@ -420,7 +420,7 @@ class AetherCommandBuilderTest {
     }
 
     @Test
-    fun `AETHER_PSIPHON skips compiled geo direct rules by default and includes them only when override enabled`() {
+    fun `AETHER_PSIPHON includes compiled geo direct rules by default and skips them when applyGeoDirectOnChainedRoutes is false`() {
         val nativeDir = tempFolder.newFolder("jni_chain_geo")
         val workDir = tempFolder.newFolder("work_chain_geo")
         val profile = VpnProfile(
@@ -429,6 +429,20 @@ class AetherCommandBuilderTest {
             routeChain = RouteChain.AETHER_PSIPHON,
             directRules = "*.ir\n192.168.0.0/16\ncustom.example.com"
         )
+
+        val defaultPlan = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = profile,
+            settings = AppSettings(),
+            resolvedRoute = RouteChain.AETHER_PSIPHON,
+            useFreshScan = false,
+            extraCompiledDirectRules = listOf("*.digikala.com")
+        ).getOrThrow()
+        val defaultArgs = defaultPlan.aetherArgs!!
+        val defaultCsv = defaultArgs[defaultArgs.indexOf("--route-direct") + 1]
+        assertTrue(defaultCsv.contains("*.digikala.com"))
+        assertTrue(defaultCsv.contains("custom.example.com"))
 
         val skippedPlan = AetherCommandBuilder.build(
             nativeDir = nativeDir,
@@ -444,20 +458,6 @@ class AetherCommandBuilderTest {
         assertEquals("10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.ir", skippedCsv)
         assertFalse(skippedCsv.contains("digikala.com"))
         assertFalse(skippedCsv.contains("custom.example.com"))
-
-        val overridePlan = AetherCommandBuilder.build(
-            nativeDir = nativeDir,
-            workDir = workDir,
-            profile = profile,
-            settings = AppSettings(applyGeoDirectOnChainedRoutes = true),
-            resolvedRoute = RouteChain.AETHER_PSIPHON,
-            useFreshScan = false,
-            extraCompiledDirectRules = listOf("*.digikala.com")
-        ).getOrThrow()
-        val overrideArgs = overridePlan.aetherArgs!!
-        val overrideCsv = overrideArgs[overrideArgs.indexOf("--route-direct") + 1]
-        assertTrue(overrideCsv.contains("*.digikala.com"))
-        assertTrue(overrideCsv.contains("custom.example.com"))
     }
 
     @Test

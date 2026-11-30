@@ -278,12 +278,13 @@ data class AppSettings(
     val wasVpnActiveBeforeKill: Boolean = false,
     val excludedGeoRules: Set<String> = emptySet(),
     val disableAllGeoDirectRules: Boolean = false,
-    val useFullIranDatDirectList: Boolean = false,
-    val applyGeoDirectOnChainedRoutes: Boolean = false,
-    val debugConnections: Boolean = false
+    val useFullIranDatDirectList: Boolean = true,
+    val applyGeoDirectOnChainedRoutes: Boolean = true,
+    val debugConnections: Boolean = false,
+    val blockIpv6Leak: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 6
+        const val CURRENT_SCHEMA_VERSION = 7
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }
@@ -299,7 +300,8 @@ data class SmartAutoRouteScore(
     val probeLatencyMs: Int = 0,
     val throughputKbps: Int = 0,
     val consecutiveFailures: Int = 0,
-    val demotedUntilMs: Long = 0L
+    val demotedUntilMs: Long = 0L,
+    val sampleCount: Int = 0
 )
 
 data class VpnRuntimeStatus(

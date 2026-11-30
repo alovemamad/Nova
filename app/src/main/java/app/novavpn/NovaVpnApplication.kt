@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 
 class NovaVpnApplication : Application() {
     private val appExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -40,6 +41,7 @@ class NovaVpnApplication : Application() {
             ServiceLocator.init(this)
             appScope.launch {
                 try {
+                    cleanupLeftoverRaceDirs()
                     ServiceLocator.settingsRepository.ensurePerInstallRandomPorts()
                     ServiceLocator.settingsRepository.migrateUnavailableTunEngineIfNeeded()
                     ServiceLocator.geoResourceRepository.loadInitial()
@@ -54,6 +56,16 @@ class NovaVpnApplication : Application() {
             runCatching {
                 LogRepository.e("NovaVpnApp", "Startup init failed: ${Log.getStackTraceString(t)}")
             }
+        }
+    }
+
+    private fun cleanupLeftoverRaceDirs() {
+        runCatching {
+            val coreDir = File(filesDir, "nova_core")
+            if (!coreDir.isDirectory) return
+            coreDir.listFiles()
+                ?.filter { it.isDirectory && it.name.startsWith("race_") }
+                ?.forEach { it.deleteRecursively() }
         }
     }
 

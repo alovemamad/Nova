@@ -40,7 +40,7 @@ data class SmartAutoCandidate(
 
 /**
  * Pure per-network Smart Auto candidate scoring, 24h decay, 3-failure/30-min demotion,
- * degradation detection, and bounded 2-way parallel race selection (never includes Tor).
+ * and degradation detection for candidate ordering (never includes Tor ahead of non-Tor).
  */
 object SmartAutoScorer {
     const val HALF_LIFE_MS = 24L * 60L * 60L * 1000L
@@ -196,8 +196,8 @@ object SmartAutoScorer {
     ): Boolean {
         if (storedScore != null && isDemoted(storedScore, nowMs)) return true
         if (measuredProbeLatencyMs == null) return false
-        if (measuredProbeLatencyMs >= 2_500) return true
-        if (storedScore != null && storedScore.probeLatencyMs > 0) {
+        if (measuredProbeLatencyMs >= 8_000) return true
+        if (storedScore != null && storedScore.sampleCount >= 3 && storedScore.probeLatencyMs > 0) {
             val threshold = maxOf(storedScore.probeLatencyMs * 3, storedScore.probeLatencyMs + 900)
             if (measuredProbeLatencyMs > threshold) return true
         }
@@ -212,6 +212,7 @@ object SmartAutoScorer {
         throughputKbps: Int = 0,
         nowMs: Long
     ): List<SmartAutoRouteScore> {
+        val prev = existing.firstOrNull { candidate.matches(it) }
         val updated = SmartAutoRouteScore(
             route = candidate.route,
             protocol = candidate.protocol,
@@ -222,7 +223,8 @@ object SmartAutoScorer {
             probeLatencyMs = probeLatencyMs.coerceAtLeast(1),
             throughputKbps = throughputKbps.coerceAtLeast(0),
             consecutiveFailures = 0,
-            demotedUntilMs = 0L
+            demotedUntilMs = 0L,
+            sampleCount = (prev?.sampleCount ?: 0) + 1
         )
         return (existing.filterNot { candidate.matches(it) } + updated)
             .sortedByDescending { it.lastSuccessMs }

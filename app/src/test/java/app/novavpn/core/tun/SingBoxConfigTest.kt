@@ -141,10 +141,26 @@ class SingBoxConfigTest {
     }
 
     @Test
-    fun `ipv6Disabled keeps TUN default route capture while dropping captured IPv6 in sing-box and hev`() {
-        assertTrue(TunIpv6Policy.shouldConfigureTunIpv6Capture(ipv6Enabled = false))
-        assertTrue(TunIpv6Policy.shouldDropIpv6InEngine(ipv6Enabled = false))
+    fun `ipv6Disabled omits TUN IPv6 capture and v6 default reject by default and supports opt-in blockIpv6Leak for sing-box`() {
+        assertFalse(TunIpv6Policy.shouldConfigureTunIpv6Capture(ipv6Enabled = false))
+        assertTrue(TunIpv6Policy.shouldConfigureTunIpv6Capture(ipv6Enabled = true))
+        assertFalse(TunIpv6Policy.shouldDropIpv6InEngine(ipv6Enabled = false))
         assertFalse(TunIpv6Policy.shouldDropIpv6InEngine(ipv6Enabled = true))
+
+        assertTrue(
+            TunIpv6Policy.shouldConfigureTunIpv6Capture(
+                ipv6Enabled = false,
+                blockIpv6Leak = true,
+                engineType = app.novavpn.domain.model.TunEngineType.SING_BOX_LIBBOX
+            )
+        )
+        assertFalse(
+            TunIpv6Policy.shouldConfigureTunIpv6Capture(
+                ipv6Enabled = false,
+                blockIpv6Leak = true,
+                engineType = app.novavpn.domain.model.TunEngineType.HEV_SOCKS5_TUNNEL
+            )
+        )
 
         val noV6Profile = VpnProfile(id = "nov6", name = "NoV6", ipv6Enabled = false)
         val singNoV6 = Json.parseToJsonElement(
@@ -152,9 +168,32 @@ class SingBoxConfigTest {
         ).jsonObject
         val dnsStrategy = singNoV6["dns"]!!.jsonObject["strategy"]!!.jsonPrimitive.content
         assertEquals("ipv4_only", dnsStrategy)
+        val tunAddressesNoV6 = singNoV6["inbounds"]!!.jsonArray.first().jsonObject["address"]!!.jsonArray
+            .map { it.jsonPrimitive.content }
+        assertFalse(tunAddressesNoV6.contains(TunIpv6Policy.TUN_IPV6_CIDR))
         val rulesNoV6 = singNoV6["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
-        assertTrue(
+        assertFalse(
             rulesNoV6.any {
+                it["ip_cidr"]?.toString()?.contains("::/0") == true &&
+                    it["action"]?.jsonPrimitive?.content == "reject"
+            }
+        )
+
+        val optInLeakBlock = Json.parseToJsonElement(
+            SingBoxTunEngine.buildSingBoxConfig(
+                socksHost = "127.0.0.1",
+                socksPort = 24808,
+                auth = null,
+                profile = noV6Profile,
+                settings = app.novavpn.domain.model.AppSettings(blockIpv6Leak = true)
+            )
+        ).jsonObject
+        val optInTunAddrs = optInLeakBlock["inbounds"]!!.jsonArray.first().jsonObject["address"]!!.jsonArray
+            .map { it.jsonPrimitive.content }
+        assertTrue(optInTunAddrs.contains(TunIpv6Policy.TUN_IPV6_CIDR))
+        val optInRules = optInLeakBlock["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(
+            optInRules.any {
                 it["ip_cidr"]?.toString()?.contains("::/0") == true &&
                     it["action"]?.jsonPrimitive?.content == "reject"
             }
@@ -167,6 +206,9 @@ class SingBoxConfigTest {
         val singWithV6 = Json.parseToJsonElement(
             SingBoxTunEngine.buildSingBoxConfig("127.0.0.1", 24808, null, withV6Profile)
         ).jsonObject
+        val withV6Addrs = singWithV6["inbounds"]!!.jsonArray.first().jsonObject["address"]!!.jsonArray
+            .map { it.jsonPrimitive.content }
+        assertTrue(withV6Addrs.contains(TunIpv6Policy.TUN_IPV6_CIDR))
         val rulesWithV6 = singWithV6["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
         assertFalse(
             rulesWithV6.any {

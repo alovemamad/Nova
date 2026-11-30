@@ -170,4 +170,34 @@ class SettingsMigrationTest {
             TunEngineManager.resolveEngineTypes(TunEnginePreference.SINGBOX_ONLY, singBoxAvailable = true)
         )
     }
+
+    @Test
+    fun `migrates schema v6 geo direct flags to true and preserves explicit v7 user choices`() {
+        val v6Json = """
+            {
+              "schemaVersion": 6,
+              "useFullIranDatDirectList": false,
+              "applyGeoDirectOnChainedRoutes": false,
+              "debugConnections": false
+            }
+        """.trimIndent()
+        val migrated = SettingsMigrator.migrateSettingsJson(v6Json, null, false)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, migrated.schemaVersion)
+        assertTrue(migrated.useFullIranDatDirectList)
+        assertTrue(migrated.applyGeoDirectOnChainedRoutes)
+        assertFalse(migrated.debugConnections)
+        assertFalse(migrated.blockIpv6Leak)
+
+        val v7Json = """
+            {
+              "schemaVersion": 7,
+              "useFullIranDatDirectList": false,
+              "applyGeoDirectOnChainedRoutes": false
+            }
+        """.trimIndent()
+        val preserved = SettingsMigrator.migrateSettingsJson(v7Json, null, false)
+        assertEquals(7, preserved.schemaVersion)
+        assertFalse(preserved.useFullIranDatDirectList)
+        assertFalse(preserved.applyGeoDirectOnChainedRoutes)
+    }
 }

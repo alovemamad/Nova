@@ -802,9 +802,9 @@ class GeoResourceRepository(private val context: Context) {
 
                 if (!skipForChain && !disabledAll && settings.useFullIranDatDirectList && bigTags.isNotEmpty()) {
                     logSink(
-                        true,
+                        false,
                         "GeoResources",
-                        "Use full iran.dat list is ON: first-$maxPerDirection cut is alphabetical and may miss popular services or cause ISP resets"
+                        "Full iran.dat direct list enabled (curated popular Iranian domains prioritized first, limit=$maxPerDirection)"
                     )
                 }
 

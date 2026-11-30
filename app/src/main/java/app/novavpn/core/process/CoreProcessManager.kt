@@ -116,8 +116,6 @@ class CoreProcessManager(
     @Volatile
     private var shuttingDown = false
 
-    private val adoptedOut = AtomicBoolean(false)
-
     @Volatile
     var psiphonSlot: Int = 0
         private set
@@ -126,40 +124,7 @@ class CoreProcessManager(
 
     fun workDir(): File = File(context.filesDir, "nova_core").apply { mkdirs() }
 
-    fun raceWorkDir(slotIndex: Int): File {
-        val dir = File(workDir(), "race_$slotIndex").apply { mkdirs() }
-        val mainToml = File(workDir(), "aether.toml")
-        val slotToml = File(dir, "aether.toml")
-        if (mainToml.exists() && !slotToml.exists()) {
-            runCatching { mainToml.copyTo(slotToml, overwrite = false) }
-        }
-        return dir
-    }
-
     fun nonVpnDnsServers(): List<String> = ConnectivityHelper.nonVpnIpv4DnsServers(context)
-
-    fun createRaceSlot(): CoreProcessManager = CoreProcessManager(
-        context = context,
-        scope = scope,
-        onUnexpectedExit = onUnexpectedExit,
-        onFatalTunnelError = onFatalTunnelError
-    )
-
-    suspend fun adoptFrom(other: CoreProcessManager) = mutex.withLock {
-        other.adoptedOut.set(true)
-        val (procs, jobs) = synchronized(other.procLock) {
-            val p = other.activeProcesses.toList()
-            val j = other.readerJobs.toList()
-            other.activeProcesses.clear()
-            other.readerJobs.clear()
-            p to j
-        }
-        shuttingDown = false
-        synchronized(procLock) {
-            activeProcesses.addAll(procs)
-            readerJobs.addAll(jobs)
-        }
-    }
 
     suspend fun cleanupOrphansNow() {
         killOrphanedHelpers()
@@ -190,7 +155,8 @@ class CoreProcessManager(
     suspend fun startPlan(
         plan: BuiltLaunchPlan,
         bindHost: String,
-        cleanupOrphans: Boolean = true
+        cleanupOrphans: Boolean = true,
+        debugConnections: Boolean = false
     ): CoreStartResult = mutex.withLock {
         shuttingDown = true
         stopInternal()
@@ -266,7 +232,7 @@ class CoreProcessManager(
                 return@withLock CoreStartResult.Failed("Aborted during launch of $stageName")
             }
 
-            val resetTracker = ConnectionResetTracker()
+            val resetTracker = if (debugConnections) ConnectionResetTracker() else null
             val job = scope.launch(Dispatchers.IO) {
                 var readySignaled = false
                 var fatalSignaled = false
@@ -285,8 +251,10 @@ class CoreProcessManager(
                             ) {
                                 lastErrorLine.set(InputValidators.redactSensitiveForLog(line.trim()))
                             }
-                            resetTracker.inspectLine(line, plan.effectiveRoute.name)?.let { warnMsg ->
-                                LogRepository.w("ConnReset", warnMsg)
+                            if (resetTracker != null) {
+                                resetTracker.inspectLine(line, plan.effectiveRoute.name)?.let { warnMsg ->
+                                    LogRepository.w("ConnReset", warnMsg)
+                                }
                             }
 
                             stage.adapter.extractEndpoint(line)?.let { ep ->
@@ -377,7 +345,6 @@ class CoreProcessManager(
     }
 
     suspend fun stopAll(killOrphans: Boolean = true) = mutex.withLock {
-        if (adoptedOut.get()) return@withLock
         shuttingDown = true
         activeGeneration.incrementAndGet()
         currentReadyDeferred?.complete(Result.failure(CancellationException("Stopped")))

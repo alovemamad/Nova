@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [v1.0.17] - 2026-11-30
+
+### English
+#### Fixed
+- Restore 1.0.14 connection performance: IPv6 capture only when enabled, sequential Smart Auto fallback, no tunnel teardown on slow first probe, Iran direct rules restored.
+
+### فارسی
+#### رفع‌شده
+- **بازگردانی سرعت اتصال و پایداری نسخه ۱.۰.۱۴**: ثبت مسیر IPv6 در TUN فقط در صورت فعال‌بودن در پروفایل، بازگشت به روش ترتیبی Smart Auto (بدون اجرای هم‌زمان دو هسته)، عدم قطع تونل سالم به‌خاطر تاخیر تست اولیه، و فعال‌شدن پیش‌فرض قوانین مستقیم ایران (`iran.dat` و مسیرهای زنجیره‌ای).
+
+---
+
 ## [Unreleased]
 
 ### English

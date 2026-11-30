@@ -18,21 +18,11 @@ import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SmartAutoRouteScore
 import app.novavpn.domain.model.SuggestedFixAction
-import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.domain.validation.InputValidators
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.util.Locale
-import kotlin.math.abs
 
 sealed class CoreProbeOutcome {
     data class Ready(
@@ -62,9 +52,9 @@ sealed class CoreProbeOutcome {
  * Shared route-selection, command-building, core launch, and HTTPS probing logic
  * used by both NovaVpnService (VPN mode) and VpnController (Proxy-Only mode).
  *
- * Includes Smart Auto with per-network score memory (24h decay, 3-fail/30m demotion),
- * a fast cached single-candidate path (~1-7s), and bounded 2-candidate parallel racing
- * (never racing Tor) on cache failure or connection degradation.
+ * Restores v1.0.14 sequential Smart Auto fallback using the main workDir and
+ * single core process at a time, ordered by per-network [SmartAutoScorer] scores
+ * (24h decay, 3-fail/30m demotion, Tor strictly last-resort).
  */
 class TunnelStartOrchestrator(
     private val settingsRepo: SettingsRepository,
@@ -129,18 +119,16 @@ class TunnelStartOrchestrator(
         val workDir: File
         fun hasPsiphonBinary(): Boolean
         fun hasTorBinary(): Boolean
-        suspend fun cleanupAllBeforeRace()
-        suspend fun stopMain()
+        suspend fun stopAll(killOrphans: Boolean = true)
         suspend fun runCandidate(
             candidate: SmartAutoCandidate,
             profile: VpnProfile,
             useQuickCache: Boolean,
             endpointOverride: String?,
+            scanLevelOverride: Int?,
             readinessTimeoutOverrideMs: Long?,
-            slotIndex: Int?,
             verifyHttpsAfterCoreStart: Boolean
         ): SmartCandidateResult
-        suspend fun adoptWinnerAndStopLosers(winnerSlotIndex: Int?, loserSlotIndices: List<Int>)
     }
 
     private fun buildLaunchCandidates(
@@ -345,9 +333,6 @@ class TunnelStartOrchestrator(
         val nonVpnDns = coreManager.nonVpnDnsServers()
         val nativeDir = coreManager.nativeDir()
         val mainWorkDir = coreManager.workDir()
-        val slotManagers = mutableMapOf<Int, CoreProcessManager>()
-        val usedPorts = mutableSetOf(settings.localSocksPort, settings.localHttpPort)
-        val slotLock = Any()
 
         return object : SmartAutoBackend {
             override val nativeDir: File = nativeDir
@@ -356,12 +341,8 @@ class TunnelStartOrchestrator(
             override fun hasPsiphonBinary(): Boolean = File(nativeDir, "libpsiphon.so").canExecute()
             override fun hasTorBinary(): Boolean = File(nativeDir, "liblyrebird.so").canExecute()
 
-            override suspend fun cleanupAllBeforeRace() {
-                coreManager.stopAll(killOrphans = true)
-            }
-
-            override suspend fun stopMain() {
-                coreManager.stopAll(killOrphans = false)
+            override suspend fun stopAll(killOrphans: Boolean) {
+                coreManager.stopAll(killOrphans = killOrphans)
             }
 
             override suspend fun runCandidate(
@@ -369,8 +350,8 @@ class TunnelStartOrchestrator(
                 profile: VpnProfile,
                 useQuickCache: Boolean,
                 endpointOverride: String?,
+                scanLevelOverride: Int?,
                 readinessTimeoutOverrideMs: Long?,
-                slotIndex: Int?,
                 verifyHttpsAfterCoreStart: Boolean
             ): SmartCandidateResult {
                 if (isCancelled()) {
@@ -382,36 +363,6 @@ class TunnelStartOrchestrator(
                     masqueOverH2 = candidate.masqueOverH2,
                     tlsFragment = candidate.tlsFragment
                 )
-                val targetManager: CoreProcessManager
-                val targetWorkDir: File
-                val socksOverride: Int?
-                val httpOverride: Int?
-                val cleanupOrphans: Boolean
-
-                if (slotIndex == null) {
-                    targetManager = coreManager
-                    targetWorkDir = mainWorkDir
-                    socksOverride = null
-                    httpOverride = null
-                    cleanupOrphans = true
-                } else {
-                    targetManager = coreManager.createRaceSlot()
-                    targetWorkDir = coreManager.raceWorkDir(slotIndex)
-                    synchronized(slotLock) {
-                        slotManagers[slotIndex] = targetManager
-                        val sPort = allocateDistinctPort(bindHost, usedPorts)
-                        usedPorts.add(sPort)
-                        // Also reserve internal port spacing for chained modes
-                        usedPorts.add(if (sPort + 20 <= 65535) sPort + 20 else sPort - 20)
-                        socksOverride = sPort
-                        httpOverride = if (settings.vpnMode == VpnMode.PROXY_ONLY) {
-                            allocateDistinctPort(bindHost, usedPorts).also { usedPorts.add(it) }
-                        } else {
-                            null
-                        }
-                    }
-                    cleanupOrphans = false
-                }
 
                 val candidateGeo = if (candidate.route == profile.routeChain) {
                     compiledGeo
@@ -432,16 +383,13 @@ class TunnelStartOrchestrator(
                     useFreshScan = useFreshScan && !useQuickCache,
                     sessionAuth = null,
                     nonVpnDnsServers = nonVpnDns,
-                    psiphonSlot = targetManager.psiphonSlot,
+                    psiphonSlot = coreManager.psiphonSlot,
                     extraCompiledDirectRules = candidateGeo.directRules,
                     extraCompiledBlockRules = candidateGeo.blockRules,
                     forceQuickReconnect = if (endpointOverride != null) false else useQuickCache,
                     endpointOverride = endpointOverride,
-                    scanLevelOverride = if (candidate.route == RouteChain.AETHER || candidate.route == RouteChain.AETHER_PSIPHON) 1 else null,
-                    readinessTimeoutOverrideMs = readinessTimeoutOverrideMs,
-                    socksPortOverride = socksOverride,
-                    httpPortOverride = httpOverride,
-                    workDirOverride = targetWorkDir
+                    scanLevelOverride = scanLevelOverride,
+                    readinessTimeoutOverrideMs = readinessTimeoutOverrideMs
                 )
                 if (planResult.isFailure) {
                     return SmartCandidateResult.Failed(
@@ -462,7 +410,14 @@ class TunnelStartOrchestrator(
                 )
                 val probeTimeoutMs = if (isSlowRoute) 20_000L else 6_500L
 
-                return when (val res = targetManager.startPlan(plan, bindHost, cleanupOrphans)) {
+                return when (
+                    val res = coreManager.startPlan(
+                        plan = plan,
+                        bindHost = bindHost,
+                        cleanupOrphans = true,
+                        debugConnections = settings.debugConnections
+                    )
+                ) {
                     is CoreStartResult.Ready -> {
                         val coreElapsed = (elapsedMsProvider() - startMs).coerceAtLeast(1L)
                         LogRepository.i("Timing", "Core ready (${candidate.label}) in ${coreElapsed}ms")
@@ -471,7 +426,7 @@ class TunnelStartOrchestrator(
                             val check = diagnostics.verifyRealHttpsConnectivity(res.socksPort, plan.sessionAuth, probeTimeoutMs)
                             if (check.isFailure) {
                                 val msg = check.exceptionOrNull()?.message ?: "HTTPS verification failed for ${candidate.label}"
-                                runCatching { targetManager.stopAll(killOrphans = false) }
+                                runCatching { coreManager.stopAll(killOrphans = true) }
                                 return SmartCandidateResult.Failed(candidate, msg)
                             }
                             pingMs = check.getOrNull()
@@ -493,22 +448,6 @@ class TunnelStartOrchestrator(
                     is CoreStartResult.MissingBinary -> SmartCandidateResult.MissingBinary(res.binaryName, res.expectedPath)
                     is CoreStartResult.PortConflict -> SmartCandidateResult.PortConflict(res.port)
                     is CoreStartResult.Failed -> SmartCandidateResult.Failed(candidate, res.reason)
-                }
-            }
-
-            override suspend fun adoptWinnerAndStopLosers(winnerSlotIndex: Int?, loserSlotIndices: List<Int>) {
-                withContext(NonCancellable) {
-                    for (loserIdx in loserSlotIndices) {
-                        val mgr = synchronized(slotLock) { slotManagers.remove(loserIdx) }
-                        runCatching { mgr?.forceAbort() }
-                        runCatching { mgr?.stopAll(killOrphans = false) }
-                    }
-                    if (winnerSlotIndex != null) {
-                        val winnerMgr = synchronized(slotLock) { slotManagers.remove(winnerSlotIndex) }
-                        if (winnerMgr != null) {
-                            coreManager.adoptFrom(winnerMgr)
-                        }
-                    }
                 }
             }
         }
@@ -546,9 +485,9 @@ class TunnelStartOrchestrator(
         var lastError = "Failed to establish tunnel core"
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
-        var failedFastCandidate: SmartAutoCandidate? = null
 
-        // 1. Fast path (~1-7s) when we have a non-demoted cached winner for THIS network
+        // 1. Fast path (~1-7s) when we have a non-demoted cached winner for THIS network.
+        // If fast path succeeds, ALWAYS keep the working tunnel (never tear it down for latency).
         if (bestFast != null && canTrustQuickCache) {
             if (isCancelled()) {
                 return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
@@ -563,6 +502,7 @@ class TunnelStartOrchestrator(
             } else {
                 AetherCommandBuilder.FAST_CACHE_READINESS_MS
             }
+            val fastScanLevel = if (bestFast.route == RouteChain.AETHER || bestFast.route == RouteChain.AETHER_PSIPHON) 1 else null
 
             when (
                 val fastRes = backend.runCandidate(
@@ -570,48 +510,46 @@ class TunnelStartOrchestrator(
                     profile = profile,
                     useQuickCache = !usableSavedEndpoint,
                     endpointOverride = settings.lastKnownGoodEndpoint.takeIf { usableSavedEndpoint },
+                    scanLevelOverride = fastScanLevel,
                     readinessTimeoutOverrideMs = fastTimeout,
-                    slotIndex = null,
                     verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
                 )
             ) {
                 is SmartCandidateResult.Success -> {
-                    val degraded = SmartAutoScorer.isDegraded(fastRes.pingMs, stored, nowMs)
-                    if (!degraded) {
-                        val elapsedSec = String.format(Locale.US, "%.1f", fastRes.connectElapsedMs / 1000.0)
-                        networkScores = SmartAutoScorer.recordSuccess(
-                            existing = networkScores,
-                            candidate = bestFast,
-                            connectTimeMs = fastRes.connectElapsedMs,
-                            probeLatencyMs = fastRes.pingMs ?: 120,
-                            nowMs = nowMs
+                    val elapsedSec = String.format(Locale.US, "%.1f", fastRes.connectElapsedMs / 1000.0)
+                    if (SmartAutoScorer.isDegraded(fastRes.pingMs, stored, nowMs)) {
+                        LogRepository.i(
+                            "SmartAuto",
+                            "Fast path ${bestFast.label} succeeded with higher latency (${fastRes.pingMs}ms); keeping active tunnel"
                         )
-                        val scoreVal = SmartAutoScorer.computeScore(
-                            networkScores.firstOrNull { bestFast.matches(it) },
-                            nowMs
-                        )
-                        val why = SmartAutoScorer.formatDecisionReason(
-                            winner = bestFast,
-                            modeLabel = "cached ${elapsedSec}s",
-                            score = scoreVal,
-                            alternativesTried = alternativesTried
-                        )
-                        return finalizeSuccess(
-                            result = fastRes,
-                            profile = profile,
-                            networkKey = networkKey,
-                            updatedNetworkScores = networkScores,
-                            compiledGeo = compiledGeo,
-                            smartAutoDecisionReason = why,
-                            smartAutoScore = scoreVal,
-                            startOverallMs = startOverallMs
-                        )
-                    } else {
-                        alternativesTried += "${bestFast.label} (degraded ${fastRes.pingMs ?: "?"}ms)"
-                        LogRepository.w("SmartAuto", "Fast path ${bestFast.label} looks degraded (${fastRes.pingMs}ms); starting 2-way race")
-                        backend.stopMain()
-                        failedFastCandidate = bestFast
                     }
+                    networkScores = SmartAutoScorer.recordSuccess(
+                        existing = networkScores,
+                        candidate = bestFast,
+                        connectTimeMs = fastRes.connectElapsedMs,
+                        probeLatencyMs = fastRes.pingMs ?: 120,
+                        nowMs = nowMs
+                    )
+                    val scoreVal = SmartAutoScorer.computeScore(
+                        networkScores.firstOrNull { bestFast.matches(it) },
+                        nowMs
+                    )
+                    val why = SmartAutoScorer.formatDecisionReason(
+                        winner = bestFast,
+                        modeLabel = "cached ${elapsedSec}s",
+                        score = scoreVal,
+                        alternativesTried = alternativesTried
+                    )
+                    return finalizeSuccess(
+                        result = fastRes,
+                        profile = profile,
+                        networkKey = networkKey,
+                        updatedNetworkScores = networkScores,
+                        compiledGeo = compiledGeo,
+                        smartAutoDecisionReason = why,
+                        smartAutoScore = scoreVal,
+                        startOverallMs = startOverallMs
+                    )
                 }
                 is SmartCandidateResult.MissingBinary -> {
                     return CoreProbeOutcome.Failure(
@@ -631,171 +569,113 @@ class TunnelStartOrchestrator(
                     lastError = fastRes.reason
                     lastDropReason = fastRes.dropReason
                     lastSuggestedFix = fastRes.suggestedFix
-                    alternativesTried += "${bestFast.label} (failed)"
-                    failedFastCandidate = bestFast
+                    alternativesTried += "${bestFast.label} (cached failed)"
                     networkScores = SmartAutoScorer.recordFailure(networkScores, bestFast, nowMs)
-                    LogRepository.w("SmartAuto", "Fast path ${bestFast.label} failed (${fastRes.reason}); racing alternatives")
+                    backend.stopAll(killOrphans = true)
+                    LogRepository.w("SmartAuto", "Fast path ${bestFast.label} failed (${fastRes.reason}); trying sequential fallbacks")
                 }
             }
         }
 
-        // 2. Bounded 2-candidate parallel race (never starts Tor inside the race)
-        val racePair = SmartAutoScorer.selectRacePair(
-            rankedPool = ranked,
-            scoresForNetwork = networkScores,
-            excludeCandidate = failedFastCandidate,
-            nowMs = nowMs
-        )
-
-        if (racePair.isNotEmpty() && !isCancelled()) {
-            onProbeProgress("Racing ${racePair.joinToString(" vs ") { it.label }}…")
-            backend.cleanupAllBeforeRace()
-
-            val raceWinnerResult = runBoundedTwoCandidateRace(
-                backend = backend,
-                candidates = racePair,
-                profile = profile,
-                isCancelled = isCancelled,
-                verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
-            )
-
-            raceWinnerResult.failedAttempts.forEach { fail ->
-                lastError = fail.reason
-                lastDropReason = fail.dropReason
-                lastSuggestedFix = fail.suggestedFix
-                alternativesTried += "${fail.candidate.label} (failed)"
-                networkScores = SmartAutoScorer.recordFailure(networkScores, fail.candidate, nowMs)
-            }
-            raceWinnerResult.cancelledLabels.forEach { label ->
-                alternativesTried += "$label (cancelled)"
-            }
-
-            raceWinnerResult.fatalBinaryError?.let {
-                return CoreProbeOutcome.Failure(
-                    dropReason = DropReason.MISSING_BINARY,
-                    errorMessage = "Native binary missing: ${it.binaryName} (${it.expectedPath}). Build native libs with scripts/build-native.sh.",
-                    suggestedFix = SuggestedFixAction.NONE
-                )
-            }
-            raceWinnerResult.fatalPortError?.let {
-                return CoreProbeOutcome.Failure(
-                    dropReason = DropReason.PORT_CONFLICT,
-                    errorMessage = "Local port ${it.port} is already bound by another app.",
-                    suggestedFix = SuggestedFixAction.RESET_PORTS
-                )
-            }
-
-            raceWinnerResult.winner?.let { win ->
-                val elapsedSec = String.format(Locale.US, "%.1f", win.connectElapsedMs / 1000.0)
-                networkScores = SmartAutoScorer.recordSuccess(
-                    existing = networkScores,
-                    candidate = win.candidate,
-                    connectTimeMs = win.connectElapsedMs,
-                    probeLatencyMs = win.pingMs ?: 120,
-                    nowMs = nowMs
-                )
-                val scoreVal = SmartAutoScorer.computeScore(
-                    networkScores.firstOrNull { win.candidate.matches(it) },
-                    nowMs
-                )
-                val why = SmartAutoScorer.formatDecisionReason(
-                    winner = win.candidate,
-                    modeLabel = "race ${elapsedSec}s",
-                    score = scoreVal,
-                    alternativesTried = alternativesTried
-                )
-                return finalizeSuccess(
-                    result = win,
-                    profile = profile,
-                    networkKey = networkKey,
-                    updatedNetworkScores = networkScores,
-                    compiledGeo = compiledGeo,
-                    smartAutoDecisionReason = why,
-                    smartAutoScore = scoreVal,
-                    startOverallMs = startOverallMs
-                )
-            }
+        // 2. Sequential fallback in ranked order (non-Tor first, Tor last resort).
+        // Never run multiple cores in parallel; stop failed processes completely before starting the next.
+        val nonTorCandidates = ranked.filter {
+            it.route != RouteChain.TOR_ONLY && it.route != RouteChain.AETHER_TOR
         }
-
-        // 3. Remaining sequential fallbacks (unraced non-Tor first, then Tor last resort)
-        val triedSet = buildSet {
-            failedFastCandidate?.let { add(it) }
-            addAll(racePair)
-        }
-        val remainingNonTor = ranked.filter {
-            it !in triedSet && it.route != RouteChain.TOR_ONLY && it.route != RouteChain.AETHER_TOR
-        }
-        val torFallbacks = SmartAutoScorer.selectTorFallbacks(ranked).filterNot { it in triedSet }
-        val sequentialQueue = remainingNonTor + torFallbacks
+        val torFallbacks = SmartAutoScorer.selectTorFallbacks(ranked)
+        val sequentialQueue = nonTorCandidates + torFallbacks
 
         for (candidate in sequentialQueue) {
-            if (isCancelled()) {
-                return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
+            val isTor = candidate.route == RouteChain.TOR_ONLY || candidate.route == RouteChain.AETHER_TOR
+            val usesAether = candidate.route == RouteChain.AETHER || candidate.route == RouteChain.AETHER_PSIPHON
+            val scanLevelsToTry: List<Int?> = if (usesAether && profile.scanLevel > 1) {
+                listOf(1, profile.scanLevel)
+            } else if (usesAether) {
+                listOf(1)
+            } else {
+                listOf(null)
             }
-            val labelPrefix = if (candidate.route in setOf(RouteChain.TOR_ONLY, RouteChain.AETHER_TOR)) "Fallback: " else "Testing: "
-            onProbeProgress("$labelPrefix${candidate.label}…")
-            when (
-                val seqRes = backend.runCandidate(
-                    candidate = candidate,
-                    profile = profile,
-                    useQuickCache = false,
-                    endpointOverride = null,
-                    readinessTimeoutOverrideMs = null,
-                    slotIndex = null,
-                    verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
-                )
-            ) {
-                is SmartCandidateResult.Success -> {
-                    val elapsedSec = String.format(Locale.US, "%.1f", seqRes.connectElapsedMs / 1000.0)
-                    networkScores = SmartAutoScorer.recordSuccess(
-                        existing = networkScores,
+
+            var candidateFailed = false
+            for (scanLvl in scanLevelsToTry) {
+                if (isCancelled()) {
+                    return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
+                }
+                val progressLabel = when {
+                    isTor -> "Fallback: ${candidate.label}…"
+                    scanLvl != null && scanLvl > 1 -> "Deep scan ($scanLvl): ${candidate.label}…"
+                    else -> "Testing: ${candidate.label}…"
+                }
+                onProbeProgress(progressLabel)
+
+                when (
+                    val seqRes = backend.runCandidate(
                         candidate = candidate,
-                        connectTimeMs = seqRes.connectElapsedMs,
-                        probeLatencyMs = seqRes.pingMs ?: 200,
-                        nowMs = nowMs
-                    )
-                    val scoreVal = SmartAutoScorer.computeScore(
-                        networkScores.firstOrNull { candidate.matches(it) },
-                        nowMs
-                    )
-                    val why = SmartAutoScorer.formatDecisionReason(
-                        winner = candidate,
-                        modeLabel = "fallback ${elapsedSec}s",
-                        score = scoreVal,
-                        alternativesTried = alternativesTried
-                    )
-                    return finalizeSuccess(
-                        result = seqRes,
                         profile = profile,
-                        networkKey = networkKey,
-                        updatedNetworkScores = networkScores,
-                        compiledGeo = compiledGeo,
-                        smartAutoDecisionReason = why,
-                        smartAutoScore = scoreVal,
-                        startOverallMs = startOverallMs
+                        useQuickCache = false,
+                        endpointOverride = null,
+                        scanLevelOverride = scanLvl,
+                        readinessTimeoutOverrideMs = null,
+                        verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
                     )
+                ) {
+                    is SmartCandidateResult.Success -> {
+                        val elapsedSec = String.format(Locale.US, "%.1f", seqRes.connectElapsedMs / 1000.0)
+                        networkScores = SmartAutoScorer.recordSuccess(
+                            existing = networkScores,
+                            candidate = candidate,
+                            connectTimeMs = seqRes.connectElapsedMs,
+                            probeLatencyMs = seqRes.pingMs ?: 200,
+                            nowMs = nowMs
+                        )
+                        val scoreVal = SmartAutoScorer.computeScore(
+                            networkScores.firstOrNull { candidate.matches(it) },
+                            nowMs
+                        )
+                        val modeTag = if (isTor) "fallback ${elapsedSec}s" else "sequential ${elapsedSec}s"
+                        val why = SmartAutoScorer.formatDecisionReason(
+                            winner = candidate,
+                            modeLabel = modeTag,
+                            score = scoreVal,
+                            alternativesTried = alternativesTried
+                        )
+                        return finalizeSuccess(
+                            result = seqRes,
+                            profile = profile,
+                            networkKey = networkKey,
+                            updatedNetworkScores = networkScores,
+                            compiledGeo = compiledGeo,
+                            smartAutoDecisionReason = why,
+                            smartAutoScore = scoreVal,
+                            startOverallMs = startOverallMs
+                        )
+                    }
+                    is SmartCandidateResult.MissingBinary -> {
+                        return CoreProbeOutcome.Failure(
+                            dropReason = DropReason.MISSING_BINARY,
+                            errorMessage = "Native binary missing: ${seqRes.binaryName} (${seqRes.expectedPath}). Build native libs with scripts/build-native.sh.",
+                            suggestedFix = SuggestedFixAction.NONE
+                        )
+                    }
+                    is SmartCandidateResult.PortConflict -> {
+                        return CoreProbeOutcome.Failure(
+                            dropReason = DropReason.PORT_CONFLICT,
+                            errorMessage = "Local port ${seqRes.port} is already bound by another app.",
+                            suggestedFix = SuggestedFixAction.RESET_PORTS
+                        )
+                    }
+                    is SmartCandidateResult.Failed -> {
+                        lastError = seqRes.reason
+                        lastDropReason = seqRes.dropReason
+                        lastSuggestedFix = seqRes.suggestedFix
+                        candidateFailed = true
+                        backend.stopAll(killOrphans = true)
+                    }
                 }
-                is SmartCandidateResult.MissingBinary -> {
-                    return CoreProbeOutcome.Failure(
-                        dropReason = DropReason.MISSING_BINARY,
-                        errorMessage = "Native binary missing: ${seqRes.binaryName} (${seqRes.expectedPath}). Build native libs with scripts/build-native.sh.",
-                        suggestedFix = SuggestedFixAction.NONE
-                    )
-                }
-                is SmartCandidateResult.PortConflict -> {
-                    return CoreProbeOutcome.Failure(
-                        dropReason = DropReason.PORT_CONFLICT,
-                        errorMessage = "Local port ${seqRes.port} is already bound by another app.",
-                        suggestedFix = SuggestedFixAction.RESET_PORTS
-                    )
-                }
-                is SmartCandidateResult.Failed -> {
-                    lastError = seqRes.reason
-                    lastDropReason = seqRes.dropReason
-                    lastSuggestedFix = seqRes.suggestedFix
-                    alternativesTried += "${candidate.label} (failed)"
-                    networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
-                }
+            }
+            if (candidateFailed) {
+                alternativesTried += "${candidate.label} (failed)"
+                networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
             }
         }
 
@@ -812,91 +692,6 @@ class TunnelStartOrchestrator(
             }
         }
         return CoreProbeOutcome.Failure(lastDropReason, lastError, lastSuggestedFix)
-    }
-
-    private data class BoundedRaceOutcome(
-        val winner: SmartCandidateResult.Success? = null,
-        val failedAttempts: List<SmartCandidateResult.Failed> = emptyList(),
-        val cancelledLabels: List<String> = emptyList(),
-        val fatalBinaryError: SmartCandidateResult.MissingBinary? = null,
-        val fatalPortError: SmartCandidateResult.PortConflict? = null
-    )
-
-    private suspend fun runBoundedTwoCandidateRace(
-        backend: SmartAutoBackend,
-        candidates: List<SmartAutoCandidate>,
-        profile: VpnProfile,
-        isCancelled: () -> Boolean,
-        verifyHttpsAfterCoreStart: Boolean
-    ): BoundedRaceOutcome = coroutineScope {
-        val capped = candidates.take(2)
-        val channel = Channel<Pair<Int, SmartCandidateResult>>(capacity = capped.size)
-        val jobs = capped.mapIndexed { slotIdx, cand ->
-            slotIdx to launch {
-                val res = try {
-                    backend.runCandidate(
-                        candidate = cand,
-                        profile = profile,
-                        useQuickCache = false,
-                        endpointOverride = null,
-                        readinessTimeoutOverrideMs = 28_000L,
-                        slotIndex = slotIdx,
-                        verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
-                    )
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (t: Throwable) {
-                    SmartCandidateResult.Failed(cand, t.message ?: "Race failed")
-                }
-                channel.trySend(slotIdx to res)
-            }
-        }
-
-        val failedList = mutableListOf<SmartCandidateResult.Failed>()
-        var winnerSlot: Int? = null
-        var winnerRes: SmartCandidateResult.Success? = null
-        var binaryErr: SmartCandidateResult.MissingBinary? = null
-        var portErr: SmartCandidateResult.PortConflict? = null
-
-        var completedCount = 0
-        while (completedCount < capped.size && !isCancelled()) {
-            val received = kotlinx.coroutines.withTimeoutOrNull(250L) { channel.receive() } ?: continue
-            val (slotIdx, result) = received
-            completedCount++
-            when (result) {
-                is SmartCandidateResult.Success -> {
-                    winnerSlot = slotIdx
-                    winnerRes = result
-                    break
-                }
-                is SmartCandidateResult.Failed -> failedList += result
-                is SmartCandidateResult.MissingBinary -> binaryErr = result
-                is SmartCandidateResult.PortConflict -> portErr = result
-            }
-        }
-
-        val loserIndices = capped.indices.filter { it != winnerSlot }
-        val cancelledLabels = if (winnerSlot != null) {
-            loserIndices
-                .filter { idx -> jobs.getOrNull(idx)?.second?.isActive == true }
-                .map { idx -> capped[idx].label }
-        } else {
-            emptyList()
-        }
-
-        loserIndices.forEach { idx ->
-            jobs.getOrNull(idx)?.second?.cancel()
-        }
-        backend.adoptWinnerAndStopLosers(winnerSlotIndex = winnerSlot, loserSlotIndices = loserIndices)
-        channel.close()
-
-        BoundedRaceOutcome(
-            winner = winnerRes,
-            failedAttempts = failedList,
-            cancelledLabels = cancelledLabels,
-            fatalBinaryError = if (winnerRes == null) binaryErr else null,
-            fatalPortError = if (winnerRes == null) portErr else null
-        )
     }
 
     private suspend fun finalizeSuccess(
@@ -1050,7 +845,14 @@ class TunnelStartOrchestrator(
 
             val plan = planResult.getOrThrow()
             val candidateStartMs = elapsedMsProvider()
-            when (val coreRes = coreManager.startPlan(plan, bindHost)) {
+            when (
+                val coreRes = coreManager.startPlan(
+                    plan = plan,
+                    bindHost = bindHost,
+                    cleanupOrphans = true,
+                    debugConnections = settings.debugConnections
+                )
+            ) {
                 is CoreStartResult.Ready -> {
                     val coreElapsed = elapsedMsProvider() - candidateStartMs
                     LogRepository.i("Timing", "Core ready (${route.name}${candidate.labelSuffix}) in ${coreElapsed}ms")
@@ -1146,19 +948,6 @@ class TunnelStartOrchestrator(
         }
 
         return CoreProbeOutcome.Failure(dropReason, lastError, suggestedFix)
-    }
-
-    private fun allocateDistinctPort(bindHost: String, exclude: Set<Int>): Int {
-        val tooClose = { port: Int -> exclude.any { abs(it - port) < 25 } }
-        repeat(16) {
-            val port = runCatching {
-                ServerSocket(0, 1, InetAddress.getByName(bindHost)).use { it.localPort }
-            }.getOrNull()
-            if (port != null && port in 1025..65400 && !tooClose(port)) {
-                return port
-            }
-        }
-        return (35_000..60_000).first { !tooClose(it) }
     }
 
     companion object {

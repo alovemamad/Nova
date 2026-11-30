@@ -122,16 +122,28 @@ class GeoRuleCompilationTest {
         )
 
         assertTrue(compiled.unresolvedTags.isEmpty())
-        // Default mode: .ir domains are deduplicated under *.ir; curated non-.ir Iranian services populate directDomains
+        // Default mode (useFullIranDatDirectList = true): .ir domains stay deduplicated under *.ir,
+        // curated popular Iranian sites + full .dat non-.ir entries populate directDomains
         assertFalse(compiled.directDomains.contains("*.snapp.ir"))
         assertFalse(compiled.directDomains.contains("*.bankmellat.ir"))
         assertTrue(compiled.directDomains.contains("*.digikala.com"))
         assertTrue(compiled.directDomains.contains("*.aparat.com"))
         assertTrue(compiled.blockDomains.contains("*.tapsell.ir"))
         assertTrue(compiled.blockDomains.contains("ad.tracker.ir"))
-        assertTrue(logs.any { !it.first && it.third.contains("geosite:other -> 2 entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)") })
-        assertTrue(logs.any { !it.first && it.third.contains("geosite:ir -> 3 entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)") })
+        assertTrue(logs.any { !it.first && it.third.contains("geosite:other -> 2 entries found in loaded .dat") })
+        assertTrue(logs.any { !it.first && it.third.contains("geosite:ir -> 3 entries found in loaded .dat") })
         assertTrue(logs.any { !it.first && it.third.contains("geosite:ads -> 2 entries found") })
+
+        // Verify opt-out mode (useFullIranDatDirectList = false) still uses curated-only log path
+        val optOutLogs = mutableListOf<Triple<Boolean, String, String>>()
+        GeoResourceRepository.compileRulesFromItems(
+            profile = updated,
+            readyItems = listOf(item),
+            resolveFile = { file },
+            settings = AppSettings(useFullIranDatDirectList = false),
+            logSink = { isWarn, tag, msg -> optOutLogs += Triple(isWarn, tag, msg) }
+        )
+        assertTrue(optOutLogs.any { !it.first && it.third.contains("geosite:other -> 2 entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)") })
 
         // Verify Aether CLI receives compiled rules in --route-direct and --route-block
         val nativeDir = tempFolder.newFolder("jni")

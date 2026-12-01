@@ -270,4 +270,92 @@ class SingBoxConfigTest {
         val forcedRulesText = forcedJson["route"]!!.jsonObject["rules"]!!.toString()
         assertTrue(forcedRulesText.contains("digikala.com"))
     }
+
+    @Test
+    fun `sing-box builds correct TCP-only vs UDP-capable outbounds, PLAIN DNS type, strict_route and route defaults per RouteChain`() {
+        val baseProfile = VpnProfile(
+            id = "routes",
+            name = "Routes",
+            dnsMode = DnsMode.PLAIN,
+            customDnsPrimary = "1.1.1.1:53",
+            mtu = 1320
+        )
+
+        val tcpOnlyChains = listOf(
+            app.novavpn.domain.model.RouteChain.PSIPHON_ONLY,
+            app.novavpn.domain.model.RouteChain.AETHER_PSIPHON,
+            app.novavpn.domain.model.RouteChain.TOR_ONLY,
+            app.novavpn.domain.model.RouteChain.AETHER_TOR
+        )
+        for (chain in tcpOnlyChains) {
+            val root = Json.parseToJsonElement(
+                SingBoxTunEngine.buildSingBoxConfig(
+                    socksHost = "127.0.0.1",
+                    socksPort = 24808,
+                    auth = auth,
+                    profile = baseProfile.copy(routeChain = chain),
+                    effectiveRoute = chain
+                )
+            ).jsonObject
+
+            val inbound = root["inbounds"]!!.jsonArray.first().jsonObject
+            assertEquals("gvisor", inbound["stack"]!!.jsonPrimitive.content)
+            assertEquals("1320", inbound["mtu"]!!.jsonPrimitive.content)
+            assertEquals("false", inbound["auto_route"]!!.jsonPrimitive.content)
+            assertEquals("false", inbound["strict_route"]!!.jsonPrimitive.content)
+
+            val proxy = root["outbounds"]!!.jsonArray
+                .map { it.jsonObject }
+                .first { it["tag"]?.jsonPrimitive?.content == "proxy" }
+            assertEquals("tcp", proxy["network"]?.jsonPrimitive?.content)
+
+            val remoteDns = root["dns"]!!.jsonObject["servers"]!!.jsonArray.first().jsonObject
+            assertEquals("tcp", remoteDns["type"]!!.jsonPrimitive.content)
+            assertEquals("proxy", remoteDns["detour"]!!.jsonPrimitive.content)
+
+            val routeObj = root["route"]!!.jsonObject
+            assertEquals("local", routeObj["default_domain_resolver"]!!.jsonPrimitive.content)
+            assertEquals("false", routeObj["auto_detect_interface"]!!.jsonPrimitive.content)
+            val rules = routeObj["rules"]!!.jsonArray.map { it.jsonObject }
+            assertTrue(rules.any { it["network"]?.jsonPrimitive?.content == "udp" && !it.containsKey("port") && it["action"]?.jsonPrimitive?.content == "reject" })
+        }
+
+        val udpChains = listOf(
+            app.novavpn.domain.model.RouteChain.AETHER,
+            app.novavpn.domain.model.RouteChain.SMART_AUTO
+        )
+        for (chain in udpChains) {
+            val root = Json.parseToJsonElement(
+                SingBoxTunEngine.buildSingBoxConfig(
+                    socksHost = "127.0.0.1",
+                    socksPort = 24808,
+                    auth = auth,
+                    profile = baseProfile.copy(routeChain = chain),
+                    effectiveRoute = chain,
+                    extraDirectCidrs = listOf("10.0.0.0/8"),
+                    extraDirectDomains = listOf("*.bankmellat.ir", "local.example"),
+                    extraBlockCidrs = listOf("198.51.100.0/24"),
+                    extraBlockDomains = listOf("ads.example.com"),
+                    debugConnections = true
+                )
+            ).jsonObject
+
+            assertEquals("info", root["log"]!!.jsonObject["level"]!!.jsonPrimitive.content)
+
+            val proxy = root["outbounds"]!!.jsonArray
+                .map { it.jsonObject }
+                .first { it["tag"]?.jsonPrimitive?.content == "proxy" }
+            assertFalse(proxy.containsKey("network"))
+
+            val remoteDns = root["dns"]!!.jsonObject["servers"]!!.jsonArray.first().jsonObject
+            assertEquals("udp", remoteDns["type"]!!.jsonPrimitive.content)
+
+            val rules = root["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+            assertTrue(rules.any { it["network"]?.jsonPrimitive?.content == "udp" && it["port"]?.jsonPrimitive?.content == "443" && it["action"]?.jsonPrimitive?.content == "reject" })
+            assertFalse(rules.any { it["network"]?.jsonPrimitive?.content == "udp" && !it.containsKey("port") && it["action"]?.jsonPrimitive?.content == "reject" })
+            assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "route" && it["outbound"]?.jsonPrimitive?.content == "direct" && it["ip_cidr"]?.toString()?.contains("10.0.0.0/8") == true })
+            assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "route" && it["outbound"]?.jsonPrimitive?.content == "direct" && it["domain_suffix"]?.toString()?.contains("bankmellat.ir") == true })
+            assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "reject" && it["method"]?.jsonPrimitive?.content == "default" && it["domain"]?.toString()?.contains("ads.example.com") == true })
+        }
+    }
 }

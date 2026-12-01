@@ -121,6 +121,10 @@ android {
     includeInBundle = true
   }
 
+  if (file("libs/libbox.aar").exists()) {
+    sourceSets.getByName("main").java.srcDir("src/libbox/kotlin")
+  }
+
   if (tvBuild) {
     listOf("debug", "release").forEach { bt ->
       sourceSets.getByName(bt).apply {
@@ -133,7 +137,10 @@ android {
 
 // Unused template dependencies are commented out to keep APK size minimal.
 dependencies {
-  implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+  implementation(files("libs/hev-socks5-tunnel.aar"))
+  if (file("libs/libbox.aar").exists()) {
+    implementation(files("libs/libbox.aar"))
+  }
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.kyant.backdrop)
   // implementation(platform(libs.firebase.bom))

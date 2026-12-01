@@ -1,25 +1,59 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Optional helper script to compile sing-box libbox.aar from official SagerNet/sing-box source.
-# Output is written to app/libs/libbox.aar (gitignored by default so builds stay fast & offline-safe).
+# Reproducible build script for sing-box libbox.aar from pinned SagerNet/sing-box source.
+# Output: app/libs/libbox.aar (gitignored; bundled optionally by CI or local builds).
 #
-# Prerequisites:
-#   - Go >= 1.22
-#   - Android SDK + NDK (ANDROID_HOME / ANDROID_NDK_HOME)
-#   - Java 17+
+# Verified upstream toolchain for SagerNet/sing-box v1.12.25:
+#   - Go 1.23.1+ (go.mod specifies `go 1.23.1`)
+#   - SagerNet/gomobile v0.1.8 (Makefile `lib_install` pins @v0.1.8)
+#   - Android SDK + NDK 28.0.13004108 (via ANDROID_NDK_HOME or ANDROID_HOME/ndk/28.0.13004108)
+#   - Java 17+ (`openjdk 17`)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_AAR="${ROOT_DIR}/app/libs/libbox.aar"
-SING_BOX_REF="${SING_BOX_REF:-v1.12.12}"
-BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_clash_api,with_utls,with_ech}"
+SING_BOX_REF="${SING_BOX_REF:-v1.12.25}"
+GOMOBILE_REF="${GOMOBILE_REF:-v0.1.8}"
+BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_conntrack}"
+FORCE_REBUILD="${FORCE_REBUILD:-false}"
+
+if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD}" != "true" ]]; then
+  echo "==> ${OUT_AAR} already exists (set FORCE_REBUILD=true to overwrite)."
+  unzip -l "${OUT_AAR}" | grep -E "jni/.*/libgojni\.so" || true
+  ls -lh "${OUT_AAR}"
+  exit 0
+fi
+
+if ! command -v go >/dev/null 2>&1; then
+  echo "ERROR: Go toolchain not found. Install Go 1.23.1+ first." >&2
+  exit 1
+fi
+
+SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [[ -z "${ANDROID_NDK_HOME:-}" && -n "${SDK_ROOT}" && -d "${SDK_ROOT}/ndk" ]]; then
+  LATEST_NDK="$(ls -1 "${SDK_ROOT}/ndk" | sort -V | tail -n 1 || true)"
+  if [[ -n "${LATEST_NDK}" ]]; then
+    export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/${LATEST_NDK}"
+  fi
+fi
+if [[ -z "${ANDROID_NDK_HOME:-}" || ! -d "${ANDROID_NDK_HOME}" ]]; then
+  echo "ERROR: Android NDK not found. Set ANDROID_NDK_HOME or install NDK 28.0.13004108 under ANDROID_HOME/ndk." >&2
+  exit 1
+fi
+
+echo "==> Toolchain:"
+go version
+echo "    ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"
+echo "    SING_BOX_REF=${SING_BOX_REF}"
+echo "    GOMOBILE_REF=${GOMOBILE_REF}"
+echo "    BUILD_TAGS=${BUILD_TAGS}"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-echo "==> Installing gomobile..."
-go install github.com/sagernet/gomobile/cmd/gomobile@latest
-go install github.com/sagernet/gomobile/cmd/gobind@latest
+echo "==> Installing pinned SagerNet gomobile (${GOMOBILE_REF})..."
+go install -v "github.com/sagernet/gomobile/cmd/gomobile@${GOMOBILE_REF}"
+go install -v "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_REF}"
 export PATH="$(go env GOPATH)/bin:${PATH}"
 gomobile init
 
@@ -29,12 +63,29 @@ git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-
 mkdir -p "$(dirname "${OUT_AAR}")"
 (
   cd "${WORK_DIR}/sing-box"
-  echo "==> Building libbox.aar with tags: ${BUILD_TAGS}..."
-  if [[ -f "cmd/internal/build_libbox/main.go" ]]; then
-    go run ./cmd/internal/build_libbox -target android -tags "${BUILD_TAGS}" -o "${OUT_AAR}"
-  else
-    gomobile bind -v -androidapi 26 -trimpath -tags "${BUILD_TAGS}" -o "${OUT_AAR}" ./experimental/libbox
-  fi
+  echo "==> Compiling libbox.aar (arm64-v8a, armeabi-v7a, x86_64)..."
+  gomobile bind -v \
+    -target "android/arm64,android/arm,android/amd64" \
+    -androidapi 26 \
+    -javapkg=io.nekohasekai \
+    -libname=box \
+    -trimpath \
+    -buildvcs=false \
+    -ldflags "-X github.com/sagernet/sing-box/constant.Version=${SING_BOX_REF} -s -w -buildid= -checklinkname=0" \
+    -tags "${BUILD_TAGS}" \
+    -o "${OUT_AAR}" \
+    ./experimental/libbox
 )
 
-echo "Built ${OUT_AAR} successfully."
+echo "==> Verifying shipped ABIs inside ${OUT_AAR}..."
+AAR_CONTENTS="$(unzip -l "${OUT_AAR}")"
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  if ! grep -q "jni/${abi}/libgojni\.so" <<<"${AAR_CONTENTS}"; then
+    echo "ERROR: Missing jni/${abi}/libgojni.so in ${OUT_AAR}" >&2
+    exit 1
+  fi
+done
+
+echo "==> Built ${OUT_AAR} successfully:"
+ls -lh "${OUT_AAR}"
+echo "${AAR_CONTENTS}" | grep -E "jni/.*/libgojni\.so"

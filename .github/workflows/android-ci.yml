@@ -17,7 +17,61 @@ permissions:
   contents: write
 
 jobs:
+  build-libbox:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      SING_BOX_REF: v1.12.25
+      GOMOBILE_REF: v0.1.8
+      NDK_VERSION: 28.0.13004108
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 for gomobile
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Go 1.23.1
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.1'
+          cache: false
+
+      - name: Install Android NDK (${{ env.NDK_VERSION }})
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cache Go modules & compiled libbox.aar
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            app/libs/libbox.aar
+          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_REF }}-${{ env.GOMOBILE_REF }}-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-libbox.sh') }}
+
+      - name: Build sing-box libbox.aar
+        id: build
+        run: |
+          chmod +x scripts/build-libbox.sh
+          ./scripts/build-libbox.sh
+
+      - name: Upload libbox.aar artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbox-aar
+          path: app/libs/libbox.aar
+          if-no-files-found: ignore
+          retention-days: 7
+
   test-and-build-debug:
+    needs: [build-libbox]
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     steps:
@@ -30,6 +84,22 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+
+      - name: Download optional libbox.aar
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: libbox-aar
+          path: app/libs
+
+      - name: Report bundled TUN engines
+        run: |
+          if [[ -f app/libs/libbox.aar ]]; then
+            echo "libbox.aar present:"
+            ls -lh app/libs/libbox.aar
+          else
+            echo "libbox.aar absent — building with hev-socks5-tunnel only"
+          fi
 
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
@@ -47,6 +117,7 @@ jobs:
           rm -rf app/build/outputs/apk
           ./gradlew :app:assembleDebug -PtvBuild=true --stacktrace
           cp app/build/outputs/apk/debug/*.apk ci-debug-apks/tv/
+          ls -lh ci-debug-apks/phone/ ci-debug-apks/tv/
 
       - name: Upload Debug APK artifacts
         uses: actions/upload-artifact@v4
@@ -55,7 +126,7 @@ jobs:
           path: ci-debug-apks/**/*.apk
 
   publish-github-release:
-    needs: test-and-build-debug
+    needs: [test-and-build-debug, build-libbox]
     runs-on: ubuntu-latest
     if: >
       !contains(github.event.head_commit.message, '[skip ci]') &&
@@ -81,6 +152,13 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+
+      - name: Download optional libbox.aar
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: libbox-aar
+          path: app/libs
 
       - name: Resolve Release Version & Tag
         id: ver
@@ -129,12 +207,6 @@ jobs:
             ./scripts/build-native.sh
           fi
 
-      # Optional: enable to compile sing-box libbox.aar (gVisor TUN) from upstream source
-      # - name: Build Optional sing-box libbox.aar
-      #   run: |
-      #     chmod +x scripts/build-libbox.sh
-      #     ./scripts/build-libbox.sh
-
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
@@ -145,6 +217,14 @@ jobs:
           mkdir -p dist
           TAG="${{ steps.ver.outputs.tag }}"
           shopt -s nullglob
+
+          if [[ -f app/libs/libbox.aar ]]; then
+            echo "libbox_included=true" >> "$GITHUB_OUTPUT"
+            ls -lh app/libs/libbox.aar
+          else
+            echo "libbox_included=false" >> "$GITHUB_OUTPUT"
+            echo "WARNING: libbox.aar not found — building release APKs with hev-socks5-tunnel only."
+          fi
 
           copy_split_apks() {
             local apk_dir="$1"
@@ -173,7 +253,6 @@ jobs:
           }
 
           if [[ -n "${KEYSTORE_BASE64}" && -n "${KEYSTORE_PASSWORD}" && -n "${KEY_PASSWORD}" && -n "${KEY_ALIAS}" ]]; then
-            # اصلاح: نام فایل به پسوند p12 تغییر کرد
             echo "${KEYSTORE_BASE64}" | base64 --decode > release-key.p12
 
             # Phone split APKs
@@ -230,37 +309,49 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.ver.outputs.tag }}"
+          LIBBOX_INCLUDED="${{ steps.build_apks.outputs.libbox_included }}"
           NOTES_FILE="release-notes/${TAG}.md"
           TMP_NOTES="$(mktemp)"
           trap 'rm -f "${TMP_NOTES}"' EXIT
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/*.apk dist/SHA256SUMS.txt --clobber
-          elif [[ -f "${NOTES_FILE}" && -s "${NOTES_FILE}" ]]; then
-            cp "${NOTES_FILE}" "${TMP_NOTES}"
-            gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
-              --title "Nova VPN ${TAG}" \
-              --notes-file "${TMP_NOTES}" \
-              --latest
           else
-            PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "${TAG}" | head -n 1 || true)"
-            COMMIT_RANGE="${PREV_TAG:+${PREV_TAG}..}HEAD"
-            COMMIT_SUBJECTS="$(git log --no-merges --pretty=format:'- %s' "${COMMIT_RANGE}" | grep -vE 'chore\(release\)' | head -n 40 || true)"
-            {
-              echo "<!-- en -->"
-              if [[ -n "${COMMIT_SUBJECTS}" ]]; then
-                echo "${COMMIT_SUBJECTS}"
-              else
-                echo "- Bug fixes and improvements"
+            if [[ -f "${NOTES_FILE}" && -s "${NOTES_FILE}" ]]; then
+              cp "${NOTES_FILE}" "${TMP_NOTES}"
+              if [[ "${LIBBOX_INCLUDED}" != "true" ]]; then
+                {
+                  echo ""
+                  echo "- Note: sing-box not included in this build (hev-socks5-tunnel only)."
+                } >> "${TMP_NOTES}"
               fi
-              echo ""
-              echo "<!-- fa -->"
-              if [[ -n "${COMMIT_SUBJECTS}" ]]; then
-                echo "${COMMIT_SUBJECTS}"
-              else
-                echo "- رفع اشکالات و بهبود عملکرد"
-              fi
-            } > "${TMP_NOTES}"
+            else
+              PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "${TAG}" | head -n 1 || true)"
+              COMMIT_RANGE="${PREV_TAG:+${PREV_TAG}..}HEAD"
+              COMMIT_SUBJECTS="$(git log --no-merges --pretty=format:'- %s' "${COMMIT_RANGE}" | grep -vE 'chore\(release\)' | head -n 40 || true)"
+              {
+                echo "<!-- en -->"
+                if [[ -n "${COMMIT_SUBJECTS}" ]]; then
+                  echo "${COMMIT_SUBJECTS}"
+                else
+                  echo "- Bug fixes and improvements"
+                fi
+                if [[ "${LIBBOX_INCLUDED}" != "true" ]]; then
+                  echo "- Note: sing-box not included (built with hev-socks5-tunnel only)."
+                fi
+                echo ""
+                echo "<!-- fa -->"
+                if [[ -n "${COMMIT_SUBJECTS}" ]]; then
+                  echo "${COMMIT_SUBJECTS}"
+                else
+                  echo "- رفع اشکالات و بهبود عملکرد"
+                fi
+                if [[ "${LIBBOX_INCLUDED}" != "true" ]]; then
+                  echo "- توجه: هسته sing-box در این نسخه قرار نگرفته است (فقط hev-socks5-tunnel)."
+                fi
+              } > "${TMP_NOTES}"
+            fi
+
             gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
               --title "Nova VPN ${TAG}" \
               --notes-file "${TMP_NOTES}" \

@@ -39,8 +39,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -80,6 +83,15 @@ class VpnController(
 
     private val _telemetryUpdatedAtMs = MutableStateFlow(0L)
     val telemetryUpdatedAtMs: StateFlow<Long> = _telemetryUpdatedAtMs.asStateFlow()
+
+    private val _userNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val userNotices: SharedFlow<String> = _userNotices.asSharedFlow()
+
+    internal fun emitUserNotice(message: String) {
+        if (message.isNotBlank()) {
+            _userNotices.tryEmit(message)
+        }
+    }
 
     @Volatile
     private var currentSessionAuth: SessionProxyAuth? = null

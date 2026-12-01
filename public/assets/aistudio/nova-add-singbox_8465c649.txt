@@ -1,0 +1,62 @@
+TASK: Add the sing-box (libbox) TUN engine to Nova VPN as an OPTIONAL, EXPERIMENTAL engine that is bundled in the release APKs, while keeping hev-socks5-tunnel as the safe default. Nova v1.0.17 base. Do NOT touch connection/connect-speed logic, remote-control, signing/secrets, themes. Phone + TV builds must keep working; strings English + Persian (StringResourcesParityTest passes); unit tests for every pure piece. If something cannot be verified in this environment (no Go/NDK/network?), say so plainly in the final answer instead of guessing.
+
+======================================================================
+CURRENT STATE (from the code)
+======================================================================
+ - app/libs only has hev-socks5-tunnel.aar. libbox.aar is gitignored and never built: SingBoxTunEngine (core/tun/TunEngine.kt) uses reflection on io.nekohasekai.libbox.Libbox and always throws "libbox.aar is not bundled".
+ - scripts/build-libbox.sh exists (clones SagerNet/sing-box at SING_BOX_REF=v1.12.12, installs sagernet gomobile @latest, runs `go run ./cmd/internal/build_libbox` or `gomobile bind` with tags with_gvisor,with_clash_api,with_utls,with_ech). The CI step is commented out in .github/workflows/android-ci.yml.
+ - TunEngineManager: TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV tries [SING_BOX, HEV] when libbox is available. DANGER: the moment libbox.aar is bundled, every user on "Auto" silently switches to sing-box. This must not happen.
+ - hev config uses `udp: 'udp'` and mapdns 100.64.0.0/10 (so hev only knows domain names that went through ITS DNS; apps with their own DoH/Private DNS send IPs, so Aether's domain rules cannot match them). sing-box can SNIFF the TLS SNI/HTTP host, which is the main reason to add it.
+
+======================================================================
+1) DEFAULT MUST STAY hev
+======================================================================
+ - Change AUTO so it ALWAYS means hev-socks5-tunnel (rename the preference label to "Auto (hev-socks5-tunnel)"). Keep the enum constant name for stored-settings compatibility but change its engine list to [HEV]. Add an explicit SINGBOX_EXPERIMENTAL (or keep SINGBOX_ONLY) option that is chosen only by the user in Settings. Migration: existing users' stored preferences must resolve to hev; nobody is switched to sing-box by an update.
+ - If sing-box is selected and fails to start (exception) or libbox is missing, fall back to hev, show a one-line notice, and write the fallback into the connect log (ConnectBreakdown/Orchestrator style line). Keep the existing "migrate SINGBOX_ONLY -> AUTO when unavailable" logic, but it must only apply when libbox is really absent.
+ - Settings: the sing-box row is labelled "sing-box (experimental)", shows a short warning (bigger app, more battery, UDP/QUIC and domain sniffing), and is disabled with "not bundled in this build" when libbox is absent. TV: focusable. Show the engine actually in use in Home/Stats (already exists) and in the diagnostics Connection row.
+
+======================================================================
+2) BUILD libbox.aar IN CI (reproducible, cached, optional)
+======================================================================
+ - Rewrite scripts/build-libbox.sh to follow the sing-box repo's OWN build instructions for the pinned tag (read that tag's Makefile / docs: `make lib_install` + `make lib_android`, or the build_libbox command; use the sing-box repo's pinned sagernet/gomobile version from its go.mod / Makefile, NOT `@latest`; use the repo's own default Android build tags and add only what we need). Pin SING_BOX_REF to a released tag you verified exists (v1.12.x is fine, check that tag's required Go version and set up that Go version). Verify the produced aar contains the ABIs we ship (arm64-v8a, armeabi-v7a, x86_64) and note its size.
+ - CI: add a separate job `build-libbox` (setup-go with the Go version the tag needs, Android NDK via the existing Android SDK setup, Java 17), cache by SING_BOX_REF + script hash (actions/cache for ~/go/pkg and the produced app/libs/libbox.aar), upload libbox.aar as an artifact; the debug-build and release jobs `needs: build-libbox` and download it into app/libs/. Make the job tolerant: if the libbox job fails, the release job still builds WITHOUT libbox (hev only) and the release notes say "sing-box not included". Use workflow `continue-on-error` + a conditional, not a hard failure.
+ - Gradle: include libbox.aar ONLY if app/libs/libbox.aar exists (`if (file("libs/libbox.aar").exists()) implementation(files("libs/libbox.aar"))`), so local builds without the aar keep working. Do not commit the aar to git (keep it gitignored).
+ - R8/ProGuard: add keep rules for the gomobile-generated classes (`-keep class io.nekohasekai.libbox.** { *; }`, `-keep class go.** { *; }`, and anything else the sing-box docs require) and verify the release build still finds the classes (isAvailable()).
+ - APK size: with ABI splits each APK carries only its ABI's libbox .so. In the final answer report the size of the phone APKs and TV APKs before vs after (or say it could not be measured). If a per-ABI APK grows by more than ~35 MB, say so clearly.
+
+======================================================================
+3) REPLACE THE REFLECTION ADAPTER WITH A TYPED IMPLEMENTATION (safety)
+======================================================================
+Problems in the current reflection Proxy (a native Go panic or a double close would kill the VPN process):
+ - Libbox.setup(...) (base/working/temp paths) is never called before newService; sing-box 1.12 requires it.
+ - The Proxy returns null/0/false for every PlatformInterface method it does not know (getInterfaces, startDefaultInterfaceMonitor, localDNSTransport, systemCertificates, readWIFIState, clearDNSCache, sendNotification, etc.). Returning null for object-returning methods can make the Go side crash.
+ - openTun returns the fd Nova already owns; libbox will close/own it -> double close / fd confusion. Use a dup (ParcelFileDescriptor.dup / detachFd) as the sing-box docs/sample app do, and make sure Nova's own fd lifecycle is not broken on stop.
+Do this: put a real, typed implementation in a separate source set that is compiled ONLY when libbox.aar exists (e.g. src/libbox/kotlin added via sourceSets when the file exists, plus a tiny interface/ServiceLoader or reflection bootstrap in main that instantiates it by class name, so main code still compiles without the aar). Implement ALL PlatformInterface methods of the pinned libbox version (read the generated class from the aar with javap/`unzip` + `javap -cp classes.jar io.nekohasekai.libbox.PlatformInterface` and match signatures exactly); implement the default-interface monitor via ConnectivityManager, protect() via the existing protectFd, package/uid lookups, and a correct DNS/local transport. Wrap start/stop in runCatching with timeouts; on any Throwable fall back to hev. Validate the generated JSON with Libbox.checkConfig(...) before newService and log the error text.
+If you cannot inspect the real aar in this environment, write the typed adapter against the sing-box source for the pinned tag (experimental/libbox/platform.go) and say clearly that it is unverified.
+
+======================================================================
+4) sing-box CONFIG (buildSingBoxConfig) - correct it for Nova
+======================================================================
+Review SingBoxTunEngine.buildSingBoxConfig against the docs of the pinned sing-box version and fix:
+ - TUN inbound: stack gvisor (or system if you prove it works on Android with the provided fd), mtu from the profile, auto_route false (Nova owns routing via VpnService), strict_route false, IPv4 only unless TunIpv6Policy says otherwise (keep the existing IPv6 capture/drop policy).
+ - Outbound: ONE socks5 outbound to Aether/Psiphon at socksHost:socksPort with the session auth; network tcp only for TCP-only chains (PSIPHON_ONLY, AETHER_PSIPHON, TOR_ONLY, AETHER_TOR); for Aether-only allow udp too.
+ - Route rules (this is the main benefit): `sniff` action for TCP/UDP so the domain is known even when the app resolved DNS itself (DoH/Private DNS); send the SNIFFED DOMAIN (not the IP) to the SOCKS outbound so Aether's domain rules work (verify the exact option/behaviour in the docs for the pinned version, and test with checkConfig). Direct/block rules from extraDirect*/extraBlock* (the existing parameters) map to route rules with outbound `direct`/`block`; direct traffic must dial through the protected interface so it does not loop into the TUN. Respect the geo policy already implemented (direct rules are skipped on Psiphon/Tor chains; force-proxy list never direct).
+ - DNS: hijack DNS from the TUN; resolve via DoH/DoT through the proxy outbound (detour = proxy) so there is no local DNS leak and no dependence on the ISP resolver (the ISP returns 10.10.34.x block-page addresses). Do not rely on UDP DNS through a TCP-only chain.
+ - On TCP-only chains: REJECT UDP (except DNS handled above), especially UDP/443 (QUIC), with a fast ICMP/port-unreachable style reject so browsers fall back to TCP immediately.
+ - Logging: level warn by default; `info` only when the "Debug connections" toggle is on; never log secrets (use InputValidators.redactSensitiveForLog).
+ - Add pure unit tests that build the JSON for each route family and assert: outbound type/auth, network tcp-only on TCP-only chains, sniff rule present, DNS detour, no secrets in logs, direct/block rule mapping, IPv6 handling.
+
+======================================================================
+5) SAFETY NET AND VISIBILITY
+======================================================================
+ - After the sing-box engine starts, run a short watchdog (<= 8 s): if libbox reports an error or the service closes unexpectedly, stop it and restart the tunnel with hev automatically, keeping the VPN session (same Aether core) alive; show a notification line "sing-box failed, switched to hev". Do not loop (at most one automatic fallback per connect).
+ - Record engine start time in the ConnectBreakdown log line (engine=<hev|singbox>, engineStartMs=...).
+ - Diagnostics Connection row: show engine, libbox version (Libbox.version() if available), and the last engine error.
+ - README (EN+FA): document the engine choices, what sing-box adds (SNI sniffing, better UDP handling), costs (APK size, battery), that hev remains the default, and how the CI builds libbox. CHANGELOG/release-notes entry.
+
+======================================================================
+6) TESTS / FINAL
+======================================================================
+ - Unit tests: engine-selection (AUTO is always hev; SINGBOX only when chosen and available; fallback lists), migration (no user is switched to sing-box), config builder tests (section 4), watchdog/fallback logic with fakes, isAvailable() with/without the class.
+ - Run ./gradlew testDebugUnitTest and assembleDebug for phone and -PtvBuild=true, both WITHOUT libbox.aar (must pass, hev only) and, if you can build it here, WITH libbox.aar.
+ - Final answer must list: changed files, the pinned sing-box tag + Go/NDK versions used, APK size before/after (or "not measured"), exactly which parts are unverified (real device start, real traffic through the TUN, sniffing behaviour, battery), and the manual steps the owner must do (run the workflow, test on a phone with Debug connections on, compare with hev on the same network).

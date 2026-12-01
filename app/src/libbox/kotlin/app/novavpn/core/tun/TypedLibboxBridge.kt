@@ -1,0 +1,474 @@
+package app.novavpn.core.tun
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.DnsResolver
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Process
+import android.system.ErrnoException
+import androidx.annotation.RequiresApi
+import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.validation.InputValidators
+import io.nekohasekai.libbox.BoxService
+import io.nekohasekai.libbox.ExchangeContext
+import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.InterfaceAddress
+import java.net.NetworkInterface
+import java.security.KeyStore
+import java.security.cert.X509Certificate
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
+
+/**
+ * Typed `io.nekohasekai.libbox.*` adapter compiled only when `app/libs/libbox.aar` is bundled.
+ * Targets SagerNet/sing-box `v1.12.x` `PlatformInterface` & `Libbox` signatures cleanly.
+ */
+class TypedLibboxBridge : LibboxBridge {
+
+    @Volatile
+    private var service: BoxService? = null
+
+    @Volatile
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var registeredCm: ConnectivityManager? = null
+
+    @Volatile
+    private var activeInterfaceListener: InterfaceUpdateListener? = null
+
+    @Volatile
+    private var underlyingNetwork: Network? = null
+
+    private val setupDone = AtomicBoolean(false)
+
+    private fun ensureSetup(baseDir: File) {
+        if (setupDone.compareAndSet(false, true)) {
+            val working = File(baseDir, "working").apply { mkdirs() }
+            val temp = File(baseDir, "temp").apply { mkdirs() }
+            val opts = SetupOptions().apply {
+                basePath = baseDir.absolutePath
+                workingPath = working.absolutePath
+                tempPath = temp.absolutePath
+                fixAndroidStack = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            }
+            Libbox.setup(opts)
+        }
+    }
+
+    override fun version(): String? = runCatching {
+        Libbox.version()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    override fun checkConfig(baseDir: File, configJson: String) {
+        ensureSetup(baseDir)
+        Libbox.checkConfig(configJson)
+    }
+
+    override fun start(
+        context: Context,
+        baseDir: File,
+        tunFd: Int,
+        configJson: String,
+        protectFd: (Int) -> Boolean,
+        onFatalError: (String) -> Unit
+    ) {
+        require(tunFd >= 0) { "Invalid TUN file descriptor: $tunFd" }
+        ensureSetup(baseDir)
+        Libbox.checkConfig(configJson)
+
+        val appContext = context.applicationContext
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        val pm = appContext.packageManager
+        underlyingNetwork = findNonVpnNetwork(cm)
+
+        val platform = object : PlatformInterface {
+            private val dnsTransport = AndroidLocalDnsTransport(cm)
+
+            override fun localDNSTransport(): LocalDNSTransport = dnsTransport
+
+            override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+
+            override fun autoDetectInterfaceControl(fd: Int) {
+                if (fd < 0 || !protectFd(fd)) {
+                    throw IllegalStateException("VpnService.protect($fd) failed")
+                }
+            }
+
+            /**
+             * Verified against SagerNet/sing-box v1.12.25 `experimental/libbox/service.go`:
+             * `libbox` queries the tun name from `tunFd` and internally calls `syscall.Dup(tunFd)`,
+             * owning and closing only the duplicate fd while leaving [NovaVpnService]'s `tunInterface`
+             * untouched (no double-close and no fd leak on stop or fallback).
+             */
+            override fun openTun(options: TunOptions?): Int {
+                LogRepository.d(
+                    "LibboxTun",
+                    "openTun fd=$tunFd mtu=${options?.mtu ?: -1} autoRoute=${options?.autoRoute ?: false}"
+                )
+                return tunFd
+            }
+
+            override fun writeLog(message: String?) {
+                val clean = InputValidators.redactSensitiveForLog(message.orEmpty().trim())
+                if (clean.isEmpty()) return
+                LogRepository.d("Libbox", clean)
+                if (clean.contains("FATAL", ignoreCase = true) || clean.contains("panic:", ignoreCase = true)) {
+                    onFatalError(clean)
+                }
+            }
+
+            override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+
+            override fun findConnectionOwner(
+                ipProtocol: Int,
+                sourceAddress: String?,
+                sourcePort: Int,
+                destinationAddress: String?,
+                destinationPort: Int
+            ): Int {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cm != null &&
+                    !sourceAddress.isNullOrBlank() && !destinationAddress.isNullOrBlank()
+                ) {
+                    val uid = cm.getConnectionOwnerUid(
+                        ipProtocol,
+                        InetSocketAddress(sourceAddress, sourcePort),
+                        InetSocketAddress(destinationAddress, destinationPort)
+                    )
+                    if (uid != Process.INVALID_UID) {
+                        return uid
+                    }
+                }
+                throw IllegalStateException("Connection owner not found")
+            }
+
+            override fun packageNameByUid(uid: Int): String =
+                runCatching { pm.getPackagesForUid(uid)?.firstOrNull() }.getOrNull() ?: ""
+
+            override fun uidByPackageName(packageName: String?): Int {
+                if (packageName.isNullOrBlank()) return -1
+                return runCatching { pm.getPackageUid(packageName, 0) }.getOrDefault(-1)
+            }
+
+            override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+                activeInterfaceListener = listener
+                if (cm == null || listener == null) return
+                unregisterMonitor()
+                emitInterfaceUpdate(cm, findNonVpnNetwork(cm), listener)
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        val caps = cm.getNetworkCapabilities(network) ?: return
+                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                        underlyingNetwork = network
+                        emitInterfaceUpdate(cm, network, activeInterfaceListener)
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                        if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                        underlyingNetwork = network
+                        emitInterfaceUpdate(cm, network, activeInterfaceListener)
+                    }
+
+                    override fun onLost(network: Network) {
+                        if (network == underlyingNetwork) {
+                            val replacement = findNonVpnNetwork(cm)
+                            underlyingNetwork = replacement
+                            emitInterfaceUpdate(cm, replacement, activeInterfaceListener)
+                        }
+                    }
+                }
+                registeredCm = cm
+                defaultNetworkCallback = cb
+                runCatching { cm.registerDefaultNetworkCallback(cb) }
+            }
+
+            override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+                activeInterfaceListener = null
+                unregisterMonitor()
+            }
+
+            @SuppressLint("SoonBlockedPrivateApi")
+            override fun getInterfaces(): NetworkInterfaceIterator {
+                if (cm == null) return InterfaceArray(emptyList<LibboxNetworkInterface>().iterator())
+                val sysInterfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }.getOrNull().orEmpty()
+                val result = mutableListOf<LibboxNetworkInterface>()
+                for (network in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(network) ?: continue
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                    val lp = cm.getLinkProperties(network) ?: continue
+                    val ifName = lp.interfaceName ?: continue
+                    val sysIf = sysInterfaces.firstOrNull { it.name == ifName } ?: continue
+                    val boxIf = LibboxNetworkInterface().apply {
+                        index = sysIf.index
+                        mtu = sysIf.mtu
+                        name = ifName
+                        addresses = StringArray(sysIf.interfaceAddresses.map { it.toCidr() }.iterator())
+                        flags = runCatching {
+                            NetworkInterface::class.java.getDeclaredMethod("getFlags").invoke(sysIf) as Int
+                        }.getOrDefault(0)
+                        type = when {
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                            else -> Libbox.InterfaceTypeOther
+                        }
+                        dnsServer = StringArray(lp.dnsServers.mapNotNull { it.hostAddress }.iterator())
+                        metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    }
+                    result.add(boxIf)
+                }
+                return InterfaceArray(result.iterator())
+            }
+
+            override fun underNetworkExtension(): Boolean = false
+
+            override fun includeAllNetworks(): Boolean = false
+
+            override fun readWIFIState(): WIFIState? = null
+
+            override fun systemCertificates(): StringIterator {
+                val pems = runCatching {
+                    val ks = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+                    val list = mutableListOf<String>()
+                    val aliases = ks.aliases()
+                    while (aliases.hasMoreElements()) {
+                        val cert = ks.getCertificate(aliases.nextElement()) as? X509Certificate ?: continue
+                        val b64 = Base64.getEncoder().encodeToString(cert.encoded)
+                        list.add("-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n")
+                    }
+                    list
+                }.getOrDefault(emptyList())
+                return StringArray(pems.iterator())
+            }
+
+            override fun clearDNSCache() = Unit
+
+            override fun sendNotification(notification: Notification?) {
+                val title = notification?.title.orEmpty()
+                val body = notification?.body.orEmpty()
+                if (title.isNotBlank() || body.isNotBlank()) {
+                    LogRepository.i("LibboxNotify", "$title: $body")
+                }
+            }
+        }
+
+        val boxService = Libbox.newService(configJson, platform)
+            ?: throw TunEngineException("Libbox.newService returned null")
+        try {
+            boxService.start()
+            service = boxService
+        } catch (t: Throwable) {
+            runCatching { boxService.close() }
+            unregisterMonitor()
+            throw t
+        }
+    }
+
+    override fun stop() {
+        unregisterMonitor()
+        activeInterfaceListener = null
+        val instance = service ?: return
+        service = null
+        runCatching { instance.close() }
+    }
+
+    private fun unregisterMonitor() {
+        val cb = defaultNetworkCallback ?: return
+        defaultNetworkCallback = null
+        val cm = registeredCm
+        registeredCm = null
+        runCatching { cm?.unregisterNetworkCallback(cb) }
+    }
+
+    private fun findNonVpnNetwork(cm: ConnectivityManager?): Network? {
+        if (cm == null) return null
+        val active = cm.activeNetwork
+        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false) {
+            return active
+        }
+        return cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+    }
+
+    private fun emitInterfaceUpdate(
+        cm: ConnectivityManager,
+        network: Network?,
+        listener: InterfaceUpdateListener?
+    ) {
+        if (listener == null) return
+        if (network == null) {
+            runCatching { listener.updateDefaultInterface("", -1, false, false) }
+            return
+        }
+        val lp: LinkProperties = cm.getLinkProperties(network) ?: return
+        val ifName = lp.interfaceName ?: return
+        val ifIndex = runCatching { NetworkInterface.getByName(ifName)?.index ?: -1 }.getOrDefault(-1)
+        if (ifIndex < 0) return
+        val caps = cm.getNetworkCapabilities(network)
+        val isExpensive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+        runCatching { listener.updateDefaultInterface(ifName, ifIndex, isExpensive, false) }
+    }
+
+    private inner class AndroidLocalDnsTransport(
+        private val cm: ConnectivityManager?
+    ) : LocalDNSTransport {
+        override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        @RequiresApi(Build.VERSION_CODES.Q)
+        override fun exchange(ctx: ExchangeContext?, message: ByteArray?) {
+            if (ctx == null || message == null) return
+            val net = underlyingNetwork ?: findNonVpnNetwork(cm)
+            if (net == null) {
+                ctx.errorCode(2) // SERVFAIL
+                return
+            }
+            runBlocking(Dispatchers.IO) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    val signal = CancellationSignal()
+                    ctx.onCancel {
+                        signal.cancel()
+                        if (cont.isActive) cont.resumeWithException(java.util.concurrent.CancellationException())
+                    }
+                    DnsResolver.getInstance().rawQuery(
+                        net,
+                        message,
+                        DnsResolver.FLAG_NO_RETRY,
+                        Dispatchers.IO.asExecutor(),
+                        signal,
+                        object : DnsResolver.Callback<ByteArray> {
+                            override fun onAnswer(answer: ByteArray, rcode: Int) {
+                                if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+
+                            override fun onError(error: DnsResolver.DnsException) {
+                                val cause = error.cause
+                                if (cause is ErrnoException) {
+                                    ctx.errnoCode(cause.errno)
+                                    if (cont.isActive) cont.resume(Unit)
+                                } else if (cont.isActive) {
+                                    ctx.errorCode(2)
+                                    cont.resume(Unit)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        override fun lookup(ctx: ExchangeContext?, network: String?, domain: String?) {
+            if (ctx == null || domain.isNullOrBlank()) return
+            val net = underlyingNetwork ?: findNonVpnNetwork(cm)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && net != null) {
+                runBlocking(Dispatchers.IO) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        val signal = CancellationSignal()
+                        ctx.onCancel {
+                            signal.cancel()
+                            if (cont.isActive) cont.resumeWithException(java.util.concurrent.CancellationException())
+                        }
+                        val qType = when (network) {
+                            "ip4" -> DnsResolver.TYPE_A
+                            "ip6" -> DnsResolver.TYPE_AAAA
+                            else -> DnsResolver.TYPE_A
+                        }
+                        DnsResolver.getInstance().query(
+                            net,
+                            domain,
+                            qType,
+                            DnsResolver.FLAG_NO_RETRY,
+                            Dispatchers.IO.asExecutor(),
+                            signal,
+                            object : DnsResolver.Callback<Collection<InetAddress>> {
+                                override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
+                                    if (rcode == 0) {
+                                        val joined = answer.mapNotNull { it.hostAddress }.joinToString("\n")
+                                        ctx.success(joined)
+                                    } else {
+                                        ctx.errorCode(rcode)
+                                    }
+                                    if (cont.isActive) cont.resume(Unit)
+                                }
+
+                                override fun onError(error: DnsResolver.DnsException) {
+                                    val cause = error.cause
+                                    if (cause is ErrnoException) {
+                                        ctx.errnoCode(cause.errno)
+                                    } else {
+                                        ctx.errorCode(2)
+                                    }
+                                    if (cont.isActive) cont.resume(Unit)
+                                }
+                            }
+                        )
+                    }
+                }
+            } else {
+                val addrsResult = runCatching {
+                    val all = (net?.getAllByName(domain) ?: InetAddress.getAllByName(domain)).toList()
+                    when (network) {
+                        "ip4" -> all.filterIsInstance<Inet4Address>()
+                        "ip6" -> all.filterIsInstance<Inet6Address>()
+                        else -> all
+                    }
+                }
+                addrsResult.onSuccess { addrs ->
+                    ctx.success(addrs.mapNotNull { it.hostAddress }.joinToString("\n"))
+                }.onFailure {
+                    ctx.errorCode(2)
+                }
+            }
+        }
+    }
+
+    private fun InterfaceAddress.toCidr(): String = if (address is Inet6Address) {
+        "${Inet6Address.getByAddress(address.address).hostAddress}/$networkPrefixLength"
+    } else {
+        "${address.hostAddress}/$networkPrefixLength"
+    }
+
+    private class InterfaceArray(
+        private val iterator: Iterator<LibboxNetworkInterface>
+    ) : NetworkInterfaceIterator {
+        override fun hasNext(): Boolean = iterator.hasNext()
+        override fun next(): LibboxNetworkInterface = iterator.next()
+    }
+
+    private class StringArray(
+        private val iterator: Iterator<String>
+    ) : StringIterator {
+        override fun len(): Int = 0
+        override fun hasNext(): Boolean = iterator.hasNext()
+        override fun next(): String = iterator.next()
+    }
+}

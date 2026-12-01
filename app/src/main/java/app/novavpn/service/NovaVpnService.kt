@@ -28,8 +28,10 @@ import app.novavpn.core.reconnect.ReconnectDecision
 import app.novavpn.core.reconnect.ReconnectStateMachine
 import app.novavpn.core.runCatchingCancellable
 import app.novavpn.core.tun.CoreProbeOutcome
+import app.novavpn.core.tun.SingBoxWatchdog
 import app.novavpn.core.tun.SplitTunnelPlanner
 import app.novavpn.core.tun.TunEngineManager
+import app.novavpn.core.tun.shortTag
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
@@ -62,6 +64,7 @@ class NovaVpnService : VpnService() {
     private lateinit var tunManager: TunEngineManager
     private lateinit var coordinator: TunnelLifecycleCoordinator
     private val reconnectMachine = ReconnectStateMachine()
+    private val singBoxWatchdog = SingBoxWatchdog()
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
@@ -125,7 +128,9 @@ class NovaVpnService : VpnService() {
         super.onCreate()
         ServiceLocator.init(applicationContext)
         NovaVpnApplication.createNotificationChannels(this)
-        tunManager = TunEngineManager(applicationContext)
+        tunManager = TunEngineManager(applicationContext).apply {
+            setSingBoxFatalErrorListener { reason -> singBoxWatchdog.reportFailure(reason) }
+        }
         coreManager = CoreProcessManager(
             context = applicationContext,
             scope = serviceScope,
@@ -288,6 +293,7 @@ class NovaVpnService : VpnService() {
     }
 
     private fun cancelBackgroundJobs() {
+        singBoxWatchdog.cancel()
         telemetryJob?.cancel()
         telemetryJob = null
         reconnectJob?.cancel()
@@ -303,6 +309,7 @@ class NovaVpnService : VpnService() {
 
         return object : TunnelLifecycleCoordinator.Ops {
             override suspend fun onConnecting() {
+                singBoxWatchdog.resetForConnect()
                 telemetryJob?.cancel()
                 telemetryJob = null
                 connectStartedElapsedMs = SystemClock.elapsedRealtime()
@@ -431,11 +438,17 @@ class NovaVpnService : VpnService() {
                 }
 
                 val tunEngine = tunRes.getOrThrow()
+                val startDetails = tunManager.lastStartDetails
+                if (startDetails?.fellBackFromSingBox == true) {
+                    singBoxWatchdog.markFallbackAlreadyHandled()
+                    controller.emitUserNotice(getString(R.string.tun_singbox_fallback_notice))
+                }
                 LogRepository.i("Timing", "TUN ($tunEngine) started in ${SystemClock.elapsedRealtime() - tunStartMs}ms")
                 return TunnelLifecycleCoordinator.TunStepResult.Ready(tunEngine)
             }
 
             override suspend fun stopTunOnly(closeTunFd: Boolean) {
+                singBoxWatchdog.cancel()
                 runCatchingCancellable { tunManager.stopTun() }
                 if (closeTunFd) {
                     val fd = tunInterface
@@ -445,6 +458,7 @@ class NovaVpnService : VpnService() {
             }
 
             override suspend fun stopAllCoreAndTun() {
+                singBoxWatchdog.cancel()
                 runCatchingCancellable { tunManager.stopTun() }
                 val fd = tunInterface
                 tunInterface = null
@@ -480,6 +494,16 @@ class NovaVpnService : VpnService() {
                     )
                     LogRepository.i("ConnectSummary", summary)
                 }
+                val startDetails = tunManager.lastStartDetails
+                val fallbackPart = if (startDetails?.fellBackFromSingBox == true) {
+                    ", fallbackFrom=singbox, reason=${startDetails.fallbackReason ?: "unavailable"}"
+                } else {
+                    ""
+                }
+                LogRepository.i(
+                    "ConnectBreakdown",
+                    "engine=${tunEngine.shortTag()}, engineStartMs=${startDetails?.startDurationMs ?: 0L}$fallbackPart"
+                )
                 settingsRepo.setVpnActiveState(true)
                 reconnectMachine.reset()
                 if (!resumed || sessionStartMs == 0L) {
@@ -516,10 +540,52 @@ class NovaVpnService : VpnService() {
                 reconnectMachine.updateConfig(settings.preferLastGoodGateway, effectivePingLimit)
                 updateNotification(getString(R.string.status_connected) + " · ${route.name}", isPaused = false)
                 startTelemetryLoop(profile, socksPort, auth, tunEngine, route)
+                if (tunEngine == TunEngineType.SING_BOX_LIBBOX && !singBoxWatchdog.hasAttemptedFallback()) {
+                    singBoxWatchdog.start(serviceScope) { reason ->
+                        if (coordinator.state != VpnState.CONNECTED ||
+                            coordinator.isUserStopping ||
+                            coordinator.isPaused ||
+                            tunManager.activeEngineType != TunEngineType.SING_BOX_LIBBOX
+                        ) {
+                            return@start
+                        }
+                        val fd = tunInterface?.fd ?: -1
+                        if (fd < 0) return@start
+                        val switchRes = tunManager.switchFromSingBoxToHev(
+                            tunFd = fd,
+                            socksPort = socksPort,
+                            auth = auth,
+                            profile = profile,
+                            effectiveRoute = route,
+                            settings = settings,
+                            debugConnections = settings.debugConnections,
+                            reason = reason,
+                            protectFd = ::protect
+                        )
+                        switchRes.onSuccess { hevDetails ->
+                            LogRepository.i(
+                                "ConnectBreakdown",
+                                "engine=hev, engineStartMs=${hevDetails.startDurationMs}, fallbackFrom=singbox, reason=${hevDetails.fallbackReason ?: reason}"
+                            )
+                            controller.updateRuntimeStatus { it.copy(activeTunEngine = TunEngineType.HEV_SOCKS5_TUNNEL) }
+                            controller.emitUserNotice(getString(R.string.tun_singbox_fallback_notice))
+                            startTelemetryLoop(profile, socksPort, auth, TunEngineType.HEV_SOCKS5_TUNNEL, route)
+                        }.onFailure { err ->
+                            LogRepository.e("NovaVpnService", "Watchdog fallback to hev failed: ${err.message}")
+                            coordinator.stop(
+                                reason = DropReason.TUN_START_FAILED,
+                                errorMessage = err.message ?: "TUN fallback failed",
+                                suggestedFix = SuggestedFixAction.SWITCH_TO_HEV_TUN,
+                                stopService = true
+                            )
+                        }
+                    }
+                }
                 LogRepository.i("NovaVpnService", if (resumed) "TUN interface resumed" else "VPN connected via $route ($tunEngine)")
             }
 
             override suspend fun onPaused() {
+                singBoxWatchdog.cancel()
                 releaseLocks()
                 controller.updateRuntimeStatus {
                     it.copy(
@@ -539,6 +605,7 @@ class NovaVpnService : VpnService() {
                 suggestedFix: SuggestedFixAction,
                 stopService: Boolean
             ) {
+                singBoxWatchdog.cancel()
                 releaseLocks()
                 connectStartedElapsedMs = 0L
                 latestProbeReady = null

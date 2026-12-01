@@ -19,9 +19,13 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# libbox (sing-box) & hev-socks5-tunnel JNI classes
+# libbox (sing-box), gomobile runtime & hev-socks5-tunnel JNI classes
 -keep class io.nekohasekai.libbox.** { *; }
 -dontwarn io.nekohasekai.libbox.**
+-keep class go.** { *; }
+-dontwarn go.**
+-keep class app.novavpn.core.tun.TypedLibboxBridge { *; }
+-dontwarn app.novavpn.core.tun.TypedLibboxBridge
 -keep class hev.htproxy.** { *; }
 -dontwarn hev.htproxy.**
 

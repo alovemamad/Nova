@@ -325,9 +325,13 @@
     <string name="ctrl_press_to_disconnect">متصل · برای قطع دکمه تایید را بزنید</string>
 
     <!-- TUN Engine & Geo Diagnostics -->
-    <string name="tun_engine_auto">خودکار</string>
-    <string name="settings_tun_singbox_unavailable">هسته sing-box در این نسخه قرار داده نشده است</string>
+    <string name="tun_engine_auto">خودکار (hev-socks5-tunnel)</string>
+    <string name="tun_engine_hev">hev-socks5-tunnel</string>
+    <string name="tun_engine_singbox_experimental">sing-box (آزمایشی)</string>
+    <string name="tun_engine_singbox_warning">آزمایشی: تشخیص دامنه (SNI) و مدیریت بهتر UDP/QUIC را اضافه می‌کند، اما حجم برنامه و مصرف باتری بیشتر است.</string>
+    <string name="settings_tun_singbox_unavailable">در این نسخه قرار داده نشده است</string>
     <string name="settings_tun_unavailable_badge">موجود نیست</string>
+    <string name="tun_singbox_fallback_notice">خطا در sing-box؛ به hev تغییر یافت</string>
     <string name="stats_tun_engine">موتور TUN فعال</string>
     <string name="geo_available_tags">دسته‌های موجود در فایل‌های واردشده: %1$s</string>
     <string name="geo_iran_suggest_title">قوانین پیشنهادی برای iran.dat</string>

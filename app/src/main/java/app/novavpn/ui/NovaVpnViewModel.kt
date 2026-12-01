@@ -214,6 +214,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             refreshBatteryOptimizationState()
         }
+        viewModelScope.launch(startupExceptionHandler) {
+            vpnController.userNotices.collect { notice ->
+                _uiMessage.value = notice
+            }
+        }
     }
 
     fun consumeMessage() {

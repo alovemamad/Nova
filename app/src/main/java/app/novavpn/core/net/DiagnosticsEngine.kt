@@ -950,11 +950,17 @@ class DiagnosticsEngine {
         val bins = listOf("libaether.so", "libpsiphon.so", "libtor.so", "liblyrebird.so")
         val presentBins = bins.filter { name -> nativeDir != null && File(nativeDir, name).exists() }
 
-        val activeTun = if (runtimeStatus.activeTunEngine != TunEngineType.NONE) {
+        val activeTunBase = if (runtimeStatus.activeTunEngine != TunEngineType.NONE) {
             runtimeStatus.activeTunEngine.displayLabel()
         } else {
             val singBox = SingBoxTunEngine.isAvailable()
             TunEngineManager.resolveEngineTypes(appSettings.tunEnginePreference, singBox).first().displayLabel()
+        }
+        val libboxVer = SingBoxTunEngine.libboxVersion()
+        val activeTun = if (libboxVer != null) {
+            "$activeTunBase (libbox $libboxVer)"
+        } else {
+            activeTunBase
         }
         val activeRoute = if (vpnConnected) runtimeStatus.activeRoute.name else profile.routeChain.name
 
@@ -968,6 +974,7 @@ class DiagnosticsEngine {
         }
         val readyTiming = if (appSettings.lastCoreReadyMs > 0L) "${appSettings.lastCoreReadyMs}ms" else (if (isFa) "ثبت نشده" else "N/A")
         val lastFail = appSettings.lastConnectError.takeIf { it.isNotBlank() }
+        val lastTunError = TunEngineManager.lastKnownEngineError?.takeIf { it.isNotBlank() }
 
         val requiredForProfile = when (profile.routeChain) {
             RouteChain.AETHER -> listOf("libaether.so")
@@ -1020,6 +1027,10 @@ class DiagnosticsEngine {
             if (!smartAutoWhy.isNullOrBlank()) {
                 append("\n")
                 append(smartAutoWhy)
+            }
+            if (lastTunError != null) {
+                append("\n")
+                append(if (isFa) "آخرین خطای موتور TUN: $lastTunError" else "Last TUN error: $lastTunError")
             }
             if (lastFail != null && !vpnConnected) {
                 append("\n")

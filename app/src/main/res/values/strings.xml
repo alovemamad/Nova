@@ -325,9 +325,13 @@
     <string name="ctrl_press_to_disconnect">Connected · Press OK to disconnect</string>
 
     <!-- TUN Engine & Geo Diagnostics -->
-    <string name="tun_engine_auto">Auto</string>
-    <string name="settings_tun_singbox_unavailable">sing-box core is not bundled in this build</string>
+    <string name="tun_engine_auto">Auto (hev-socks5-tunnel)</string>
+    <string name="tun_engine_hev">hev-socks5-tunnel</string>
+    <string name="tun_engine_singbox_experimental">sing-box (experimental)</string>
+    <string name="tun_engine_singbox_warning">Experimental: adds TLS SNI domain sniffing &amp; UDP/QUIC handling, with larger APK size and higher battery use.</string>
+    <string name="settings_tun_singbox_unavailable">not bundled in this build</string>
     <string name="settings_tun_unavailable_badge">Unavailable</string>
+    <string name="tun_singbox_fallback_notice">sing-box failed, switched to hev</string>
     <string name="stats_tun_engine">Active TUN Engine</string>
     <string name="geo_available_tags">Available categories in imported files: %1$s</string>
     <string name="geo_iran_suggest_title">Suggested rules for iran.dat</string>

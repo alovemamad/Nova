@@ -147,7 +147,7 @@ class SettingsMigrationTest {
     }
 
     @Test
-    fun `TunEngineManager resolveEngineTypes skips sing-box when libbox missing`() {
+    fun `TunEngineManager resolveEngineTypes keeps AUTO on hev even when libbox is available`() {
         assertEquals(
             listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV, singBoxAvailable = false)
@@ -161,13 +161,40 @@ class SettingsMigrationTest {
             TunEngineManager.resolveEngineTypes(TunEnginePreference.HEV_SOCKS5_ONLY, singBoxAvailable = false)
         )
 
+        // Even when libbox.aar is bundled, Auto MUST stay on hev-socks5-tunnel
         assertEquals(
-            listOf(TunEngineType.SING_BOX_LIBBOX, TunEngineType.HEV_SOCKS5_TUNNEL),
+            listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV, singBoxAvailable = true)
         )
+        // Explicit SINGBOX_ONLY tries sing-box first and keeps hev fallback
         assertEquals(
-            listOf(TunEngineType.SING_BOX_LIBBOX),
+            listOf(TunEngineType.SING_BOX_LIBBOX, TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.SINGBOX_ONLY, singBoxAvailable = true)
+        )
+        assertEquals(
+            listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
+            TunEngineManager.resolveEngineTypes(TunEnginePreference.HEV_SOCKS5_ONLY, singBoxAvailable = true)
+        )
+    }
+
+    @Test
+    fun `existing AUTO user migration never switches anyone to sing-box`() {
+        val legacyAutoJson = """
+            {
+              "schemaVersion": 6,
+              "tunEnginePreference": "AUTO_SINGBOX_FALLBACK_HEV"
+            }
+        """.trimIndent()
+        val migratedSettings = SettingsMigrator.migrateSettingsJson(legacyAutoJson, null, false)
+        assertEquals(TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV, migratedSettings.tunEnginePreference)
+        val (postTunCheck, changed) = SettingsMigrator.migrateTunEnginePreference(
+            migratedSettings,
+            singBoxAvailable = true
+        )
+        assertFalse(changed)
+        assertEquals(
+            listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
+            TunEngineManager.resolveEngineTypes(postTunCheck.tunEnginePreference, singBoxAvailable = true)
         )
     }
 

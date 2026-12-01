@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -287,57 +288,55 @@ fun SettingsScreen(
                     } else {
                         settings.tunEnginePreference
                     }
-                    val tunOptions = if (singBoxAvailable) {
-                        listOf(
-                            TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV to stringResource(R.string.tun_engine_auto),
-                            TunEnginePreference.SINGBOX_ONLY to "sing-box",
-                            TunEnginePreference.HEV_SOCKS5_ONLY to "hev-socks5"
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_tun_engine_segmented")
+                    ) {
+                        TunEngineOptionCard(
+                            title = stringResource(R.string.tun_engine_auto),
+                            subtitle = null,
+                            selected = effectiveTunSelected == TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
+                            enabled = true,
+                            badgeText = null,
+                            onClick = {
+                                onUpdateSettings { it.copy(tunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV) }
+                            },
+                            modifier = Modifier.testTag("settings_tun_auto_row")
                         )
-                    } else {
-                        listOf(
-                            TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV to stringResource(R.string.tun_engine_auto),
-                            TunEnginePreference.HEV_SOCKS5_ONLY to "hev-socks5"
+                        TunEngineOptionCard(
+                            title = stringResource(R.string.tun_engine_hev),
+                            subtitle = null,
+                            selected = effectiveTunSelected == TunEnginePreference.HEV_SOCKS5_ONLY,
+                            enabled = true,
+                            badgeText = null,
+                            onClick = {
+                                onUpdateSettings { it.copy(tunEnginePreference = TunEnginePreference.HEV_SOCKS5_ONLY) }
+                            },
+                            modifier = Modifier.testTag("settings_tun_hev_row")
                         )
-                    }
-                    GlassSegmented(
-                        options = tunOptions,
-                        selected = effectiveTunSelected,
-                        onSelect = { pref -> onUpdateSettings { it.copy(tunEnginePreference = pref) } },
-                        modifier = Modifier.testTag("settings_tun_engine_segmented")
-                    )
-                    if (!singBoxAvailable) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        val disabledRowShape = RoundedCornerShape(14.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .alpha(0.55f)
-                                .clip(disabledRowShape)
-                                .background(look.fill2, disabledRowShape)
-                                .border(0.8.dp, look.separator, disabledRowShape)
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                                .testTag("settings_tun_singbox_unavailable_row"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "sing-box",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = look.textPrimary
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_tun_singbox_unavailable),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = look.textSecondary
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            GlassBadge(
-                                text = stringResource(R.string.settings_tun_unavailable_badge),
-                                color = look.textMuted
+                        TunEngineOptionCard(
+                            title = stringResource(R.string.tun_engine_singbox_experimental),
+                            subtitle = stringResource(
+                                if (singBoxAvailable) {
+                                    R.string.tun_engine_singbox_warning
+                                } else {
+                                    R.string.settings_tun_singbox_unavailable
+                                }
+                            ),
+                            selected = singBoxAvailable && effectiveTunSelected == TunEnginePreference.SINGBOX_ONLY,
+                            enabled = singBoxAvailable,
+                            badgeText = if (singBoxAvailable) null else stringResource(R.string.settings_tun_unavailable_badge),
+                            onClick = {
+                                if (singBoxAvailable) {
+                                    onUpdateSettings { it.copy(tunEnginePreference = TunEnginePreference.SINGBOX_ONLY) }
+                                }
+                            },
+                            modifier = Modifier.testTag(
+                                if (singBoxAvailable) "settings_tun_singbox_row" else "settings_tun_singbox_unavailable_row"
                             )
-                        }
+                        )
                     }
                 }
                 GlassDivider()
@@ -1150,6 +1149,83 @@ fun SettingsScreen(
                 showGeoResourcesDialog = false
             }
         )
+    }
+}
+
+@Composable
+private fun TunEngineOptionCard(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    enabled: Boolean,
+    badgeText: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val look = LocalGlassLook.current
+    val shape = RoundedCornerShape(14.dp)
+    val baseModifier = modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .alpha(if (enabled) 1f else 0.55f)
+        .clip(shape)
+        .background(
+            color = if (selected) look.accent.copy(alpha = 0.22f) else look.fill2,
+            shape = shape
+        )
+        .border(
+            width = if (selected) 1.2.dp else 0.8.dp,
+            color = if (selected) look.accent.copy(alpha = 0.72f) else look.separator,
+            shape = shape
+        )
+    val interactiveModifier = if (enabled) {
+        baseModifier.tvFocusable(
+            shape = shape,
+            scaleOnFocus = 1.02f,
+            role = Role.RadioButton,
+            onClick = onClick
+        )
+    } else {
+        baseModifier
+    }
+    Row(
+        modifier = interactiveModifier
+            .semantics { this.selected = selected }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = look.textPrimary
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = look.textSecondary
+                )
+            }
+        }
+        if (badgeText != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            GlassBadge(
+                text = badgeText,
+                color = look.textMuted
+            )
+        } else if (selected) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = GlassIcons.Check,
+                contentDescription = null,
+                tint = look.accent,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 

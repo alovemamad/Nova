@@ -22,8 +22,10 @@ Device Apps ──▶ Android VpnService TUN (tun0)
 ```
 
 ### TUN Engines (`TunEnginePreference`)
-- **`hev-socks5-tunnel` (`2.20.0`, default in published APKs)**: Prebuilt JNI TUN-to-SOCKS5 engine (`app/libs/hev-socks5-tunnel.aar`).
-- **`sing-box` (`libbox.aar`, optional)**: `libbox.aar` is **not bundled by default** in standard release APKs (the CI build step is commented out by default so builds remain lightweight and self-contained). When `libbox.aar` is absent, **Auto** automatically uses `hev-socks5-tunnel` and the **sing-box** selector option is shown as disabled (`Unavailable`). You can build `libbox.aar` locally with `scripts/build-libbox.sh`.
+- **`Auto (hev-socks5-tunnel)` (`2.20.0`, safe default)**: Always uses the lightweight, proven JNI `hev-socks5-tunnel` engine (`app/libs/hev-socks5-tunnel.aar`), including on upgrades from older releases.
+- **`sing-box (experimental)` (`libbox.aar`, SagerNet/sing-box `v1.12.25`)**: Opt-in in Settings. Adds **TLS SNI / HTTP host sniffing** (so domain routing rules still match apps using private DNS / DoH), **QUIC (`UDP/443`) + TCP-only UDP rejection**, and **direct UDP relay** over Aether/MASQUE — at the cost of a **larger APK size** and **higher battery usage**.
+  - If `libbox.aar` is absent from a local build, the option is disabled (`not bundled in this build`).
+  - If `sing-box` fails to start or hits a fatal error within ~8 s, Nova automatically switches back to `hev-socks5-tunnel` once without tearing down the upstream Aether/Psiphon/Tor session and shows `"sing-box failed, switched to hev"`.
 
 ### Supported Route Chains & Protocols
 - **Routes**: `SMART_AUTO`, `AETHER`, `AETHER_PSIPHON`, `AETHER_TOR`, `PSIPHON_ONLY`, `TOR_ONLY`
@@ -81,12 +83,12 @@ chmod +x scripts/build-native.sh
 ./scripts/build-native.sh
 ```
 
-*(Optional)* Build `app/libs/libbox.aar` (`SagerNet/sing-box` `v1.12.12`) with Go >= 1.22, Android NDK, and `gomobile`:
+*(Optional)* Build `app/libs/libbox.aar` (`SagerNet/sing-box` `v1.12.25`, `gomobile@v0.1.8`) with Go `1.23.1+`, Android NDK `28.0.13004108`, and Java 17+:
 ```bash
 chmod +x scripts/build-libbox.sh
 ./scripts/build-libbox.sh
 ```
-> Without `libbox.aar`, Gradle builds cleanly and uses `hev-socks5-tunnel`. Without `jniLibs/` core binaries, UI and unit tests run normally while live connects return `MISSING_BINARY`.
+> Without `libbox.aar`, Gradle builds cleanly (`src/libbox/kotlin` and `libs/libbox.aar` are skipped) and uses `hev-socks5-tunnel`. Without `jniLibs/` core binaries, UI and unit tests run normally while live connects return `MISSING_BINARY`.
 
 ### 2. Gradle Build Flags
 - **`-PtvBuild=true`**: Sets `BuildConfig.IS_TV = true` and swaps in `app/src/tv/AndroidManifest.xml` + `app/src/tv/res` for Leanback TV launcher support.
@@ -107,7 +109,7 @@ chmod +x scripts/build-libbox.sh
 ```
 
 ### 3. GitHub Actions CI
-`.github/workflows/android-ci.yml` runs Phone + TV unit tests, builds split Phone & TV APKs, generates `SHA256SUMS.txt`, and publishes GitHub Releases. Signing uses repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to `debug.keystore` if absent).
+`.github/workflows/android-ci.yml` includes a cached **`build-libbox`** job (Go `1.23.1`, NDK `28.0.13004108`, Java `17`) that compiles `app/libs/libbox.aar` and passes it to debug and release builds (`continue-on-error: true` so releases still succeed with `hev-socks5-tunnel` and note *"sing-box not included"* if `libbox` build fails). It runs Phone + TV unit tests, builds split Phone & TV APKs, generates `SHA256SUMS.txt`, and publishes GitHub Releases. Signing uses repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to `debug.keystore` if absent).
 
 ---
 
@@ -126,7 +128,7 @@ chmod +x scripts/build-libbox.sh
 ---
 
 ## Known Limitations
-- **`sing-box` is optional**: Standard release APKs ship with `hev-socks5-tunnel` only unless `libbox.aar` is built manually and included before compiling.
+- **`sing-box` is experimental**: `hev-socks5-tunnel` stays the safe default for stability, smaller APK size, and lower battery consumption; `sing-box` is strictly opt-in from Settings.
 - **Android TV coverage**: TV navigation and Leanback manifest are tested via Robolectric/unit suites and standard Android TV specs, not on every third-party Android TV box OEM firmware (some boxes restrict battery-optimization or unknown-source intents).
 - **Cloudflare Speed Test uses data**: The Speed & Bufferbloat test is strictly opt-in (~4 MB download) so no unexpected mobile data is consumed.
 
@@ -139,8 +141,8 @@ chmod +x scripts/build-libbox.sh
 > **حداقل نسخه اندروید:** اندروید ۸.۰ (API 26) · [مشاهده تاریخچه تغییرات](CHANGELOG.md)
 
 ### معماری و موتورهای TUN
-- موتور پیش‌فرض در نسخه‌های منتشرشده **`hev-socks5-tunnel` (`2.20.0`)** است.
-- کتابخانه **`libbox.aar` (`sing-box`)** به‌صورت پیش‌فرض داخل APK قرار داده نشده است (اسکریپت `scripts/build-libbox.sh` برای ساخت اختیاری موجود است). در نبود آن، گزینه `sing-box` در تنظیمات به حالت غیرفعال نمایش داده می‌شود و برنامه به‌طور خودکار از `hev-socks5-tunnel` استفاده می‌کند.
+- موتور پیش‌فرض و پایدار برنامه **`Auto (hev-socks5-tunnel)` (`2.20.0`)** است و کاربران قدیمی نیز روی همین موتور باقی می‌مانند.
+- موتور اختیاری و آزمایشی **`sing-box (آزمایشی)` (`libbox.aar` نسخه `v1.12.25`)** در صورت انتخاب کاربر از تنظیمات، قابلیت **تشخیص دامنه از TLS SNI/HTTP Host** (برای اعمال قوانین حتی با DoH/Private DNS)، **مسدودسازی سریع QUIC (`UDP/443`)** و **پشتیبانی بهتر UDP** روی Aether را اضافه می‌کند؛ اما حجم APK و مصرف باتری را افزایش می‌دهد. در نسخه‌های رسمی در صورت موفقیت کار CI (`build-libbox` با کش Go `1.23.1` و NDK) داخل APK قرار می‌گیرد و در صورت بروز خطا به‌طور خودکار به `hev-socks5-tunnel` برمی‌گردد.
 - مسیرهای ترکیبی پشتیبانی‌شده: `SMART_AUTO`، `AETHER`، `AETHER_PSIPHON`، `AETHER_TOR`، `PSIPHON_ONLY`، `TOR_ONLY` با پروتکل‌های `MASQUE` و `WireGuard` و حالت‌های مبهم‌سازی (`AUTO` تا `AGGRESSIVE_DPI`) و تکه‌تکه‌سازی TLS (`--fragment`).
 
 ### امکانات اصلی
@@ -158,6 +160,6 @@ chmod +x scripts/build-libbox.sh
 - برای اطمینان از سلامت فایل، هش SHA-256 را با `SHA256SUMS.txt` تطبیق دهید.
 
 ### محدودیت‌های شناخته‌شده
-- هسته `sing-box` به‌صورت پیش‌فرض در خروجی‌ها نیست و فقط در صورت ساخت دستی `libbox.aar` فعال می‌شود.
+- هسته `sing-box` آزمایشی و اختیاری است و موتور `hev-socks5-tunnel` برای پایداری، حجم کمتر و مصرف باتری پایین‌تر به‌عنوان پیش‌فرض باقی می‌ماند.
 - رفتار برخی رام‌های متفرقه اندروید تی‌وی در باز کردن صفحه تنظیمات باتری یا مجوز نصب ممکن است متفاوت باشد.
 - تست سرعت کلودفلر تنها با کلیک کاربر اجرا می‌شود (حدود ۴ مگابایت ترافیک مصرف می‌کند).

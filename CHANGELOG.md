@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### English
 #### Added
+- **Optional Experimental `sing-box` (`libbox.aar` `v1.12.25`) TUN Engine**: Added opt-in **sing-box (experimental)** selector in Settings (kept **Auto (`hev-socks5-tunnel`)** as the safe default across upgrades) with a typed `PlatformInterface` adapter (`src/libbox/kotlin`), `Libbox.checkConfig` validation, TLS SNI sniffing + QUIC/UDP handling, an `8s` single-shot fatal-error watchdog to `hev-socks5-tunnel`, `ConnectBreakdown` engine timing logs, Diagnostics version/error reporting, and cached/tolerant CI `build-libbox` bundling.
 - **AndroidX SplashScreen & Startup Gate**: App holds splash screen on `#060B10` up to 700 ms until DataStore settings finish loading, preventing any flash of onboarding or default theme.
 - **Phone / TV Build Identification**: Added Phone/TV variant badge, running ABI, and detected device type in Settings → About, target APK filename + platform + size in update dialogs, and a one-time dismissible hint when running a TV build on a phone.
 - **Bilingual Release Notes Pipeline**: Added support for `release-notes/<tag>.md` (`<!-- en -->` / `<!-- fa -->`), full-length (up to 4000 chars) scrollable/selectable notes in update dialogs, and CI commit-subject fallback.
@@ -28,6 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### فارسی
 #### افزوده‌شده
+- **موتور اختیاری و آزمایشی `sing-box` (`libbox.aar` نسخه `v1.12.25`)**: افزودن گزینه انتخابی **sing-box (آزمایشی)** در تنظیمات (با حفظ **خودکار (`hev-socks5-tunnel`)** به‌عنوان پیش‌فرض پایدار حتی پس از ارتقا)، همراه با آداپتور تایپ‌شده `PlatformInterface`، بررسی کانفیگ با `checkConfig`، تشخیص دامنه SNI و مدیریت QUIC/UDP، نگهبان بازگشت خودکار زیر ۸ ثانیه به `hev`، ثبت زمان راه‌اندازی موتور در `ConnectBreakdown`، نمایش نسخه و خطای موتور در عیب‌یابی، و ساخت کش‌شده در CI.
 - **رفع پرش صفحه در شروع (SplashScreen)**: نگهداری صفحه اسپلش روی پس‌زمینه `#060B10` تا بارگذاری کامل تنظیمات از DataStore (حداکثر ۷۰۰ میلی‌ثانیه) برای جلوگیری از نمایش لحظه‌ای صفحه خوش‌آمدگویی یا تم پیش‌فرض.
 - **تشخیص نسخه گوشی و تلویزیون**: نمایش نوع ساخت (گوشی/تلویزیون)، معماری فعال (ABI) و نوع دستگاه در بخش درباره، نمایش نام فایل APK مقصد + پلتفرم + حجم در پنجره به‌روزرسانی، و پیام راهنمای قابل بستن هنگام اجرای نسخه تلویزیون روی گوشی.
 - **سیستم یادداشت انتشار دوزبانه**: پشتیبانی از `release-notes/<tag>.md` با نشانگرهای انگلیسی/فارسی، نمایش اسکرول‌پذیر و قابل انتخاب تا ۴۰۰۰ کاراکتر در پنجره آپدیت و پشتیبان خودکار در CI.

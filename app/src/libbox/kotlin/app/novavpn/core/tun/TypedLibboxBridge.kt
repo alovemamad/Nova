@@ -228,7 +228,7 @@ class TypedLibboxBridge : LibboxBridge {
                         index = sysIf.index
                         mtu = sysIf.mtu
                         name = ifName
-                        addresses = StringArray(sysIf.interfaceAddresses.map { it.toCidr() }.iterator())
+                        addresses = StringArray(sysIf.interfaceAddresses.map { it.toCidr() })
                         flags = runCatching {
                             NetworkInterface::class.java.getDeclaredMethod("getFlags").invoke(sysIf) as Int
                         }.getOrDefault(0)
@@ -238,7 +238,7 @@ class TypedLibboxBridge : LibboxBridge {
                             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
                             else -> Libbox.InterfaceTypeOther
                         }
-                        dnsServer = StringArray(lp.dnsServers.mapNotNull { it.hostAddress }.iterator())
+                        dnsServer = StringArray(lp.dnsServers.mapNotNull { it.hostAddress })
                         metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     }
                     result.add(boxIf)
@@ -264,7 +264,7 @@ class TypedLibboxBridge : LibboxBridge {
                     }
                     list
                 }.getOrDefault(emptyList())
-                return StringArray(pems.iterator())
+                return StringArray(pems)
             }
 
             override fun clearDNSCache() = Unit
@@ -465,9 +465,10 @@ class TypedLibboxBridge : LibboxBridge {
     }
 
     private class StringArray(
-        private val iterator: Iterator<String>
+        private val items: Collection<String>
     ) : StringIterator {
-        override fun len(): Int = 0
+        private val iterator: Iterator<String> = items.iterator()
+        override fun len(): Int = items.size
         override fun hasNext(): Boolean = iterator.hasNext()
         override fun next(): String = iterator.next()
     }

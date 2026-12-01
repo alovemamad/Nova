@@ -19,7 +19,7 @@ FORCE_REBUILD="${FORCE_REBUILD:-false}"
 
 if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD}" != "true" ]]; then
   echo "==> ${OUT_AAR} already exists (set FORCE_REBUILD=true to overwrite)."
-  unzip -l "${OUT_AAR}" | grep -E "jni/.*/libgojni\.so" || true
+  unzip -l "${OUT_AAR}" | grep -E "jni/.*/lib(box|gojni)\.so" || true
   ls -lh "${OUT_AAR}"
   exit 0
 fi
@@ -52,8 +52,8 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
 echo "==> Installing pinned SagerNet gomobile (${GOMOBILE_REF})..."
-go install -v "github.com/sagernet/gomobile/cmd/gomobile@${GOMOBILE_REF}"
-go install -v "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_REF}"
+go install "github.com/sagernet/gomobile/cmd/gomobile@${GOMOBILE_REF}"
+go install "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_REF}"
 export PATH="$(go env GOPATH)/bin:${PATH}"
 gomobile init
 
@@ -80,12 +80,15 @@ mkdir -p "$(dirname "${OUT_AAR}")"
 echo "==> Verifying shipped ABIs inside ${OUT_AAR}..."
 AAR_CONTENTS="$(unzip -l "${OUT_AAR}")"
 for abi in arm64-v8a armeabi-v7a x86_64; do
-  if ! grep -q "jni/${abi}/libgojni\.so" <<<"${AAR_CONTENTS}"; then
-    echo "ERROR: Missing jni/${abi}/libgojni.so in ${OUT_AAR}" >&2
+  if ! grep -Eq "jni/${abi}/lib(box|gojni)\.so" <<<"${AAR_CONTENTS}"; then
+    echo "ERROR: Missing jni/${abi}/libbox.so in ${OUT_AAR}" >&2
+    echo "==> Found JNI entries:" >&2
+    grep -E "jni/" <<<"${AAR_CONTENTS}" >&2 || true
+    rm -f "${OUT_AAR}"
     exit 1
   fi
 done
 
 echo "==> Built ${OUT_AAR} successfully:"
 ls -lh "${OUT_AAR}"
-echo "${AAR_CONTENTS}" | grep -E "jni/.*/libgojni\.so"
+echo "${AAR_CONTENTS}" | grep -E "jni/.*/lib(box|gojni)\.so"

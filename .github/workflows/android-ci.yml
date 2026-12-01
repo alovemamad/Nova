@@ -101,21 +101,53 @@ jobs:
             echo "libbox.aar absent — building with hev-socks5-tunnel only"
           fi
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x gradlew
+      - name: Configure Maven Central mirror & Gradle wrapper
+        run: |
+          chmod +x gradlew
+          cat > "${{ runner.temp }}/ci-maven-mirror.gradle" <<'EOF'
+          gradle.settingsEvaluated { settings ->
+              def mirrorUrl = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  def existing = new ArrayList(repos)
+                  repos.clear()
+                  existing.each { repo ->
+                      if (repo.name == "MavenRepo") {
+                          repos.maven {
+                              name = "MavenCentralGoogleMirror"
+                              url = mirrorUrl
+                          }
+                      }
+                      repos.add(repo)
+                  }
+              }
+          }
+          EOF
 
       - name: Run Nova VPN unit tests (Phone & TV)
         run: |
-          ./gradlew :app:testDebugUnitTest --stacktrace
-          ./gradlew :app:testDebugUnitTest -PtvBuild=true --stacktrace
+          GRADLE_ARGS=(--init-script "${{ runner.temp }}/ci-maven-mirror.gradle" --max-workers=2 -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2/ --stacktrace)
+          run_with_retry() {
+            local attempt=1
+            until "$@"; do
+              if [[ "$attempt" -ge 3 ]]; then
+                return 1
+              fi
+              echo "Gradle attempt ${attempt} failed; retrying after backoff..."
+              sleep "$((attempt * 10))"
+              attempt="$((attempt + 1))"
+            done
+          }
+          run_with_retry ./gradlew :app:testDebugUnitTest "${GRADLE_ARGS[@]}"
+          run_with_retry ./gradlew :app:testDebugUnitTest -PtvBuild=true "${GRADLE_ARGS[@]}"
 
       - name: Build Debug APKs (Phone & TV)
         run: |
+          GRADLE_ARGS=(--init-script "${{ runner.temp }}/ci-maven-mirror.gradle" --max-workers=2 --stacktrace)
           mkdir -p ci-debug-apks/phone ci-debug-apks/tv
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug "${GRADLE_ARGS[@]}"
           cp app/build/outputs/apk/debug/*.apk ci-debug-apks/phone/
           rm -rf app/build/outputs/apk
-          ./gradlew :app:assembleDebug -PtvBuild=true --stacktrace
+          ./gradlew :app:assembleDebug -PtvBuild=true "${GRADLE_ARGS[@]}"
           cp app/build/outputs/apk/debug/*.apk ci-debug-apks/tv/
           ls -lh ci-debug-apks/phone/ ci-debug-apks/tv/
 
@@ -207,8 +239,27 @@ jobs:
             ./scripts/build-native.sh
           fi
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x gradlew
+      - name: Configure Maven Central mirror & Gradle wrapper
+        run: |
+          chmod +x gradlew
+          cat > "${{ runner.temp }}/ci-maven-mirror.gradle" <<'EOF'
+          gradle.settingsEvaluated { settings ->
+              def mirrorUrl = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  def existing = new ArrayList(repos)
+                  repos.clear()
+                  existing.each { repo ->
+                      if (repo.name == "MavenRepo") {
+                          repos.maven {
+                              name = "MavenCentralGoogleMirror"
+                              url = mirrorUrl
+                          }
+                      }
+                      repos.add(repo)
+                  }
+              }
+          }
+          EOF
 
       - name: Build Multi-ABI Phone & TV APKs (arm64-v8a, armeabi-v7a, x86_64, universal)
         id: build_apks
@@ -217,6 +268,7 @@ jobs:
           mkdir -p dist
           TAG="${{ steps.ver.outputs.tag }}"
           shopt -s nullglob
+          GRADLE_INIT=(--init-script "${{ runner.temp }}/ci-maven-mirror.gradle" --max-workers=2 --stacktrace)
 
           if [[ -f app/libs/libbox.aar ]]; then
             echo "libbox_included=true" >> "$GITHUB_OUTPUT"
@@ -261,7 +313,7 @@ jobs:
               -Pandroid.injected.signing.store.password="${KEYSTORE_PASSWORD}" \
               -Pandroid.injected.signing.key.alias="${KEY_ALIAS}" \
               -Pandroid.injected.signing.key.password="${KEY_PASSWORD}" \
-              --stacktrace
+              "${GRADLE_INIT[@]}"
             copy_split_apks "app/build/outputs/apk/release" "NovaVPN" "release"
 
             # Clean APK outputs before TV build so artifacts cannot collide
@@ -273,7 +325,7 @@ jobs:
               -Pandroid.injected.signing.store.password="${KEYSTORE_PASSWORD}" \
               -Pandroid.injected.signing.key.alias="${KEY_ALIAS}" \
               -Pandroid.injected.signing.key.password="${KEY_PASSWORD}" \
-              --stacktrace
+              "${GRADLE_INIT[@]}"
             copy_split_apks "app/build/outputs/apk/release" "NovaVPN-TV" "release"
 
             rm -f release-key.p12
@@ -282,12 +334,12 @@ jobs:
               base64 --decode debug.keystore.base64 > debug.keystore
             fi
 
-            ./gradlew :app:assembleDebug -PsplitApks=true --stacktrace
+            ./gradlew :app:assembleDebug -PsplitApks=true "${GRADLE_INIT[@]}"
             copy_split_apks "app/build/outputs/apk/debug" "NovaVPN" "debug"
 
             rm -rf app/build/outputs/apk
 
-            ./gradlew :app:assembleDebug -PsplitApks=true -PtvBuild=true --stacktrace
+            ./gradlew :app:assembleDebug -PsplitApks=true -PtvBuild=true "${GRADLE_INIT[@]}"
             copy_split_apks "app/build/outputs/apk/debug" "NovaVPN-TV" "debug"
           fi
 

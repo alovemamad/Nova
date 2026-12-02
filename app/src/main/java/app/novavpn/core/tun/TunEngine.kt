@@ -139,6 +139,8 @@ class SingBoxTunEngine(
     @Volatile
     private var activeBridge: LibboxBridge? = null
 
+    private val stopRequested = AtomicBoolean(false)
+
     @Volatile
     private var fatalErrorListener: ((String) -> Unit)? = null
 
@@ -161,11 +163,13 @@ class SingBoxTunEngine(
         debugConnections: Boolean,
         protectFd: (Int) -> Boolean
     ) = withContext(Dispatchers.IO) {
+        stopRequested.set(false)
         val bridge = bridgeFactory()
             ?: throw TunEngineException(
                 lastAvailabilityError ?: "libbox.aar is not bundled in app/libs/"
             )
 
+        val srsRuleSets = discoverLocalSrsRuleSets(context, settings)
         val configJson = buildSingBoxConfig(
             socksHost = socksHost,
             socksPort = socksPort,
@@ -177,16 +181,21 @@ class SingBoxTunEngine(
             extraBlockDomains = extraBlockDomains,
             settings = settings,
             effectiveRoute = effectiveRoute,
-            debugConnections = debugConnections
+            debugConnections = debugConnections,
+            srsRuleSets = srsRuleSets
         )
         val coreDir = File(context.filesDir, "nova_core").apply { mkdirs() }
         File(coreDir, "singbox_tun.json").writeText(configJson)
         val libboxBaseDir = File(coreDir, "libbox").apply { mkdirs() }
 
-        LogRepository.d("SingBoxTun", "Checking & starting libbox gVisor TUN on fd=$tunFd -> $socksHost:$socksPort ($effectiveRoute)")
+        LogRepository.d("SingBoxTun", "Checking & starting libbox gVisor TUN on fd=$tunFd -> $socksHost:$socksPort ($effectiveRoute, srs=${srsRuleSets.size})")
 
+        activeBridge = bridge
         runCatching {
             withTimeout(START_TIMEOUT_MS) {
+                if (stopRequested.get()) {
+                    throw CancellationException("libbox start aborted by stop()")
+                }
                 runCatching {
                     bridge.checkConfig(libboxBaseDir, configJson)
                 }.getOrElse { checkErr ->
@@ -195,6 +204,10 @@ class SingBoxTunEngine(
                     )
                     LogRepository.e("SingBoxTun", "libbox checkConfig rejected configuration: $redactedCheck")
                     throw TunEngineException("sing-box config check failed: $redactedCheck", checkErr)
+                }
+
+                if (stopRequested.get()) {
+                    throw CancellationException("libbox start aborted before native start")
                 }
 
                 bridge.start(
@@ -211,12 +224,20 @@ class SingBoxTunEngine(
                 )
             }
         }.onSuccess {
-            activeBridge = bridge
+            if (stopRequested.get()) {
+                activeBridge = null
+                withContext(NonCancellable) {
+                    runCatching { bridge.stop() }
+                }
+                throw CancellationException("libbox stopped immediately after startup")
+            }
             LogRepository.i("SingBoxTun", "libbox gVisor TUN started successfully")
         }.onFailure { err ->
-            if (err is CancellationException) throw err
             activeBridge = null
-            runCatching { bridge.stop() }
+            withContext(NonCancellable) {
+                runCatching { bridge.stop() }
+            }
+            if (err is CancellationException) throw err
             val clean = InputValidators.redactSensitiveForLog(err.cause?.message ?: err.message ?: "unknown error")
             LogRepository.e("SingBoxTun", "libbox failed to start: $clean")
             if (err is TunEngineException) throw err
@@ -226,6 +247,7 @@ class SingBoxTunEngine(
     }
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
+        stopRequested.set(true)
         val bridge = activeBridge ?: return@withContext
         activeBridge = null
         withContext(NonCancellable) {
@@ -335,10 +357,47 @@ class SingBoxTunEngine(
             }
         }
 
+        data class SingBoxSrsRuleSet(
+            val tag: String,
+            val path: String,
+            val isBlock: Boolean
+        )
+
+        internal fun discoverLocalSrsRuleSets(
+            context: Context,
+            settings: AppSettings
+        ): List<SingBoxSrsRuleSet> {
+            val geoDir = File(context.filesDir, "geo_resources")
+            if (!geoDir.isDirectory) return emptyList()
+            val srsFiles = geoDir.listFiles { file ->
+                file.isFile && file.extension.equals("srs", ignoreCase = true) && file.length() > 3L
+            }?.sortedBy { it.name.lowercase() }.orEmpty()
+            return srsFiles.mapNotNull { file ->
+                val lower = file.name.lowercase()
+                if (GeoRulePolicy.isRuleExcluded(lower, settings.excludedGeoRules)) return@mapNotNull null
+                val isBlock = lower.contains("ads") ||
+                    lower.contains("malware") ||
+                    lower.contains("phishing") ||
+                    lower.contains("cryptominer") ||
+                    lower.contains("nsfw") ||
+                    lower.contains("security") ||
+                    lower.contains("block")
+                val safeTag = "srs-" + lower.removeSuffix(".srs")
+                    .replace(Regex("[^a-z0-9_-]"), "-")
+                    .trim('-')
+                    .ifBlank { file.nameWithoutExtension.hashCode().toString() }
+                SingBoxSrsRuleSet(
+                    tag = safeTag,
+                    path = file.absolutePath,
+                    isBlock = isBlock
+                )
+            }
+        }
+
         /**
          * Builds a sing-box 1.12.x JSON configuration aligned with 8VPN's proven TUN setup:
          * - TUN inbound: `198.18.0.1/32` (+ `fc00::1/128` only when IPv6 captured), `gvisor`, `auto_route: true`
-         * - Route rules in order: `sniff` -> `hijack-dns` -> QUIC (`udp/443`) reject -> full UDP reject on TCP-only chains -> IPv6 leak policy -> block/direct rules
+         * - Route rules in order: `sniff` -> `hijack-dns` -> QUIC (`udp/443`) reject -> full UDP reject on TCP-only chains -> IPv6 leak policy -> block/direct rules (+ local `.srs` rule_set)
          * - DNS: single server `"remote"` of `type: "tcp"` with `detour: "proxy"` (no ISP `"local"` resolver)
          * - `proxy` SOCKS5 outbound: `network: "tcp"` for TCP-only chains (Psiphon / Tor), full TCP+UDP for Aether/Smart Auto
          */
@@ -353,7 +412,8 @@ class SingBoxTunEngine(
             extraBlockDomains: List<String> = emptyList(),
             settings: AppSettings = AppSettings(),
             effectiveRoute: RouteChain = profile.routeChain,
-            debugConnections: Boolean = false
+            debugConnections: Boolean = false,
+            srsRuleSets: List<SingBoxSrsRuleSet> = emptyList()
         ): String {
             val isTcpOnlyChain = effectiveRoute in TCP_ONLY_ROUTES
             val remoteDnsServer = buildRemoteDnsServer(profile)
@@ -417,6 +477,19 @@ class SingBoxTunEngine(
                     })
                 }
 
+                val activeSrs = srsRuleSets.filter { spec ->
+                    if (spec.isBlock) true else (!skipGeoDirect && !disableGeoDirect)
+                }.distinctBy { it.tag }
+
+                val blockSrsTags = activeSrs.filter { it.isBlock }.map { it.tag }
+                if (blockSrsTags.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("rule_set", buildJsonArray { blockSrsTags.forEach(::add) })
+                        put("action", "reject")
+                        put("method", "default")
+                    })
+                }
+
                 if (blockRules.isNotEmpty() || filteredExtraBlockCidrs.isNotEmpty() || filteredExtraBlockDomains.isNotEmpty()) {
                     addRuleGroup(
                         rules = blockRules,
@@ -426,6 +499,16 @@ class SingBoxTunEngine(
                         outbound = null
                     )
                 }
+
+                val directSrsTags = activeSrs.filterNot { it.isBlock }.map { it.tag }
+                if (directSrsTags.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("rule_set", buildJsonArray { directSrsTags.forEach(::add) })
+                        put("action", "route")
+                        put("outbound", "direct")
+                    })
+                }
+
                 if (directRules.isNotEmpty() || filteredExtraDirectCidrs.isNotEmpty() || filteredExtraDirectDomains.isNotEmpty()) {
                     addRuleGroup(
                         rules = directRules,
@@ -483,7 +566,22 @@ class SingBoxTunEngine(
                         put("tag", "direct")
                     })
                 })
+                val routeSrs = srsRuleSets.filter { spec ->
+                    if (spec.isBlock) true else (!skipGeoDirect && !disableGeoDirect)
+                }.distinctBy { it.tag }
                 put("route", buildJsonObject {
+                    if (routeSrs.isNotEmpty()) {
+                        put("rule_set", buildJsonArray {
+                            routeSrs.forEach { spec ->
+                                add(buildJsonObject {
+                                    put("type", "local")
+                                    put("tag", spec.tag)
+                                    put("format", "binary")
+                                    put("path", spec.path)
+                                })
+                            }
+                        })
+                    }
                     put("rules", routeRules)
                     put("final", "proxy")
                     put("auto_detect_interface", false)
@@ -744,8 +842,8 @@ data class TunStartDetails(
 )
 
 /**
- * Bounded (`<= 8s`) watchdog that listens for an early fatal sing-box failure after start
- * and triggers a single automatic fallback to `hev-socks5-tunnel` without looping.
+ * Watchdog that listens for fatal sing-box failures or mid-session stalls and triggers
+ * automatic fallback to `hev-socks5-tunnel` without looping (`watchDurationMs <= 0L` monitors continuously).
  */
 class SingBoxWatchdog(
     private val watchDurationMs: Long = DEFAULT_WATCH_DURATION_MS
@@ -779,7 +877,9 @@ class SingBoxWatchdog(
         val signal = CompletableDeferred<String>()
         errorSignal = signal
         watchJob = scope.launch {
-            val failureReason = withTimeoutOrNull(watchDurationMs) {
+            val failureReason = if (watchDurationMs > 0L) {
+                withTimeoutOrNull(watchDurationMs) { signal.await() }
+            } else {
                 signal.await()
             } ?: return@launch
             if (fallbackTriggered.compareAndSet(false, true)) {
@@ -801,7 +901,7 @@ class SingBoxWatchdog(
     }
 
     companion object {
-        const val DEFAULT_WATCH_DURATION_MS = 7_500L
+        const val DEFAULT_WATCH_DURATION_MS = 0L
     }
 }
 
@@ -965,30 +1065,35 @@ class TunEngineManager(
         settings: AppSettings,
         debugConnections: Boolean,
         reason: String,
+        extraDirectCidrs: List<String> = emptyList(),
+        extraDirectDomains: List<String> = emptyList(),
+        extraBlockCidrs: List<String> = emptyList(),
+        extraBlockDomains: List<String> = emptyList(),
         protectFd: (Int) -> Boolean
     ): Result<TunStartDetails> {
         val cleanReason = InputValidators.redactSensitiveForLog(reason)
         recordEngineError(cleanReason)
-        LogRepository.w("TunManager", "Watchdog switching TUN from sing-box to hev ($cleanReason)")
+        LogRepository.w("TunManager", "Switching TUN from sing-box to hev ($cleanReason)")
         stopTun()
+        val targetHev = if (settings.tunEnginePreference == TunEnginePreference.HEV_SOCKS5_TCP_ONLY) hevTcp else hev
         val startElapsed = SystemClock.elapsedRealtime()
         return try {
-            hev.start(
+            targetHev.start(
                 tunFd = tunFd,
                 socksHost = "127.0.0.1",
                 socksPort = socksPort,
                 auth = auth,
                 profile = profile,
-                extraDirectCidrs = emptyList(),
-                extraDirectDomains = emptyList(),
-                extraBlockCidrs = emptyList(),
-                extraBlockDomains = emptyList(),
+                extraDirectCidrs = extraDirectCidrs,
+                extraDirectDomains = extraDirectDomains,
+                extraBlockCidrs = extraBlockCidrs,
+                extraBlockDomains = extraBlockDomains,
                 settings = settings,
                 effectiveRoute = effectiveRoute,
                 debugConnections = debugConnections,
                 protectFd = protectFd
             )
-            activeEngine = hev
+            activeEngine = targetHev
             val details = TunStartDetails(
                 engineType = TunEngineType.HEV_SOCKS5_TUNNEL,
                 startDurationMs = (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(0L),
@@ -1001,6 +1106,67 @@ class TunEngineManager(
             throw c
         } catch (e: Throwable) {
             val cleanErr = InputValidators.redactSensitiveForLog(e.message ?: "hev fallback start failed")
+            recordEngineError(cleanErr)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Stops `hev-socks5-tunnel` and promotes `sing-box (libbox)` onto the open [tunFd]
+     * when `hev` experiences sustained mid-session stalls and `libbox` is bundled.
+     */
+    suspend fun switchFromHevToSingBox(
+        tunFd: Int,
+        socksPort: Int,
+        auth: SessionProxyAuth?,
+        profile: VpnProfile,
+        effectiveRoute: RouteChain,
+        settings: AppSettings,
+        debugConnections: Boolean,
+        reason: String,
+        extraDirectCidrs: List<String> = emptyList(),
+        extraDirectDomains: List<String> = emptyList(),
+        extraBlockCidrs: List<String> = emptyList(),
+        extraBlockDomains: List<String> = emptyList(),
+        protectFd: (Int) -> Boolean
+    ): Result<TunStartDetails> {
+        if (!singBoxAvailabilityProvider()) {
+            return Result.failure(TunEngineException(SingBoxTunEngine.lastAvailabilityError ?: "libbox is not available"))
+        }
+        val cleanReason = InputValidators.redactSensitiveForLog(reason)
+        recordEngineError(cleanReason)
+        LogRepository.w("TunManager", "Switching TUN from hev to sing-box ($cleanReason)")
+        stopTun()
+        val startElapsed = SystemClock.elapsedRealtime()
+        return try {
+            singBox.start(
+                tunFd = tunFd,
+                socksHost = "127.0.0.1",
+                socksPort = socksPort,
+                auth = auth,
+                profile = profile,
+                extraDirectCidrs = extraDirectCidrs,
+                extraDirectDomains = extraDirectDomains,
+                extraBlockCidrs = extraBlockCidrs,
+                extraBlockDomains = extraBlockDomains,
+                settings = settings,
+                effectiveRoute = effectiveRoute,
+                debugConnections = debugConnections,
+                protectFd = protectFd
+            )
+            activeEngine = singBox
+            val details = TunStartDetails(
+                engineType = TunEngineType.SING_BOX_LIBBOX,
+                startDurationMs = (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(0L),
+                fellBackFromSingBox = false,
+                fallbackReason = cleanReason
+            )
+            lastStartDetails = details
+            Result.success(details)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            val cleanErr = InputValidators.redactSensitiveForLog(e.message ?: "sing-box failover start failed")
             recordEngineError(cleanErr)
             Result.failure(e)
         }

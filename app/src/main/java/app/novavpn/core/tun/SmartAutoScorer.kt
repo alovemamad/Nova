@@ -255,6 +255,25 @@ object SmartAutoScorer {
         return (existing.filterNot { candidate.matches(it) } + updated).take(12)
     }
 
+    fun recordImmediateDemotion(
+        existing: List<SmartAutoRouteScore>,
+        candidate: SmartAutoCandidate,
+        nowMs: Long
+    ): List<SmartAutoRouteScore> {
+        val prev = existing.firstOrNull { candidate.matches(it) }
+        val failures = maxOf((prev?.consecutiveFailures ?: 0) + 1, FAILURES_BEFORE_DEMOTION)
+        val updated = (prev ?: SmartAutoRouteScore(
+            route = candidate.route,
+            protocol = candidate.protocol,
+            masqueOverH2 = candidate.masqueOverH2,
+            tlsFragment = candidate.tlsFragment
+        )).copy(
+            consecutiveFailures = failures,
+            demotedUntilMs = nowMs + DEMOTION_DURATION_MS
+        )
+        return (existing.filterNot { candidate.matches(it) } + updated).take(12)
+    }
+
     fun formatDecisionReason(
         winner: SmartAutoCandidate,
         modeLabel: String,

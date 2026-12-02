@@ -99,6 +99,7 @@ fun GeoResourcesDialog(
     onSetDisableAllGeoDirect: (Boolean) -> Unit = {},
     onSetUseFullIranDat: (Boolean) -> Unit = {},
     onSetApplyOnChainedRoutes: (Boolean) -> Unit = {},
+    onOpenExtensions: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -217,6 +218,16 @@ fun GeoResourcesDialog(
                                 modifier = Modifier.testTag("geo_scan_qr_button")
                             )
                         }
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.geo_open_extensions),
+                            icon = GlassIcons.Layers,
+                            prominent = true,
+                            onClick = {
+                                onClearError()
+                                onOpenExtensions()
+                            },
+                            modifier = Modifier.testTag("geo_open_extensions_button")
+                        )
                     }
 
                     Row(
@@ -485,8 +496,16 @@ fun GeoResourcesDialog(
                         color = look.textSecondary
                     )
                     GlassDivider(insetStart = 0.dp)
-                    Text(
-                        text = fmtDigits(
+                    val compiledSummaryText = if (compiledGeo.maxPerDirection == Int.MAX_VALUE) {
+                        fmtDigits(
+                            stringResource(
+                                R.string.geo_compiled_summary_unlimited,
+                                compiledGeo.directRules.size,
+                                compiledGeo.blockRules.size
+                            )
+                        )
+                    } else {
+                        fmtDigits(
                             stringResource(
                                 R.string.geo_compiled_summary,
                                 compiledGeo.directRules.size,
@@ -494,7 +513,10 @@ fun GeoResourcesDialog(
                                 compiledGeo.blockRules.size,
                                 compiledGeo.maxPerDirection
                             )
-                        ),
+                        )
+                    }
+                    Text(
+                        text = compiledSummaryText,
                         style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
                         color = look.accent,
                         modifier = Modifier.testTag("geo_compiled_summary_text")
@@ -628,6 +650,8 @@ fun GeoResourcesDialog(
                                 val formatLabel = when (item.format) {
                                     GeoResourceFormat.V2RAY_GEOIP -> "V2Ray GeoIP (.dat)"
                                     GeoResourceFormat.V2RAY_GEOSITE -> "V2Ray GeoSite (.dat)"
+                                    GeoResourceFormat.SINGBOX_SRS -> "sing-box Rule-Set (.srs)"
+                                    GeoResourceFormat.SINGBOX_DB -> "sing-box GeoDB (.db)"
                                     GeoResourceFormat.TEXT_RULES -> "Rule List"
                                     GeoResourceFormat.UNKNOWN -> "Raw"
                                 }

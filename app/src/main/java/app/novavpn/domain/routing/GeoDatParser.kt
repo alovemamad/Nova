@@ -61,11 +61,11 @@ object GeoDatParser {
         val geoDirectSkippedForChain: Boolean = false,
         val skippedChainName: String? = null,
         val disabledByUser: Boolean = false,
-        val maxPerDirection: Int = 512
+        val maxPerDirection: Int = Int.MAX_VALUE
     )
 
     /**
-     * Quickly validates raw bytes before importing/updating a `.dat` resource.
+     * Quickly validates raw bytes before importing/updating a geo-resource (`.dat`, `.srs`, `.db`, `.txt`, `.yaml`, `.acl`).
      * Rejects HTML/XML/JSON/ZIP/ELF/PDF/image payloads and unparseable noise.
      */
     fun inspectFile(file: File): GeoInspectResult? {
@@ -81,6 +81,16 @@ object GeoDatParser {
         }
         if (hasKnownNonDatHeader(header)) return null
 
+        // sing-box binary rule-set (`.srs`: magic "SRS" + version byte)
+        if (isSrsHeader(header)) {
+            val tags = deriveBinaryRuleSetTags(file.name, file.name)
+            return GeoInspectResult(
+                format = GeoResourceFormat.SINGBOX_SRS,
+                entryCount = 1,
+                sampleTags = tags.take(8).toList()
+            )
+        }
+
         // First try V2Ray protobuf GeoIPList / GeoSiteList
         val pbResult = runCatching {
             file.inputStream().buffered(64 * 1024).use { inspectProtobufStream(it) }
@@ -89,24 +99,39 @@ object GeoDatParser {
             return pbResult
         }
 
-        // Fallback: allow valid plain-text domain / CIDR rule lists saved with .dat extension
-        if (file.length() <= 4L * 1024L * 1024L) {
-            val textResult = runCatching { inspectTextRulesFile(file) }.getOrNull()
-            if (textResult != null && textResult.entryCount > 0) {
-                return textResult
-            }
+        // sing-box GeoIP/GeoSite `.db` binary database
+        if (file.extension.equals("db", ignoreCase = true) && !isLikelyUtf8Text(header)) {
+            val tags = deriveBinaryRuleSetTags(file.name, file.name)
+            return GeoInspectResult(
+                format = GeoResourceFormat.SINGBOX_DB,
+                entryCount = 1,
+                sampleTags = tags.take(8).toList()
+            )
+        }
+
+        // Fallback: plain-text / YAML / ACL / hosts / domain-CIDR rule lists (no arbitrary size cap)
+        val textResult = runCatching { inspectTextRulesFile(file) }.getOrNull()
+        if (textResult != null && textResult.entryCount > 0) {
+            return textResult
         }
         return null
     }
 
     fun inspectBytes(bytes: ByteArray): GeoInspectResult? {
         if (bytes.isEmpty() || hasKnownNonDatHeader(bytes)) return null
+        if (isSrsHeader(bytes)) {
+            return GeoInspectResult(
+                format = GeoResourceFormat.SINGBOX_SRS,
+                entryCount = 1,
+                sampleTags = listOf("srs")
+            )
+        }
         val pbResult = runCatching {
             bytes.inputStream().use { inspectProtobufStream(it) }
         }.getOrNull()
         if (pbResult != null && pbResult.entryCount > 0) return pbResult
 
-        if (bytes.size <= 4 * 1024 * 1024 && isLikelyUtf8Text(bytes)) {
+        if (isLikelyUtf8Text(bytes)) {
             val lines = bytes.toString(StandardCharsets.UTF_8).lineSequence()
             return inspectTextRulesSequence(lines)
         }
@@ -114,10 +139,18 @@ object GeoDatParser {
     }
 
     /**
-     * Scans a `.dat` file and returns every normalized category tag present (e.g. `all`, `ads`, `ir`, `other`).
+     * Scans a geo-resource file and returns every normalized category tag present (e.g. `all`, `ads`, `ir`, `other`).
      */
     fun inspectAllTags(file: File, fileTagHint: String = ""): Set<String> {
         if (!file.exists() || !file.isFile || file.length() <= 0L) return emptySet()
+        val header = ByteArray(minOf(file.length(), 64L).toInt())
+        runCatching {
+            file.inputStream().use { it.read(header) }
+        }
+        if (isSrsHeader(header) || (file.extension.equals("db", ignoreCase = true) && !isLikelyUtf8Text(header))) {
+            return deriveBinaryRuleSetTags(file.name, fileTagHint)
+        }
+
         val pbTags = LinkedHashSet<String>()
         val ok = runCatching {
             file.inputStream().buffered(64 * 1024).use { stream ->
@@ -129,7 +162,7 @@ object GeoDatParser {
                     val wireType = tag and 0x07
                     if (fieldNumber == 1 && wireType == WIRE_LEN) {
                         val entryLen = reader.readVarint32() ?: return@use false
-                        if (entryLen <= 0 || entryLen > 32 * 1024 * 1024) return@use false
+                        if (entryLen <= 0 || entryLen > 64 * 1024 * 1024) return@use false
                         val sliceLen = minOf(entryLen, 512)
                         val slice = reader.readExact(sliceLen) ?: return@use false
                         if (entryLen > sliceLen && !reader.skipExact((entryLen - sliceLen).toLong())) {
@@ -149,12 +182,9 @@ object GeoDatParser {
         }.getOrDefault(false)
         if (ok && pbTags.isNotEmpty()) return pbTags
 
-        if (file.length() <= 4L * 1024L * 1024L) {
-            val textRes = runCatching { inspectTextRulesFile(file) }.getOrNull()
-            if (textRes != null && textRes.entryCount > 0) {
-                val hint = normalizeTag(fileTagHint.ifBlank { file.name }.substringBeforeLast('.'))
-                return if (hint.isNotBlank()) setOf(hint) else setOf("custom")
-            }
+        val textRes = runCatching { inspectTextRulesFile(file) }.getOrNull()
+        if (textRes != null && textRes.entryCount > 0) {
+            return deriveTextRuleTags(file.name, fileTagHint)
         }
         return emptySet()
     }
@@ -168,12 +198,30 @@ object GeoDatParser {
         file: File,
         requestedTags: Set<String>,
         fileTagHint: String = "",
-        maxRules: Int = 512
+        maxRules: Int = Int.MAX_VALUE
     ): ExtractedGeoRules {
         if (maxRules <= 0 || !file.exists() || !file.isFile) {
             return ExtractedGeoRules()
         }
         val normalizedWanted = requestedTags.map { normalizeTag(it) }.filter { it.isNotBlank() }.toSet()
+
+        val header = ByteArray(minOf(file.length(), 64L).toInt())
+        runCatching { file.inputStream().use { it.read(header) } }
+        val isSrs = isSrsHeader(header)
+        val isDb = file.extension.equals("db", ignoreCase = true) && !isLikelyUtf8Text(header)
+        if (isSrs || isDb) {
+            val avail = deriveBinaryRuleSetTags(file.name, fileTagHint)
+            val matched = avail.filter { it in normalizedWanted }.toSet()
+            val counts = matched.associateWith { 1 }
+            return ExtractedGeoRules(
+                cidrs = emptyList(),
+                domains = emptyList(),
+                matchedTags = matched,
+                detectedFormat = if (isSrs) GeoResourceFormat.SINGBOX_SRS else GeoResourceFormat.SINGBOX_DB,
+                totalCountByTag = counts,
+                availableTags = avail
+            )
+        }
 
         val cidrs = LinkedHashSet<String>()
         val suffixDomains = LinkedHashSet<String>()
@@ -192,7 +240,7 @@ object GeoDatParser {
                     val fieldNumber = tag ushr 3
                     val wireType = tag and 0x07
                     if (fieldNumber == 1 && wireType == WIRE_LEN) {
-                        val entryBytes = reader.readBytes(maxLen = 32 * 1024 * 1024) ?: return@use false
+                        val entryBytes = reader.readBytes(maxLen = 64 * 1024 * 1024) ?: return@use false
                         val parsedEntry = parseTopLevelEntryHeaderAndPayload(
                             entryBytes = entryBytes,
                             wantedTags = normalizedWanted,
@@ -214,12 +262,18 @@ object GeoDatParser {
         }.getOrDefault(false)
 
         if (parsedPb && (sawGeoIp || sawGeoSite)) {
-            val cappedCidrs = cidrs.take(maxRules)
-            val remainingDomainBudget = (maxRules - cappedCidrs.size).coerceAtLeast(0)
-            val prioritizedDomains = (suffixDomains.asSequence() + fullDomains.asSequence())
-                .distinct()
-                .take(remainingDomainBudget)
-                .toList()
+            val cappedCidrs = if (maxRules == Int.MAX_VALUE) cidrs.toList() else cidrs.take(maxRules)
+            val remainingDomainBudget = if (maxRules == Int.MAX_VALUE) {
+                Int.MAX_VALUE
+            } else {
+                (maxRules - cappedCidrs.size).coerceAtLeast(0)
+            }
+            val combinedDomains = (suffixDomains.asSequence() + fullDomains.asSequence()).distinct()
+            val prioritizedDomains = if (remainingDomainBudget == Int.MAX_VALUE) {
+                combinedDomains.toList()
+            } else {
+                combinedDomains.take(remainingDomainBudget).toList()
+            }
             return ExtractedGeoRules(
                 cidrs = cappedCidrs,
                 domains = prioritizedDomains,
@@ -230,53 +284,62 @@ object GeoDatParser {
             )
         }
 
-        // Fallback plain-text `.dat` rule file matching filename stem (e.g. geoip:custom from custom.dat)
-        val normalizedHint = normalizeTag(fileTagHint.substringBeforeLast('.'))
-        if (normalizedHint.isNotBlank() && file.length() <= 4L * 1024L * 1024L) {
-            val allDomains = LinkedHashSet<String>()
-            var totalValid = 0
-            val matchesHint = normalizedHint in normalizedWanted || "custom" in normalizedWanted || "all" in normalizedWanted
-            runCatching {
-                file.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
-                    lines.forEach { raw ->
-                        val token = raw.substringBefore('#').trim()
-                        if (token.isEmpty()) return@forEach
-                        val valid = classifyTextRule(
-                            token = token,
-                            cidrsOut = if (matchesHint) cidrs else null,
-                            domainsOut = if (matchesHint) allDomains else null
-                        )
-                        if (valid) totalValid++
-                    }
+        // Fallback plain-text / YAML / ACL rule file matching filename stem or category tags (no size cap)
+        val candidateTags = deriveTextRuleTags(file.name, fileTagHint)
+        val matchedStemTag = candidateTags.firstOrNull { it in normalizedWanted }
+            ?: candidateTags.firstOrNull().orEmpty()
+        val matchesHint = candidateTags.any { it in normalizedWanted } ||
+            "custom" in normalizedWanted ||
+            "all" in normalizedWanted
+        val allDomains = LinkedHashSet<String>()
+        var totalValid = 0
+        runCatching {
+            file.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
+                lines.forEach { raw ->
+                    val token = raw.substringBefore('#').trim()
+                    if (token.isEmpty()) return@forEach
+                    val valid = classifyTextRule(
+                        token = token,
+                        cidrsOut = if (matchesHint) cidrs else null,
+                        domainsOut = if (matchesHint) allDomains else null
+                    )
+                    if (valid) totalValid++
                 }
             }
-            if (totalValid > 0) {
-                availableTags.add(normalizedHint)
+        }
+        if (totalValid > 0) {
+            availableTags.addAll(candidateTags)
+        }
+        if (matchesHint && (cidrs.isNotEmpty() || allDomains.isNotEmpty())) {
+            val recordTag = matchedStemTag.ifBlank { "custom" }
+            matchedTags.add(recordTag)
+            totalCountByTag[recordTag] = totalValid
+            allDomains.forEach { dom ->
+                if (dom.startsWith("*.")) suffixDomains.add(dom) else fullDomains.add(dom)
             }
-            if (matchesHint && (cidrs.isNotEmpty() || allDomains.isNotEmpty())) {
-                matchedTags.add(normalizedHint)
-                totalCountByTag[normalizedHint] = totalValid
-                allDomains.forEach { dom ->
-                    if (dom.startsWith("*.")) suffixDomains.add(dom) else fullDomains.add(dom)
-                }
-                val cappedCidrs = cidrs.take(maxRules)
-                val remainingDomainBudget = (maxRules - cappedCidrs.size).coerceAtLeast(0)
-                val prioritizedDomains = (suffixDomains.asSequence() + fullDomains.asSequence())
-                    .distinct()
-                    .take(remainingDomainBudget)
-                    .toList()
-                return ExtractedGeoRules(
-                    cidrs = cappedCidrs,
-                    domains = prioritizedDomains,
-                    matchedTags = matchedTags,
-                    detectedFormat = GeoResourceFormat.TEXT_RULES,
-                    totalCountByTag = totalCountByTag,
-                    availableTags = availableTags
-                )
+            val cappedCidrs = if (maxRules == Int.MAX_VALUE) cidrs.toList() else cidrs.take(maxRules)
+            val remainingDomainBudget = if (maxRules == Int.MAX_VALUE) {
+                Int.MAX_VALUE
+            } else {
+                (maxRules - cappedCidrs.size).coerceAtLeast(0)
             }
-            if (availableTags.isNotEmpty()) {
-                return ExtractedGeoRules(availableTags = availableTags)
+            val combinedDomains = (suffixDomains.asSequence() + fullDomains.asSequence()).distinct()
+            val prioritizedDomains = if (remainingDomainBudget == Int.MAX_VALUE) {
+                combinedDomains.toList()
+            } else {
+                combinedDomains.take(remainingDomainBudget).toList()
             }
+            return ExtractedGeoRules(
+                cidrs = cappedCidrs,
+                domains = prioritizedDomains,
+                matchedTags = matchedTags,
+                detectedFormat = GeoResourceFormat.TEXT_RULES,
+                totalCountByTag = totalCountByTag,
+                availableTags = availableTags
+            )
+        }
+        if (availableTags.isNotEmpty()) {
+            return ExtractedGeoRules(availableTags = availableTags)
         }
 
         return ExtractedGeoRules()
@@ -604,6 +667,76 @@ object GeoDatParser {
         }
     }
 
+    private fun isSrsHeader(bytes: ByteArray): Boolean {
+        return bytes.size >= 4 &&
+            bytes[0] == 'S'.code.toByte() &&
+            bytes[1] == 'R'.code.toByte() &&
+            bytes[2] == 'S'.code.toByte() &&
+            (bytes[3].toInt() and 0xFF) in 1..10
+    }
+
+    private fun deriveBinaryRuleSetTags(fileName: String, fileTagHint: String): Set<String> {
+        val rawStem = fileTagHint.ifBlank { fileName }.substringBeforeLast('.').lowercase()
+        val out = LinkedHashSet<String>()
+        val clean = normalizeTag(rawStem)
+        if (clean.isNotBlank()) out.add(clean)
+        val withoutPrefix = clean.removePrefix("geosite-").removePrefix("geoip-")
+        if (withoutPrefix.isNotBlank() && withoutPrefix != clean) out.add(withoutPrefix)
+        when {
+            rawStem.contains("ads") -> {
+                out.add("ads")
+                out.add("category-ads-all")
+            }
+            rawStem.contains("category-ir") -> {
+                out.add("category-ir")
+                out.add("ir")
+                out.add("other")
+            }
+            rawStem.contains("other") -> out.add("other")
+            rawStem.endsWith("-ir") || rawStem == "ir" -> out.add("ir")
+            rawStem.contains("iran") -> {
+                out.add("ir")
+                out.add("other")
+                out.add("all")
+            }
+            rawStem == "geosite" || rawStem == "geosite-lite" -> {
+                out.add("ir")
+                out.add("other")
+                out.add("category-ads-all")
+                out.add("ads")
+                out.add("all")
+            }
+            rawStem == "geoip" || rawStem == "geoip-lite" -> {
+                out.add("ir")
+                out.add("private")
+            }
+        }
+        return if (out.isEmpty()) setOf("custom") else out
+    }
+
+    private fun deriveTextRuleTags(fileName: String, fileTagHint: String): Set<String> {
+        val rawStem = fileTagHint.ifBlank { fileName }.substringBeforeLast('.').lowercase()
+        val out = LinkedHashSet<String>()
+        val clean = normalizeTag(rawStem)
+        if (clean.isNotBlank()) out.add(clean)
+        when {
+            rawStem.contains("category-ads-all") -> {
+                out.add("category-ads-all")
+                out.add("ads")
+            }
+            rawStem.contains("ads") -> out.add("ads")
+            rawStem.contains("other") -> out.add("other")
+            rawStem == "ir" || rawStem == "ir-lite" || rawStem.contains("domains") -> out.add("ir")
+            rawStem.contains("malware") -> out.add("malware")
+            rawStem.contains("phishing") -> out.add("phishing")
+            rawStem.contains("cryptominers") -> out.add("cryptominers")
+            rawStem.contains("social") -> out.add("social")
+            rawStem.contains("sanctioned") -> out.add("sanctioned")
+            rawStem.contains("iran") || rawStem.contains("hysteria") -> out.add("ir")
+        }
+        return if (out.isEmpty()) setOf("custom") else out
+    }
+
     private fun inspectTextRulesFile(file: File): GeoInspectResult? {
         file.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
             return inspectTextRulesSequence(lines)
@@ -613,9 +746,9 @@ object GeoDatParser {
     private fun inspectTextRulesSequence(lines: Sequence<String>): GeoInspectResult? {
         var validCount = 0
         var invalidLines = 0
-        lines.take(500).forEach { raw ->
+        lines.forEach { raw ->
             val trimmed = raw.substringBefore('#').trim()
-            if (trimmed.isEmpty()) return@forEach
+            if (trimmed.isEmpty() || isSkippableRuleHeaderLine(trimmed)) return@forEach
             if (classifyTextRule(trimmed, null, null)) {
                 validCount++
             } else {
@@ -630,14 +763,71 @@ object GeoDatParser {
         )
     }
 
+    private fun isSkippableRuleHeaderLine(trimmed: String): Boolean {
+        val lower = trimmed.lowercase()
+        return lower == "payload:" ||
+            lower == "rules:" ||
+            lower == "---" ||
+            lower.startsWith("//") ||
+            lower.startsWith("!") ||
+            lower.startsWith("[") ||
+            lower.startsWith("- dst-port,") ||
+            lower.startsWith("dst-port,") ||
+            lower.startsWith("- process-name,") ||
+            lower.startsWith("process-name,") ||
+            lower.startsWith("regexp:")
+    }
+
     private fun classifyTextRule(
         token: String,
         cidrsOut: MutableSet<String>?,
         domainsOut: MutableSet<String>?
     ): Boolean {
-        val clean = token.trim().lowercase()
-        if (clean.isEmpty() || clean.length > 253) return false
+        var clean = token.trim().lowercase()
+        if (clean.isEmpty() || clean.length > 512) return false
         if (clean.contains('<') || clean.contains('>') || clean.contains('{') || clean.contains('}')) return false
+        if (isSkippableRuleHeaderLine(clean)) return false
+
+        // Unwrap Clash YAML list bullets & quotes: "- DOMAIN-SUFFIX,example.com" or "'example.com'"
+        clean = clean.removePrefix("-").trim().trim('\'', '"')
+        if (clean.endsWith(",no-resolve")) {
+            clean = clean.removeSuffix(",no-resolve").trim()
+        }
+
+        // Handle Hysteria ACL syntax: direct(domain-suffix:example.com) / reject(example.com)
+        if ((clean.startsWith("direct(") || clean.startsWith("reject(") || clean.startsWith("proxy(")) && clean.endsWith(")")) {
+            clean = clean.substringAfter('(').substringBeforeLast(')').trim()
+        }
+
+        // Handle Clash rule types: DOMAIN-SUFFIX,foo.com | DOMAIN,a.com | IP-CIDR,1.2.3.0/24 | IP-CIDR6,...
+        val clashMatch = when {
+            clean.startsWith("domain-suffix,") -> {
+                val host = clean.removePrefix("domain-suffix,").substringBefore(',').trim()
+                "domain_suffix:$host"
+            }
+            clean.startsWith("domain,") -> {
+                val host = clean.removePrefix("domain,").substringBefore(',').trim()
+                "full:$host"
+            }
+            clean.startsWith("domain-keyword,") -> {
+                val host = clean.removePrefix("domain-keyword,").substringBefore(',').trim()
+                "domain_suffix:$host"
+            }
+            clean.startsWith("ip-cidr,") -> clean.removePrefix("ip-cidr,").substringBefore(',').trim()
+            clean.startsWith("ip-cidr6,") -> clean.removePrefix("ip-cidr6,").substringBefore(',').trim()
+            else -> null
+        }
+        if (clashMatch != null) {
+            clean = clashMatch
+        } else if (clean.startsWith("||") && clean.endsWith("^")) {
+            // Adblock rule format: ||ads.example.com^
+            clean = "domain_suffix:" + clean.removePrefix("||").removeSuffix("^")
+        } else if (clean.startsWith("0.0.0.0 ") || clean.startsWith("127.0.0.1 ")) {
+            // /etc/hosts format: 0.0.0.0 ads.example.com
+            clean = "full:" + clean.substringAfter(' ').trim()
+        }
+
+        if (clean.length > 253) return false
         val isCidr = clean.contains('/') && (clean.contains('.') || clean.contains(':'))
         if (isCidr) {
             val parts = clean.split('/')
@@ -651,6 +841,7 @@ object GeoDatParser {
             .removePrefix("domain:")
             .removePrefix("full:")
             .removePrefix("domain_suffix:")
+            .removePrefix("domain-suffix:")
             .removePrefix("*.")
             .removePrefix(".")
         val hasValidChars = stripped.isNotEmpty() &&
@@ -659,7 +850,7 @@ object GeoDatParser {
         if (looksLikeDomain) {
             val outRule = when {
                 clean.startsWith("*.") -> clean
-                clean.startsWith("domain:") || clean.startsWith("domain_suffix:") -> "*.$stripped"
+                clean.startsWith("domain:") || clean.startsWith("domain_suffix:") || clean.startsWith("domain-suffix:") -> "*.$stripped"
                 clean.startsWith("full:") -> stripped
                 else -> "*.$stripped"
             }

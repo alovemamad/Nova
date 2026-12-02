@@ -144,15 +144,15 @@ fun wallpaperStops(
         }
         return if (isDark) {
             listOf(
-                lerp(colorScheme.background, colorScheme.primaryContainer, 0.28f),
-                lerp(colorScheme.surface, colorScheme.tertiaryContainer, 0.18f),
-                lerp(colorScheme.background, Color.Black, 0.42f)
+                lerp(colorScheme.background, colorScheme.primaryContainer, 0.42f),
+                lerp(colorScheme.surface, colorScheme.tertiaryContainer, 0.30f),
+                lerp(colorScheme.background, Color.Black, 0.32f)
             )
         } else {
             listOf(
-                lerp(colorScheme.background, colorScheme.primaryContainer, 0.36f),
-                lerp(colorScheme.surface, colorScheme.tertiaryContainer, 0.24f),
-                lerp(colorScheme.background, colorScheme.secondaryContainer, 0.20f)
+                lerp(colorScheme.background, colorScheme.primaryContainer, 0.46f),
+                lerp(colorScheme.surface, colorScheme.tertiaryContainer, 0.30f),
+                lerp(colorScheme.background, colorScheme.secondaryContainer, 0.28f)
             )
         }
     }
@@ -185,8 +185,8 @@ fun wallpaperGlowPair(
 ): Pair<Color, Color> = when {
     wallpaper == GlassWallpaper.PLAIN -> Color.Transparent to Color.Transparent
     dynamicColor -> {
-        val a = accent.copy(alpha = if (isDark) 0.28f else 0.24f)
-        val b = secondaryAccent.copy(alpha = if (isDark) 0.24f else 0.20f)
+        val a = accent.copy(alpha = if (isDark) 0.42f else 0.34f)
+        val b = secondaryAccent.copy(alpha = if (isDark) 0.36f else 0.28f)
         a to b
     }
     wallpaper == GlassWallpaper.LAGOON -> {

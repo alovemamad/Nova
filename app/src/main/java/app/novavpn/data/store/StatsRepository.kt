@@ -38,7 +38,7 @@ class StatsRepository(private val context: Context) {
     }
 
     suspend fun recordSession(session: SessionRecord) {
-        if (session.downloadBytes <= 0 && session.uploadBytes <= 0 && session.durationSec < 2) return
+        if (session.downloadBytes <= 0 && session.uploadBytes <= 0 && session.durationSec < 1) return
         mutex.withLock {
             context.statsDataStore.edit { prefs ->
                 val todayEpoch = LocalDate.now().toEpochDay()

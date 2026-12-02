@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Nova VPN"
+rootProject.name = "Nova"
 
 include(":app")

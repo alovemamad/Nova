@@ -88,6 +88,7 @@ import app.novavpn.ui.glass.layerBackdrop
 import app.novavpn.ui.glass.rememberGlassChromeBackdrops
 import app.novavpn.ui.glass.rememberGlassTilt
 import app.novavpn.ui.glass.tvReadOnlyFocusable
+import app.novavpn.ui.extensions.ExtensionsScreen
 import app.novavpn.ui.home.HomeScreen
 import app.novavpn.ui.onboarding.OnboardingScreen
 import app.novavpn.ui.profiles.ProfilesScreen
@@ -104,6 +105,7 @@ private fun destinationIndex(route: String?): Int = when {
     route == null -> 0
     route.contains("Profiles") -> 1
     route.contains("Stats") -> 2
+    route.contains("Extensions") -> 4
     route.contains("Settings") -> 3
     else -> 0
 }
@@ -154,6 +156,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val geoDiagnostics by viewModel.geoDiagnostics.collectAsStateWithLifecycle()
         val unresolvedGeoTags by viewModel.unresolvedGeoTags.collectAsStateWithLifecycle()
         val geoActionError by viewModel.geoActionError.collectAsStateWithLifecycle()
+        val installingExtensionIds by viewModel.installingExtensionIds.collectAsStateWithLifecycle()
         val compiledGeoPreview by viewModel.compiledGeoPreview.collectAsStateWithLifecycle()
         val domainTestResult by viewModel.domainTestResult.collectAsStateWithLifecycle()
         val domainTestRunning by viewModel.domainTestRunning.collectAsStateWithLifecycle()
@@ -374,8 +377,14 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         val currentDest: NovaDestination = when {
                             backStack?.destination?.hasRoute<NovaDestination.Profiles>() == true -> NovaDestination.Profiles
                             backStack?.destination?.hasRoute<NovaDestination.Stats>() == true -> NovaDestination.Stats
+                            backStack?.destination?.hasRoute<NovaDestination.Extensions>() == true -> NovaDestination.Extensions
                             backStack?.destination?.hasRoute<NovaDestination.Settings>() == true -> NovaDestination.Settings
                             else -> NovaDestination.Home
+                        }
+                        val barDest: NovaDestination = if (currentDest == NovaDestination.Extensions) {
+                            NovaDestination.Settings
+                        } else {
+                            currentDest
                         }
 
                         var tabBarShrunk by remember { mutableStateOf(false) }
@@ -383,12 +392,18 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                             tabBarShrunk = false
                         }
 
-                        val navigateTo: (NovaDestination) -> Unit = remember(navController) {
+                        val navigateTo: (NovaDestination) -> Unit = remember(navController, currentDest) {
                             { target ->
-                                navController.navigate(target) {
-                                    popUpTo<NovaDestination.Home> { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
+                                if (currentDest == NovaDestination.Extensions && target == NovaDestination.Settings) {
+                                    navController.popBackStack<NovaDestination.Settings>(inclusive = false)
+                                } else {
+                                    navController.navigate(target) {
+                                        popUpTo<NovaDestination.Home> {
+                                            saveState = currentDest != NovaDestination.Extensions
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = currentDest != NovaDestination.Extensions || target != NovaDestination.Settings
+                                    }
                                 }
                             }
                         }
@@ -412,7 +427,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                 Row(modifier = Modifier.fillMaxSize()) {
                                     if (useRail) {
                                         GlassNavigationRail(
-                                            current = currentDest,
+                                            current = barDest,
                                             onSelect = navigateTo
                                         )
                                     }
@@ -589,7 +604,21 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSetUseFullIranDat = { enabled -> viewModel.setUseFullIranDatDirectList(enabled) },
                                                         onSetApplyOnChainedRoutes = { enabled -> viewModel.setApplyGeoDirectOnChainedRoutes(enabled) },
                                                         onSetDebugConnections = { enabled -> viewModel.setDebugConnections(enabled) },
+                                                        onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
+                                                        onTabBarShrinkChanged = { tabBarShrunk = it }
+                                                    )
+                                                }
+                                                composable<NovaDestination.Extensions> {
+                                                    ExtensionsScreen(
+                                                        settings = settings,
+                                                        geoResources = geoResources,
+                                                        installingIds = installingExtensionIds,
+                                                        onInstallPlugin = { plugin -> viewModel.installExtensionPlugin(plugin) },
+                                                        onInstallRecommendedPack = { pack -> viewModel.installRecommendedExtensions(pack) },
+                                                        onDeleteResource = { id -> viewModel.deleteGeoResource(id) },
+                                                        onRefreshResource = { id -> viewModel.refreshGeoResource(id) },
+                                                        onBack = { navController.popBackStack() },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
                                                 }
@@ -603,7 +632,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
                                         if (!useRail) {
                                             GlassTabBar(
-                                                current = currentDest,
+                                                current = barDest,
                                                 onSelect = navigateTo,
                                                 shrunk = tabBarShrunk && settings.glass.shrinkTabBar,
                                                 backdrop = chrome.combined,

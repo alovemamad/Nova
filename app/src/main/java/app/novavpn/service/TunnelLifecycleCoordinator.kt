@@ -121,8 +121,12 @@ class TunnelLifecycleCoordinator(
         startLocked(useFreshScan = useFreshScan, keepExistingTun = false)
     }
 
-    suspend fun reconnect(useFreshScan: Boolean, keepTunOpen: Boolean) = lifecycleMutex.withLock {
-        if (isUserStopping || isPaused) return@withLock
+    suspend fun reconnect(
+        useFreshScan: Boolean,
+        keepTunOpen: Boolean,
+        forceFreshStart: Boolean = false
+    ) = lifecycleMutex.withLock {
+        if (isUserStopping || (isPaused && !forceFreshStart)) return@withLock
         startLocked(useFreshScan = useFreshScan, keepExistingTun = keepTunOpen)
     }
 

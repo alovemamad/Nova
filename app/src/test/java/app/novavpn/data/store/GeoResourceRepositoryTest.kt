@@ -54,10 +54,16 @@ class GeoResourceRepositoryTest {
     }
 
     @Test
-    fun `isValidDatFileName accepts dot dat case insensitively and rejects others`() {
+    fun `isValidGeoFileName accepts dat srs db txt yaml acl case insensitively and rejects others`() {
         assertTrue(GeoResourceRepository.isValidDatFileName("geosite.dat"))
         assertTrue(GeoResourceRepository.isValidDatFileName("GEOIP.DAT"))
-        assertFalse(GeoResourceRepository.isValidDatFileName("geosite.txt"))
+        assertTrue(GeoResourceRepository.isValidDatFileName("geosite-ir.srs"))
+        assertTrue(GeoResourceRepository.isValidDatFileName("geoip.db"))
+        assertTrue(GeoResourceRepository.isValidDatFileName("geosite.txt"))
+        assertTrue(GeoResourceRepository.isValidDatFileName("clash_rules.yaml"))
+        assertTrue(GeoResourceRepository.isValidDatFileName("hysteria.acl"))
+        assertFalse(GeoResourceRepository.isValidDatFileName("payload.exe"))
+        assertFalse(GeoResourceRepository.isValidDatFileName("archive.zip"))
         assertFalse(GeoResourceRepository.isValidDatFileName("no_extension"))
     }
 

@@ -66,17 +66,24 @@ class TunnelStartOrchestrator(
     fun resolveCandidateRoutes(
         profile: VpnProfile,
         settings: AppSettings,
-        networkKey: String
+        networkKey: String,
+        allowCrossRouteFallback: Boolean = false,
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
     ): List<RouteChain> {
-        return if (profile.routeChain == RouteChain.SMART_AUTO) {
+        val ordered = if (profile.routeChain == RouteChain.SMART_AUTO || allowCrossRouteFallback) {
             val cached = settings.bestRoutePerNetwork[networkKey]
             buildList {
                 if (cached != null) add(cached)
+                if (profile.routeChain != RouteChain.SMART_AUTO) add(profile.routeChain)
                 ReconnectStateMachine.SMART_AUTO_FALLBACK_ORDER.forEach { if (it !in this) add(it) }
             }
         } else {
             listOf(profile.routeChain)
         }
+        if (excludedRoutesOnFailover.isEmpty()) return ordered
+        val fresh = ordered.filterNot { it in excludedRoutesOnFailover }
+        val excluded = ordered.filter { it in excludedRoutesOnFailover }
+        return fresh + excluded
     }
 
     internal data class LaunchCandidate(
@@ -135,9 +142,17 @@ class TunnelStartOrchestrator(
         profile: VpnProfile,
         settings: AppSettings,
         networkKey: String,
-        useFreshScan: Boolean
+        useFreshScan: Boolean,
+        allowCrossRouteFallback: Boolean = false,
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
     ): List<LaunchCandidate> {
-        val routes = resolveCandidateRoutes(profile, settings, networkKey)
+        val routes = resolveCandidateRoutes(
+            profile = profile,
+            settings = settings,
+            networkKey = networkKey,
+            allowCrossRouteFallback = allowCrossRouteFallback,
+            excludedRoutesOnFailover = excludedRoutesOnFailover
+        )
         val supportsMasqueCarrier = profile.aetherProtocol in setOf(
             AetherProtocol.MASQUE,
             AetherProtocol.WARP_IN_MASQUE,
@@ -271,7 +286,9 @@ class TunnelStartOrchestrator(
         useFreshScan: Boolean,
         isCancelled: () -> Boolean,
         onProbeProgress: (String) -> Unit,
-        verifyHttpsAfterCoreStart: Boolean = true
+        verifyHttpsAfterCoreStart: Boolean = true,
+        allowCrossRouteFallback: Boolean = false,
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
         val compiledGeo = geoRepo?.compileRulesForProfile(
@@ -305,7 +322,8 @@ class TunnelStartOrchestrator(
                 startOverallMs = startOverallMs,
                 isCancelled = isCancelled,
                 onProbeProgress = onProbeProgress,
-                verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
+                verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart,
+                excludedRoutesOnFailover = excludedRoutesOnFailover
             )
         }
 
@@ -319,7 +337,9 @@ class TunnelStartOrchestrator(
             startOverallMs = startOverallMs,
             isCancelled = isCancelled,
             onProbeProgress = onProbeProgress,
-            verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
+            verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart,
+            allowCrossRouteFallback = allowCrossRouteFallback,
+            excludedRoutesOnFailover = excludedRoutesOnFailover
         )
     }
 
@@ -465,23 +485,36 @@ class TunnelStartOrchestrator(
         startOverallMs: Long,
         isCancelled: () -> Boolean,
         onProbeProgress: (String) -> Unit,
-        verifyHttpsAfterCoreStart: Boolean = true
+        verifyHttpsAfterCoreStart: Boolean = true,
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
     ): CoreProbeOutcome {
         val nowMs = nowMsProvider()
         val hasPsiphon = backend.hasPsiphonBinary()
         val hasTor = backend.hasTorBinary()
         val pool = SmartAutoScorer.buildCandidatePool(profile, hasPsiphon = hasPsiphon, hasTor = hasTor)
         var networkScores = settings.smartAutoScores[networkKey].orEmpty()
-        val ranked = SmartAutoScorer.rankCandidates(pool, networkScores, nowMs)
+        val rankedRaw = SmartAutoScorer.rankCandidates(pool, networkScores, nowMs)
+        val ranked = if (excludedRoutesOnFailover.isEmpty()) {
+            rankedRaw
+        } else {
+            rankedRaw.filterNot { it.route in excludedRoutesOnFailover } +
+                rankedRaw.filter { it.route in excludedRoutesOnFailover }
+        }
 
         val canTrustQuickCache = !useFreshScan &&
+            excludedRoutesOnFailover.isEmpty() &&
             profile.customEndpoint.isBlank() &&
             settings.preferLastGoodGateway &&
             !settings.lastConnectFailed &&
             settings.lastSuccessfulNetworkKey == networkKey
 
         val bestFast = SmartAutoScorer.selectBestNonDemotedFastCandidate(ranked, networkScores, nowMs)
-            ?: if (canTrustQuickCache) ranked.firstOrNull { it.route != RouteChain.TOR_ONLY && it.route != RouteChain.AETHER_TOR } else null
+            ?.takeIf { it.route !in excludedRoutesOnFailover }
+            ?: if (canTrustQuickCache) ranked.firstOrNull {
+                it.route != RouteChain.TOR_ONLY &&
+                    it.route != RouteChain.AETHER_TOR &&
+                    it.route !in excludedRoutesOnFailover
+            } else null
 
         val alternativesTried = mutableListOf<String>()
         var lastError = "Failed to establish tunnel core"
@@ -780,9 +813,18 @@ class TunnelStartOrchestrator(
         startOverallMs: Long,
         isCancelled: () -> Boolean,
         onProbeProgress: (String) -> Unit,
-        verifyHttpsAfterCoreStart: Boolean
+        verifyHttpsAfterCoreStart: Boolean,
+        allowCrossRouteFallback: Boolean = false,
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
     ): CoreProbeOutcome {
-        val candidates = buildLaunchCandidates(profile, settings, networkKey, useFreshScan)
+        val candidates = buildLaunchCandidates(
+            profile = profile,
+            settings = settings,
+            networkKey = networkKey,
+            useFreshScan = useFreshScan,
+            allowCrossRouteFallback = allowCrossRouteFallback,
+            excludedRoutesOnFailover = excludedRoutesOnFailover
+        )
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
         val auth: SessionProxyAuth? = null
         val nonVpnDns = coreManager.nonVpnDnsServers()

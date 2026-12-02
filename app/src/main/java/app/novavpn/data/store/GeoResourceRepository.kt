@@ -160,9 +160,9 @@ class GeoResourceRepository(private val context: Context) {
     suspend fun importFromUri(uri: Uri): Result<GeoResourceItem> = withContext(Dispatchers.IO) {
         val rawName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "geo_resource.dat"
         val cleanName = sanitizeDisplayName(rawName)
-        if (!isValidDatFileName(cleanName)) {
+        if (!isValidGeoFileName(cleanName)) {
             return@withContext Result.failure(
-                GeoValidationException.InvalidDatFile("Only valid .dat geo-resource files are supported ($cleanName)")
+                GeoValidationException.InvalidDatFile("Unsupported geo-resource format ($cleanName). Supported: .dat, .srs, .db, .txt, .yaml, .acl")
             )
         }
 
@@ -198,7 +198,7 @@ class GeoResourceRepository(private val context: Context) {
                 ?: run {
                     partFile.delete()
                     return@withContext Result.failure(
-                        GeoValidationException.InvalidDatFile("File is not a valid V2Ray .dat database or CIDR/domain list")
+                        GeoValidationException.InvalidDatFile("File is not a valid geo database (.dat/.srs/.db) or routing rule list")
                     )
                 }
             atomicReplaceFile(partFile, targetFile)
@@ -272,7 +272,7 @@ class GeoResourceRepository(private val context: Context) {
                 ?: run {
                     partFile.delete()
                     return@withContext Result.failure(
-                        GeoValidationException.InvalidDatFile("Downloaded file is not a valid V2Ray .dat database or rule list")
+                        GeoValidationException.InvalidDatFile("Downloaded file is not a valid geo database (.dat/.srs/.db) or rule list")
                     )
                 }
             atomicReplaceFile(partFile, targetFile)
@@ -444,7 +444,7 @@ class GeoResourceRepository(private val context: Context) {
         profile: VpnProfile,
         settings: AppSettings = AppSettings(),
         effectiveRoute: RouteChain = profile.routeChain,
-        maxPerDirection: Int = 512,
+        maxPerDirection: Int = Int.MAX_VALUE,
         connectInProgress: Boolean = false
     ): GeoDatParser.CompiledProfileGeoRules = withContext(Dispatchers.IO) {
         val readyItems = _resources.value.filter { it.status == GeoResourceStatus.READY }
@@ -591,7 +591,7 @@ class GeoResourceRepository(private val context: Context) {
                 totalBytes += read
                 if (totalBytes > MAX_RESOURCE_BYTES) {
                     return Result.failure(
-                        GeoValidationException.InvalidDatFile("Resource exceeds maximum supported size (150 MB)")
+                        GeoValidationException.InvalidDatFile("Resource exceeds maximum supported size (256 MB)")
                     )
                 }
                 digest.update(buffer, 0, read)
@@ -667,7 +667,10 @@ class GeoResourceRepository(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_RESOURCE_BYTES = 150L * 1024L * 1024L
+        private const val MAX_RESOURCE_BYTES = 256L * 1024L * 1024L
+        private val SUPPORTED_EXTENSIONS = setOf(
+            "dat", "srs", "db", "txt", "yaml", "yml", "acl", "list", "conf"
+        )
 
         fun validateUrl(raw: String): Result<String> {
             val trimmed = raw.trim()
@@ -687,9 +690,12 @@ class GeoResourceRepository(private val context: Context) {
             return Result.success(trimmed)
         }
 
-        fun isValidDatFileName(name: String): Boolean {
-            return name.trim().lowercase(Locale.US).endsWith(".dat")
+        fun isValidGeoFileName(name: String): Boolean {
+            val ext = name.trim().lowercase(Locale.US).substringAfterLast('.', "")
+            return ext in SUPPORTED_EXTENSIONS
         }
+
+        fun isValidDatFileName(name: String): Boolean = isValidGeoFileName(name)
 
         fun deriveDatNameFromUrl(url: String, customName: String? = null): String {
             val chosen = customName?.trim().takeUnless { it.isNullOrEmpty() }
@@ -699,7 +705,7 @@ class GeoResourceRepository(private val context: Context) {
                     ?.takeIf { it.isNotBlank() }
                 ?: "resource_${System.currentTimeMillis()}.dat"
             val sanitized = sanitizeDisplayName(chosen)
-            return if (sanitized.lowercase(Locale.US).endsWith(".dat")) sanitized else "$sanitized.dat"
+            return if (isValidGeoFileName(sanitized)) sanitized else "$sanitized.dat"
         }
 
         private fun sanitizeDisplayName(name: String): String {
@@ -750,7 +756,7 @@ class GeoResourceRepository(private val context: Context) {
             effectiveRoute: RouteChain = profile.routeChain,
             denyList: Set<String> = GeoRulePolicy.DEFAULT_DENY_LIST,
             curatedIranList: List<String> = GeoRulePolicy.DEFAULT_CURATED_IRAN_LIST,
-            maxPerDirection: Int = 512,
+            maxPerDirection: Int = Int.MAX_VALUE,
             compiledTagCache: ConcurrentHashMap<String, GeoDatParser.ExtractedGeoRules>? = null,
             connectInProgress: Boolean = false,
             missingTagLogGate: MissingGeoTagLogGate? = null,
@@ -809,7 +815,7 @@ class GeoResourceRepository(private val context: Context) {
                         item.format == GeoResourceFormat.TEXT_RULES ||
                         item.format == GeoResourceFormat.UNKNOWN)
                 ) {
-                    val proxyExtracted = extractCached(item, setOf("proxy"), 8192)
+                    val proxyExtracted = extractCached(item, setOf("proxy"), Int.MAX_VALUE)
                     forceProxyRules.addAll(proxyExtracted.domains.map { GeoRulePolicy.normalizeRuleKey(it) })
                 }
             }
@@ -848,7 +854,11 @@ class GeoResourceRepository(private val context: Context) {
                 directCidrSource.putIfAbsent(norm, sourceTag)
             }
 
-            val extractLimit = (maxPerDirection * 4).coerceAtLeast(1024)
+            val extractLimit = if (maxPerDirection >= Int.MAX_VALUE / 4) {
+                Int.MAX_VALUE
+            } else {
+                (maxPerDirection * 4).coerceAtLeast(1024)
+            }
             val wantsIranCurated = !skipForChain && !disabledAll &&
                 (directGeoSiteTags.any { it in BIG_IRAN_DAT_SITE_TAGS } || "ir" in directGeoIpTags)
 
@@ -987,10 +997,12 @@ class GeoResourceRepository(private val context: Context) {
             val orderedBlockDomains = blockDomainSource.keys
                 .sortedBy { if (it.startsWith("*.")) 0 else 1 }
 
-            val dCidrs = directCidrSource.keys.take(maxPerDirection)
-            val dDomains = combinedDirectDomains.take((maxPerDirection - dCidrs.size).coerceAtLeast(0))
-            val bCidrs = blockCidrSource.keys.take(maxPerDirection)
-            val bDomains = orderedBlockDomains.take((maxPerDirection - bCidrs.size).coerceAtLeast(0))
+            val dCidrs = if (maxPerDirection == Int.MAX_VALUE) directCidrSource.keys.toList() else directCidrSource.keys.take(maxPerDirection)
+            val dDomainsBudget = if (maxPerDirection == Int.MAX_VALUE) Int.MAX_VALUE else (maxPerDirection - dCidrs.size).coerceAtLeast(0)
+            val dDomains = if (dDomainsBudget == Int.MAX_VALUE) combinedDirectDomains else combinedDirectDomains.take(dDomainsBudget)
+            val bCidrs = if (maxPerDirection == Int.MAX_VALUE) blockCidrSource.keys.toList() else blockCidrSource.keys.take(maxPerDirection)
+            val bDomainsBudget = if (maxPerDirection == Int.MAX_VALUE) Int.MAX_VALUE else (maxPerDirection - bCidrs.size).coerceAtLeast(0)
+            val bDomains = if (bDomainsBudget == Int.MAX_VALUE) orderedBlockDomains else orderedBlockDomains.take(bDomainsBudget)
 
             // Source attribution & compiled entries for preview UI + Domain Tester
             val sourceCounts = LinkedHashMap<String, Int>()
@@ -1158,13 +1170,13 @@ class GeoResourceRepository(private val context: Context) {
                     val tags = GeoDatParser.inspectAllTags(file, item.name)
                     return GeoDatParser.ExtractedGeoRules(availableTags = tags)
                 }
-                val key = "${item.id}:${item.sha256}:${wantedTags.sorted().joinToString(",")}:512"
+                val key = "${item.id}:${item.sha256}:${wantedTags.sorted().joinToString(",")}:unlimited"
                 compiledTagCache?.get(key)?.let { return it }
                 val extracted = GeoDatParser.extractRulesForTags(
                     file = file,
                     requestedTags = wantedTags,
                     fileTagHint = item.name,
-                    maxRules = 512
+                    maxRules = Int.MAX_VALUE
                 )
                 if (compiledTagCache != null) {
                     if (compiledTagCache.size > 64) compiledTagCache.clear()
@@ -1175,17 +1187,23 @@ class GeoResourceRepository(private val context: Context) {
 
             for (item in readyItems) {
                 var inspectedAny = false
-                if (wantedGeoIpTags.isNotEmpty() &&
-                    (item.format == GeoResourceFormat.V2RAY_GEOIP || item.format == GeoResourceFormat.TEXT_RULES || item.format == GeoResourceFormat.UNKNOWN)
-                ) {
+                val isGeoIpCapable = item.format == GeoResourceFormat.V2RAY_GEOIP ||
+                    item.format == GeoResourceFormat.TEXT_RULES ||
+                    item.format == GeoResourceFormat.SINGBOX_SRS ||
+                    item.format == GeoResourceFormat.SINGBOX_DB ||
+                    item.format == GeoResourceFormat.UNKNOWN
+                val isGeoSiteCapable = item.format == GeoResourceFormat.V2RAY_GEOSITE ||
+                    item.format == GeoResourceFormat.TEXT_RULES ||
+                    item.format == GeoResourceFormat.SINGBOX_SRS ||
+                    item.format == GeoResourceFormat.SINGBOX_DB ||
+                    item.format == GeoResourceFormat.UNKNOWN
+                if (wantedGeoIpTags.isNotEmpty() && isGeoIpCapable) {
                     val res = extractCachedForKind(item, wantedGeoIpTags)
                     matchedGeoIp.addAll(res.matchedTags)
                     availableTags.addAll(res.availableTags)
                     inspectedAny = true
                 }
-                if (wantedGeoSiteTags.isNotEmpty() &&
-                    (item.format == GeoResourceFormat.V2RAY_GEOSITE || item.format == GeoResourceFormat.TEXT_RULES || item.format == GeoResourceFormat.UNKNOWN)
-                ) {
+                if (wantedGeoSiteTags.isNotEmpty() && isGeoSiteCapable) {
                     val res = extractCachedForKind(item, wantedGeoSiteTags)
                     matchedGeoSite.addAll(res.matchedTags)
                     availableTags.addAll(res.availableTags)

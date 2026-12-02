@@ -87,6 +87,33 @@ class ReconnectStateMachine(
         scheduleReconnectLocked(DropReason.CORE_EXITED)
     }
 
+    fun onRouteStalled(reason: DropReason = DropReason.PING_TIMEOUT): ReconnectDecision = synchronized(lock) {
+        if (!_state.isOnline) {
+            _state = _state.copy(waitingForNetwork = true)
+            return@synchronized ReconnectDecision(
+                action = ReconnectActionType.WAIT_FOR_NETWORK,
+                dropReason = DropReason.NETWORK_LOST
+            )
+        }
+        val nextAttempt = _state.attemptCount + 1
+        if (nextAttempt > _state.maxAttempts) {
+            _state = _state.copy(attemptCount = nextAttempt)
+            return@synchronized ReconnectDecision(
+                action = ReconnectActionType.STOP_FAILED,
+                nextAttemptCount = nextAttempt,
+                dropReason = reason
+            )
+        }
+        _state = _state.copy(attemptCount = nextAttempt, consecutivePingFailures = 0)
+        ReconnectDecision(
+            action = ReconnectActionType.SWITCH_ROUTE_AND_RECONNECT,
+            delayMs = 800L,
+            useFreshScan = true,
+            nextAttemptCount = nextAttempt,
+            dropReason = reason
+        )
+    }
+
     fun onNetworkLost(): ReconnectDecision = synchronized(lock) {
         _state = _state.copy(isOnline = false, waitingForNetwork = true)
         ReconnectDecision(
@@ -149,8 +176,13 @@ class ReconnectStateMachine(
         val exp = 1L shl min(nextAttempt - 1, 5)
         val backoff = min(_state.baseBackoffMs * exp, _state.maxBackoffMs)
         val forceFreshScan = !_state.preferLastGoodGateway || nextAttempt >= 2
+        val action = if (nextAttempt >= 3) {
+            ReconnectActionType.SWITCH_ROUTE_AND_RECONNECT
+        } else {
+            ReconnectActionType.RECONNECT_WITH_DELAY
+        }
         return ReconnectDecision(
-            action = ReconnectActionType.RECONNECT_WITH_DELAY,
+            action = action,
             delayMs = backoff,
             useFreshScan = forceFreshScan,
             nextAttemptCount = nextAttempt,

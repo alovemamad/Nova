@@ -1,18 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Nova VPN</string>
+    <string name="app_name">Nova</string>
+    <string name="home_brand_title">Nova ❤️‍🔥</string>
     <string name="nav_home">Home</string>
     <string name="nav_profiles">Profiles</string>
     <string name="nav_stats">Stats</string>
     <string name="nav_settings">Settings</string>
-    <string name="tile_label">Nova VPN</string>
-    <string name="widget_description">Quickly connect or pause Nova VPN from your home screen</string>
+    <string name="tile_label">Nova</string>
+    <string name="widget_description">Quickly connect or pause Nova from your home screen</string>
     <string name="notif_channel_vpn">VPN Connection</string>
-    <string name="notif_channel_vpn_desc">Persistent status, live speed, and quick controls while Nova VPN is active</string>
+    <string name="notif_channel_vpn_desc">Persistent status, live speed, and quick controls while Nova is active</string>
     <string name="notif_channel_alerts">VPN System Alerts</string>
     <string name="notif_channel_alerts_desc">Important notices such as boot start requirements</string>
-    <string name="boot_fgs_blocked_title">Nova VPN needs a tap to connect</string>
-    <string name="boot_fgs_blocked_body">Android restricted automatic background VPN startup after boot. Tap to open Nova VPN and connect.</string>
+    <string name="boot_fgs_blocked_title">Nova needs a tap to connect</string>
+    <string name="boot_fgs_blocked_body">Android restricted automatic background VPN startup after boot. Tap to open Nova and connect.</string>
     <string name="notif_action_disconnect">Disconnect</string>
     <string name="action_disconnect_completely">Disconnect completely</string>
     <string name="notif_action_pause">Pause</string>
@@ -56,8 +57,8 @@
     <string name="home_paused_banner_body">TUN is closed. App traffic currently goes direct over your regular network without VPN protection.</string>
 
     <!-- Controls -->
-    <string name="ctrl_connect_desc">Connect Nova VPN</string>
-    <string name="ctrl_disconnect_desc">Disconnect Nova VPN</string>
+    <string name="ctrl_connect_desc">Connect Nova</string>
+    <string name="ctrl_disconnect_desc">Disconnect Nova</string>
     <string name="ctrl_active">ACTIVE</string>
     <string name="ctrl_linking">LINKING</string>
     <string name="ctrl_paused">PAUSED</string>
@@ -81,10 +82,18 @@
 
     <!-- Onboarding -->
     <string name="onb_skip">Skip</string>
-    <string name="onb_welcome_title">Welcome to Nova VPN</string>
-    <string name="onb_welcome_body">Multi-engine encrypted tunneling powered by Aether (MASQUE / WireGuard), Psiphon, and Tor — wrapped in adaptive Liquid Glass.</string>
-    <string name="onb_routing_title">Smart Adaptive Routing</string>
-    <string name="onb_routing_body">Smart Auto probes your network with real HTTPS checks and remembers the fastest route per Wi-Fi or mobile carrier, with sing-box gVisor TUN and automatic fallback.</string>
+    <string name="onb_welcome_title">Welcome to Nova ❤️‍🔥</string>
+    <string name="onb_welcome_body">One large hero button connects or completely disconnects your VPN, while the Pause button right below temporarily suspends the tunnel.</string>
+    <string name="onb_routing_title">Multi-Core &amp; Auto-Failover</string>
+    <string name="onb_routing_body">If sing-box, hev-socks5, or any upstream route stalls, Nova automatically switches to a healthy backup core—and reconnects cleanly whenever you change core or network rules.</string>
+    <string name="onb_extensions_title">Geo Extensions &amp; Full History</string>
+    <string name="onb_extensions_body">Install core-matched .srs rule-sets or .dat/.yaml geo lists from the Extensions store with one tap, and track every TUN &amp; upstream engine in session history.</string>
+    <string name="onb_badge_hero_power">Hero On / Off</string>
+    <string name="onb_badge_quick_pause">Quick Pause</string>
+    <string name="onb_badge_auto_failover">Auto-Failover</string>
+    <string name="onb_badge_auto_reconnect">Auto-Reconnect</string>
+    <string name="onb_badge_geo_extensions">Core Extensions</string>
+    <string name="onb_badge_history_all_cores">All Cores Logged</string>
     <string name="onb_perms_title">Permissions &amp; Reliability</string>
     <string name="onb_vpn_perm">VPN Tunnel Permission</string>
     <string name="onb_vpn_granted">Granted</string>
@@ -134,7 +143,7 @@
     <string name="settings_always_on">System Kill Switch (Always-on VPN)</string>
     <string name="settings_always_on_desc">Enable Always-on VPN &amp; Block connections without VPN in Android settings</string>
     <string name="settings_always_on_dialog_title">System-Level Kill Switch</string>
-    <string name="settings_always_on_dialog_body">Android provides the real device-wide kill switch in system VPN settings:\n\n1. Tap Open VPN Settings below.\n2. Select Nova VPN (gear icon).\n3. Turn on \"Always-on VPN\" and \"Block connections without VPN\".\n\nAlso keep \"Protect Traffic During Reconnect\" enabled so Nova VPN holds the TUN interface during core restarts.</string>
+    <string name="settings_always_on_dialog_body">Android provides the real device-wide kill switch in system VPN settings:\n\n1. Tap Open VPN Settings below.\n2. Select Nova (gear icon).\n3. Turn on \"Always-on VPN\" and \"Block connections without VPN\".\n\nAlso keep \"Protect Traffic During Reconnect\" enabled so Nova holds the TUN interface during core restarts.</string>
     <string name="settings_open_vpn_settings">Open VPN Settings</string>
     <string name="settings_auto_connect">Auto-Connect Rules</string>
     <string name="settings_disabled">Disabled</string>
@@ -221,7 +230,7 @@
     <string name="stats_total_up">Total Tunnel Upload</string>
     <string name="stats_recent_sessions">Recent Sessions</string>
     <string name="stats_no_sessions">No completed sessions yet</string>
-    <string name="stats_no_sessions_sub">Connect Nova VPN to track tunnel bandwidth and history</string>
+    <string name="stats_no_sessions_sub">Connect Nova to track tunnel bandwidth and history</string>
     <string name="stats_diag_title">Network Health Check</string>
     <string name="stats_diag_sub">DNS leak, IPv6 leak, 3-endpoint latency &amp; MTU probe</string>
     <string name="stats_run_test">Run Test</string>
@@ -273,19 +282,20 @@
     <string name="profile_independent_badge">No Country Needed</string>
     <string name="home_aether_no_country_desc">Independent profile — connects directly without selecting a country. Tap a flag below only if you want to switch to Aether → Psiphon.</string>
 
-    <!-- Geo-Resource (.dat) Manager -->
-    <string name="settings_geo_resources">Geo-Resource Files (.dat)</string>
-    <string name="settings_geo_resources_desc">Manage local files, remote URLs, and QR-imported .dat sources</string>
+    <!-- Geo-Resource & Extensions Manager -->
+    <string name="settings_geo_resources">Geo-Resource Files</string>
+    <string name="settings_geo_resources_desc">Unlimited local files, URLs, and QR sources (.dat, .srs, .yaml, .txt, .acl)</string>
     <string name="settings_geo_count">%1$d resources</string>
     <string name="geo_title">Geo-Resource Files</string>
-    <string name="geo_subtitle">Manage .dat geoip &amp; geosite files from storage, URL, or QR</string>
-    <string name="geo_add_file">Add .dat File</string>
+    <string name="geo_subtitle">Import any .dat, .srs, .db, .yaml, .txt, or .acl resource with no artificial limits</string>
+    <string name="geo_add_file">Add Geo File</string>
     <string name="geo_add_url">Add URL</string>
     <string name="geo_scan_qr">Scan QR</string>
+    <string name="geo_open_extensions">Browse Extensions</string>
     <string name="geo_update_all">Update Resources</string>
     <string name="geo_updating_all">Updating resources…</string>
     <string name="geo_empty">No geo-resource files added yet</string>
-    <string name="geo_empty_sub">Import a local .dat file, paste a resource URL, or scan a QR code.</string>
+    <string name="geo_empty_sub">Import any local .dat/.srs/.txt/.yaml file, install from Extensions, paste a URL, or scan QR.</string>
     <string name="geo_source_local">Local File</string>
     <string name="geo_source_url">URL</string>
     <string name="geo_last_updated">Updated: %1$s</string>
@@ -293,14 +303,14 @@
     <string name="geo_status_updating">Updating…</string>
     <string name="geo_status_error">Error</string>
     <string name="geo_url_dialog_title">Add Geo-Resource by URL</string>
-    <string name="geo_url_hint">https://example.com/geosite.dat</string>
-    <string name="geo_name_hint">Custom filename (optional, .dat)</string>
+    <string name="geo_url_hint">https://example.com/geosite-ir.srs</string>
+    <string name="geo_name_hint">Custom filename (optional, e.g. .dat or .srs)</string>
     <string name="geo_refresh_single">Update</string>
     <string name="geo_delete">Delete</string>
     <string name="geo_format_info">%1$s · %2$d entries%3$s</string>
     <string name="geo_core_compat">Compatible: Aether Core &amp; Sing-box</string>
     <string name="geo_unresolved_warning_title">Unresolved geo rules</string>
-    <string name="geo_unresolved_warning_body">Missing .dat rules for: %1$s. These rules are skipped during connect until a matching .dat file is imported.</string>
+    <string name="geo_unresolved_warning_body">Missing geo rules for: %1$s. These rules are skipped during connect until a matching resource file is imported.</string>
 
     <!-- 3-Day Auto Update Prompt -->
     <string name="update_modal_title">Update Available</string>
@@ -374,7 +384,7 @@
     <string name="stats_diag_copy_report">Copy report</string>
     <string name="stats_diag_share_report">Share report</string>
     <string name="stats_diag_report_copied">Diagnostic report copied (IPs &amp; keys masked)</string>
-    <string name="stats_diag_share_chooser">Share Nova VPN Diagnostic Report</string>
+    <string name="stats_diag_share_chooser">Share Nova Diagnostic Report</string>
     <string name="stats_speed_title">Speed &amp; Bufferbloat Test</string>
     <string name="stats_speed_sub">Downloads ~4 MB from Cloudflare on demand and checks latency under load</string>
     <string name="stats_speed_run">Run Speed Test</string>
@@ -448,10 +458,11 @@
     <string name="geo_disable_all_direct_toggle">Disable all geo direct rules</string>
     <string name="geo_disable_all_direct_desc">Route everything through VPN except built-in private LAN subnets</string>
     <string name="geo_use_full_dat_toggle">Use full iran.dat list</string>
-    <string name="geo_use_full_dat_desc">Warning: iran.dat contains thousands of alphabetical entries and the tunnel cap is 512; default curated Iranian allow-list is safer.</string>
+    <string name="geo_use_full_dat_desc">Includes all rules from imported files without truncation (curated lists are lighter on older devices).</string>
     <string name="geo_categories_title">iran.dat category guide</string>
     <string name="geo_categories_body">ads = trackers/ads (block) · proxy = filtered global sites (never direct) · ir = .ir domains (already covered by *.ir) · other = non-.ir Iranian services · tld-ir = .ir TLDs · all = combined list</string>
     <string name="geo_compiled_summary">Compiled cap: Direct %1$d/%2$d · Block %3$d/%4$d</string>
+    <string name="geo_compiled_summary_unlimited">Compiled rules (unlimited): Direct %1$d · Block %2$d</string>
     <string name="geo_truncated_badge">%1$s (%2$s): truncated %3$d of %4$d</string>
     <string name="geo_tag_count_badge">%1$s (%2$s): %3$d of %4$d</string>
     <string name="geo_preview_title">Compiled rules preview</string>
@@ -480,4 +491,96 @@
     <string name="diag_domain_tester_exclude_btn">Remove from direct rules</string>
     <string name="diag_domain_tester_excluded_toast">Excluded %1$s from direct rules (will use VPN)</string>
     <string name="diag_domain_tester_no_ips">none</string>
+
+    <!-- Core & Route Failover Notices -->
+    <string name="tun_hev_fallback_singbox_notice">hev-socks5 failed, switched to sing-box</string>
+    <string name="route_failover_switching_notice">Connection stalled — switching automatically to backup core</string>
+
+    <!-- Extensions (Geo & Routing Rule Store) -->
+    <string name="settings_extensions">Extensions</string>
+    <string name="settings_extensions_desc">Download core-compatible routing rulesets, ad-blockers &amp; security lists</string>
+    <string name="settings_extensions_badge">%1$d plugins</string>
+    <string name="ext_back">Back</string>
+    <string name="ext_title">Extensions</string>
+    <string name="ext_subtitle">Core-aware routing plugins from trusted GitHub rule repositories</string>
+    <string name="ext_active_core_singbox">Active Core: sing-box</string>
+    <string name="ext_active_core_hev">Active Core: hev-socks5 / Aether</string>
+    <string name="ext_active_core_singbox_desc">Native .srs rule-sets and universal .dat/.yaml files are automatically prioritized and auto-loaded by sing-box.</string>
+    <string name="ext_active_core_hev_desc">Compact .dat, .txt, .yaml, and .acl rule lists compatible with hev-socks5 and Aether core are recommended.</string>
+    <string name="ext_install_recommended_pack">Install Recommended Pack (%1$d)</string>
+    <string name="ext_recommended_pack_installed">Recommended Pack Installed</string>
+    <string name="ext_filter_recommended">Recommended</string>
+    <string name="ext_filter_all">All</string>
+    <string name="ext_filter_iran">Iran Routing</string>
+    <string name="ext_filter_ads">Ad Block</string>
+    <string name="ext_filter_security">Security</string>
+    <string name="ext_search_hint">Search plugins, repos, or tags…</string>
+    <string name="ext_compat_singbox">sing-box</string>
+    <string name="ext_compat_hev">hev / Aether</string>
+    <string name="ext_compat_universal">Universal</string>
+    <string name="ext_recommended_badge">Recommended</string>
+    <string name="ext_installed_badge">Installed</string>
+    <string name="ext_installing">Downloading…</string>
+    <string name="ext_install_action">Install</string>
+    <string name="ext_update_action">Update</string>
+    <string name="ext_delete_action">Remove</string>
+    <string name="ext_empty">No extension plugins match your filter.</string>
+    <string name="ext_install_success">Installed %1$s</string>
+    <string name="ext_install_failed">Failed to download extension</string>
+    <string name="ext_pack_done">Installed %1$d recommended extensions</string>
+    <string name="ext_pack_partial">Installed %1$d extensions (%2$d failed)</string>
+
+    <!-- Extension Catalog Descriptions -->
+    <string name="ext_c4u_srs_geosite_ir_title">Iran Domains Rule-Set (.srs)</string>
+    <string name="ext_c4u_srs_geosite_ir_desc">Comprehensive Iranian domains list in native sing-box binary rule-set format for fast zero-copy direct bypass.</string>
+    <string name="ext_c4u_srs_geoip_ir_title">Iran IP Ranges Rule-Set (.srs)</string>
+    <string name="ext_c4u_srs_geoip_ir_desc">Iranian CIDR IPv4/IPv6 ranges packaged as a native sing-box .srs rule-set for direct domestic IP routing.</string>
+    <string name="ext_c4u_srs_category_ir_title">Iranian Category Bundle (.srs)</string>
+    <string name="ext_c4u_srs_category_ir_desc">Combined Iranian banking, government, payment, and local service domains curated for sing-box direct routing.</string>
+    <string name="ext_c4u_srs_ads_all_title">Global Ad &amp; Tracker Block (.srs)</string>
+    <string name="ext_c4u_srs_ads_all_desc">Comprehensive ad, telemetry, and tracker domain rule-set natively compiled for sing-box blocking.</string>
+    <string name="ext_c4u_srs_ads_ir_title">Persian Ad &amp; Tracker Block (.srs)</string>
+    <string name="ext_c4u_srs_ads_ir_desc">Blocks Iranian ad networks, popups, and analytics trackers directly inside the sing-box core.</string>
+    <string name="ext_c4u_srs_malware_title">Malware Shield (.srs)</string>
+    <string name="ext_c4u_srs_malware_desc">Native sing-box rule-set blocking known malware delivery and command-and-control domains.</string>
+    <string name="ext_c4u_srs_phishing_title">Anti-Phishing Shield (.srs)</string>
+    <string name="ext_c4u_srs_phishing_desc">Blocks reported phishing and credential-theft domains in native sing-box format.</string>
+    <string name="ext_c4u_srs_cryptominers_title">Crypto-Miner Blocker (.srs)</string>
+    <string name="ext_c4u_srs_cryptominers_desc">Prevents silent browser and in-app cryptocurrency mining scripts via sing-box rule-set.</string>
+    <string name="ext_c4u_srs_social_title">Social Platforms Rule-Set (.srs)</string>
+    <string name="ext_c4u_srs_social_desc">Categorized domains for major social media platforms so they stay routed through your VPN tunnel.</string>
+    <string name="ext_c4u_srs_sanctioned_title">Sanctioned Services Rule-Set (.srs)</string>
+    <string name="ext_c4u_srs_sanctioned_desc">Developer tools, cloud APIs, and services requiring VPN routing when accessed from restricted networks.</string>
+    <string name="ext_bm_srs_other_title">Non-.ir Iranian Services (.srs)</string>
+    <string name="ext_bm_srs_other_desc">Bootmortis curated sing-box rule-set of Iranian banks and portals hosted on .com/.net/.org domains.</string>
+    <string name="ext_bm_srs_ads_title">Bootmortis Ad Block (.srs)</string>
+    <string name="ext_bm_srs_ads_desc">Lightweight Iranian &amp; global advertising domain rule-set in native sing-box format.</string>
+    <string name="ext_bm_srs_ir_title">Bootmortis .ir Domains (.srs)</string>
+    <string name="ext_bm_srs_ir_desc">Verified Iranian domains rule-set from bootmortis/sing-geosite for fast sing-box routing.</string>
+    <string name="ext_c4u_dat_geosite_title">Full Iran-v2ray Geosite (.dat)</string>
+    <string name="ext_c4u_dat_geosite_desc">Complete Chocolate4U geosite.dat database including ir, category-ads-all, malware, phishing, and proxy categories.</string>
+    <string name="ext_c4u_dat_geoip_title">Full Iran-v2ray GeoIP (.dat)</string>
+    <string name="ext_c4u_dat_geoip_desc">Full geoip.dat with Iranian, private LAN, and Arvan/Cloudflare CIDR ranges for direct/tunnel split.</string>
+    <string name="ext_c4u_dat_geosite_lite_title">Lite Iran-v2ray Geosite (.dat)</string>
+    <string name="ext_c4u_dat_geosite_lite_desc">Smaller, low-memory geosite-lite.dat tailored for fast parsing on hev-socks5 and lightweight devices.</string>
+    <string name="ext_c4u_dat_geoip_lite_title">Lite Iran-v2ray GeoIP (.dat)</string>
+    <string name="ext_c4u_dat_geoip_lite_desc">Compact geoip-lite.dat containing essential Iranian and private CIDR blocks.</string>
+    <string name="ext_c4u_dat_security_title">Security Geosite Bundle (.dat)</string>
+    <string name="ext_c4u_dat_security_desc">Dedicated security.dat containing malware, phishing, cryptominer, and scam domain tags.</string>
+    <string name="ext_c4u_txt_ir_title">Iranian Domains Plain List (.txt)</string>
+    <string name="ext_c4u_txt_ir_desc">Human-readable plain-text list of Iranian domains directly usable for direct bypass rules.</string>
+    <string name="ext_c4u_txt_ads_title">Ads Plain Domain List (.txt)</string>
+    <string name="ext_c4u_txt_ads_desc">Plain-text list of advertising and tracking domains ready for instant rule blocking.</string>
+    <string name="ext_c4u_txt_malware_title">Malware Plain Domain List (.txt)</string>
+    <string name="ext_c4u_txt_malware_desc">Plain-text list of malicious domains from Chocolate4U for immediate blocking without binary decoding.</string>
+    <string name="ext_bm_dat_iran_title">Iran Hosted Domains (.dat)</string>
+    <string name="ext_bm_dat_iran_desc">Popular all-in-one iran.dat by bootmortis with ir, other (banks/shops), ads, and proxy tags.</string>
+    <string name="ext_bm_txt_domains_title">Iran Hosted Plain List (.txt)</string>
+    <string name="ext_bm_txt_domains_desc">Clean plain-text list of domestic Iranian domains hosted inside Iran from bootmortis.</string>
+    <string name="ext_bm_yaml_clash_other_title">Clash Non-.ir Iran Rules (.yaml)</string>
+    <string name="ext_bm_yaml_clash_other_desc">Clash YAML payload of Iranian services hosted on non-.ir domains, parsed natively by Nova.</string>
+    <string name="ext_bm_yaml_clash_ads_title">Clash AdBlock Rules (.yaml)</string>
+    <string name="ext_bm_yaml_clash_ads_desc">Clash YAML advertising and tracker payload automatically converted to Nova block rules.</string>
+    <string name="ext_bm_acl_hysteria_title">Hysteria Direct ACL (.acl)</string>
+    <string name="ext_bm_acl_hysteria_desc">ACL bypass rules for Iranian hosts parsed directly into Nova direct routing rules.</string>
 </resources>

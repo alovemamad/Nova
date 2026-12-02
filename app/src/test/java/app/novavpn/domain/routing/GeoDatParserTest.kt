@@ -111,6 +111,44 @@ class GeoDatParserTest {
         assertNull(GeoDatParser.inspectFile(truncated))
     }
 
+    @Test
+    fun `inspects valid sing-box srs binary rule-set by SRS magic header`() {
+        val srsBytes = byteArrayOf('S'.code.toByte(), 'R'.code.toByte(), 'S'.code.toByte(), 0x03, 0x78, 0x9C.toByte(), 0x01, 0x02)
+        val srsFile = File(tempFolder.root, "geosite-ir.srs").apply { writeBytes(srsBytes) }
+
+        val inspected = GeoDatParser.inspectFile(srsFile)
+        assertNotNull(inspected)
+        assertEquals(GeoResourceFormat.SINGBOX_SRS, inspected!!.format)
+        assertTrue(inspected.sampleTags.contains("ir"))
+    }
+
+    @Test
+    fun `parses Clash YAML payload and extracts >512 text rules without artificial cap`() {
+        val yamlLines = buildString {
+            appendLine("payload:")
+            for (i in 1..600) {
+                appendLine("  - DOMAIN-SUFFIX,site$i.ir")
+            }
+            appendLine("  - IP-CIDR,185.143.232.0/22,no-resolve")
+        }
+        val yamlFile = File(tempFolder.root, "clash_rules_other.yaml").apply { writeText(yamlLines) }
+
+        val inspected = GeoDatParser.inspectFile(yamlFile)
+        assertNotNull(inspected)
+        assertEquals(GeoResourceFormat.TEXT_RULES, inspected!!.format)
+        assertEquals(601, inspected.entryCount)
+
+        val extracted = GeoDatParser.extractRulesForTags(
+            file = yamlFile,
+            requestedTags = setOf("clash_rules_other"),
+            fileTagHint = "clash_rules_other.yaml"
+        )
+        assertEquals(600, extracted.domains.size)
+        assertTrue(extracted.domains.contains("*.site1.ir"))
+        assertTrue(extracted.domains.contains("*.site600.ir"))
+        assertTrue(extracted.cidrs.contains("185.143.232.0/22"))
+    }
+
     companion object {
         fun buildGeoIpList(vararg entries: Pair<String, List<Pair<String, Int>>>): ByteArray {
             val out = ByteArrayOutputStream()

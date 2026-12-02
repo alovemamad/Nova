@@ -1,18 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">نوا وی‌پی‌ان</string>
+    <string name="app_name">Nova</string>
+    <string name="home_brand_title">Nova ❤️‍🔥</string>
     <string name="nav_home">خانه</string>
     <string name="nav_profiles">پروفایل‌ها</string>
     <string name="nav_stats">آمار</string>
     <string name="nav_settings">تنظیمات</string>
-    <string name="tile_label">Nova VPN</string>
-    <string name="widget_description">اتصال یا توقف سریع نوا وی‌پی‌ان از صفحه اصلی</string>
+    <string name="tile_label">Nova</string>
+    <string name="widget_description">اتصال یا توقف سریع Nova از صفحه اصلی</string>
     <string name="notif_channel_vpn">وضعیت اتصال VPN</string>
     <string name="notif_channel_vpn_desc">نمایش وضعیت اتصال، سرعت لحظه‌ای و دکمه‌های کنترل سریع</string>
     <string name="notif_channel_alerts">هشدارهای سیستمی VPN</string>
     <string name="notif_channel_alerts_desc">اعلان‌های مهم مانند محدودیت شروع پس‌زمینه پس از راه‌اندازی</string>
-    <string name="boot_fgs_blocked_title">نوا وی‌پی‌ان برای اتصال به لمس نیاز دارد</string>
-    <string name="boot_fgs_blocked_body">اندروید اجرای خودکار VPN در پس‌زمینه پس از بوت را محدود کرده است. برای اتصال برنامه را باز کنید.</string>
+    <string name="boot_fgs_blocked_title">Nova برای اتصال به لمس نیاز دارد</string>
+    <string name="boot_fgs_blocked_body">اندروید اجرای خودکار VPN در پس‌زمینه پس از بوت را محدود کرده است. برای اتصال Nova را باز کنید.</string>
     <string name="notif_action_disconnect">قطع اتصال</string>
     <string name="action_disconnect_completely">قطع کامل</string>
     <string name="notif_action_pause">توقف موقت</string>
@@ -56,8 +57,8 @@
     <string name="home_paused_banner_body">رابط TUN بسته شده است. ترافیک برنامه‌ها هم‌اکنون بدون پوشش VPN مستقیماً از شبکه عبور می‌کند.</string>
 
     <!-- Controls -->
-    <string name="ctrl_connect_desc">اتصال نوا وی‌پی‌ان</string>
-    <string name="ctrl_disconnect_desc">قطع اتصال نوا وی‌پی‌ان</string>
+    <string name="ctrl_connect_desc">اتصال Nova</string>
+    <string name="ctrl_disconnect_desc">قطع اتصال Nova</string>
     <string name="ctrl_active">متصل</string>
     <string name="ctrl_linking">در حال اتصال</string>
     <string name="ctrl_paused">موقت</string>
@@ -81,10 +82,18 @@
 
     <!-- Onboarding -->
     <string name="onb_skip">رد شدن</string>
-    <string name="onb_welcome_title">به نوا وی‌پی‌ان خوش آمدید</string>
-    <string name="onb_welcome_body">تونل رمزنگاری‌شده چندموتوره با پشتیبانی از Aether، Psiphon و Tor در یک رابط کاربری مدرن.</string>
-    <string name="onb_routing_title">مسیریابی هوشمند و پایدار</string>
-    <string name="onb_routing_body">حالت هوشمند مسیرهای مختلف را با تست واقعی HTTPS بررسی کرده و سریع‌ترین مسیر را برای هر شبکه ذخیره می‌کند.</string>
+    <string name="onb_welcome_title">به Nova ❤️‍🔥 خوش آمدید</string>
+    <string name="onb_welcome_body">دکمه بزرگ اصلی برای روشن و خاموش کردن کامل VPN طراحی شده و دکمه توقف موقت دقیقاً زیر آن قرار دارد.</string>
+    <string name="onb_routing_title">چندهسته‌ای و سوئیچ خودکار</string>
+    <string name="onb_routing_body">اگر sing-box، hev-socks5 یا مسیر فعلی متوقف شود، Nova خودکار به هسته جایگزین می‌رود و با هر تغییر شبکه یا هسته، مجدداً متصل می‌شود.</string>
+    <string name="onb_extensions_title">افزونه‌های جغرافیایی و تاریخچه کامل</string>
+    <string name="onb_extensions_body">قوانین .srs برای sing-box یا فایل‌های .dat و .yaml را با یک لمس از بخش افزونه‌ها دانلود کنید و اتصال همه هسته‌ها را در تاریخچه ببینید.</string>
+    <string name="onb_badge_hero_power">روشن / خاموش کامل</string>
+    <string name="onb_badge_quick_pause">توقف موقت زیر دکمه</string>
+    <string name="onb_badge_auto_failover">سوئیچ خودکار هسته</string>
+    <string name="onb_badge_auto_reconnect">اتصال مجدد خودکار</string>
+    <string name="onb_badge_geo_extensions">افزونه‌های هوشمند</string>
+    <string name="onb_badge_history_all_cores">ثبت همه هسته‌ها</string>
     <string name="onb_perms_title">دسترسی‌ها و پایداری</string>
     <string name="onb_vpn_perm">مجوز تونل وی‌پی‌ان</string>
     <string name="onb_vpn_granted">تایید شده</string>
@@ -134,7 +143,7 @@
     <string name="settings_always_on">کیل‌سوئیچ سیستمی (Always-on VPN)</string>
     <string name="settings_always_on_desc">فعال‌سازی VPN همیشگی و مسدودسازی بدون VPN در تنظیمات اندروید</string>
     <string name="settings_always_on_dialog_title">کیل‌سوئیچ واقعی در سطح سیستم</string>
-    <string name="settings_always_on_dialog_body">کیل‌سوئیچ واقعی کل دستگاه در تنظیمات VPN سیستم اندروید قرار دارد:\n\n۱. روی «باز کردن تنظیمات VPN» بزنید.\n۲. Nova VPN (آیکون چرخ‌دنده) را انتخاب کنید.\n۳. گزینه‌های Always-on VPN و Block connections without VPN را فعال کنید.\n\nهمچنین گزینه «محافظت از ترافیک حین اتصال مجدد» را روشن نگه دارید.</string>
+    <string name="settings_always_on_dialog_body">کیل‌سوئیچ واقعی کل دستگاه در تنظیمات VPN سیستم اندروید قرار دارد:\n\n۱. روی «باز کردن تنظیمات VPN» بزنید.\n۲. Nova (آیکون چرخ‌دنده) را انتخاب کنید.\n۳. گزینه‌های Always-on VPN و Block connections without VPN را فعال کنید.\n\nهمچنین گزینه «محافظت از ترافیک حین اتصال مجدد» را روشن نگه دارید.</string>
     <string name="settings_open_vpn_settings">باز کردن تنظیمات VPN</string>
     <string name="settings_auto_connect">قوانین اتصال خودکار</string>
     <string name="settings_disabled">غیرفعال</string>
@@ -221,7 +230,7 @@
     <string name="stats_total_up">کل ارسال تونل</string>
     <string name="stats_recent_sessions">نشست‌های اخیر</string>
     <string name="stats_no_sessions">هنوز نشستی ثبت نشده است</string>
-    <string name="stats_no_sessions_sub">برای ثبت ترافیک تونل متصل شوید</string>
+    <string name="stats_no_sessions_sub">برای ثبت ترافیک و تاریخچه همه هسته‌ها متصل شوید</string>
     <string name="stats_diag_title">تست سلامت شبکه</string>
     <string name="stats_diag_sub">بررسی نشت DNS/IPv6، تاخیر و MTU</string>
     <string name="stats_run_test">اجرای تست</string>
@@ -273,19 +282,20 @@
     <string name="profile_independent_badge">بدون نیاز به کشور</string>
     <string name="home_aether_no_country_desc">پروفایل مستقل — بدون نیاز به انتخاب کشور مستقیماً متصل می‌شود. تنها در صورت نیاز به تغییر به Aether → Psiphon پرچم کشور انتخاب کنید.</string>
 
-    <!-- Geo-Resource (.dat) Manager -->
-    <string name="settings_geo_resources">فایل‌های منبع جغرافیایی (.dat)</string>
-    <string name="settings_geo_resources_desc">مدیریت فایل‌های محلی، افزودن از URL، اسکن QR و به‌روزرسانی پس‌زمینه</string>
+    <!-- Geo-Resource & Extensions Manager -->
+    <string name="settings_geo_resources">فایل‌های منبع جغرافیایی</string>
+    <string name="settings_geo_resources_desc">مدیریت نامحدود فایل‌های محلی، URL و QR با پشتیبانی .dat، .srs، .yaml، .txt و .acl</string>
     <string name="settings_geo_count">%1$d منبع</string>
     <string name="geo_title">مدیریت فایل‌های منبع جغرافیایی</string>
-    <string name="geo_subtitle">افزودن فایل .dat از حافظه، لینک URL یا کد QR</string>
+    <string name="geo_subtitle">وارد کردن فایل‌های .dat، .srs، .db، .yaml، .txt و .acl بدون محدودیت</string>
     <string name="geo_add_file">افزودن فایل</string>
     <string name="geo_add_url">افزودن URL</string>
     <string name="geo_scan_qr">اسکن QR</string>
+    <string name="geo_open_extensions">فروشگاه افزونه‌ها</string>
     <string name="geo_update_all">به‌روزرسانی منابع</string>
     <string name="geo_updating_all">در حال به‌روزرسانی منابع…</string>
     <string name="geo_empty">هنوز فایلی اضافه نشده است</string>
-    <string name="geo_empty_sub">فایل .dat را از حافظه انتخاب کنید، لینک URL وارد کنید یا QR اسکن نمایید.</string>
+    <string name="geo_empty_sub">فایل .dat/.srs/.yaml/.txt را انتخاب کنید، از بخش افزونه‌ها نصب کنید یا URL وارد نمایید.</string>
     <string name="geo_source_local">حافظه دستگاه</string>
     <string name="geo_source_url">لینک URL</string>
     <string name="geo_last_updated">آخرین به‌روزرسانی: %1$s</string>
@@ -293,14 +303,14 @@
     <string name="geo_status_updating">در حال دریافت…</string>
     <string name="geo_status_error">خطا</string>
     <string name="geo_url_dialog_title">افزودن منبع از طریق URL</string>
-    <string name="geo_url_hint">https://example.com/geosite.dat</string>
-    <string name="geo_name_hint">نام دلخواه فایل (اختیاری، .dat)</string>
+    <string name="geo_url_hint">https://example.com/geosite-ir.srs</string>
+    <string name="geo_name_hint">نام دلخواه فایل (اختیاری، .dat یا .srs)</string>
     <string name="geo_refresh_single">به‌روزرسانی</string>
     <string name="geo_delete">حذف</string>
     <string name="geo_format_info">%1$s · %2$d مدخل%3$s</string>
     <string name="geo_core_compat">سازگار با هسته Aether و Sing-box</string>
     <string name="geo_unresolved_warning_title">برچسب‌های جغرافیایی بدون فایل منبع</string>
-    <string name="geo_unresolved_warning_body">فایل .dat برای قوانین %1$s یافت نشد. این قوانین هنگام اتصال نادیده گرفته می‌شوند تا زمانی که فایل .dat متناظر وارد شود.</string>
+    <string name="geo_unresolved_warning_body">فایل منبع برای قوانین %1$s یافت نشد. این قوانین هنگام اتصال نادیده گرفته می‌شوند تا زمانی که فایل متناظر وارد شود.</string>
 
     <!-- 3-Day Auto Update Prompt -->
     <string name="update_modal_title">نسخه جدید در دسترس است</string>
@@ -374,7 +384,7 @@
     <string name="stats_diag_copy_report">کپی گزارش</string>
     <string name="stats_diag_share_report">اشتراک‌گذاری گزارش</string>
     <string name="stats_diag_report_copied">گزارش عیب‌یابی کپی شد (آی‌پی و کلیدها سانسور شدند)</string>
-    <string name="stats_diag_share_chooser">اشتراک‌گذاری گزارش عیب‌یابی Nova VPN</string>
+    <string name="stats_diag_share_chooser">اشتراک‌گذاری گزارش عیب‌یابی Nova</string>
     <string name="stats_speed_title">تست سرعت و بافربلوت</string>
     <string name="stats_speed_sub">دانلود حدود ۴ مگابایت از کلودفلر به درخواست شما و سنجش تاخیر زیر بار</string>
     <string name="stats_speed_run">اجرای تست سرعت</string>
@@ -448,10 +458,11 @@
     <string name="geo_disable_all_direct_toggle">غیرفعال‌سازی همه قوانین مستقیم Geo</string>
     <string name="geo_disable_all_direct_desc">عبور تمام ترافیک از VPN به جز شبکه‌های محلی خصوصی</string>
     <string name="geo_use_full_dat_toggle">استفاده از لیست کامل iran.dat</string>
-    <string name="geo_use_full_dat_desc">هشدار: فایل iran.dat هزاران رکورد الفبایی دارد و سقف تونل ۵۱۲ قانون است؛ لیست منتخب سرویس‌های ایرانی امن‌تر است.</string>
+    <string name="geo_use_full_dat_desc">تمام قوانین فایل‌های واردشده را بدون محدودیت اعمال می‌کند (فهرست منتخب برای دستگاه‌های قدیمی‌تر سبک‌تر است).</string>
     <string name="geo_categories_title">راهنمای دسته‌های iran.dat</string>
     <string name="geo_categories_body">ads = تبلیغات/ردیاب (مسدود) · proxy = سایت‌های فیلترشده (هرگز مستقیم نمی‌شوند) · ir = دامنه‌های .ir (با *.ir پوشش داده می‌شوند) · other = سرویس‌های ایرانی غیر .ir · tld-ir = پسوند .ir · all = لیست کامل</string>
     <string name="geo_compiled_summary">سقف قوانین کامپایل‌شده: مستقیم %1$d/%2$d · مسدود %3$d/%4$d</string>
+    <string name="geo_compiled_summary_unlimited">قوانین کامپایل‌شده (نامحدود): مستقیم %1$d · مسدود %2$d</string>
     <string name="geo_truncated_badge">%1$s (%2$s): برش‌خورده %3$d از %4$d</string>
     <string name="geo_tag_count_badge">%1$s (%2$s): %3$d از %4$d</string>
     <string name="geo_preview_title">پیش‌نمایش قوانین کامپایل‌شده</string>
@@ -480,4 +491,96 @@
     <string name="diag_domain_tester_exclude_btn">حذف از قوانین مستقیم</string>
     <string name="diag_domain_tester_excluded_toast">دامنه %1$s از قوانین مستقیم حذف شد (از VPN عبور می‌کند)</string>
     <string name="diag_domain_tester_no_ips">یافت نشد</string>
+
+    <!-- Core & Route Failover Notices -->
+    <string name="tun_hev_fallback_singbox_notice">خطا در hev-socks5؛ به sing-box تغییر یافت</string>
+    <string name="route_failover_switching_notice">ارتباط متوقف شد — در حال انتقال خودکار به هسته جایگزین</string>
+
+    <!-- Extensions (Geo & Routing Rule Store) -->
+    <string name="settings_extensions">افزونه‌ها</string>
+    <string name="settings_extensions_desc">دانلود قوانین مسیریابی، مسدودکننده تبلیغات و لیست‌های امنیتی متناسب با هسته</string>
+    <string name="settings_extensions_badge">%1$d افزونه</string>
+    <string name="ext_back">بازگشت</string>
+    <string name="ext_title">افزونه‌ها</string>
+    <string name="ext_subtitle">پلاگین‌های مسیریابی و فیلترینگ متناسب با هسته فعال شما از مخازن معتبر گیت‌هاب</string>
+    <string name="ext_active_core_singbox">هسته فعال: sing-box</string>
+    <string name="ext_active_core_hev">هسته فعال: hev-socks5 / Aether</string>
+    <string name="ext_active_core_singbox_desc">فایل‌های باینری .srs مخصوص sing-box و منابع عمومی .dat/.yaml به صورت خودکار پیشنهاد و بارگذاری می‌شوند.</string>
+    <string name="ext_active_core_hev_desc">فایل‌های سبک .dat، .txt، .yaml و .acl سازگار با هسته‌های hev-socks5 و Aether پیشنهاد می‌شوند.</string>
+    <string name="ext_install_recommended_pack">نصب بسته پیشنهادی (%1$d مورد)</string>
+    <string name="ext_recommended_pack_installed">بسته پیشنهادی نصب شد</string>
+    <string name="ext_filter_recommended">پیشنهادی هسته</string>
+    <string name="ext_filter_all">همه</string>
+    <string name="ext_filter_iran">مسیریابی ایران</string>
+    <string name="ext_filter_ads">ضد تبلیغ</string>
+    <string name="ext_filter_security">امنیتی</string>
+    <string name="ext_search_hint">جستجوی نام افزونه، مخزن یا برچسب…</string>
+    <string name="ext_compat_singbox">sing-box</string>
+    <string name="ext_compat_hev">hev / Aether</string>
+    <string name="ext_compat_universal">همه‌کاره</string>
+    <string name="ext_recommended_badge">پیشنهادی</string>
+    <string name="ext_installed_badge">نصب‌شده</string>
+    <string name="ext_installing">در حال دانلود…</string>
+    <string name="ext_install_action">نصب و دانلود</string>
+    <string name="ext_update_action">به‌روزرسانی</string>
+    <string name="ext_delete_action">حذف</string>
+    <string name="ext_empty">افزونه‌ای مطابق فیلتر شما یافت نشد.</string>
+    <string name="ext_install_success">افزونه %1$s نصب شد</string>
+    <string name="ext_install_failed">خطا در دانلود افزونه</string>
+    <string name="ext_pack_done">%1$d افزونه پیشنهادی با موفقیت نصب شد</string>
+    <string name="ext_pack_partial">%1$d افزونه نصب شد (%2$d مورد ناموفق)</string>
+
+    <!-- Extension Catalog Descriptions -->
+    <string name="ext_c4u_srs_geosite_ir_title">قوانین دامنه‌های ایران (.srs)</string>
+    <string name="ext_c4u_srs_geosite_ir_desc">لیست کامل دامنه‌های ایرانی در قالب بومی .srs برای sing-box جهت عبور مستقیم بسیار سریع بدون پردازش سنگین.</string>
+    <string name="ext_c4u_srs_geoip_ir_title">رنج آی‌پی‌های ایران (.srs)</string>
+    <string name="ext_c4u_srs_geoip_ir_desc">رنج IPv4 و IPv6 ایران در قالب .srs مخصوص sing-box برای ارسال مستقیم ترافیک آی‌پی‌های داخل کشور.</string>
+    <string name="ext_c4u_srs_category_ir_title">بسته دسته‌بندی ایران (.srs)</string>
+    <string name="ext_c4u_srs_category_ir_desc">مجموعه دامنه‌های بانکی، دولتی، پرداخت و سرویس‌های بومی ایران بهینه‌شده برای sing-box.</string>
+    <string name="ext_c4u_srs_ads_all_title">مسدودکننده تبلیغات جهانی (.srs)</string>
+    <string name="ext_c4u_srs_ads_all_desc">مجموعه کامل تبلیغات، ردیاب‌ها و تله‌متری در قالب بومی .srs برای مسدودسازی در هسته sing-box.</string>
+    <string name="ext_c4u_srs_ads_ir_title">مسدودکننده تبلیغات ایرانی (.srs)</string>
+    <string name="ext_c4u_srs_ads_ir_desc">مسدودسازی شبکه‌های تبلیغاتی، پاپ‌آپ‌ها و ردیاب‌های ایرانی مستقیماً در sing-box.</string>
+    <string name="ext_c4u_srs_malware_title">سپر بدافزار (.srs)</string>
+    <string name="ext_c4u_srs_malware_desc">لیست بومی sing-box برای مسدودسازی دامنه‌های توزیع بدافزار و سرورهای مخرب.</string>
+    <string name="ext_c4u_srs_phishing_title">ضد فیشینگ و کلاهبرداری (.srs)</string>
+    <string name="ext_c4u_srs_phishing_desc">مسدودسازی دامنه‌های گزارش‌شده فیشینگ و سرقت اطلاعات در قالب .srs.</string>
+    <string name="ext_c4u_srs_cryptominers_title">مسدودکننده ماینر ارز دیجیتال (.srs)</string>
+    <string name="ext_c4u_srs_cryptominers_desc">جلوگیری از اجرای اسکریپت‌های استخراج مخفی ارز دیجیتال در مرورگر و برنامه‌ها.</string>
+    <string name="ext_c4u_srs_social_title">دسته‌بندی شبکه‌های اجتماعی (.srs)</string>
+    <string name="ext_c4u_srs_social_desc">دامنه‌های پلتفرم‌های اجتماعی برای اطمینان از عبور همیشگی آن‌ها از تونل VPN.</string>
+    <string name="ext_c4u_srs_sanctioned_title">سرویس‌های تحریمی و توسعه‌دهندگان (.srs)</string>
+    <string name="ext_c4u_srs_sanctioned_desc">ابزارهای برنامه‌نویسی، سرویس‌های ابری و APIهایی که برای دسترسی نیازمند تونل VPN هستند.</string>
+    <string name="ext_bm_srs_other_title">سرویس‌های ایرانی غیر .ir (.srs)</string>
+    <string name="ext_bm_srs_other_desc">بانک‌ها، فروشگاه‌ها و سایت‌های ایرانی با پسوند .com/.net در قالب .srs از مخزن bootmortis.</string>
+    <string name="ext_bm_srs_ads_title">مسدودکننده تبلیغات Bootmortis (.srs)</string>
+    <string name="ext_bm_srs_ads_desc">لیست سبک و بهینه تبلیغات ایرانی و خارجی در قالب باینری sing-box.</string>
+    <string name="ext_bm_srs_ir_title">دامنه‌های .ir مخزن Bootmortis (.srs)</string>
+    <string name="ext_bm_srs_ir_desc">دامنه‌های تاییدشده .ir از مخزن bootmortis/sing-geosite برای مسیریابی سریع در sing-box.</string>
+    <string name="ext_c4u_dat_geosite_title">دیتابیس کامل Geosite ایران (.dat)</string>
+    <string name="ext_c4u_dat_geosite_desc">فایل کامل geosite.dat از Chocolate4U شامل دسته‌های ir، تبلیغات، بدافزار، فیشینگ و proxy.</string>
+    <string name="ext_c4u_dat_geoip_title">دیتابیس کامل GeoIP ایران (.dat)</string>
+    <string name="ext_c4u_dat_geoip_desc">فایل کامل geoip.dat شامل رنج آی‌پی‌های ایران، شبکه محلی و دیتاسنترهای داخلی.</string>
+    <string name="ext_c4u_dat_geosite_lite_title">نسخه سبک Geosite ایران (.dat)</string>
+    <string name="ext_c4u_dat_geosite_lite_desc">فایل کم‌حجم geosite-lite.dat مناسب برای هسته hev-socks5 و دستگاه‌های با رم کمتر.</string>
+    <string name="ext_c4u_dat_geoip_lite_title">نسخه سبک GeoIP ایران (.dat)</string>
+    <string name="ext_c4u_dat_geoip_lite_desc">فایل فشرده geoip-lite.dat شامل ضروری‌ترین رنج‌های آی‌پی ایران و شبکه خصوصی.</string>
+    <string name="ext_c4u_dat_security_title">بسته امنیتی Geosite (.dat)</string>
+    <string name="ext_c4u_dat_security_desc">فایل اختصاصی security.dat شامل دامنه‌های بدافزار، فیشینگ و ماینر.</string>
+    <string name="ext_c4u_txt_ir_title">لیست متنی دامنه‌های ایران (.txt)</string>
+    <string name="ext_c4u_txt_ir_desc">لیست متنی خوانا و سبک از دامنه‌های ایرانی برای استفاده مستقیم در قوانین bypass.</string>
+    <string name="ext_c4u_txt_ads_title">لیست متنی تبلیغات (.txt)</string>
+    <string name="ext_c4u_txt_ads_desc">لیست متنی دامنه‌های تبلیغاتی و ردیاب آماده برای مسدودسازی فوری.</string>
+    <string name="ext_c4u_txt_malware_title">لیست متنی بدافزارها (.txt)</string>
+    <string name="ext_c4u_txt_malware_desc">لیست متنی دامنه‌های مخرب از Chocolate4U بدون نیاز به دیکد فایل باینری.</string>
+    <string name="ext_bm_dat_iran_title">دامنه‌های میزبانی داخل ایران (.dat)</string>
+    <string name="ext_bm_dat_iran_desc">فایل محبوب iran.dat از bootmortis شامل دسته‌های ir، other (بانک‌ها و فروشگاه‌ها)، ads و proxy.</string>
+    <string name="ext_bm_txt_domains_title">لیست متنی دامنه‌های داخلی (.txt)</string>
+    <string name="ext_bm_txt_domains_desc">فهرست متنی تمیز دامنه‌های میزبانی‌شده در ایران از مخزن bootmortis.</string>
+    <string name="ext_bm_yaml_clash_other_title">قوانین کلش سایت‌های غیر .ir (.yaml)</string>
+    <string name="ext_bm_yaml_clash_other_desc">فایل YAML کلش شامل سایت‌های ایرانی غیر .ir که مستقیماً توسط Nova تجزیه و اعمال می‌شود.</string>
+    <string name="ext_bm_yaml_clash_ads_title">قوانین کلش ضـد تبلیغ (.yaml)</string>
+    <string name="ext_bm_yaml_clash_ads_desc">فهرست تبلیغات و ردیاب‌ها در قالب YAML کلش که به قوانین مسدودکننده Nova تبدیل می‌شود.</string>
+    <string name="ext_bm_acl_hysteria_title">قوانین ACL هیستریا برای ایران (.acl)</string>
+    <string name="ext_bm_acl_hysteria_desc">فایل ACL مسیریابی مستقیم سایت‌های ایرانی با پشتیبانی خودکار در موتور قوانین Nova.</string>
 </resources>

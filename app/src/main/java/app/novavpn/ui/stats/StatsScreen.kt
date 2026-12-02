@@ -77,6 +77,7 @@ import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.TunEngineManager
 import app.novavpn.core.tun.displayLabel
+import app.novavpn.core.tun.shortTag
 import app.novavpn.domain.model.BufferbloatGrade
 import app.novavpn.domain.model.DataUsageDay
 import app.novavpn.domain.model.DiagnosticCheckRow
@@ -326,7 +327,18 @@ fun StatsScreen(
                                     subtitle = fmtDigits("$timeStr · ${formatDurationHms(session.durationSec)} · ↓ ${formatBytes(session.downloadBytes)} / ↑ ${formatBytes(session.uploadBytes)}"),
                                     icon = GlassIcons.Timer
                                 ) {
-                                    GlassBadge(text = session.routeChain.name, color = look.accent)
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (session.tunEngine != TunEngineType.NONE) {
+                                            GlassBadge(
+                                                text = session.tunEngine.shortTag(),
+                                                color = look.secondaryAccent
+                                            )
+                                        }
+                                        GlassBadge(text = session.routeChain.name, color = look.accent)
+                                    }
                                 }
                             }
                         }

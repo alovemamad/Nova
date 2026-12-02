@@ -1,13 +1,18 @@
 package app.novavpn.ui.theme
 
 import android.app.Activity
+import android.app.WallpaperColors
+import android.app.WallpaperManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -17,10 +22,16 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
@@ -35,7 +46,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
@@ -170,6 +185,220 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@Immutable
+private data class WallpaperPaletteColors(
+    val primary: Color,
+    val secondary: Color,
+    val tertiary: Color
+)
+
+private fun queryWallpaperPalette(context: Context): WallpaperPaletteColors? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+    val rawColors: WallpaperColors = runCatching {
+        val wm = WallpaperManager.getInstance(context)
+        wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
+            ?: wm.getWallpaperColors(WallpaperManager.FLAG_LOCK)
+    }.getOrNull() ?: return null
+
+    return rawColors.toPaletteColors()
+}
+
+private fun WallpaperColors.toPaletteColors(): WallpaperPaletteColors? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+    val rawPrimary = Color(primaryColor.toArgb())
+    val rawSecondary = secondaryColor?.let { Color(it.toArgb()) }
+    val rawTertiary = tertiaryColor?.let { Color(it.toArgb()) }
+
+    val primarySat = colorSaturation(rawPrimary)
+    val chosenPrimary = when {
+        primarySat >= 0.08f -> rawPrimary
+        rawSecondary != null && colorSaturation(rawSecondary) >= 0.08f -> rawSecondary
+        rawTertiary != null && colorSaturation(rawTertiary) >= 0.08f -> rawTertiary
+        else -> rawPrimary
+    }
+    val chosenSecondary = rawSecondary?.takeIf { colorSaturation(it) >= 0.06f && it != chosenPrimary }
+        ?: shiftHue(chosenPrimary, 42f)
+    val chosenTertiary = rawTertiary?.takeIf { colorSaturation(it) >= 0.06f && it != chosenPrimary }
+        ?: shiftHue(chosenPrimary, -48f)
+
+    return WallpaperPaletteColors(
+        primary = chosenPrimary,
+        secondary = chosenSecondary,
+        tertiary = chosenTertiary
+    )
+}
+
+private fun colorSaturation(color: Color): Float {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(color.toArgb(), hsl)
+    return hsl[1]
+}
+
+private fun shiftHue(color: Color, deltaDegrees: Float): Color {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(color.toArgb(), hsl)
+    hsl[0] = ((hsl[0] + deltaDegrees) % 360f + 360f) % 360f
+    if (hsl[1] < 0.35f) hsl[1] = 0.55f
+    return Color(ColorUtils.HSLToColor(hsl))
+}
+
+private fun tuneHsl(
+    color: Color,
+    minLightness: Float,
+    maxLightness: Float,
+    minSaturation: Float,
+    maxSaturation: Float
+): Color {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(color.toArgb(), hsl)
+    // Preserve pure grayscale only when almost zero chroma
+    if (hsl[1] >= 0.05f) {
+        hsl[1] = hsl[1].coerceIn(minSaturation, maxSaturation)
+    } else {
+        hsl[1] = min(hsl[1], 0.08f)
+    }
+    hsl[2] = hsl[2].coerceIn(minLightness, maxLightness)
+    return Color(ColorUtils.HSLToColor(hsl))
+}
+
+private fun min(a: Float, b: Float): Float = if (a < b) a else b
+
+@Composable
+private fun rememberLiveWallpaperPalette(enabled: Boolean): WallpaperPaletteColors? {
+    val context = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var palette by remember(enabled) {
+        mutableStateOf(if (enabled) queryWallpaperPalette(context) else null)
+    }
+
+    DisposableEffect(context, enabled, lifecycleOwner) {
+        if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
+            palette = null
+            return@DisposableEffect onDispose {}
+        }
+        palette = queryWallpaperPalette(context)
+        val wm = runCatching { WallpaperManager.getInstance(context) }.getOrNull()
+        val colorsListener = WallpaperManager.OnColorsChangedListener { colors, _ ->
+            palette = colors?.toPaletteColors() ?: queryWallpaperPalette(context)
+        }
+        runCatching {
+            wm?.addOnColorsChangedListener(colorsListener, Handler(Looper.getMainLooper()))
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                palette = queryWallpaperPalette(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { wm?.removeOnColorsChangedListener(colorsListener) }
+        }
+    }
+
+    return palette
+}
+
+private fun buildDynamicWallpaperColorScheme(
+    isDark: Boolean,
+    baseContext: Context,
+    wallpaper: WallpaperPaletteColors?
+): ColorScheme {
+    val systemScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (isDark) dynamicDarkColorScheme(baseContext) else dynamicLightColorScheme(baseContext)
+    } else {
+        null
+    }
+    val base = systemScheme ?: if (isDark) NovaDarkColorScheme else NovaLightColorScheme
+    val wp = wallpaper ?: return base
+
+    return if (isDark) {
+        val primary = tuneHsl(wp.primary, minLightness = 0.65f, maxLightness = 0.78f, minSaturation = 0.56f, maxSaturation = 0.88f)
+        val secondary = tuneHsl(wp.secondary, minLightness = 0.66f, maxLightness = 0.80f, minSaturation = 0.52f, maxSaturation = 0.86f)
+        val tertiary = tuneHsl(wp.tertiary, minLightness = 0.66f, maxLightness = 0.80f, minSaturation = 0.50f, maxSaturation = 0.86f)
+        val primaryContainer = tuneHsl(wp.primary, minLightness = 0.22f, maxLightness = 0.30f, minSaturation = 0.48f, maxSaturation = 0.74f)
+        val secondaryContainer = tuneHsl(wp.secondary, minLightness = 0.20f, maxLightness = 0.28f, minSaturation = 0.42f, maxSaturation = 0.68f)
+        val tertiaryContainer = tuneHsl(wp.tertiary, minLightness = 0.20f, maxLightness = 0.28f, minSaturation = 0.42f, maxSaturation = 0.68f)
+        val background = tuneHsl(wp.primary, minLightness = 0.055f, maxLightness = 0.08f, minSaturation = 0.20f, maxSaturation = 0.42f)
+        val surface = tuneHsl(wp.primary, minLightness = 0.085f, maxLightness = 0.11f, minSaturation = 0.18f, maxSaturation = 0.38f)
+        val surfaceLowest = tuneHsl(wp.primary, minLightness = 0.045f, maxLightness = 0.065f, minSaturation = 0.18f, maxSaturation = 0.34f)
+        val surfaceLow = tuneHsl(wp.primary, minLightness = 0.105f, maxLightness = 0.135f, minSaturation = 0.18f, maxSaturation = 0.34f)
+        val surfaceContainer = tuneHsl(wp.primary, minLightness = 0.135f, maxLightness = 0.165f, minSaturation = 0.18f, maxSaturation = 0.36f)
+        val surfaceHigh = tuneHsl(wp.primary, minLightness = 0.17f, maxLightness = 0.205f, minSaturation = 0.20f, maxSaturation = 0.38f)
+        val surfaceHighest = tuneHsl(wp.primary, minLightness = 0.21f, maxLightness = 0.245f, minSaturation = 0.20f, maxSaturation = 0.40f)
+        val onPrimary = if (primary.luminance() > 0.42f) Color(0xFF0A1014) else Color.White
+
+        base.copy(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = Color(0xFFF4F7FC),
+            secondary = secondary,
+            onSecondary = if (secondary.luminance() > 0.42f) Color(0xFF0A1014) else Color.White,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = Color(0xFFF2F5FA),
+            tertiary = tertiary,
+            onTertiary = if (tertiary.luminance() > 0.42f) Color(0xFF0A1014) else Color.White,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = Color(0xFFF2F5FA),
+            background = background,
+            onBackground = Color(0xFFF3F6FC),
+            surface = surface,
+            onSurface = Color(0xFFF3F6FC),
+            surfaceVariant = surfaceHigh,
+            onSurfaceVariant = Color(0xFFC8D2E5),
+            surfaceContainerLowest = surfaceLowest,
+            surfaceContainerLow = surfaceLow,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceHigh,
+            surfaceContainerHighest = surfaceHighest,
+            outline = primary.copy(alpha = 0.35f),
+            outlineVariant = Color(0x38FFFFFF)
+        )
+    } else {
+        val primary = tuneHsl(wp.primary, minLightness = 0.36f, maxLightness = 0.48f, minSaturation = 0.56f, maxSaturation = 0.88f)
+        val secondary = tuneHsl(wp.secondary, minLightness = 0.38f, maxLightness = 0.50f, minSaturation = 0.52f, maxSaturation = 0.85f)
+        val tertiary = tuneHsl(wp.tertiary, minLightness = 0.38f, maxLightness = 0.50f, minSaturation = 0.50f, maxSaturation = 0.85f)
+        val primaryContainer = tuneHsl(wp.primary, minLightness = 0.84f, maxLightness = 0.90f, minSaturation = 0.44f, maxSaturation = 0.72f)
+        val secondaryContainer = tuneHsl(wp.secondary, minLightness = 0.85f, maxLightness = 0.91f, minSaturation = 0.40f, maxSaturation = 0.68f)
+        val tertiaryContainer = tuneHsl(wp.tertiary, minLightness = 0.85f, maxLightness = 0.91f, minSaturation = 0.40f, maxSaturation = 0.68f)
+        val background = tuneHsl(wp.primary, minLightness = 0.945f, maxLightness = 0.97f, minSaturation = 0.18f, maxSaturation = 0.36f)
+        val surface = tuneHsl(wp.primary, minLightness = 0.965f, maxLightness = 0.99f, minSaturation = 0.14f, maxSaturation = 0.30f)
+        val surfaceLow = tuneHsl(wp.primary, minLightness = 0.935f, maxLightness = 0.96f, minSaturation = 0.16f, maxSaturation = 0.34f)
+        val surfaceContainer = tuneHsl(wp.primary, minLightness = 0.91f, maxLightness = 0.935f, minSaturation = 0.18f, maxSaturation = 0.34f)
+        val surfaceHigh = tuneHsl(wp.primary, minLightness = 0.88f, maxLightness = 0.91f, minSaturation = 0.18f, maxSaturation = 0.36f)
+        val surfaceHighest = tuneHsl(wp.primary, minLightness = 0.85f, maxLightness = 0.885f, minSaturation = 0.20f, maxSaturation = 0.38f)
+
+        base.copy(
+            primary = primary,
+            onPrimary = Color.White,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = Color(0xFF0E1420),
+            secondary = secondary,
+            onSecondary = Color.White,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = Color(0xFF0E1420),
+            tertiary = tertiary,
+            onTertiary = Color.White,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = Color(0xFF0E1420),
+            background = background,
+            onBackground = Color(0xFF0D1422),
+            surface = surface,
+            onSurface = Color(0xFF0D1422),
+            surfaceVariant = surfaceHigh,
+            onSurfaceVariant = Color(0xFF3E4A61),
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = surfaceLow,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceHigh,
+            surfaceContainerHighest = surfaceHighest,
+            outline = primary.copy(alpha = 0.38f),
+            outlineVariant = Color(0x2E1A2233)
+        )
+    }
+}
+
 @Composable
 fun NovaVpnTheme(
     settings: AppSettings,
@@ -192,12 +421,15 @@ fun NovaVpnTheme(
         }
     }
 
-    val colorScheme = when {
-        settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (isDark) dynamicDarkColorScheme(baseContext) else dynamicLightColorScheme(baseContext)
+    val dynamicActive = settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
+    val liveWallpaper = rememberLiveWallpaperPalette(enabled = dynamicActive)
+
+    val colorScheme = remember(dynamicActive, isDark, baseContext, liveWallpaper) {
+        when {
+            dynamicActive -> buildDynamicWallpaperColorScheme(isDark, baseContext, liveWallpaper)
+            isDark -> NovaDarkColorScheme
+            else -> NovaLightColorScheme
         }
-        isDark -> NovaDarkColorScheme
-        else -> NovaLightColorScheme
     }
 
     val targetLocale = when (settings.language) {
@@ -216,7 +448,6 @@ fun NovaVpnTheme(
         LocaleContextWrapper(baseContext, baseContext.createConfigurationContext(config))
     }
 
-    val dynamicActive = settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val isTv = remember(baseContext) { DevicePlatform.isTv(baseContext) }
     val effectiveGlassPrefs = remember(settings.glass, isTv) {
         if (isTv) {

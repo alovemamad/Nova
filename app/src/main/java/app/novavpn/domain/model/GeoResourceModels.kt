@@ -20,7 +20,9 @@ enum class GeoResourceFormat {
     UNKNOWN,
     V2RAY_GEOIP,
     V2RAY_GEOSITE,
-    TEXT_RULES
+    TEXT_RULES,
+    SINGBOX_SRS,
+    SINGBOX_DB
 }
 
 @Serializable

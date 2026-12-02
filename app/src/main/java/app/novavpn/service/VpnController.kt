@@ -146,25 +146,16 @@ class VpnController(
 
     fun toggleConnect(useFreshScan: Boolean = false) {
         scope.launch {
-            val settings = settingsRepo.getSettings()
             when (_status.value.state) {
                 VpnState.DISCONNECTED, VpnState.ERROR -> connectInternal(useFreshScan)
-                VpnState.CONNECTED -> {
-                    if (settings.vpnMode == VpnMode.VPN) {
-                        sendServiceAction(NovaVpnService.ACTION_PAUSE)
-                    } else {
-                        disconnectInternal(DropReason.USER_DISCONNECTED)
-                    }
-                }
-                VpnState.PAUSED -> {
-                    if (settings.vpnMode == VpnMode.VPN) {
-                        sendServiceAction(NovaVpnService.ACTION_RESUME)
-                    } else {
-                        connectInternal(useFreshScan)
-                    }
-                }
-                VpnState.CONNECTING, VpnState.RECONNECTING ->
+                VpnState.CONNECTED,
+                VpnState.PAUSED,
+                VpnState.CONNECTING,
+                VpnState.RECONNECTING -> {
+                    proxyUserCancelled = true
+                    proxyProcessManager.forceAbort()
                     disconnectInternal(DropReason.USER_DISCONNECTED)
+                }
             }
         }
     }
@@ -221,6 +212,71 @@ class VpnController(
                     delay(250)
                 }
                 connectInternal(useFreshScan = true)
+            }
+        }
+    }
+
+    fun switchModeAndReconnectIfActive(previousMode: VpnMode, targetMode: VpnMode) {
+        scope.launch {
+            val curState = _status.value.state
+            if (curState == VpnState.DISCONNECTED || curState == VpnState.ERROR) return@launch
+            if (previousMode == targetMode) {
+                reconnectForSettingsChange(forceFreshTunRebuild = true, useFreshScan = false)
+                return@launch
+            }
+            if (previousMode == VpnMode.VPN) {
+                sendServiceAction(NovaVpnService.ACTION_STOP)
+                var waitedMs = 0L
+                while (waitedMs < 3_000L) {
+                    val s = _status.value.state
+                    if (s == VpnState.DISCONNECTED || s == VpnState.ERROR) break
+                    delay(100)
+                    waitedMs += 100
+                }
+            } else {
+                proxyUserCancelled = true
+                proxyProcessManager.forceAbort()
+                stateMutex.withLock {
+                    handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE)
+                }
+                delay(150)
+            }
+            connectInternal(useFreshScan = true)
+        }
+    }
+
+    fun reconnectForSettingsChange(
+        forceFreshTunRebuild: Boolean = false,
+        useFreshScan: Boolean = false
+    ) {
+        scope.launch {
+            val curState = _status.value.state
+            if (curState != VpnState.CONNECTED &&
+                curState != VpnState.CONNECTING &&
+                curState != VpnState.RECONNECTING &&
+                curState != VpnState.PAUSED
+            ) {
+                return@launch
+            }
+            val settings = settingsRepo.getSettings()
+            if (settings.vpnMode == VpnMode.VPN) {
+                if (needsVpnPermission(settings)) {
+                    connectInternal(useFreshScan = useFreshScan)
+                } else {
+                    sendServiceAction(
+                        action = NovaVpnService.ACTION_START,
+                        useFreshScan = useFreshScan,
+                        forceFreshTun = forceFreshTunRebuild
+                    )
+                }
+            } else {
+                proxyUserCancelled = true
+                proxyProcessManager.forceAbort()
+                stateMutex.withLock {
+                    handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE)
+                }
+                delay(200)
+                connectInternal(useFreshScan = useFreshScan)
             }
         }
     }
@@ -326,12 +382,15 @@ class VpnController(
 
     private suspend fun disconnectInternal(reason: DropReason) = stateMutex.withLock {
         val settings = settingsRepo.getSettings()
-        if (settings.vpnMode == VpnMode.VPN) {
+        if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
             sendServiceAction(NovaVpnService.ACTION_STOP)
             // Ensure any leftover proxy-only manager is cleaned up if user switched modes
             proxyMonitorJob?.cancel()
             proxyMonitorJob = null
             proxyProcessManager.stopAll()
+            if (proxySessionStartMs > 0L) {
+                handleProxyStopLocked(reason, null, SuggestedFixAction.NONE)
+            }
         } else {
             handleProxyStopLocked(reason, null, SuggestedFixAction.NONE)
         }
@@ -468,14 +527,19 @@ class VpnController(
         currentSessionAuth = null
 
         val prev = _status.value
-        if (proxySessionStartMs > 0L && prev.uptimeSeconds >= 2L) {
+        val now = System.currentTimeMillis()
+        val wallDurationSec = if (proxySessionStartMs > 0L) ((now - proxySessionStartMs) / 1000L).coerceAtLeast(0L) else 0L
+        val effectiveDurationSec = maxOf(prev.uptimeSeconds, wallDurationSec)
+        val hasTraffic = prev.sessionDownBytes > 0L || prev.sessionUpBytes > 0L
+        if (proxySessionStartMs > 0L && (effectiveDurationSec >= 1L || hasTraffic)) {
             statsRepo.recordSession(
                 SessionRecord(
                     id = UUID.randomUUID().toString(),
-                    profileName = prev.activeProfileName,
+                    profileName = prev.activeProfileName.ifBlank { "Nova" },
                     routeChain = prev.activeRoute,
+                    tunEngine = TunEngineType.NONE,
                     startedAtMs = proxySessionStartMs,
-                    durationSec = prev.uptimeSeconds,
+                    durationSec = effectiveDurationSec.coerceAtLeast(1L),
                     downloadBytes = prev.sessionDownBytes,
                     uploadBytes = prev.sessionUpBytes,
                     exitCountryCode = prev.exitCountryCode,
@@ -546,10 +610,15 @@ class VpnController(
         }
     }
 
-    private fun sendServiceAction(action: String, useFreshScan: Boolean = false) {
+    private fun sendServiceAction(
+        action: String,
+        useFreshScan: Boolean = false,
+        forceFreshTun: Boolean = false
+    ) {
         val intent = Intent(context, NovaVpnService::class.java).apply {
             this.action = action
             putExtra(NovaVpnService.EXTRA_FRESH_SCAN, useFreshScan)
+            putExtra(NovaVpnService.EXTRA_FORCE_FRESH_TUN, forceFreshTun)
         }
         ContextCompat.startForegroundService(context, intent)
     }

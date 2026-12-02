@@ -39,6 +39,7 @@ import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.DomainTestResult
 import app.novavpn.domain.model.DropReason
+import app.novavpn.domain.model.ExtensionPlugin
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
@@ -173,6 +174,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _geoActionError = MutableStateFlow<String?>(null)
     val geoActionError: StateFlow<String?> = _geoActionError.asStateFlow()
 
+    private val _installingExtensionIds = MutableStateFlow<Set<String>>(emptySet())
+    val installingExtensionIds: StateFlow<Set<String>> = _installingExtensionIds.asStateFlow()
+
     private val _diagnosticReport = MutableStateFlow(DiagnosticReport())
     val diagnosticReport: StateFlow<DiagnosticReport> = _diagnosticReport.asStateFlow()
 
@@ -274,9 +278,64 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun isTunnelActiveForAutoReconnect(state: VpnState): Boolean =
+        state == VpnState.CONNECTED ||
+            state == VpnState.CONNECTING ||
+            state == VpnState.RECONNECTING ||
+            state == VpnState.PAUSED
+
+    private fun reconnectIfActive(
+        forceFreshTunRebuild: Boolean = false,
+        useFreshScan: Boolean = false
+    ) {
+        if (isTunnelActiveForAutoReconnect(runtimeStatus.value.state)) {
+            vpnController.reconnectForSettingsChange(
+                forceFreshTunRebuild = forceFreshTunRebuild,
+                useFreshScan = useFreshScan
+            )
+        }
+    }
+
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
-            settingsRepo.updateSettings(transform)
+            var beforeSnapshot: AppSettings? = null
+            var afterSnapshot: AppSettings? = null
+            settingsRepo.updateSettings { current ->
+                beforeSnapshot = current
+                transform(current).also { afterSnapshot = it }
+            }
+            val before = beforeSnapshot ?: return@launch
+            val after = afterSnapshot ?: return@launch
+            if (!isTunnelActiveForAutoReconnect(runtimeStatus.value.state)) return@launch
+
+            if (before.vpnMode != after.vpnMode) {
+                vpnController.switchModeAndReconnectIfActive(before.vpnMode, after.vpnMode)
+                return@launch
+            }
+
+            val forceFreshTunRebuild =
+                before.tunEnginePreference != after.tunEnginePreference ||
+                    before.splitTunnelMode != after.splitTunnelMode ||
+                    before.splitTunnelPackages != after.splitTunnelPackages ||
+                    before.blockIpv6Leak != after.blockIpv6Leak
+
+            val needsCoreReconnect =
+                before.activeProfileId != after.activeProfileId ||
+                    before.localSocksPort != after.localSocksPort ||
+                    before.localHttpPort != after.localHttpPort ||
+                    before.shareProxyOnLan != after.shareProxyOnLan ||
+                    before.excludedGeoRules != after.excludedGeoRules ||
+                    before.disableAllGeoDirectRules != after.disableAllGeoDirectRules ||
+                    before.useFullIranDatDirectList != after.useFullIranDatDirectList ||
+                    before.applyGeoDirectOnChainedRoutes != after.applyGeoDirectOnChainedRoutes ||
+                    before.debugConnections != after.debugConnections
+
+            if (forceFreshTunRebuild || needsCoreReconnect) {
+                vpnController.reconnectForSettingsChange(
+                    forceFreshTunRebuild = forceFreshTunRebuild,
+                    useFreshScan = before.activeProfileId != after.activeProfileId
+                )
+            }
         }
     }
 
@@ -331,9 +390,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectProfile(id: String) {
         viewModelScope.launch {
-            settingsRepo.updateSettings { it.copy(activeProfileId = id) }
-            if (runtimeStatus.value.state == VpnState.CONNECTED) {
-                vpnController.reconnectFreshScan()
+            var changed = false
+            settingsRepo.updateSettings { current ->
+                if (current.activeProfileId != id) changed = true
+                current.copy(activeProfileId = id)
+            }
+            if (changed) {
+                reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = true)
             }
         }
     }
@@ -394,8 +457,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 profile
             }
+            val currentActiveId = settings.value.activeProfileId
+            val previousActive = profiles.value.firstOrNull { it.id == currentActiveId }
             settingsRepo.saveProfile(normalized, setActive)
             _uiMessage.value = "Saved profile: ${normalized.name}"
+            if ((setActive || normalized.id == currentActiveId) && normalized != previousActive) {
+                reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = true)
+            }
         }
     }
 
@@ -520,9 +588,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             geoResourceRepo.importFromUri(uri)
                 .onSuccess { item ->
                     _uiMessage.value = "Added geo-resource: ${item.name}"
+                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
                 }
                 .onFailure { err ->
-                    _geoActionError.value = err.message ?: "Invalid .dat file"
+                    _geoActionError.value = err.message ?: "Invalid geo-resource file"
                 }
         }
     }
@@ -533,9 +602,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             geoResourceRepo.addFromUrl(url, customName)
                 .onSuccess { item ->
                     _uiMessage.value = "Downloaded geo-resource: ${item.name}"
+                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
                 }
                 .onFailure { err ->
-                    _geoActionError.value = err.message ?: "Invalid URL or .dat download failed"
+                    _geoActionError.value = err.message ?: "Invalid URL or download failed"
                 }
         }
     }
@@ -552,6 +622,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     geoResourceRepo.addFromUrl(cleanUrl)
                         .onSuccess { item ->
                             _uiMessage.value = "Imported geo-resource from QR: ${item.name}"
+                            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
                         }
                         .onFailure { err ->
                             _geoActionError.value = err.message ?: "Failed to download QR resource"
@@ -571,6 +642,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             geoResourceRepo.updateSingleUrlResource(id)
                 .onSuccess { item ->
                     _uiMessage.value = "Updated ${item.name}"
+                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
                 }
                 .onFailure { err ->
                     _geoActionError.value = err.message ?: "Update failed"
@@ -586,10 +658,18 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             when {
                 summary.totalUrlResources == 0 ->
                     _uiMessage.value = "No URL geo-resources to update"
-                summary.failedCount == 0 ->
+                summary.failedCount == 0 -> {
                     _uiMessage.value = "Updated ${summary.updatedCount} geo-resource(s)"
-                else ->
+                    if (summary.updatedCount > 0) {
+                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    }
+                }
+                else -> {
                     _geoActionError.value = "Updated ${summary.updatedCount}, failed ${summary.failedCount} (previous healthy files preserved)"
+                    if (summary.updatedCount > 0) {
+                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    }
+                }
             }
         }
     }
@@ -598,6 +678,60 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _geoActionError.value = null
             geoResourceRepo.deleteResource(id)
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+        }
+    }
+
+    fun installExtensionPlugin(plugin: ExtensionPlugin) {
+        viewModelScope.launch {
+            if (plugin.id in _installingExtensionIds.value) return@launch
+            _geoActionError.value = null
+            _installingExtensionIds.value = _installingExtensionIds.value + plugin.id
+            try {
+                geoResourceRepo.addFromUrl(plugin.downloadUrl, plugin.fileName)
+                    .onSuccess { item ->
+                        _uiMessage.value = appCtx.getString(R.string.ext_install_success, item.name)
+                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    }
+                    .onFailure { err ->
+                        val msg = err.message ?: appCtx.getString(R.string.ext_install_failed)
+                        _geoActionError.value = msg
+                        _uiMessage.value = msg
+                    }
+            } finally {
+                _installingExtensionIds.value = _installingExtensionIds.value - plugin.id
+            }
+        }
+    }
+
+    fun installRecommendedExtensions(plugins: List<ExtensionPlugin>) {
+        if (plugins.isEmpty()) return
+        viewModelScope.launch {
+            _geoActionError.value = null
+            var installedCount = 0
+            var failedCount = 0
+            for (plugin in plugins) {
+                if (plugin.id in _installingExtensionIds.value) continue
+                _installingExtensionIds.value = _installingExtensionIds.value + plugin.id
+                try {
+                    val res = geoResourceRepo.addFromUrl(plugin.downloadUrl, plugin.fileName)
+                    if (res.isSuccess) {
+                        installedCount++
+                    } else {
+                        failedCount++
+                    }
+                } finally {
+                    _installingExtensionIds.value = _installingExtensionIds.value - plugin.id
+                }
+            }
+            if (installedCount > 0) {
+                reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+            }
+            _uiMessage.value = if (failedCount == 0) {
+                appCtx.getString(R.string.ext_pack_done, installedCount)
+            } else {
+                appCtx.getString(R.string.ext_pack_partial, installedCount, failedCount)
+            }
         }
     }
 
@@ -608,6 +742,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             if (updated != current) {
                 settingsRepo.saveProfile(updated, setActive = true)
                 _uiMessage.value = "Updated ${updated.name} rules for iran.dat (geosite:other, geosite:ir, geosite:ads)"
+                reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
             }
         }
     }
@@ -626,6 +761,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 }
                 s.copy(excludedGeoRules = next)
             }
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
         }
     }
 
@@ -639,6 +775,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 s.copy(excludedGeoRules = next)
             }
             _uiMessage.value = appCtx.getString(R.string.diag_domain_tester_excluded_toast, key)
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
             val currentTest = _domainTestResult.value
             if (currentTest != null && GeoRulePolicy.matchesDomain(currentTest.queryDomain, key)) {
                 runDomainTest(currentTest.queryDomain)
@@ -649,24 +786,28 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     fun setDisableAllGeoDirectRules(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(disableAllGeoDirectRules = enabled) }
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
         }
     }
 
     fun setUseFullIranDatDirectList(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(useFullIranDatDirectList = enabled) }
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
         }
     }
 
     fun setApplyGeoDirectOnChainedRoutes(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(applyGeoDirectOnChainedRoutes = enabled) }
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
         }
     }
 
     fun setDebugConnections(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(debugConnections = enabled) }
+            reconnectIfActive(forceFreshTunRebuild = false, useFreshScan = false)
         }
     }
 
@@ -1144,6 +1285,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             vpnController.clearError()
             _uiMessage.value = "Switched TUN engine to hev-socks5-tunnel"
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
         }
     }
 

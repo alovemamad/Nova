@@ -83,6 +83,7 @@ import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.AppThemeMode
 import app.novavpn.domain.model.DigitMode
+import app.novavpn.domain.model.ExtensionCatalog
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
 import app.novavpn.domain.model.GlassConnectControl
@@ -177,6 +178,7 @@ fun SettingsScreen(
     onSetDebugConnections: (Boolean) -> Unit = { enabled ->
         onUpdateSettings { it.copy(debugConnections = enabled) }
     },
+    onOpenExtensions: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
 ) {
@@ -501,6 +503,20 @@ fun SettingsScreen(
                 }
                 GlassDivider()
                 GlassRow(
+                    title = stringResource(R.string.settings_extensions),
+                    subtitle = stringResource(R.string.settings_extensions_desc),
+                    icon = GlassIcons.Layers,
+                    iconTint = look.accent,
+                    onClick = onOpenExtensions,
+                    modifier = Modifier.testTag("settings_extensions_row")
+                ) {
+                    GlassBadge(
+                        text = fmtDigits(stringResource(R.string.settings_extensions_badge, ExtensionCatalog.plugins.size)),
+                        color = look.secondaryAccent
+                    )
+                }
+                GlassDivider()
+                GlassRow(
                     title = stringResource(R.string.settings_battery_opt),
                     subtitle = stringResource(
                         if (batteryOptimizationIgnored) R.string.settings_battery_exempted
@@ -609,7 +625,7 @@ fun SettingsScreen(
 
                 }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     GlassDivider()
                     GlassSwitchRow(
                         title = stringResource(R.string.settings_dynamic_color),
@@ -621,6 +637,26 @@ fun SettingsScreen(
                         checked = settings.dynamicColor,
                         onCheckedChange = { checked -> onUpdateSettings { it.copy(dynamicColor = checked) } }
                     )
+                    if (settings.dynamicColor) {
+                        val scheme = MaterialTheme.colorScheme
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 54.dp, end = 16.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(scheme.primary, scheme.secondary, scheme.tertiary, scheme.primaryContainer).forEach { dotColor ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                        .border(1.dp, look.rimHi, CircleShape)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 GlassDivider()
@@ -1232,6 +1268,11 @@ fun SettingsScreen(
             onSetDisableAllGeoDirect = onSetDisableAllGeoDirect,
             onSetUseFullIranDat = onSetUseFullIranDat,
             onSetApplyOnChainedRoutes = onSetApplyOnChainedRoutes,
+            onOpenExtensions = {
+                onClearGeoError()
+                showGeoResourcesDialog = false
+                onOpenExtensions()
+            },
             onPostMessage = onPostMessage,
             onDismiss = {
                 onClearGeoError()

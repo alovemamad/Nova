@@ -107,6 +107,7 @@ sealed interface NovaDestination {
     @Serializable data object Profiles : NovaDestination
     @Serializable data object Stats : NovaDestination
     @Serializable data object Settings : NovaDestination
+    @Serializable data object Extensions : NovaDestination
 }
 
 data class NovaTabSpec(

@@ -28,10 +28,12 @@ import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -42,7 +44,11 @@ import java.net.NetworkInterface
 import java.security.KeyStore
 import java.security.cert.X509Certificate
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
@@ -69,6 +75,9 @@ class TypedLibboxBridge : LibboxBridge {
     private var underlyingNetwork: Network? = null
 
     private val setupDone = AtomicBoolean(false)
+    private val stopRequested = AtomicBoolean(false)
+    private val openedDupFd = AtomicInteger(-1)
+    private val activeDnsSignals = ConcurrentHashMap.newKeySet<CancellationSignal>()
 
     private fun ensureSetup(baseDir: File) {
         if (setupDone.compareAndSet(false, true)) {
@@ -109,6 +118,8 @@ class TypedLibboxBridge : LibboxBridge {
         onFatalError: (String) -> Unit
     ) {
         require(tunFd >= 0) { "Invalid TUN file descriptor: $tunFd" }
+        stopRequested.set(false)
+        closeLeakedDupFd()
 
         ensureSetup(baseDir)
         Libbox.checkConfig(configJson)
@@ -139,6 +150,10 @@ class TypedLibboxBridge : LibboxBridge {
              */
             override fun openTun(options: TunOptions?): Int {
                 val dupFd = ParcelFileDescriptor.fromFd(tunFd).detachFd()
+                val prev = openedDupFd.getAndSet(dupFd)
+                if (prev >= 0 && prev != dupFd) {
+                    runCatching { ParcelFileDescriptor.adoptFd(prev).close() }
+                }
 
                 LogRepository.d(
                     "LibboxTun",
@@ -417,31 +432,89 @@ class TypedLibboxBridge : LibboxBridge {
             }
         }
 
+        if (stopRequested.get()) {
+            throw TunEngineException("libbox start aborted before service creation")
+        }
+
         val boxService = Libbox.newService(configJson, platform)
             ?: throw TunEngineException("Libbox.newService returned null")
 
+        service = boxService
         try {
-            boxService.start()
-            service = boxService
-        } catch (t: Throwable) {
-            runCatching {
-                boxService.close()
+            if (stopRequested.get()) {
+                throw TunEngineException("libbox start aborted before service start")
             }
-
-            unregisterMonitor()
+            boxService.start()
+            if (stopRequested.get()) {
+                throw TunEngineException("libbox stopped during service startup")
+            }
+        } catch (t: Throwable) {
+            service = null
+            closeServiceAndCleanup(boxService)
             throw t
         }
     }
 
     override fun stop() {
+        stopRequested.set(true)
+        val instance = service
+        service = null
+        closeServiceAndCleanup(instance)
+    }
+
+    private fun closeServiceAndCleanup(instance: BoxService?) {
         unregisterMonitor()
         activeInterfaceListener = null
+        cancelActiveDnsQueries()
 
-        val instance = service ?: return
-        service = null
+        if (instance == null) {
+            closeLeakedDupFd()
+            return
+        }
 
-        runCatching {
-            instance.close()
+        val doneLatch = CountDownLatch(1)
+        @Volatile var closeError: Throwable? = null
+        val closerThread = Thread({
+            try {
+                instance.close()
+            } catch (t: Throwable) {
+                closeError = t
+            } finally {
+                doneLatch.countDown()
+            }
+        }, "NovaLibboxCloser").apply { isDaemon = true }
+        closerThread.start()
+
+        val finishedInTime = runCatching {
+            doneLatch.await(2_500L, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+
+        if (finishedInTime && closeError == null) {
+            // libbox closed cleanly and owns/closed its duplicated TUN fd
+            openedDupFd.set(-1)
+        } else {
+            val why = if (!finishedInTime) "close timed out (>2500ms)" else "close threw ${closeError?.message}"
+            LogRepository.w("LibboxTun", "Force-closing duplicated TUN fd after libbox $why")
+            closeLeakedDupFd()
+        }
+    }
+
+    private fun closeLeakedDupFd() {
+        val leakedFd = openedDupFd.getAndSet(-1)
+        if (leakedFd >= 0) {
+            runCatching {
+                ParcelFileDescriptor.adoptFd(leakedFd).close()
+            }.onFailure { err ->
+                LogRepository.w("LibboxTun", "Failed to close leaked dupFd=$leakedFd: ${err.message}")
+            }
+        }
+    }
+
+    private fun cancelActiveDnsQueries() {
+        val snapshot = activeDnsSignals.toList()
+        activeDnsSignals.clear()
+        for (signal in snapshot) {
+            runCatching { signal.cancel() }
         }
     }
 
@@ -464,16 +537,36 @@ class TypedLibboxBridge : LibboxBridge {
         if (cm == null) return null
 
         val active = cm.activeNetwork
-
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
         if (
             active != null &&
-            cm.getNetworkCapabilities(active)
-                ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
+            activeCaps != null &&
+            !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         ) {
             return active
         }
 
-        return cm.allNetworks.firstOrNull { net ->
+        val networks = cm.allNetworks
+        val validated = networks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        if (validated != null) return validated
+
+        if (
+            active != null &&
+            activeCaps != null &&
+            !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        ) {
+            return active
+        }
+
+        return networks.firstOrNull { net ->
             val caps = cm.getNetworkCapabilities(net)
                 ?: return@firstOrNull false
 
@@ -547,61 +640,77 @@ class TypedLibboxBridge : LibboxBridge {
                 return
             }
 
-            runBlocking(Dispatchers.IO) {
-                suspendCancellableCoroutine<Unit> { cont ->
-                    val signal = CancellationSignal()
+            val resolved = runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(4_000L) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        val signal = CancellationSignal()
+                        val replied = AtomicBoolean(false)
+                        activeDnsSignals.add(signal)
 
-                    ctx.onCancel {
-                        signal.cancel()
-
-                        if (cont.isActive) {
-                            cont.resumeWithException(
-                                java.util.concurrent.CancellationException()
-                            )
+                        cont.invokeOnCancellation {
+                            activeDnsSignals.remove(signal)
+                            runCatching { signal.cancel() }
                         }
+
+                        ctx.onCancel {
+                            activeDnsSignals.remove(signal)
+                            runCatching { signal.cancel() }
+
+                            if (cont.isActive) {
+                                cont.resumeWithException(CancellationException())
+                            }
+                        }
+
+                        DnsResolver.getInstance().rawQuery(
+                            net,
+                            message,
+                            DnsResolver.FLAG_NO_RETRY,
+                            Dispatchers.IO.asExecutor(),
+                            signal,
+                            object : DnsResolver.Callback<ByteArray> {
+
+                                override fun onAnswer(
+                                    answer: ByteArray,
+                                    rcode: Int
+                                ) {
+                                    activeDnsSignals.remove(signal)
+                                    if (replied.compareAndSet(false, true)) {
+                                        if (rcode == 0) {
+                                            ctx.rawSuccess(answer)
+                                        } else {
+                                            ctx.errorCode(rcode)
+                                        }
+                                    }
+
+                                    if (cont.isActive) {
+                                        cont.resume(Unit)
+                                    }
+                                }
+
+                                override fun onError(
+                                    error: DnsResolver.DnsException
+                                ) {
+                                    activeDnsSignals.remove(signal)
+                                    if (replied.compareAndSet(false, true)) {
+                                        val cause = error.cause
+                                        if (cause is ErrnoException) {
+                                            ctx.errnoCode(cause.errno)
+                                        } else {
+                                            ctx.errorCode(2)
+                                        }
+                                    }
+
+                                    if (cont.isActive) {
+                                        cont.resume(Unit)
+                                    }
+                                }
+                            }
+                        )
                     }
-
-                    DnsResolver.getInstance().rawQuery(
-                        net,
-                        message,
-                        DnsResolver.FLAG_NO_RETRY,
-                        Dispatchers.IO.asExecutor(),
-                        signal,
-                        object : DnsResolver.Callback<ByteArray> {
-
-                            override fun onAnswer(
-                                answer: ByteArray,
-                                rcode: Int
-                            ) {
-                                if (rcode == 0) {
-                                    ctx.rawSuccess(answer)
-                                } else {
-                                    ctx.errorCode(rcode)
-                                }
-
-                                if (cont.isActive) {
-                                    cont.resume(Unit)
-                                }
-                            }
-
-                            override fun onError(
-                                error: DnsResolver.DnsException
-                            ) {
-                                val cause = error.cause
-
-                                if (cause is ErrnoException) {
-                                    ctx.errnoCode(cause.errno)
-                                } else {
-                                    ctx.errorCode(2)
-                                }
-
-                                if (cont.isActive) {
-                                    cont.resume(Unit)
-                                }
-                            }
-                        }
-                    )
                 }
+            }
+            if (resolved == null) {
+                runCatching { ctx.errorCode(2) }
             }
         }
 
@@ -618,72 +727,88 @@ class TypedLibboxBridge : LibboxBridge {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 net != null
             ) {
-                runBlocking(Dispatchers.IO) {
-                    suspendCancellableCoroutine<Unit> { cont ->
-                        val signal = CancellationSignal()
+                val resolved = runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(4_000L) {
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            val signal = CancellationSignal()
+                            val replied = AtomicBoolean(false)
+                            activeDnsSignals.add(signal)
 
-                        ctx.onCancel {
-                            signal.cancel()
-
-                            if (cont.isActive) {
-                                cont.resumeWithException(
-                                    java.util.concurrent.CancellationException()
-                                )
+                            cont.invokeOnCancellation {
+                                activeDnsSignals.remove(signal)
+                                runCatching { signal.cancel() }
                             }
-                        }
 
-                        val qType = when (network) {
-                            "ip4" -> DnsResolver.TYPE_A
-                            "ip6" -> DnsResolver.TYPE_AAAA
-                            else -> DnsResolver.TYPE_A
-                        }
+                            ctx.onCancel {
+                                activeDnsSignals.remove(signal)
+                                runCatching { signal.cancel() }
 
-                        DnsResolver.getInstance().query(
-                            net,
-                            domain,
-                            qType,
-                            DnsResolver.FLAG_NO_RETRY,
-                            Dispatchers.IO.asExecutor(),
-                            signal,
-                            object : DnsResolver.Callback<Collection<InetAddress>> {
-
-                                override fun onAnswer(
-                                    answer: Collection<InetAddress>,
-                                    rcode: Int
-                                ) {
-                                    if (rcode == 0) {
-                                        val joined = answer
-                                            .mapNotNull { it.hostAddress }
-                                            .joinToString("\n")
-
-                                        ctx.success(joined)
-                                    } else {
-                                        ctx.errorCode(rcode)
-                                    }
-
-                                    if (cont.isActive) {
-                                        cont.resume(Unit)
-                                    }
-                                }
-
-                                override fun onError(
-                                    error: DnsResolver.DnsException
-                                ) {
-                                    val cause = error.cause
-
-                                    if (cause is ErrnoException) {
-                                        ctx.errnoCode(cause.errno)
-                                    } else {
-                                        ctx.errorCode(2)
-                                    }
-
-                                    if (cont.isActive) {
-                                        cont.resume(Unit)
-                                    }
+                                if (cont.isActive) {
+                                    cont.resumeWithException(CancellationException())
                                 }
                             }
-                        )
+
+                            val qType = when (network) {
+                                "ip4" -> DnsResolver.TYPE_A
+                                "ip6" -> DnsResolver.TYPE_AAAA
+                                else -> DnsResolver.TYPE_A
+                            }
+
+                            DnsResolver.getInstance().query(
+                                net,
+                                domain,
+                                qType,
+                                DnsResolver.FLAG_NO_RETRY,
+                                Dispatchers.IO.asExecutor(),
+                                signal,
+                                object : DnsResolver.Callback<Collection<InetAddress>> {
+
+                                    override fun onAnswer(
+                                        answer: Collection<InetAddress>,
+                                        rcode: Int
+                                    ) {
+                                        activeDnsSignals.remove(signal)
+                                        if (replied.compareAndSet(false, true)) {
+                                            if (rcode == 0) {
+                                                val joined = answer
+                                                    .mapNotNull { it.hostAddress }
+                                                    .joinToString("\n")
+
+                                                ctx.success(joined)
+                                            } else {
+                                                ctx.errorCode(rcode)
+                                            }
+                                        }
+
+                                        if (cont.isActive) {
+                                            cont.resume(Unit)
+                                        }
+                                    }
+
+                                    override fun onError(
+                                        error: DnsResolver.DnsException
+                                    ) {
+                                        activeDnsSignals.remove(signal)
+                                        if (replied.compareAndSet(false, true)) {
+                                            val cause = error.cause
+                                            if (cause is ErrnoException) {
+                                                ctx.errnoCode(cause.errno)
+                                            } else {
+                                                ctx.errorCode(2)
+                                            }
+                                        }
+
+                                        if (cont.isActive) {
+                                            cont.resume(Unit)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
+                }
+                if (resolved == null) {
+                    runCatching { ctx.errorCode(2) }
                 }
             } else {
                 val addrsResult = runCatching {

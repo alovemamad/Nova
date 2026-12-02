@@ -372,7 +372,7 @@ object AetherCoreAdapter : CoreAdapter {
     internal fun formatRoutingRulesCsv(
         rawRules: String,
         extraCompiledRules: List<String> = emptyList(),
-        maxCsvChars: Int = 32_000,
+        maxCsvChars: Int = 96_000,
         excludedRules: Set<String> = emptySet(),
         safeDefaultsOnly: Boolean = false
     ): String {

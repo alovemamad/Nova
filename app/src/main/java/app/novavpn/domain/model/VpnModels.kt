@@ -353,7 +353,8 @@ data class SessionRecord(
     val downloadBytes: Long,
     val uploadBytes: Long,
     val exitCountryCode: String? = null,
-    val dropReason: DropReason = DropReason.USER_DISCONNECTED
+    val dropReason: DropReason = DropReason.USER_DISCONNECTED,
+    val tunEngine: TunEngineType = TunEngineType.NONE
 )
 
 data class EndpointLatencyResult(

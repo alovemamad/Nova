@@ -690,6 +690,10 @@ class HevSocks5TunEngine(
                 appendLine("  username: '${auth.username}'")
                 appendLine("  password: '${auth.password}'")
             }
+            // Per hev-socks5-tunnel conf/main.yml, omitting `socks5.udp` defaults to UDP-in-TCP (SOCKS5
+            // command 0x05), which Psiphon/Tor/Aether reject ("command was 0x05, not 0x01 or 0x03").
+            // Keep `udp: 'udp'` (standard RFC 1928 UDP ASSOCIATE) for every route unless the user
+            // explicitly picked `HEV_SOCKS5_TCP_ONLY` (`enableUdp = false`).
             if (enableUdp) {
                 appendLine("  udp: 'udp'")
             }

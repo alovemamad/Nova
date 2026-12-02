@@ -86,6 +86,7 @@ class NovaVpnService : VpnService() {
     private var networkDebounceJob: Job? = null
     private var pauseAutoStopJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private lateinit var pausedNetworkGuard: PausedNetworkMonitorController
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -174,6 +175,17 @@ class NovaVpnService : VpnService() {
             }
         )
         coordinator = TunnelLifecycleCoordinator(createLifecycleOps())
+        pausedNetworkGuard = PausedNetworkMonitorController(
+            scope = serviceScope,
+            snapshotProvider = {
+                PausedNetworkPolicy.capturePhysicalNetworkSnapshot(
+                    getSystemService(ConnectivityManager::class.java)
+                )
+            },
+            onConfirmedNetworkChange = { reason ->
+                stopPausedCoreOnNetworkChange(reason)
+            }
+        )
         registerDefaultPhysicalNetworkCallback()
     }
 
@@ -317,6 +329,9 @@ class NovaVpnService : VpnService() {
         reconnectJob = null
         networkDebounceJob?.cancel()
         networkDebounceJob = null
+        if (::pausedNetworkGuard.isInitialized) {
+            pausedNetworkGuard.onResumedOrStopped()
+        }
     }
 
     private fun createLifecycleOps(): TunnelLifecycleCoordinator.Ops {
@@ -506,6 +521,7 @@ class NovaVpnService : VpnService() {
             ) {
                 pauseAutoStopJob?.cancel()
                 pauseAutoStopJob = null
+                pausedNetworkGuard.onResumedOrStopped()
                 releaseWakeLockOnly()
                 val settings = settingsRepo.getSettings()
                 val profile = settingsRepo.getActiveProfile()
@@ -627,6 +643,11 @@ class NovaVpnService : VpnService() {
                     )
                 }
                 updateNotification(getString(R.string.status_paused_tap_to_resume), isPaused = true)
+                pausedNetworkGuard.onPauseStarted(
+                    PausedNetworkPolicy.capturePhysicalNetworkSnapshot(
+                        getSystemService(ConnectivityManager::class.java)
+                    )
+                )
                 LogRepository.i("NovaVpnService", "TUN interface paused (direct traffic bypass active; core kept alive)")
                 pauseAutoStopJob?.cancel()
                 val timeoutMinutes = settingsRepo.getSettings().pauseAutoStopMinutes
@@ -650,6 +671,7 @@ class NovaVpnService : VpnService() {
                 singBoxWatchdog.cancel()
                 pauseAutoStopJob?.cancel()
                 pauseAutoStopJob = null
+                pausedNetworkGuard.onResumedOrStopped()
                 releaseLocks()
                 connectStartedElapsedMs = 0L
                 latestProbeReady = null
@@ -1010,7 +1032,11 @@ class NovaVpnService : VpnService() {
                 if (coordinator.isUserStopping) return
                 if (ConnectivityHelper.isVpnNetwork(cm, network)) return
                 if (coordinator.isPaused) {
-                    stopPausedCoreOnNetworkChange("network available")
+                    pausedNetworkGuard.onNetworkEvent(
+                        eventLabel = "network available",
+                        isOnAvailable = true,
+                        isPaused = true
+                    )
                     return
                 }
                 scheduleDebouncedNetworkAvailable(cm, network)
@@ -1021,7 +1047,11 @@ class NovaVpnService : VpnService() {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
                 if (coordinator.isPaused) {
-                    stopPausedCoreOnNetworkChange("network changed")
+                    pausedNetworkGuard.onNetworkEvent(
+                        eventLabel = "network changed",
+                        isOnAvailable = false,
+                        isPaused = true
+                    )
                     return
                 }
                 scheduleDebouncedNetworkAvailable(cm, network, caps)
@@ -1031,7 +1061,11 @@ class NovaVpnService : VpnService() {
                 if (coordinator.isUserStopping) return
                 if (ConnectivityHelper.isVpnNetwork(cm, network)) return
                 if (coordinator.isPaused) {
-                    stopPausedCoreOnNetworkChange("network lost")
+                    pausedNetworkGuard.onNetworkEvent(
+                        eventLabel = "network lost",
+                        isOnAvailable = false,
+                        isPaused = true
+                    )
                     return
                 }
                 // Only mark offline if no non-VPN underlying network remains
@@ -1048,6 +1082,7 @@ class NovaVpnService : VpnService() {
             }
         }
         networkCallback = cb
+        pausedNetworkGuard.onCallbackRegistered(PausedNetworkPolicy.capturePhysicalNetworkSnapshot(cm))
         runCatching { cm.registerDefaultNetworkCallback(cb) }
     }
 

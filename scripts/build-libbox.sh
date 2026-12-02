@@ -14,10 +14,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_AAR="${ROOT_DIR}/app/libs/libbox.aar"
 SING_BOX_REF="${SING_BOX_REF:-v1.12.25}"
 GOMOBILE_REF="${GOMOBILE_REF:-v0.1.8}"
-BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_conntrack}"
-BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_conntrack,with_clash_api}"
+BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack}"
 
-if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD}" != "true" ]]; then
+if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD:-false}" != "true" ]]; then
   echo "==> ${OUT_AAR} already exists (set FORCE_REBUILD=true to overwrite)."
   unzip -l "${OUT_AAR}" | grep -E "jni/.*/lib(box|gojni)\.so" || true
   ls -lh "${OUT_AAR}"

@@ -277,7 +277,8 @@ class TunnelStartOrchestrator(
         val compiledGeo = geoRepo?.compileRulesForProfile(
             profile = profile,
             settings = settings,
-            effectiveRoute = profile.routeChain
+            effectiveRoute = profile.routeChain,
+            connectInProgress = true
         ) ?: GeoDatParser.CompiledProfileGeoRules()
         if (compiledGeo.directRules.isNotEmpty() || compiledGeo.blockRules.isNotEmpty()) {
             LogRepository.i(
@@ -370,7 +371,8 @@ class TunnelStartOrchestrator(
                     geoRepo?.compileRulesForProfile(
                         profile = candidateProfile,
                         settings = settings,
-                        effectiveRoute = candidate.route
+                        effectiveRoute = candidate.route,
+                        connectInProgress = true
                     ) ?: compiledGeo
                 }
 
@@ -746,7 +748,8 @@ class TunnelStartOrchestrator(
             geoRepo?.compileRulesForProfile(
                 profile = candidateProfile,
                 settings = latestSettings,
-                effectiveRoute = result.route
+                effectiveRoute = result.route,
+                connectInProgress = true
             ) ?: compiledGeo
         }
 
@@ -807,7 +810,8 @@ class TunnelStartOrchestrator(
                 geoRepo?.compileRulesForProfile(
                     profile = candidate.profileOverride,
                     settings = settings,
-                    effectiveRoute = route
+                    effectiveRoute = route,
+                    connectInProgress = true
                 ) ?: compiledGeo
             }
 

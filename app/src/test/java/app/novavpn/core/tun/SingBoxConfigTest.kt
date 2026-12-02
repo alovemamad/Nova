@@ -326,6 +326,8 @@ class SingBoxConfigTest {
                 )
             ).jsonObject
 
+            assertFalse(root.containsKey("experimental"))
+
             val inbound = root["inbounds"]!!.jsonArray.first().jsonObject
             assertEquals("gvisor", inbound["stack"]!!.jsonPrimitive.content)
             assertEquals("1320", inbound["mtu"]!!.jsonPrimitive.content)
@@ -371,6 +373,7 @@ class SingBoxConfigTest {
                 )
             ).jsonObject
 
+            assertFalse(root.containsKey("experimental"))
             assertEquals("info", root["log"]!!.jsonObject["level"]!!.jsonPrimitive.content)
 
             val proxy = root["outbounds"]!!.jsonArray
@@ -390,6 +393,31 @@ class SingBoxConfigTest {
             assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "route" && it["outbound"]?.jsonPrimitive?.content == "direct" && it["ip_cidr"]?.toString()?.contains("10.0.0.0/8") == true })
             assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "route" && it["outbound"]?.jsonPrimitive?.content == "direct" && it["domain_suffix"]?.toString()?.contains("bankmellat.ir") == true })
             assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "reject" && it["method"]?.jsonPrimitive?.content == "default" && it["domain"]?.toString()?.contains("ads.example.com") == true })
+        }
+    }
+
+    @Test
+    fun `hev YAML emits standard udp associate on all routes when enableUdp is true and avoids omitting udp except explicit TCP-only`() {
+        val baseProfile = VpnProfile(id = "hev-routes", name = "HevRoutes", mtu = 1280)
+        for (chain in RouteChain.entries) {
+            val standardYaml = HevSocks5TunEngine.buildHevYaml(
+                socksHost = "127.0.0.1",
+                socksPort = 24808,
+                auth = auth,
+                profile = baseProfile.copy(routeChain = chain),
+                enableUdp = true
+            )
+            assertTrue("Expected udp: 'udp' for $chain", standardYaml.contains("udp: 'udp'"))
+            assertFalse("Must never emit udp: 'tcp' on $chain", standardYaml.contains("udp: 'tcp'"))
+
+            val tcpOnlyYaml = HevSocks5TunEngine.buildHevYaml(
+                socksHost = "127.0.0.1",
+                socksPort = 24808,
+                auth = auth,
+                profile = baseProfile.copy(routeChain = chain),
+                enableUdp = false
+            )
+            assertFalse("Expected explicit TCP-only to omit udp: 'udp' on $chain", tcpOnlyYaml.contains("udp: 'udp'"))
         }
     }
 }

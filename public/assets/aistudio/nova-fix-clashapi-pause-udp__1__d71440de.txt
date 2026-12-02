@@ -1,0 +1,18 @@
+TASK: 4 fixes from a real device log (Nova with libbox v1.12.25 now detected). Do NOT change the libbox version or the typed bridge API usage. Phone + TV keep working; strings EN+FA parity; unit tests for pure logic. Say plainly what you could not verify.
+
+1) sing-box FAILS TO START (main bug)
+ Log: "libbox failed to start: create service: create clash-server: clash api is not included in this build, rebuild with -tags with_clash_api" -> fell back to hev.
+ Cause: libbox always creates the clash server, but scripts/build-libbox.sh builds with tags "with_gvisor,with_quic,with_conntrack" only.
+ Fix: in scripts/build-libbox.sh use tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack" (the same set 8VPN builds successfully, plus conntrack). Make sure the cache key of the libbox job includes the script hash and the tag string so the OLD aar is rebuilt, not reused. Add a CI check after the build that fails the libbox job if `strings`/`go version -m` on libbox.so does not contain "with_clash_api" or if `javap` shows no io.nekohasekai.libbox.Libbox. Also in the config JSON do NOT add an experimental.clash_api block (libbox creates its own).
+ Also: if libbox start fails with a message containing "rebuild with -tags", show that text in the diagnostics Connection row ("sing-box library built without feature X").
+
+2) PAUSE KEEPS THE CORE ALIVE BUT IS KILLED IMMEDIATELY
+ Log right after pausing: "TUN interface paused (direct traffic bypass active; core kept alive)" then in the same 100 ms "Stopping paused core due to network available" and "...due to network changed". The network callbacks fire on registration (onAvailable is delivered immediately) and are treated as a network change, so the core never survives a pause.
+ Fix: take a baseline snapshot (Network handle/netId + transport + interface name) when the pause starts and when the callback is registered; ignore the initial onAvailable; stop the paused core only if the DEFAULT network's identity really differs from the baseline AND stays different for >= 2 s (debounce). Unit-test the pure decision function with fake snapshots: same network re-announced -> keep; Wi-Fi->mobile -> stop; flapping within 2 s -> keep.
+
+3) hev UDP SETTING ON PSIPHON/TOR ROUTES
+ Log: "hev-socks5-tunnel started ... udp=false" on AETHER_PSIPHON, then every 3 s "psiphon: SOCKS proxy accept error: socks5ReadCommand: SOCKS message field command was 0x05, not 0x01 or 0x03". So with udp off the generated hev config leaves the `udp:` line out and hev falls back to its own UDP-over-TCP command (0x05), which Psiphon's SOCKS rejects once per flow. 8VPN comments exactly this. Fix: keep `udp: 'udp'` (standard UDP ASSOCIATE) in the hev config for every route except explicit hev-tcp, as before; QUIC is handled by sing-box (UDP/443 reject) and, on hev, by the TCP-only chain behaviour. Verify against the hev-socks5-tunnel YAML docs before changing; if unsure, leave it and say so. Add a test on the YAML generator.
+
+4) LOG NOISE: "geosite:category-ads-all not found in imported geo files; available: none" is logged ~25 times in 60 s (several per second, also during connect) and "available: none" means no geo file is loaded at all. Log it ONCE per distinct (tag, imported-files-signature) until the files change; make the geo compile result cached (see nova-fast-connect-fix section F) so state emissions do not recompute. Do not log while a connect is in progress.
+
+FINAL: run ./gradlew testDebugUnitTest and assembleDebug (phone and -PtvBuild=true). List changed files and what is unverified (real sing-box start on device with the rebuilt aar, pause behaviour across real network changes).

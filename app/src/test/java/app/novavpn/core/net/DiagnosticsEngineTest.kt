@@ -446,4 +446,16 @@ class DiagnosticsEngineTest {
         assertTrue(res.canExcludeFromDirect)
         assertTrue(res.verdictMessage.contains("reset", ignoreCase = true))
     }
+
+    @Test
+    fun `formatTunErrorSummaryLine surfaces missing sing-box build tag clearly in EN and FA`() {
+        val rawErr = "libbox failed to start: create service: create clash-server: clash api is not included in this build, rebuild with -tags with_clash_api"
+        val enSummary = DiagnosticsEngine.formatTunErrorSummaryLine(rawErr, isFa = false)
+        assertTrue(enSummary.contains("sing-box library built without feature with_clash_api"))
+        assertTrue(enSummary.contains(rawErr))
+
+        val faSummary = DiagnosticsEngine.formatTunErrorSummaryLine(rawErr, isFa = true)
+        assertTrue(faSummary.contains("with_clash_api"))
+        assertTrue(faSummary.contains("sing-box"))
+    }
 }

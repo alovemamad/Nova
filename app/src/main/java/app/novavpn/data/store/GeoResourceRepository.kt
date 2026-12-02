@@ -52,6 +52,30 @@ data class GeoDiagnosticsState(
     val suggestIranDatPreset: Boolean = false
 )
 
+internal class MissingGeoTagLogGate {
+    private val lock = Any()
+    private var lastFilesSignature: String? = null
+    private val loggedTokens = HashSet<String>()
+
+    fun shouldLog(token: String, filesSignature: String, connectInProgress: Boolean): Boolean {
+        if (connectInProgress) return false
+        synchronized(lock) {
+            if (lastFilesSignature != filesSignature) {
+                lastFilesSignature = filesSignature
+                loggedTokens.clear()
+            }
+            return loggedTokens.add(token)
+        }
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            lastFilesSignature = null
+            loggedTokens.clear()
+        }
+    }
+}
+
 class GeoResourceRepository(private val context: Context) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -74,6 +98,8 @@ class GeoResourceRepository(private val context: Context) {
     val isUpdatingAll: StateFlow<Boolean> = _isUpdatingAll.asStateFlow()
 
     private val compiledTagCache = ConcurrentHashMap<String, GeoDatParser.ExtractedGeoRules>()
+    private val compiledProfileCache = ConcurrentHashMap<String, GeoDatParser.CompiledProfileGeoRules>()
+    private val missingTagLogGate = MissingGeoTagLogGate()
 
     suspend fun loadInitial() {
         withContext(Dispatchers.IO) {
@@ -111,6 +137,7 @@ class GeoResourceRepository(private val context: Context) {
                     }
                 }
                 _resources.value = reconciled
+                compiledProfileCache.clear()
                 if (reconciled != loaded) {
                     writeIndexToDisk(reconciled)
                 }
@@ -196,6 +223,7 @@ class GeoResourceRepository(private val context: Context) {
                 val updated = _resources.value + item
                 writeIndexToDisk(updated)
                 _resources.value = updated
+                compiledProfileCache.clear()
             }
             LogRepository.i(
                 "GeoResources",
@@ -269,6 +297,7 @@ class GeoResourceRepository(private val context: Context) {
                 val updated = _resources.value + item
                 writeIndexToDisk(updated)
                 _resources.value = updated
+                compiledProfileCache.clear()
             }
             LogRepository.i(
                 "GeoResources",
@@ -350,6 +379,7 @@ class GeoResourceRepository(private val context: Context) {
                 }
                 writeIndexToDisk(updatedList)
                 _resources.value = updatedList
+                compiledProfileCache.clear()
             }
             LogRepository.i("GeoResources", "Updated '${finalItem.name}' ($byteCount bytes, entries=${inspected.entryCount})")
             Result.success(finalItem)
@@ -400,24 +430,36 @@ class GeoResourceRepository(private val context: Context) {
             val updated = _resources.value.filterNot { it.id == id }
             writeIndexToDisk(updated)
             _resources.value = updated
+            compiledProfileCache.clear()
         }
     }
 
     /**
      * Expands `geoip:<tag>` and `geosite:<tag>` rules declared in [profile] against imported READY `.dat`
      * resources so both Aether (`--route-direct`/`--route-block`) and sing-box (`route.rules`) consume them.
-     * Cached by `(resource.id, resource.sha256, tags)` to avoid re-parsing multi-megabyte `.dat` files on reconnect.
+     * Cached by profile rules, geo settings, effective route, and imported `.dat` signatures so repeated
+     * state emissions do not recompute or spam logs.
      */
     suspend fun compileRulesForProfile(
         profile: VpnProfile,
         settings: AppSettings = AppSettings(),
         effectiveRoute: RouteChain = profile.routeChain,
-        maxPerDirection: Int = 512
+        maxPerDirection: Int = 512,
+        connectInProgress: Boolean = false
     ): GeoDatParser.CompiledProfileGeoRules = withContext(Dispatchers.IO) {
         val readyItems = _resources.value.filter { it.status == GeoResourceStatus.READY }
+        val cacheKey = compileCacheKey(
+            profile = profile,
+            readyItems = readyItems,
+            settings = settings,
+            effectiveRoute = effectiveRoute,
+            maxPerDirection = maxPerDirection
+        )
+        compiledProfileCache[cacheKey]?.let { return@withContext it }
+
         val denyList = GeoRulePolicy.loadDenyList(context)
         val curatedIranList = GeoRulePolicy.loadCuratedIranList(context)
-        compileRulesFromItems(
+        val compiled = compileRulesFromItems(
             profile = profile,
             readyItems = readyItems,
             resolveFile = { item -> File(storageDir, item.localFileName) },
@@ -427,10 +469,17 @@ class GeoResourceRepository(private val context: Context) {
             curatedIranList = curatedIranList,
             maxPerDirection = maxPerDirection,
             compiledTagCache = compiledTagCache,
+            connectInProgress = connectInProgress,
+            missingTagLogGate = missingTagLogGate,
             logSink = { isWarn, tag, message ->
                 if (isWarn) LogRepository.w(tag, message) else LogRepository.i(tag, message)
             }
         )
+        if (compiledProfileCache.size > 32) {
+            compiledProfileCache.clear()
+        }
+        compiledProfileCache[cacheKey] = compiled
+        compiled
     }
 
     /**
@@ -663,6 +712,36 @@ class GeoResourceRepository(private val context: Context) {
 
         private val BIG_IRAN_DAT_SITE_TAGS = setOf("ir", "other", "all", "tld-ir")
 
+        internal fun importedFilesSignature(readyItems: List<GeoResourceItem>): String {
+            if (readyItems.isEmpty()) return "none"
+            return readyItems
+                .sortedBy { it.id }
+                .joinToString("|") { "${it.id}:${it.sha256}:${it.sizeBytes}" }
+        }
+
+        internal fun compileCacheKey(
+            profile: VpnProfile,
+            readyItems: List<GeoResourceItem>,
+            settings: AppSettings,
+            effectiveRoute: RouteChain,
+            maxPerDirection: Int
+        ): String {
+            val excludedKey = settings.excludedGeoRules.sorted().joinToString(",")
+            val filesSig = importedFilesSignature(readyItems)
+            return buildString {
+                append(profile.id).append('|')
+                append(profile.directRules.hashCode()).append(':').append(profile.directRules.length).append('|')
+                append(profile.blockRules.hashCode()).append(':').append(profile.blockRules.length).append('|')
+                append(effectiveRoute.name).append('|')
+                append(settings.useFullIranDatDirectList).append('|')
+                append(settings.applyGeoDirectOnChainedRoutes).append('|')
+                append(settings.disableAllGeoDirectRules).append('|')
+                append(excludedKey).append('|')
+                append(maxPerDirection).append('|')
+                append(filesSig)
+            }
+        }
+
         internal fun compileRulesFromItems(
             profile: VpnProfile,
             readyItems: List<GeoResourceItem>,
@@ -673,8 +752,11 @@ class GeoResourceRepository(private val context: Context) {
             curatedIranList: List<String> = GeoRulePolicy.DEFAULT_CURATED_IRAN_LIST,
             maxPerDirection: Int = 512,
             compiledTagCache: ConcurrentHashMap<String, GeoDatParser.ExtractedGeoRules>? = null,
+            connectInProgress: Boolean = false,
+            missingTagLogGate: MissingGeoTagLogGate? = null,
             logSink: (isWarn: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> }
         ): GeoDatParser.CompiledProfileGeoRules {
+            val filesSignature = importedFilesSignature(readyItems)
             val directParsed = RoutingRuleParser.parse(profile.directRules).validRules
             val blockParsed = RoutingRuleParser.parse(profile.blockRules).validRules
 
@@ -685,10 +767,12 @@ class GeoResourceRepository(private val context: Context) {
 
             val skipForChain = GeoRulePolicy.shouldSkipGeoDirectForChain(effectiveRoute, settings)
             val disabledAll = settings.disableAllGeoDirectRules
-            if (skipForChain) {
-                logSink(false, "GeoResources", "geo direct rules skipped on ${effectiveRoute.name} chain")
-            } else if (disabledAll) {
-                logSink(false, "GeoResources", "geo direct rules disabled by user setting")
+            if (!connectInProgress) {
+                if (skipForChain) {
+                    logSink(false, "GeoResources", "geo direct rules skipped on ${effectiveRoute.name} chain")
+                } else if (disabledAll) {
+                    logSink(false, "GeoResources", "geo direct rules disabled by user setting")
+                }
             }
 
             fun extractCached(item: GeoResourceItem, wantedTags: Set<String>, limit: Int): GeoDatParser.ExtractedGeoRules {
@@ -729,7 +813,7 @@ class GeoResourceRepository(private val context: Context) {
                     forceProxyRules.addAll(proxyExtracted.domains.map { GeoRulePolicy.normalizeRuleKey(it) })
                 }
             }
-            if (forceProxyRules.isNotEmpty()) {
+            if (!connectInProgress && forceProxyRules.isNotEmpty()) {
                 logSink(false, "GeoResources", "Loaded ${forceProxyRules.size} force-proxy rules from .dat proxy category")
             }
 
@@ -800,7 +884,7 @@ class GeoResourceRepository(private val context: Context) {
                 val bigTags = directGeoSiteTags.filter { it in BIG_IRAN_DAT_SITE_TAGS }.toSet()
                 val otherDirectTags = directGeoSiteTags.filterNot { it in BIG_IRAN_DAT_SITE_TAGS }.toSet()
 
-                if (!skipForChain && !disabledAll && settings.useFullIranDatDirectList && bigTags.isNotEmpty()) {
+                if (!connectInProgress && !skipForChain && !disabledAll && settings.useFullIranDatDirectList && bigTags.isNotEmpty()) {
                     logSink(
                         false,
                         "GeoResources",
@@ -959,24 +1043,30 @@ class GeoResourceRepository(private val context: Context) {
                                 truncated = truncated
                             )
                         )
-                        if (direction == CompiledRuleDirection.DIRECT && tag in BIG_IRAN_DAT_SITE_TAGS && !settings.useFullIranDatDirectList) {
-                            logSink(false, "GeoResources", "$token -> $foundCount entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)")
-                        } else {
-                            logSink(false, "GeoResources", "$token -> $foundCount entries found in loaded .dat")
-                            if (foundCount > maxPerDirection) {
-                                logSink(
-                                    true,
-                                    "GeoResources",
-                                    "$token: truncated $maxPerDirection of $foundCount entries (limit=$maxPerDirection, domain suffixes prioritized)"
-                                )
+                        if (!connectInProgress) {
+                            if (direction == CompiledRuleDirection.DIRECT && tag in BIG_IRAN_DAT_SITE_TAGS && !settings.useFullIranDatDirectList) {
+                                logSink(false, "GeoResources", "$token -> $foundCount entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)")
+                            } else {
+                                logSink(false, "GeoResources", "$token -> $foundCount entries found in loaded .dat")
+                                if (foundCount > maxPerDirection) {
+                                    logSink(
+                                        true,
+                                        "GeoResources",
+                                        "$token: truncated $maxPerDirection of $foundCount entries (limit=$maxPerDirection, domain suffixes prioritized)"
+                                    )
+                                }
                             }
                         }
                     } else {
-                        logSink(
-                            true,
-                            "GeoResources",
-                            "$token not found in imported geo files; available: $availStr"
-                        )
+                        val shouldLogMissing = missingTagLogGate?.shouldLog(token, filesSignature, connectInProgress)
+                            ?: !connectInProgress
+                        if (shouldLogMissing) {
+                            logSink(
+                                true,
+                                "GeoResources",
+                                "$token not found in imported geo files; available: $availStr"
+                            )
+                        }
                     }
                 }
             }
@@ -986,12 +1076,12 @@ class GeoResourceRepository(private val context: Context) {
             logTokens("geoip", blockGeoIpTags, totalCountsGeoIp, CompiledRuleDirection.BLOCK)
             logTokens("geosite", blockGeoSiteTags, totalCountsGeoSite, CompiledRuleDirection.BLOCK)
 
-            if (sourceCounts.isNotEmpty()) {
+            if (!connectInProgress && sourceCounts.isNotEmpty()) {
                 val breakdown = sourceCounts.entries.joinToString(", ") { "${it.key}=${it.value}" }
                 logSink(false, "GeoResources", "Compiled rule counts by source: $breakdown")
             }
             val selectedDirectPreview = (dCidrs + dDomains).take(30)
-            if (selectedDirectPreview.isNotEmpty()) {
+            if (!connectInProgress && selectedDirectPreview.isNotEmpty()) {
                 logSink(false, "GeoResources", "First ${selectedDirectPreview.size} direct rules: ${selectedDirectPreview.joinToString(", ")}")
             }
 

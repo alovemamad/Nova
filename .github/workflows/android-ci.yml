@@ -25,6 +25,7 @@ jobs:
       SING_BOX_REF: v1.12.25
       GOMOBILE_REF: v0.1.8
       NDK_VERSION: 28.0.13004108
+      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -53,13 +54,38 @@ jobs:
           path: |
             ~/go/pkg/mod
             app/libs/libbox.aar
-          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_REF }}-${{ env.GOMOBILE_REF }}-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-libbox.sh') }}
+          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_REF }}-${{ env.GOMOBILE_REF }}-${{ env.NDK_VERSION }}-${{ env.LIBBOX_BUILD_TAGS }}-${{ hashFiles('scripts/build-libbox.sh') }}
 
       - name: Build sing-box libbox.aar
         id: build
+        env:
+          BUILD_TAGS: ${{ env.LIBBOX_BUILD_TAGS }}
         run: |
           chmod +x scripts/build-libbox.sh
           ./scripts/build-libbox.sh
+
+      - name: Verify libbox.so build tags (with_clash_api) and Libbox Java bindings
+        run: |
+          set -euo pipefail
+          AAR="app/libs/libbox.aar"
+          test -f "$AAR"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          unzip -q -o "$AAR" "jni/arm64-v8a/*" "classes.jar" -d "$TMP_DIR"
+          SO_PATH="$(find "$TMP_DIR/jni/arm64-v8a" -maxdepth 1 -type f -name 'lib*.so' | head -n 1)"
+          if [[ -z "$SO_PATH" || ! -f "$SO_PATH" ]]; then
+            echo "ERROR: Missing arm64-v8a native .so in $AAR"
+            exit 1
+          fi
+          if ! { go version -m "$SO_PATH" 2>/dev/null || true; strings "$SO_PATH"; } | grep -Fq "with_clash_api"; then
+            echo "ERROR: $SO_PATH was NOT built with with_clash_api"
+            exit 1
+          fi
+          if ! javap -cp "$TMP_DIR/classes.jar" io.nekohasekai.libbox.Libbox >/dev/null 2>&1; then
+            echo "ERROR: io.nekohasekai.libbox.Libbox missing from $AAR/classes.jar"
+            exit 1
+          fi
+          echo "Verified with_clash_api in $SO_PATH and io.nekohasekai.libbox.Libbox in classes.jar"
 
       - name: Upload libbox.aar artifact
         if: steps.build.outcome == 'success'

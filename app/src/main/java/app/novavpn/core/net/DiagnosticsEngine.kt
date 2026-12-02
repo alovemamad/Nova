@@ -1031,7 +1031,7 @@ class DiagnosticsEngine {
             }
             if (lastTunError != null) {
                 append("\n")
-                append(if (isFa) "آخرین خطای موتور TUN: $lastTunError" else "Last TUN error: $lastTunError")
+                append(formatTunErrorSummaryLine(lastTunError, isFa))
             }
             if (lastFail != null && !vpnConnected) {
                 append("\n")
@@ -2632,6 +2632,22 @@ class DiagnosticsEngine {
                 verdictMessage = verdictMessage,
                 canExcludeFromDirect = ruleMatch.action == DomainRuleAction.DIRECT
             )
+        }
+
+        internal fun formatTunErrorSummaryLine(tunError: String, isFa: Boolean): String {
+            if (tunError.contains("rebuild with -tags", ignoreCase = true)) {
+                val missingTag = Regex("""rebuild with -tags\s+([^\s,;]+)""", RegexOption.IGNORE_CASE)
+                    .find(tunError)?.groupValues?.getOrNull(1)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "required build tag"
+                return if (isFa) {
+                    "آخرین خطای موتور TUN: کتابخانه sing-box بدون قابلیت $missingTag ساخته شده است ($tunError)"
+                } else {
+                    "Last TUN error: sing-box library built without feature $missingTag ($tunError)"
+                }
+            }
+            return if (isFa) "آخرین خطای موتور TUN: $tunError" else "Last TUN error: $tunError"
         }
     }
 }

@@ -141,21 +141,32 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val compiledGeoPreview: StateFlow<GeoDatParser.CompiledProfileGeoRules> = combine(
-        settings,
-        activeProfile,
+        settings.map {
+            listOf(
+                it.useFullIranDatDirectList,
+                it.applyGeoDirectOnChainedRoutes,
+                it.disableAllGeoDirectRules,
+                it.excludedGeoRules
+            )
+        }.distinctUntilChanged(),
+        activeProfile.map { p ->
+            p?.let { listOf(it.id, it.directRules, it.blockRules, it.routeChain) }
+        }.distinctUntilChanged(),
         geoResources,
-        runtimeStatus.map { it.state to it.activeRoute }.distinctUntilChanged()
-    ) { currentSettings, active, _, (state, activeRoute) ->
-        val profile = active ?: settingsRepo.getActiveProfile()
-        val effectiveRoute = if (state == VpnState.CONNECTED) {
-            activeRoute
-        } else {
-            profile.routeChain
-        }
+        runtimeStatus.map {
+            val connecting = it.state == VpnState.CONNECTING || it.state == VpnState.RECONNECTING
+            val connectedRoute = if (it.state == VpnState.CONNECTED) it.activeRoute else null
+            connectedRoute to connecting
+        }.distinctUntilChanged()
+    ) { _, _, _, (connectedRoute, connecting) ->
+        val currentSettings = settings.value
+        val profile = activeProfile.value ?: settingsRepo.getActiveProfile()
+        val effectiveRoute = connectedRoute ?: profile.routeChain
         geoResourceRepo.compileRulesForProfile(
             profile = profile,
             settings = currentSettings,
-            effectiveRoute = effectiveRoute
+            effectiveRoute = effectiveRoute,
+            connectInProgress = connecting
         )
     }.stateIn(viewModelScope, SharingStarted.Lazily, GeoDatParser.CompiledProfileGeoRules())
 

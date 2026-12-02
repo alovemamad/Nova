@@ -275,6 +275,33 @@ fun `SingBoxTunEngine isAvailable records exact missing class reason, avoids sti
         assertEquals(2, sbStarts.get())
         assertEquals(2, hevStarts.get())
         assertTrue(manager.lastStartDetails!!.fellBackFromSingBox)
+
+        val psiphonProfile = VpnProfile(id = "ap", name = "AetherPsiphon", routeChain = RouteChain.AETHER_PSIPHON)
+        val psiphonAuto = manager.startTunWithFd(
+            tunFd = 13,
+            socksPort = 24808,
+            auth = null,
+            profile = psiphonProfile,
+            preference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
+            effectiveRoute = RouteChain.AETHER_PSIPHON,
+            protectFd = { true }
+        )
+        assertEquals(TunEngineType.HEV_SOCKS5_TUNNEL, psiphonAuto.getOrNull())
+        assertEquals(3, hevStarts.get())
+        assertEquals(1, hevTcpStarts.get())
+
+        val psiphonHevOnly = manager.startTunWithFd(
+            tunFd = 14,
+            socksPort = 24808,
+            auth = null,
+            profile = psiphonProfile,
+            preference = TunEnginePreference.HEV_SOCKS5_ONLY,
+            effectiveRoute = RouteChain.AETHER_PSIPHON,
+            protectFd = { true }
+        )
+        assertEquals(TunEngineType.HEV_SOCKS5_TUNNEL, psiphonHevOnly.getOrNull())
+        assertEquals(4, hevStarts.get())
+        assertEquals(1, hevTcpStarts.get())
     }
 
     @Test

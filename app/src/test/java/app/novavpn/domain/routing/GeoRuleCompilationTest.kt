@@ -383,4 +383,93 @@ class GeoRuleCompilationTest {
         assertFalse(chainForced.geoDirectSkippedForChain)
         assertTrue(chainForced.directDomains.contains("*.digikala.com"))
     }
+
+    @Test
+    fun `missing geo tag logs once per imported files signature, suppresses during connect, and cache key ignores unrelated settings`() {
+        val profile = VpnProfile(
+            id = "p-dedupe",
+            name = "Default",
+            directRules = "*.ir",
+            blockRules = "geosite:category-ads-all"
+        )
+        val gate = app.novavpn.data.store.MissingGeoTagLogGate()
+        val logs = mutableListOf<Triple<Boolean, String, String>>()
+        val sink: (Boolean, String, String) -> Unit = { warn, tag, msg -> logs += Triple(warn, tag, msg) }
+
+        // While connect is in progress, missing-tag warning is suppressed and does not consume the gate
+        GeoResourceRepository.compileRulesFromItems(
+            profile = profile,
+            readyItems = emptyList(),
+            resolveFile = { File(tempFolder.root, "missing.dat") },
+            connectInProgress = true,
+            missingTagLogGate = gate,
+            logSink = sink
+        )
+        assertTrue(logs.none { it.third.contains("not found in imported geo files") })
+
+        // Repeated compiles with same empty file signature log the warning only ONCE
+        repeat(3) {
+            GeoResourceRepository.compileRulesFromItems(
+                profile = profile,
+                readyItems = emptyList(),
+                resolveFile = { File(tempFolder.root, "missing.dat") },
+                connectInProgress = false,
+                missingTagLogGate = gate,
+                logSink = sink
+            )
+        }
+        val firstPassWarnings = logs.count { (warn, _, msg) ->
+            warn && msg.contains("geosite:category-ads-all not found in imported geo files; available: none")
+        }
+        assertEquals(1, firstPassWarnings)
+
+        // When imported files change, gate resets and logs once for the new signature
+        val file2 = File(tempFolder.root, "other_only.dat").apply {
+            writeBytes(GeoDatParserTest.buildGeoSiteList("other" to listOf(2 to "aparat.com")))
+        }
+        val item2 = GeoResourceItem(
+            id = "geo-other-only",
+            name = "other_only.dat",
+            sourceType = GeoSourceType.LOCAL_FILE,
+            sourceUrl = null,
+            localFileName = "other_only.dat",
+            sizeBytes = file2.length(),
+            sha256 = "sha-other-only",
+            lastUpdatedMs = 2_000L,
+            status = GeoResourceStatus.READY,
+            format = GeoResourceFormat.V2RAY_GEOSITE,
+            entryCount = 1
+        )
+        repeat(2) {
+            GeoResourceRepository.compileRulesFromItems(
+                profile = profile,
+                readyItems = listOf(item2),
+                resolveFile = { file2 },
+                connectInProgress = false,
+                missingTagLogGate = gate,
+                logSink = sink
+            )
+        }
+        val secondPassWarnings = logs.count { (warn, _, msg) ->
+            warn && msg.contains("geosite:category-ads-all not found in imported geo files; available: other")
+        }
+        assertEquals(1, secondPassWarnings)
+
+        // compileCacheKey remains identical when unrelated runtime telemetry/settings fields change
+        val keyA = GeoResourceRepository.compileCacheKey(
+            profile = profile,
+            readyItems = listOf(item2),
+            settings = AppSettings(lastCoreReadyMs = 100L, lastKnownGoodEndpoint = "1.2.3.4:443"),
+            effectiveRoute = RouteChain.AETHER,
+            maxPerDirection = 512
+        )
+        val keyB = GeoResourceRepository.compileCacheKey(
+            profile = profile,
+            readyItems = listOf(item2),
+            settings = AppSettings(lastCoreReadyMs = 950L, lastKnownGoodEndpoint = "5.6.7.8:443"),
+            effectiveRoute = RouteChain.AETHER,
+            maxPerDirection = 512
+        )
+        assertEquals(keyA, keyB)
+    }
 }

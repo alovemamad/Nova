@@ -28,48 +28,48 @@ class TunEngineManagerTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
 
-    @Test
-    fun `SingBoxTunEngine isAvailable records exact missing class reason, avoids sticky false, and returns true when present`() {
-        SingBoxTunEngine.resetAvailabilityCacheForTest()
-        try {
-            assertFalse(SingBoxTunEngine.isAvailable())
-            val firstErr = SingBoxTunEngine.lastAvailabilityError
-            assertNotNull(firstErr)
-            assertTrue(firstErr!!.contains("io.nekohasekai.libbox.Libbox"))
-            assertTrue(firstErr.contains("ClassNotFoundException"))
-            assertNull(SingBoxTunEngine.libboxVersion())
-
-            fun loaderFor(vararg allowedNames: String): ClassLoader = object : ClassLoader(null) {
-                private val allowed = allowedNames.toSet()
-                override fun findClass(name: String): Class<*> {
-                    if (name !in allowed) throw ClassNotFoundException(name)
-                    val bytes = minimalClassBytes(name.replace('.', '/'))
-                    return defineClass(name, bytes, 0, bytes.size)
-                }
+@Test
+fun `SingBoxTunEngine isAvailable records exact missing class reason, avoids sticky false, and returns true when present`() {
+    SingBoxTunEngine.resetAvailabilityCacheForTest()
+    try {
+        fun loaderFor(vararg allowedNames: String): ClassLoader = object : ClassLoader(null) {
+            private val allowed = allowedNames.toSet()
+            override fun findClass(name: String): Class<*> {
+                if (name !in allowed) throw ClassNotFoundException(name)
+                val bytes = minimalClassBytes(name.replace('.', '/'))
+                return defineClass(name, bytes, 0, bytes.size)
             }
+        }
 
-            assertFalse(SingBoxTunEngine.isAvailable(loaderFor("io.nekohasekai.libbox.Libbox")))
-            val bridgeMissingErr = SingBoxTunEngine.lastAvailabilityError
-            assertNotNull(bridgeMissingErr)
-            assertTrue(bridgeMissingErr!!.contains("app.novavpn.core.tun.TypedLibboxBridge"))
-            assertTrue(bridgeMissingErr.contains("ClassNotFoundException"))
+        assertFalse(SingBoxTunEngine.isAvailable(loaderFor()))
+        val firstErr = SingBoxTunEngine.lastAvailabilityError
+        assertNotNull(firstErr)
+        assertTrue(firstErr!!.contains("io.nekohasekai.libbox.Libbox"))
+        assertTrue(firstErr.contains("ClassNotFoundException"))
+        assertNull(SingBoxTunEngine.libboxVersion())
 
-            assertFalse(SingBoxTunEngine.isAvailable(loaderFor("app.novavpn.core.tun.TypedLibboxBridge")))
-            assertNotNull(SingBoxTunEngine.lastAvailabilityError)
+        assertFalse(SingBoxTunEngine.isAvailable(loaderFor("io.nekohasekai.libbox.Libbox")))
+        val bridgeMissingErr = SingBoxTunEngine.lastAvailabilityError
+        assertNotNull(bridgeMissingErr)
+        assertTrue(bridgeMissingErr!!.contains("app.novavpn.core.tun.TypedLibboxBridge"))
+        assertTrue(bridgeMissingErr.contains("ClassNotFoundException"))
 
-            assertTrue(
-                SingBoxTunEngine.isAvailable(
-                    loaderFor(
-                        "io.nekohasekai.libbox.Libbox",
-                        "app.novavpn.core.tun.TypedLibboxBridge"
-                    )
+        assertFalse(SingBoxTunEngine.isAvailable(loaderFor("app.novavpn.core.tun.TypedLibboxBridge")))
+        assertNotNull(SingBoxTunEngine.lastAvailabilityError)
+
+        assertTrue(
+            SingBoxTunEngine.isAvailable(
+                loaderFor(
+                    "io.nekohasekai.libbox.Libbox",
+                    "app.novavpn.core.tun.TypedLibboxBridge"
                 )
             )
-            assertNull(SingBoxTunEngine.lastAvailabilityError)
-        } finally {
-            SingBoxTunEngine.resetAvailabilityCacheForTest()
-        }
+        )
+        assertNull(SingBoxTunEngine.lastAvailabilityError)
+    } finally {
+        SingBoxTunEngine.resetAvailabilityCacheForTest()
     }
+}
 
     private fun minimalClassBytes(internalName: String): ByteArray {
         val out = java.io.ByteArrayOutputStream()

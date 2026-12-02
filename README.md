@@ -95,7 +95,10 @@ chmod +x scripts/build-native.sh
 chmod +x scripts/build-libbox.sh
 ./scripts/build-libbox.sh
 ```
-> Without `libbox.aar`, Gradle builds cleanly (`src/libbox/kotlin` and `libs/libbox.aar` are skipped) and uses `hev-socks5-tunnel`. Without `jniLibs/` core binaries, UI and unit tests run normally while live connects return `MISSING_BINARY`.
+> Without `libbox.aar`, Gradle compiles `src/libbox/kotlin` against the compile-only stub in `src/libbox-stub/java` and `SingBoxTunEngine` reports stub-only fallback (`hev-socks5-tunnel`). Without `jniLibs/` core binaries, UI and unit tests run normally while live connects return `MISSING_BINARY`.
+>
+> **Note (sing-box / CI):** `sing-box` (`libbox.aar`) is built by GitHub Actions CI (`build-libbox`); local builds without `app/libs/libbox.aar` compile against the stub and use `hev-socks5-tunnel` only. (See [`docs/SINGBOX.md`](docs/SINGBOX.md))
+> **توجه (`sing-box`):** هسته `sing-box` (`libbox.aar`) در CI ساخته می‌شود؛ بیلدهای محلی بدون فایل `libbox.aar` با نسخهٔ استاب کامپایل شده و فقط از موتور `hev` استفاده می‌کنند.
 
 ### 2. Gradle Build Flags
 - **`-PtvBuild=true`**: Sets `BuildConfig.IS_TV = true` and swaps in `app/src/tv/AndroidManifest.xml` + `app/src/tv/res` for Leanback TV launcher support.

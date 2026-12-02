@@ -162,7 +162,9 @@ class SingBoxTunEngine(
         protectFd: (Int) -> Boolean
     ) = withContext(Dispatchers.IO) {
         val bridge = bridgeFactory()
-            ?: throw TunEngineException("libbox.aar is not bundled in app/libs/")
+            ?: throw TunEngineException(
+                lastAvailabilityError ?: "libbox.aar is not bundled in app/libs/"
+            )
 
         val configJson = buildSingBoxConfig(
             socksHost = socksHost,
@@ -242,7 +244,9 @@ class SingBoxTunEngine(
         private const val START_TIMEOUT_MS = 15_000L
         private const val STOP_TIMEOUT_MS = 4_000L
         private const val LIBBOX_CLASS = "io.nekohasekai.libbox.Libbox"
+        private const val STUB_MARKER_CLASS = "io.nekohasekai.libbox.StubMarker"
         private const val TYPED_BRIDGE_CLASS = "app.novavpn.core.tun.TypedLibboxBridge"
+        internal const val STUB_ONLY_REASON = "libbox is only the compile stub (libbox.aar not bundled)"
 
         internal val TCP_ONLY_ROUTES = setOf(
             RouteChain.PSIPHON_ONLY,
@@ -280,6 +284,18 @@ class SingBoxTunEngine(
             var checking = LIBBOX_CLASS
             return try {
                 Class.forName(LIBBOX_CLASS, false, classLoader)
+                val isStub = try {
+                    Class.forName(STUB_MARKER_CLASS, false, classLoader)
+                    true
+                } catch (_: ClassNotFoundException) {
+                    false
+                } catch (_: NoClassDefFoundError) {
+                    false
+                }
+                if (isStub) {
+                    lastAvailabilityError = STUB_ONLY_REASON
+                    return false
+                }
                 checking = TYPED_BRIDGE_CLASS
                 Class.forName(TYPED_BRIDGE_CLASS, false, classLoader)
                 lastAvailabilityError = null
@@ -304,16 +320,19 @@ class SingBoxTunEngine(
             return ver
         }
 
-        private fun createDefaultBridge(): LibboxBridge? = try {
-            Class.forName(LIBBOX_CLASS)
-            val clazz = Class.forName(TYPED_BRIDGE_CLASS)
-            clazz.getDeclaredConstructor().newInstance() as? LibboxBridge
-        } catch (_: ClassNotFoundException) {
-            null
-        } catch (_: NoClassDefFoundError) {
-            null
-        } catch (_: LinkageError) {
-            null
+        private fun createDefaultBridge(): LibboxBridge? {
+            if (!isAvailable()) return null
+            return try {
+                Class.forName(LIBBOX_CLASS)
+                val clazz = Class.forName(TYPED_BRIDGE_CLASS)
+                clazz.getDeclaredConstructor().newInstance() as? LibboxBridge
+            } catch (_: ClassNotFoundException) {
+                null
+            } catch (_: NoClassDefFoundError) {
+                null
+            } catch (_: LinkageError) {
+                null
+            }
         }
 
         /**

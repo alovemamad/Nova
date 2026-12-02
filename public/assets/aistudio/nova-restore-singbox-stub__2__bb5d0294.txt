@@ -1,0 +1,33 @@
+TASK: RESTORE sing-box in Nova and make it impossible for this environment to delete it again. Nova on GitHub (v1.0.21) has the working sing-box pieces; the working copy here (v1.0.22) lost them. Do NOT redesign anything. Do NOT touch connect logic, geo, remote-control, themes, signing.
+
+STEP 0 (GITHUB SYNC - do this first, it matters)
+ This project is synced with the GitHub repo alovemamad/Nova (your changes are pushed there when synced).
+ a) BEFORE changing anything: make your working copy equal to the GitHub main branch (v1.0.21). Discard/overwrite local v1.0.22 changes that removed sing-box; the files listed in step 1 must come from GitHub, not from memory. If GitHub main is not what you see, stop and say so.
+ b) Make only the changes below, then sync/commit to GitHub with the message "fix(singbox): restore engine + compile-only libbox stub".
+ c) After syncing, VERIFY in the synced repo that these paths exist and are non-empty, and print their line counts in your final answer: app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt, app/src/main/java/app/novavpn/core/tun/LibboxBridge.kt, scripts/build-libbox.sh, app/src/libbox-stub/java/io/nekohasekai/libbox/Libbox.java (and the other 14 stub files), docs/SINGBOX.md, and that .github/workflows/android-ci.yml still has the build-libbox job.
+ d) Never delete or disable sing-box to make a build pass. If something does not compile, fix the call site, or stop and report the exact error.
+
+WHY IT KEEPS GETTING DELETED (reverse-engineered from the sibling app 8VPN, which works)
+ - 8VPN makes libbox.aar a normal dependency (`implementation(files("libs/libbox.aar"))`), puts the typed adapter (SingBox.kt) in src/main, and ONLY GitHub Actions builds the aar (job `libbox` -> artifact -> downloaded into app/libs before the APK build; R8 keeps `go.**` and `io.nekohasekai.**`).
+ - This editor/preview environment cannot build libbox.aar (needs Go + NDK). So any code importing io.nekohasekai.libbox.* fails to compile here, and the assistant "fixes" the red build by deleting the sing-box code. That is the cause of the deletions.
+ - FIX: give the environment a tiny COMPILE-ONLY stub of the libbox API (attached as libbox-stub-sources.txt, generated from the sing-box v1.12.25 sources: experimental/libbox/platform.go, setup.go, service.go, dns.go, config.go). With it the typed bridge always compiles everywhere; in CI the real aar replaces the stub.
+
+DO EXACTLY THIS
+ 1) Restore from the last good state (GitHub v1.0.21), unchanged: app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt, app/src/main/java/app/novavpn/core/tun/LibboxBridge.kt, the SingBoxTunEngine + buildSingBoxConfig in TunEngine.kt, the sing-box row and strings in Settings (EN+FA), the TunEngineManager lists/migration, scripts/build-libbox.sh (tags must contain with_clash_api), the build-libbox job and the release steps in .github/workflows/android-ci.yml, the proguard keep rules, and the tests. If you cannot recover a file exactly, say so instead of rewriting it from memory.
+ 2) The stub is delivered as TEXT (a .jar cannot be attached): the attached file libbox-stub-sources.txt contains 15 small Java files, each preceded by "===== FILE: <path> =====". Create each one at exactly that path under app/src/libbox-stub/java/io/nekohasekai/libbox/ without editing it. It includes StubMarker.java.
+ 3) app/build.gradle.kts:
+      val libboxAar = file("libs/libbox.aar")
+      if (libboxAar.exists()) {
+          dependencies { implementation(files(libboxAar)) }          // real libbox (CI)
+      } else {
+          android.sourceSets.getByName("main").java.srcDir("src/libbox-stub/java")   // stub sources, only when the real aar is absent
+      }
+    (use the placement style the file already uses for the dependencies block; the point is: real aar XOR stub sources, never both, or classes would be duplicated). ALWAYS include src/libbox/kotlin in the main source set (remove the `if (file("libs/libbox.aar").exists())` around that sourceSets line), because it now always compiles.
+ 4) proguard-rules.pro: keep `-keep class io.nekohasekai.libbox.** { *; }`, `-keep class go.** { *; }`, `-keep class app.novavpn.core.tun.TypedLibboxBridge { *; }`, plus `-dontwarn io.nekohasekai.**` and `-dontwarn go.**`.
+ 5) SingBoxTunEngine.isAvailable() MUST be false when the stub is what is compiled in (the stub classes DO end up in an APK built without the aar). New rule: available = Class.forName("io.nekohasekai.libbox.Libbox") succeeds AND Class.forName("io.nekohasekai.libbox.StubMarker") FAILS (StubMarker exists only in the stub). Report the reason "libbox is only the compile stub (libbox.aar not bundled)" when StubMarker is present. Add a unit test for this decision with fake class loaders. Keep the failure-reason text in Settings.
+ 6) Update LibboxSourceSetWiringTest (or whatever tests asserted "bridge only when aar exists") so unit tests pass both with and without libbox.aar.
+ 7) If the typed bridge has compile errors against the stub, fix ONLY the call sites to match the stub's signatures (the stub mirrors v1.12.25: SetupOptions has basePath/workingPath/tempPath/username/isTVOS/fixAndroidStack; Libbox.newService(config, platform); BoxService.start()/close(); PlatformInterface has the 17 methods listed in platform.go). Do not delete the bridge.
+ 8) Put this comment at the top of TypedLibboxBridge.kt and LibboxBridge.kt: "DO NOT DELETE OR REWRITE: sing-box engine. Compiles against app/src/libbox-stub (compile-only stub sources) when libbox.aar is absent. See docs/SINGBOX.md." and create docs/SINGBOX.md (short, EN) explaining the stub, the CI build and the rule "never remove sing-box to fix a build error in an environment without Go/NDK".
+ 9) README note (EN+FA, 3 lines): sing-box engine is built by CI; local builds without the aar use hev only.
+
+FINAL: run ./gradlew testDebugUnitTest and assembleDebug (phone and -PtvBuild=true) WITHOUT libbox.aar (must pass: this proves the stub works). List changed files. Say plainly: real sing-box start on a device and the CI build with the real aar are NOT verified here.

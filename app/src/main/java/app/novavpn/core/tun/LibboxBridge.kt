@@ -1,3 +1,4 @@
+// DO NOT DELETE OR REWRITE: sing-box engine. Compiles against app/src/libbox-stub (compile-only stub sources) when libbox.aar is absent. See docs/SINGBOX.md.
 package app.novavpn.core.tun
 
 import android.content.Context

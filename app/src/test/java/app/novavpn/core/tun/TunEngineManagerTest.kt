@@ -57,6 +57,21 @@ fun `SingBoxTunEngine isAvailable records exact missing class reason, avoids sti
         assertFalse(SingBoxTunEngine.isAvailable(loaderFor("app.novavpn.core.tun.TypedLibboxBridge")))
         assertNotNull(SingBoxTunEngine.lastAvailabilityError)
 
+        assertFalse(
+            SingBoxTunEngine.isAvailable(
+                loaderFor(
+                    "io.nekohasekai.libbox.Libbox",
+                    "io.nekohasekai.libbox.StubMarker",
+                    "app.novavpn.core.tun.TypedLibboxBridge"
+                )
+            )
+        )
+        assertEquals(
+            "libbox is only the compile stub (libbox.aar not bundled)",
+            SingBoxTunEngine.lastAvailabilityError
+        )
+        assertNull(SingBoxTunEngine.libboxVersion())
+
         assertTrue(
             SingBoxTunEngine.isAvailable(
                 loaderFor(

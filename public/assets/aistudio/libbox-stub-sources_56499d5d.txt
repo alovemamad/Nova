@@ -1,0 +1,120 @@
+# Create each file below EXACTLY (path, then contents). Do not edit them. Compile-only stub of sing-box v1.12.25 libbox. Used only when app/libs/libbox.aar is absent.
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/BoxService.java =====
+package io.nekohasekai.libbox;
+public class BoxService {
+  public void start() throws Exception {}
+  public void close() throws Exception {}
+  public boolean needWIFIState() { return false; }
+}
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/ExchangeContext.java =====
+package io.nekohasekai.libbox;
+public class ExchangeContext {
+  public void onCancel(Func callback) {}
+  public void success(String result) {}
+  public void rawSuccess(byte[] result) {}
+  public void errorCode(int code) {}
+  public void errnoCode(int code) {}
+}
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/Func.java =====
+package io.nekohasekai.libbox;
+public interface Func { void invoke() throws Exception; }
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/InterfaceUpdateListener.java =====
+package io.nekohasekai.libbox;
+public interface InterfaceUpdateListener { void updateDefaultInterface(String interfaceName, int interfaceIndex, boolean isExpensive, boolean isConstrained); }
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/Libbox.java =====
+package io.nekohasekai.libbox;
+public final class Libbox {
+  private Libbox() {}
+  public static final int InterfaceTypeWIFI = 0, InterfaceTypeCellular = 1, InterfaceTypeEthernet = 2, InterfaceTypeOther = 3;
+  public static void setup(SetupOptions o) throws Exception { throw new UnsupportedOperationException("stub"); }
+  public static void checkConfig(String c) throws Exception { throw new UnsupportedOperationException("stub"); }
+  public static BoxService newService(String c, PlatformInterface p) throws Exception { throw new UnsupportedOperationException("stub"); }
+  public static String version() { throw new UnsupportedOperationException("stub"); }
+}
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/LocalDNSTransport.java =====
+package io.nekohasekai.libbox;
+public interface LocalDNSTransport { boolean raw(); void lookup(ExchangeContext ctx, String network, String domain) throws Exception; void exchange(ExchangeContext ctx, byte[] message) throws Exception; }
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/NetworkInterface.java =====
+package io.nekohasekai.libbox;
+public class NetworkInterface {
+  public NetworkInterface() {}
+  public int getIndex() { return 0; } public void setIndex(int v) {}
+  public int getMTU() { return 0; } public void setMTU(int v) {}
+  public String getName() { return null; } public void setName(String v) {}
+  public StringIterator getAddresses() { return null; } public void setAddresses(StringIterator v) {}
+  public int getFlags() { return 0; } public void setFlags(int v) {}
+  public int getType() { return 0; } public void setType(int v) {}
+  public StringIterator getDNSServer() { return null; } public void setDNSServer(StringIterator v) {}
+  public boolean getMetered() { return false; } public void setMetered(boolean v) {}
+}
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/NetworkInterfaceIterator.java =====
+package io.nekohasekai.libbox;
+public interface NetworkInterfaceIterator { NetworkInterface next(); boolean hasNext(); }
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/Notification.java =====
+package io.nekohasekai.libbox;
+public class Notification {
+  public String getIdentifier() { return null; } public String getTypeName() { return null; } public int getTypeID() { return 0; }
+  public String getTitle() { return null; } public String getSubtitle() { return null; } public String getBody() { return null; } public String getOpenURL() { return null; }
+}
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformInterface.java =====
+package io.nekohasekai.libbox;
+public interface PlatformInterface {
+  LocalDNSTransport localDNSTransport();
+  boolean usePlatformAutoDetectInterfaceControl();
+  void autoDetectInterfaceControl(int fd) throws Exception;
+  int openTun(TunOptions options) throws Exception;
+  void writeLog(String message);
+  boolean useProcFS();
+  int findConnectionOwner(int ipProtocol, String sourceAddress, int sourcePort, String destinationAddress, int destinationPort) throws Exception;
+  String packageNameByUid(int uid) throws Exception;
+  int uidByPackageName(String packageName) throws Exception;
+  void startDefaultInterfaceMonitor(InterfaceUpdateListener listener) throws Exception;
+  void closeDefaultInterfaceMonitor(InterfaceUpdateListener listener) throws Exception;
+  NetworkInterfaceIterator getInterfaces() throws Exception;
+  boolean underNetworkExtension();
+  boolean includeAllNetworks();
+  WIFIState readWIFIState();
+  StringIterator systemCertificates();
+  void clearDNSCache();
+  void sendNotification(Notification notification) throws Exception;
+}
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/SetupOptions.java =====
+package io.nekohasekai.libbox;
+public class SetupOptions {
+  public SetupOptions() {}
+  public String getBasePath() { return null; } public void setBasePath(String v) {}
+  public String getWorkingPath() { return null; } public void setWorkingPath(String v) {}
+  public String getTempPath() { return null; } public void setTempPath(String v) {}
+  public String getUsername() { return null; } public void setUsername(String v) {}
+  public boolean getIsTVOS() { return false; } public void setIsTVOS(boolean v) {}
+  public boolean getFixAndroidStack() { return false; } public void setFixAndroidStack(boolean v) {}
+}
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/StringIterator.java =====
+package io.nekohasekai.libbox;
+public interface StringIterator { int len(); boolean hasNext(); String next(); }
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/StubMarker.java =====
+package io.nekohasekai.libbox;
+
+/** Marker: exists ONLY in the compile stub. If this class is present at runtime, libbox.aar is NOT bundled. */
+public final class StubMarker { private StubMarker() {} }
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/TunOptions.java =====
+package io.nekohasekai.libbox;
+public interface TunOptions { int getMTU(); boolean getAutoRoute(); boolean getStrictRoute(); }
+
+===== FILE: app/src/libbox-stub/java/io/nekohasekai/libbox/WIFIState.java =====
+package io.nekohasekai.libbox;
+public class WIFIState { public WIFIState(String ssid, String bssid) {} public String getSSID() { return null; } public String getBSSID() { return null; } }

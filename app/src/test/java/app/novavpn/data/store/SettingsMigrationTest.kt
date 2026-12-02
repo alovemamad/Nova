@@ -16,7 +16,7 @@ import org.junit.Test
 class SettingsMigrationTest {
 
     @Test
-    fun `migrates legacy pre-JSON proxy preferences into v4 schema with random ports`() {
+    fun `migrates legacy pre-JSON proxy preferences into v8 schema with random ports`() {
         val migrated = SettingsMigrator.migrateSettingsJson(
             rawJson = null,
             legacyVpnMode = "PROXY",
@@ -26,6 +26,9 @@ class SettingsMigrationTest {
         assertEquals(VpnMode.PROXY_ONLY, migrated.vpnMode)
         assertTrue(migrated.wasVpnActiveBeforeKill)
         assertTrue(migrated.portsInitialized)
+        assertTrue(migrated.singBoxAutoMigrated)
+        assertFalse(migrated.showSingBoxAutoNotice)
+        assertEquals(10, migrated.pauseAutoStopMinutes)
         assertTrue(migrated.localSocksPort in 20000..44999)
         assertEquals(migrated.localSocksPort + 1, migrated.localHttpPort)
     }
@@ -123,7 +126,7 @@ class SettingsMigrationTest {
     }
 
     @Test
-    fun `migrates SINGBOX_ONLY to AUTO when libbox is missing and leaves other prefs untouched`() {
+    fun `migrates SINGBOX_ONLY to AUTO when libbox is missing and performs one-time AUTO notice migration when available`() {
         val (migrated, changed) = SettingsMigrator.migrateTunEnginePreference(
             AppSettings(tunEnginePreference = TunEnginePreference.SINGBOX_ONLY),
             singBoxAvailable = false
@@ -135,8 +138,19 @@ class SettingsMigrationTest {
             AppSettings(tunEnginePreference = TunEnginePreference.SINGBOX_ONLY),
             singBoxAvailable = true
         )
-        assertFalse(changedPresent)
+        assertTrue(changedPresent)
+        assertTrue(unchangedWhenPresent.singBoxAutoMigrated)
+        assertFalse(unchangedWhenPresent.showSingBoxAutoNotice)
         assertEquals(TunEnginePreference.SINGBOX_ONLY, unchangedWhenPresent.tunEnginePreference)
+
+        val (explicitHevMigrated, changedExplicitHev) = SettingsMigrator.migrateTunEnginePreference(
+            AppSettings(tunEnginePreference = TunEnginePreference.HEV_SOCKS5_ONLY),
+            singBoxAvailable = true
+        )
+        assertTrue(changedExplicitHev)
+        assertTrue(explicitHevMigrated.singBoxAutoMigrated)
+        assertFalse(explicitHevMigrated.showSingBoxAutoNotice)
+        assertEquals(TunEnginePreference.HEV_SOCKS5_ONLY, explicitHevMigrated.tunEnginePreference)
 
         val (unchangedHev, changedHev) = SettingsMigrator.migrateTunEnginePreference(
             AppSettings(tunEnginePreference = TunEnginePreference.HEV_SOCKS5_ONLY),
@@ -147,7 +161,7 @@ class SettingsMigrationTest {
     }
 
     @Test
-    fun `TunEngineManager resolveEngineTypes keeps AUTO on hev even when libbox is available`() {
+    fun `TunEngineManager resolveEngineTypes uses sing-box with hev fallback for AUTO when libbox is available`() {
         assertEquals(
             listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV, singBoxAvailable = false)
@@ -160,13 +174,15 @@ class SettingsMigrationTest {
             listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.HEV_SOCKS5_ONLY, singBoxAvailable = false)
         )
-
-        // Even when libbox.aar is bundled, Auto MUST stay on hev-socks5-tunnel
         assertEquals(
             listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
+            TunEngineManager.resolveEngineTypes(TunEnginePreference.HEV_SOCKS5_TCP_ONLY, singBoxAvailable = false)
+        )
+
+        assertEquals(
+            listOf(TunEngineType.SING_BOX_LIBBOX, TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV, singBoxAvailable = true)
         )
-        // Explicit SINGBOX_ONLY tries sing-box first and keeps hev fallback
         assertEquals(
             listOf(TunEngineType.SING_BOX_LIBBOX, TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.SINGBOX_ONLY, singBoxAvailable = true)
@@ -175,27 +191,41 @@ class SettingsMigrationTest {
             listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.HEV_SOCKS5_ONLY, singBoxAvailable = true)
         )
+        assertEquals(
+            listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
+            TunEngineManager.resolveEngineTypes(TunEnginePreference.HEV_SOCKS5_TCP_ONLY, singBoxAvailable = true)
+        )
     }
 
     @Test
-    fun `existing AUTO user migration never switches anyone to sing-box`() {
+    fun `existing AUTO user gets one-time sing-box notice migration while explicit hev users stay untouched`() {
         val legacyAutoJson = """
             {
-              "schemaVersion": 6,
+              "schemaVersion": 7,
               "tunEnginePreference": "AUTO_SINGBOX_FALLBACK_HEV"
             }
         """.trimIndent()
         val migratedSettings = SettingsMigrator.migrateSettingsJson(legacyAutoJson, null, false)
         assertEquals(TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV, migratedSettings.tunEnginePreference)
+        assertFalse(migratedSettings.singBoxAutoMigrated)
+
         val (postTunCheck, changed) = SettingsMigrator.migrateTunEnginePreference(
             migratedSettings,
             singBoxAvailable = true
         )
-        assertFalse(changed)
+        assertTrue(changed)
+        assertTrue(postTunCheck.singBoxAutoMigrated)
+        assertTrue(postTunCheck.showSingBoxAutoNotice)
         assertEquals(
-            listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
+            listOf(TunEngineType.SING_BOX_LIBBOX, TunEngineType.HEV_SOCKS5_TUNNEL),
             TunEngineManager.resolveEngineTypes(postTunCheck.tunEnginePreference, singBoxAvailable = true)
         )
+
+        val (_, secondChanged) = SettingsMigrator.migrateTunEnginePreference(
+            postTunCheck.copy(showSingBoxAutoNotice = false),
+            singBoxAvailable = true
+        )
+        assertFalse(secondChanged)
     }
 
     @Test
@@ -223,8 +253,9 @@ class SettingsMigrationTest {
             }
         """.trimIndent()
         val preserved = SettingsMigrator.migrateSettingsJson(v7Json, null, false)
-        assertEquals(7, preserved.schemaVersion)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, preserved.schemaVersion)
         assertFalse(preserved.useFullIranDatDirectList)
         assertFalse(preserved.applyGeoDirectOnChainedRoutes)
+        assertEquals(10, preserved.pauseAutoStopMinutes)
     }
 }

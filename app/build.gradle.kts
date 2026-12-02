@@ -122,7 +122,7 @@ android {
   }
 
   if (file("libs/libbox.aar").exists()) {
-    sourceSets.getByName("main").java.srcDir("src/libbox/kotlin")
+    sourceSets.getByName("main").kotlin.srcDir("src/libbox/kotlin")
   }
 
   if (tvBuild) {

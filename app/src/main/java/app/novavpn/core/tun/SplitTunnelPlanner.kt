@@ -40,7 +40,8 @@ object SplitTunnelPlanner {
         mode: SplitTunnelMode,
         selectedPackages: Set<String>,
         profile: VpnProfile,
-        tunPreference: TunEnginePreference
+        tunPreference: TunEnginePreference,
+        singBoxAvailable: Boolean = SingBoxTunEngine.isAvailable()
     ): Result<VpnInterfacePlan> {
         val cleanedSelected = selectedPackages.map { it.trim() }.filter { it.isNotEmpty() && it != selfPackage }.distinct()
 
@@ -58,20 +59,20 @@ object SplitTunnelPlanner {
         }
 
         val isTorRoute = profile.routeChain == RouteChain.TOR_ONLY || profile.routeChain == RouteChain.AETHER_TOR
+        val useSingBox = tunPreference == TunEnginePreference.SINGBOX_ONLY ||
+            (tunPreference == TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV && singBoxAvailable)
 
-        // Virtual DNS 10.10.0.2 is handled by sing-box `hijack-dns` AND by hev-socks5-tunnel `mapdns`.
-        // Tor does not relay arbitrary UDP traffic, so Tor routes must always use virtual DNS 10.10.0.2.
+        // Virtual DNS 198.18.0.2 is intercepted by sing-box `hijack-dns` AND by hev `mapdns`.
+        // When sing-box is active, it handles all DNS over TCP/proxy directly without raw DNS server bypass.
         val primaryDns = when {
-            isTorRoute -> "10.10.0.2"
-            tunPreference == TunEnginePreference.HEV_SOCKS5_ONLY &&
-                profile.dnsMode == DnsMode.PLAIN &&
+            useSingBox -> VIRTUAL_TUN_DNS
+            isTorRoute -> VIRTUAL_TUN_DNS
+            profile.dnsMode == DnsMode.PLAIN &&
                 profile.customDnsPrimary.count { it == '.' } == 3 -> profile.customDnsPrimary.trim()
-            profile.dnsMode == DnsMode.PLAIN && profile.customDnsPrimary.count { it == '.' } == 3 ->
-                profile.customDnsPrimary.trim()
-            else -> "10.10.0.2"
+            else -> VIRTUAL_TUN_DNS
         }
 
-        val secondaryDns = if (isTorRoute) {
+        val secondaryDns = if (useSingBox || isTorRoute) {
             null
         } else {
             profile.customDnsSecondary.trim()
@@ -87,4 +88,6 @@ object SplitTunnelPlanner {
             )
         )
     }
+
+    const val VIRTUAL_TUN_DNS = "198.18.0.2"
 }

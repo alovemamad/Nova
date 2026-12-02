@@ -22,7 +22,7 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
         val controller = ServiceLocator.vpnController
         val state = controller.status.value.state
 
-        if (state == VpnState.DISCONNECTED || state == VpnState.ERROR) {
+        if (state == VpnState.DISCONNECTED || state == VpnState.ERROR || state == VpnState.PAUSED) {
             if (controller.needsVpnPermission()) {
                 DevicePlatform.safeStartActivity(
                     context,
@@ -30,6 +30,8 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                 )
+            } else if (state == VpnState.PAUSED) {
+                controller.resume()
             } else {
                 controller.connect()
             }

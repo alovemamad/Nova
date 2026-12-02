@@ -146,9 +146,24 @@ class VpnController(
 
     fun toggleConnect(useFreshScan: Boolean = false) {
         scope.launch {
+            val settings = settingsRepo.getSettings()
             when (_status.value.state) {
                 VpnState.DISCONNECTED, VpnState.ERROR -> connectInternal(useFreshScan)
-                VpnState.CONNECTING, VpnState.CONNECTED, VpnState.PAUSED, VpnState.RECONNECTING ->
+                VpnState.CONNECTED -> {
+                    if (settings.vpnMode == VpnMode.VPN) {
+                        sendServiceAction(NovaVpnService.ACTION_PAUSE)
+                    } else {
+                        disconnectInternal(DropReason.USER_DISCONNECTED)
+                    }
+                }
+                VpnState.PAUSED -> {
+                    if (settings.vpnMode == VpnMode.VPN) {
+                        sendServiceAction(NovaVpnService.ACTION_RESUME)
+                    } else {
+                        connectInternal(useFreshScan)
+                    }
+                }
+                VpnState.CONNECTING, VpnState.RECONNECTING ->
                     disconnectInternal(DropReason.USER_DISCONNECTED)
             }
         }

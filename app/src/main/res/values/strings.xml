@@ -14,12 +14,14 @@
     <string name="boot_fgs_blocked_title">Nova VPN needs a tap to connect</string>
     <string name="boot_fgs_blocked_body">Android restricted automatic background VPN startup after boot. Tap to open Nova VPN and connect.</string>
     <string name="notif_action_disconnect">Disconnect</string>
+    <string name="action_disconnect_completely">Disconnect completely</string>
     <string name="notif_action_pause">Pause</string>
     <string name="notif_action_resume">Resume</string>
     <string name="status_disconnected">Disconnected</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_connected">Connected</string>
     <string name="status_paused">Paused</string>
+    <string name="status_paused_tap_to_resume">Paused - tap to resume</string>
     <string name="status_paused_direct_warning">Paused — traffic goes direct without VPN protection</string>
     <string name="status_reconnecting">Reconnecting…</string>
     <string name="status_reconnecting_attempt">Reconnecting #%1$d</string>
@@ -326,12 +328,23 @@
 
     <!-- TUN Engine & Geo Diagnostics -->
     <string name="tun_engine_auto">Auto (hev-socks5-tunnel)</string>
+    <string name="tun_engine_auto_singbox">Auto (sing-box + hev)</string>
     <string name="tun_engine_hev">hev-socks5-tunnel</string>
+    <string name="tun_engine_hev_tcp">hev-socks5-tunnel (TCP only)</string>
     <string name="tun_engine_singbox_experimental">sing-box (experimental)</string>
+    <string name="tun_engine_singbox_name">sing-box</string>
+    <string name="tun_engine_singbox_desc">SNI sniff, DNS over TCP via proxy, fast QUIC fallback.</string>
     <string name="tun_engine_singbox_warning">Experimental: adds TLS SNI domain sniffing &amp; UDP/QUIC handling, with larger APK size and higher battery use.</string>
     <string name="settings_tun_singbox_unavailable">not bundled in this build</string>
+    <string name="settings_tun_singbox_unavailable_reason">not bundled in this build (%1$s)</string>
     <string name="settings_tun_unavailable_badge">Unavailable</string>
     <string name="tun_singbox_fallback_notice">sing-box failed, switched to hev</string>
+    <string name="settings_singbox_auto_notice_title">Auto now uses sing-box</string>
+    <string name="settings_singbox_auto_notice_body">Auto now uses sing-box (faster on QUIC/DoH apps); switch to hev here if you have problems.</string>
+    <string name="settings_singbox_switch_hev">Switch to hev</string>
+    <string name="settings_pause_auto_stop">Auto-stop paused core</string>
+    <string name="settings_pause_auto_stop_off">Never</string>
+    <string name="settings_pause_auto_stop_min">%1$d min</string>
     <string name="stats_tun_engine">Active TUN Engine</string>
     <string name="geo_available_tags">Available categories in imported files: %1$s</string>
     <string name="geo_iran_suggest_title">Suggested rules for iran.dat</string>

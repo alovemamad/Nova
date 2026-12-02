@@ -14,8 +14,8 @@ import app.novavpn.domain.model.TunEngineType
  * avoids capturing IPv6 rather than silently dropping packets.
  */
 object TunIpv6Policy {
-    const val TUN_IPV6_ADDRESS = "fd00::1"
-    const val TUN_IPV6_PREFIX = 64
+    const val TUN_IPV6_ADDRESS = "fc00::1"
+    const val TUN_IPV6_PREFIX = 128
     const val TUN_IPV6_CIDR = "$TUN_IPV6_ADDRESS/$TUN_IPV6_PREFIX"
     const val TUN_IPV6_DEFAULT_ROUTE = "::"
     const val TUN_IPV6_DEFAULT_ROUTE_PREFIX = 0

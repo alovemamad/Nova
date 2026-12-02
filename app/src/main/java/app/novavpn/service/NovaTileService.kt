@@ -27,7 +27,7 @@ class NovaTileService : TileService() {
         val controller = ServiceLocator.vpnController
         val status = controller.status.value
 
-        if (status.state == VpnState.DISCONNECTED || status.state == VpnState.ERROR) {
+        if (status.state == VpnState.DISCONNECTED || status.state == VpnState.ERROR || status.state == VpnState.PAUSED) {
             if (VpnService.prepare(this) != null) {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -46,7 +46,11 @@ class NovaTileService : TileService() {
                 }
                 return
             }
-            controller.connect()
+            if (status.state == VpnState.PAUSED) {
+                controller.resume()
+            } else {
+                controller.connect()
+            }
         } else {
             controller.disconnect()
         }
@@ -73,7 +77,7 @@ class NovaTileService : TileService() {
             VpnState.PAUSED -> {
                 tile.state = Tile.STATE_INACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.status_paused)
+                    tile.subtitle = getString(R.string.status_paused_tap_to_resume)
                 }
             }
             VpnState.DISCONNECTED, VpnState.ERROR -> {

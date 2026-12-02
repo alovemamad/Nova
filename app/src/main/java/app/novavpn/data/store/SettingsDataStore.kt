@@ -60,7 +60,9 @@ object SettingsMigrator {
                 localSocksPort = socks,
                 localHttpPort = http,
                 portsInitialized = true,
-                wasVpnActiveBeforeKill = legacyWasOn
+                wasVpnActiveBeforeKill = legacyWasOn,
+                singBoxAutoMigrated = true,
+                showSingBoxAutoNotice = false
             )
         }
         return runCatching {
@@ -117,9 +119,12 @@ object SettingsMigrator {
         }
 
     /**
-     * When `libbox.aar` is not bundled, an older preference of [TunEnginePreference.SINGBOX_ONLY]
-     * would fail if not routed to `hev-socks5-tunnel`. Automatically migrate it to
-     * [TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV] while leaving `AUTO` / `HEV_SOCKS5_ONLY` untouched.
+     * - When `libbox.aar` is not bundled, an older preference of [TunEnginePreference.SINGBOX_ONLY]
+     *   would fail if not routed to `hev-socks5-tunnel`; automatically migrate it to
+     *   [TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV].
+     * - When `libbox.aar` IS bundled, migrate existing Auto users once by showing the informational
+     *   notice (`Auto now uses sing-box`), while explicit `HEV_SOCKS5_ONLY` / `HEV_SOCKS5_TCP_ONLY`
+     *   choices remain untouched.
      */
     internal fun migrateTunEnginePreference(
         settings: AppSettings,
@@ -127,6 +132,13 @@ object SettingsMigrator {
     ): Pair<AppSettings, Boolean> {
         if (!singBoxAvailable && settings.tunEnginePreference == TunEnginePreference.SINGBOX_ONLY) {
             return settings.copy(tunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV) to true
+        }
+        if (singBoxAvailable && !settings.singBoxAutoMigrated) {
+            val showNotice = settings.tunEnginePreference == TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV
+            return settings.copy(
+                singBoxAutoMigrated = true,
+                showSingBoxAutoNotice = settings.showSingBoxAutoNotice || showNotice
+            ) to true
         }
         return settings to false
     }
@@ -293,10 +305,17 @@ class SettingsRepository(private val context: Context) {
             next
         }
         if (migrated) {
-            LogRepository.i(
-                "Settings",
-                "Migrated tunEnginePreference from SINGBOX_ONLY to AUTO (hev-socks5-tunnel) because libbox is unavailable"
-            )
+            if (!singBoxAvailable) {
+                LogRepository.i(
+                    "Settings",
+                    "Migrated tunEnginePreference from SINGBOX_ONLY to AUTO (hev-socks5-tunnel) because libbox is unavailable"
+                )
+            } else {
+                LogRepository.i(
+                    "Settings",
+                    "Completed one-time sing-box Auto engine availability check"
+                )
+            }
         }
     }
 

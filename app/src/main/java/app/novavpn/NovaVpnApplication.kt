@@ -43,7 +43,18 @@ class NovaVpnApplication : Application() {
                 try {
                     cleanupLeftoverRaceDirs()
                     ServiceLocator.settingsRepository.ensurePerInstallRandomPorts()
-                    ServiceLocator.settingsRepository.migrateUnavailableTunEngineIfNeeded()
+                    val singBoxAvailable = app.novavpn.core.tun.SingBoxTunEngine.isAvailable()
+                    if (singBoxAvailable) {
+                        val ver = app.novavpn.core.tun.SingBoxTunEngine.libboxVersion().orEmpty()
+                        LogRepository.i(
+                            "NovaVpnApp",
+                            "sing-box libbox available" + if (ver.isNotBlank()) " (v$ver)" else ""
+                        )
+                    } else {
+                        val reason = app.novavpn.core.tun.SingBoxTunEngine.lastAvailabilityError ?: "unknown reason"
+                        LogRepository.w("NovaVpnApp", "sing-box libbox unavailable: $reason")
+                    }
+                    ServiceLocator.settingsRepository.migrateUnavailableTunEngineIfNeeded(singBoxAvailable)
                     ServiceLocator.geoResourceRepository.loadInitial()
                 } catch (t: Throwable) {
                     Log.e("NovaVpnApp", "startup async init failed", t)

@@ -84,6 +84,7 @@ class NovaVpnService : VpnService() {
     private var telemetryJob: Job? = null
     private var reconnectJob: Job? = null
     private var networkDebounceJob: Job? = null
+    private var pauseAutoStopJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -135,26 +136,40 @@ class NovaVpnService : VpnService() {
             context = applicationContext,
             scope = serviceScope,
             onUnexpectedExit = { exitCode, binaryName ->
-                if (!coordinator.isUserStopping && !coordinator.isPaused && coordinator.state == VpnState.CONNECTED) {
-                    LogRepository.w("NovaVpnService", "Unexpected exit of $binaryName ($exitCode)")
-                    val decision = reconnectMachine.onCoreDied()
-                    serviceScope.launch { handleReconnectDecision(decision) }
+                if (!coordinator.isUserStopping) {
+                    if (coordinator.isPaused) {
+                        LogRepository.i("NovaVpnService", "Paused core $binaryName exited ($exitCode); stopping service")
+                        serviceScope.launch {
+                            coordinator.stop(DropReason.CORE_EXITED, errorMessage = null, stopService = true)
+                        }
+                    } else if (coordinator.state == VpnState.CONNECTED) {
+                        LogRepository.w("NovaVpnService", "Unexpected exit of $binaryName ($exitCode)")
+                        val decision = reconnectMachine.onCoreDied()
+                        serviceScope.launch { handleReconnectDecision(decision) }
+                    }
                 }
             },
             onFatalTunnelError = { summary ->
-                if (!coordinator.isUserStopping && !coordinator.isPaused && coordinator.state == VpnState.CONNECTED) {
-                    LogRepository.w("NovaVpnService", "Fatal tunnel error ($summary); triggering immediate reconnect")
-                    // The cached gateway/endpoint just died: make the next connect skip the stale cache.
-                    serviceScope.launch {
-                        runCatching {
-                            val redacted = app.novavpn.domain.validation.InputValidators.redactSensitiveForLog(summary)
-                            ServiceLocator.settingsRepository.updateSettings {
-                                it.copy(lastConnectFailed = true, lastConnectError = redacted)
+                if (!coordinator.isUserStopping) {
+                    if (coordinator.isPaused) {
+                        LogRepository.i("NovaVpnService", "Paused core fatal error ($summary); stopping service")
+                        serviceScope.launch {
+                            coordinator.stop(DropReason.CORE_EXITED, errorMessage = null, stopService = true)
+                        }
+                    } else if (coordinator.state == VpnState.CONNECTED) {
+                        LogRepository.w("NovaVpnService", "Fatal tunnel error ($summary); triggering immediate reconnect")
+                        // The cached gateway/endpoint just died: make the next connect skip the stale cache.
+                        serviceScope.launch {
+                            runCatching {
+                                val redacted = app.novavpn.domain.validation.InputValidators.redactSensitiveForLog(summary)
+                                ServiceLocator.settingsRepository.updateSettings {
+                                    it.copy(lastConnectFailed = true, lastConnectError = redacted)
+                                }
                             }
                         }
+                        val decision = reconnectMachine.onCoreDied()
+                        serviceScope.launch { handleReconnectDecision(decision) }
                     }
-                    val decision = reconnectMachine.onCoreDied()
-                    serviceScope.launch { handleReconnectDecision(decision) }
                 }
             }
         )
@@ -294,6 +309,8 @@ class NovaVpnService : VpnService() {
 
     private fun cancelBackgroundJobs() {
         singBoxWatchdog.cancel()
+        pauseAutoStopJob?.cancel()
+        pauseAutoStopJob = null
         telemetryJob?.cancel()
         telemetryJob = null
         reconnectJob?.cancel()
@@ -310,6 +327,8 @@ class NovaVpnService : VpnService() {
         return object : TunnelLifecycleCoordinator.Ops {
             override suspend fun onConnecting() {
                 singBoxWatchdog.resetForConnect()
+                pauseAutoStopJob?.cancel()
+                pauseAutoStopJob = null
                 telemetryJob?.cancel()
                 telemetryJob = null
                 connectStartedElapsedMs = SystemClock.elapsedRealtime()
@@ -380,6 +399,16 @@ class NovaVpnService : VpnService() {
             }
 
             override suspend fun hasTunOpen(): Boolean = tunInterface != null
+
+            override suspend fun probeCoreAlive(socksPort: Int, auth: SessionProxyAuth?): Boolean {
+                val ok = ServiceLocator.diagnosticsEngine
+                    .verifyRealHttpsConnectivity(socksPort, auth, timeoutMs = 2_000L)
+                    .isSuccess
+                if (!ok) {
+                    LogRepository.i("NovaVpnService", "Paused core SOCKS probe failed; starting fresh")
+                }
+                return ok
+            }
 
             override suspend fun openAndStartTun(
                 socksPort: Int,
@@ -475,6 +504,8 @@ class NovaVpnService : VpnService() {
                 pingMs: Int?,
                 resumed: Boolean
             ) {
+                pauseAutoStopJob?.cancel()
+                pauseAutoStopJob = null
                 releaseWakeLockOnly()
                 val settings = settingsRepo.getSettings()
                 val profile = settingsRepo.getActiveProfile()
@@ -595,8 +626,19 @@ class NovaVpnService : VpnService() {
                         upSpeedBps = 0L
                     )
                 }
-                updateNotification(getString(R.string.status_paused_direct_warning), isPaused = true)
+                updateNotification(getString(R.string.status_paused_tap_to_resume), isPaused = true)
                 LogRepository.i("NovaVpnService", "TUN interface paused (direct traffic bypass active; core kept alive)")
+                pauseAutoStopJob?.cancel()
+                val timeoutMinutes = settingsRepo.getSettings().pauseAutoStopMinutes
+                if (timeoutMinutes > 0) {
+                    pauseAutoStopJob = serviceScope.launch {
+                        delay(timeoutMinutes * 60_000L)
+                        if (coordinator.isPaused && !coordinator.isUserStopping) {
+                            LogRepository.i("NovaVpnService", "Paused core auto-stopped after $timeoutMinutes min")
+                            coordinator.stop(DropReason.USER_DISCONNECTED, errorMessage = null, stopService = true)
+                        }
+                    }
+                }
             }
 
             override suspend fun onStopped(
@@ -606,6 +648,8 @@ class NovaVpnService : VpnService() {
                 stopService: Boolean
             ) {
                 singBoxWatchdog.cancel()
+                pauseAutoStopJob?.cancel()
+                pauseAutoStopJob = null
                 releaseLocks()
                 connectStartedElapsedMs = 0L
                 latestProbeReady = null
@@ -899,7 +943,7 @@ class NovaVpnService : VpnService() {
             val builder = Builder()
                 .setSession("Nova VPN · ${profile.name}")
                 .setMtu(profile.mtu.coerceIn(576, 1500))
-                .addAddress("10.10.0.1", 24)
+                .addAddress("198.18.0.1", 32)
                 .addRoute("0.0.0.0", 0)
 
             val primaryTunEngine = app.novavpn.core.tun.TunEngineManager.resolveEngineTypes(
@@ -965,6 +1009,10 @@ class NovaVpnService : VpnService() {
             override fun onAvailable(network: Network) {
                 if (coordinator.isUserStopping) return
                 if (ConnectivityHelper.isVpnNetwork(cm, network)) return
+                if (coordinator.isPaused) {
+                    stopPausedCoreOnNetworkChange("network available")
+                    return
+                }
                 scheduleDebouncedNetworkAvailable(cm, network)
             }
 
@@ -972,12 +1020,20 @@ class NovaVpnService : VpnService() {
                 if (coordinator.isUserStopping) return
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
+                if (coordinator.isPaused) {
+                    stopPausedCoreOnNetworkChange("network changed")
+                    return
+                }
                 scheduleDebouncedNetworkAvailable(cm, network, caps)
             }
 
             override fun onLost(network: Network) {
                 if (coordinator.isUserStopping) return
                 if (ConnectivityHelper.isVpnNetwork(cm, network)) return
+                if (coordinator.isPaused) {
+                    stopPausedCoreOnNetworkChange("network lost")
+                    return
+                }
                 // Only mark offline if no non-VPN underlying network remains
                 val remaining = ConnectivityHelper.underlyingNetworkCapabilities(cm)
                 if (remaining != null) return
@@ -993,6 +1049,19 @@ class NovaVpnService : VpnService() {
         }
         networkCallback = cb
         runCatching { cm.registerDefaultNetworkCallback(cb) }
+    }
+
+    private fun stopPausedCoreOnNetworkChange(reason: String) {
+        if (!coordinator.isPaused || coordinator.isUserStopping) return
+        networkDebounceJob?.cancel()
+        pauseAutoStopJob?.cancel()
+        pauseAutoStopJob = null
+        LogRepository.i("NovaVpnService", "Stopping paused core due to $reason")
+        serviceScope.launch {
+            if (coordinator.isPaused && !coordinator.isUserStopping) {
+                coordinator.stop(DropReason.NETWORK_SWITCHED, errorMessage = null, stopService = true)
+            }
+        }
     }
 
     private fun scheduleDebouncedNetworkAvailable(
@@ -1030,13 +1099,17 @@ class NovaVpnService : VpnService() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(openPendingIntent)
+            .setContentIntent(if (isPaused) resumePendingIntent else openPendingIntent)
             .addAction(
                 0,
                 getString(if (isPaused) R.string.notif_action_resume else R.string.notif_action_pause),
                 pauseOrResumeIntent
             )
-            .addAction(0, getString(R.string.notif_action_disconnect), disconnectPendingIntent)
+            .addAction(
+                0,
+                getString(if (isPaused) R.string.action_disconnect_completely else R.string.notif_action_disconnect),
+                disconnectPendingIntent
+            )
             .build()
     }
 

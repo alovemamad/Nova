@@ -31,6 +31,7 @@ class TunnelLifecycleCoordinator(
         ): CoreStepResult
 
         suspend fun hasTunOpen(): Boolean
+        suspend fun probeCoreAlive(socksPort: Int, auth: SessionProxyAuth?): Boolean = true
         suspend fun openAndStartTun(
             socksPort: Int,
             auth: SessionProxyAuth?
@@ -138,16 +139,18 @@ class TunnelLifecycleCoordinator(
     suspend fun resume() = lifecycleMutex.withLock {
         if (!isPaused || isUserStopping) return@withLock
         if (!hasActiveCoreSession) {
-            stopLocked(
-                reason = DropReason.CORE_EXITED,
-                errorMessage = "No active core session to resume",
-                suggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS,
-                stopService = true
-            )
+            startLocked(useFreshScan = false, keepExistingTun = false)
             return@withLock
         }
 
         val auth = activeAuth
+        val coreHealthy = runCatchingCancellable { ops.probeCoreAlive(activeSocksPort, auth) }
+            .getOrDefault(false)
+        if (!coreHealthy) {
+            startLocked(useFreshScan = false, keepExistingTun = false)
+            return@withLock
+        }
+
         val tunRes = runCatchingCancellable { ops.openAndStartTun(activeSocksPort, auth) }
             .getOrElse { TunStepResult.Failed(DropReason.TUN_START_FAILED, it.message ?: "TUN resume failed", SuggestedFixAction.SWITCH_TO_HEV_TUN) }
 

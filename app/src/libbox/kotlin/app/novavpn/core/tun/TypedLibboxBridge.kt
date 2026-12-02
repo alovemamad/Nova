@@ -9,6 +9,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.ErrnoException
 import androidx.annotation.RequiresApi
@@ -77,6 +78,8 @@ class TypedLibboxBridge : LibboxBridge {
                 workingPath = working.absolutePath
                 tempPath = temp.absolutePath
                 fixAndroidStack = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                logMaxLines = 300
+                debug = false
             }
             Libbox.setup(opts)
         }
@@ -122,17 +125,17 @@ class TypedLibboxBridge : LibboxBridge {
             }
 
             /**
-             * Verified against SagerNet/sing-box v1.12.25 `experimental/libbox/service.go`:
-             * `libbox` queries the tun name from `tunFd` and internally calls `syscall.Dup(tunFd)`,
-             * owning and closing only the duplicate fd while leaving [NovaVpnService]'s `tunInterface`
-             * untouched (no double-close and no fd leak on stop or fallback).
+             * Hand over a duplicated TUN descriptor via [ParcelFileDescriptor.fromFd] so `libbox`
+             * owns and closes only the dup fd while leaving [NovaVpnService]'s `tunInterface`
+             * untouched (no double-close on stop or fallback to hev).
              */
             override fun openTun(options: TunOptions?): Int {
+                val dupFd = ParcelFileDescriptor.fromFd(tunFd).detachFd()
                 LogRepository.d(
                     "LibboxTun",
-                    "openTun fd=$tunFd mtu=${options?.mtu ?: -1} autoRoute=${options?.autoRoute ?: false}"
+                    "openTun dupFd=$dupFd (from $tunFd) mtu=${options?.mtu ?: -1} autoRoute=${options?.autoRoute ?: false}"
                 )
-                return tunFd
+                return dupFd
             }
 
             override fun writeLog(message: String?) {

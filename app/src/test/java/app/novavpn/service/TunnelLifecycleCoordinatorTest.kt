@@ -35,6 +35,8 @@ class TunnelLifecycleCoordinatorTest {
         var lastConnectedResumed: Boolean? = null
         var pauseCalls = 0
         var delayCoreMs = 0L
+        var startCoreCalls = 0
+        var probeAlive = true
 
         override suspend fun onConnecting() {}
 
@@ -42,9 +44,12 @@ class TunnelLifecycleCoordinatorTest {
             useFreshScan: Boolean,
             isUserStopping: () -> Boolean
         ): TunnelLifecycleCoordinator.CoreStepResult {
+            startCoreCalls++
             if (delayCoreMs > 0) delay(delayCoreMs)
             return coreResult
         }
+
+        override suspend fun probeCoreAlive(socksPort: Int, auth: SessionProxyAuth?): Boolean = probeAlive
 
         override suspend fun hasTunOpen(): Boolean = tunOpen
 
@@ -140,6 +145,7 @@ class TunnelLifecycleCoordinatorTest {
         withTimeout(2_000L) {
             coordinator.start(useFreshScan = false)
             assertTrue(ops.tunOpen)
+            assertEquals(1, ops.startCoreCalls)
 
             coordinator.pause()
             assertEquals(VpnState.PAUSED, coordinator.state)
@@ -151,6 +157,7 @@ class TunnelLifecycleCoordinatorTest {
             assertEquals(VpnState.CONNECTED, coordinator.state)
             assertTrue(ops.tunOpen)
             assertEquals(true, ops.lastConnectedResumed)
+            assertEquals(1, ops.startCoreCalls)
 
             // Now pause again and fail TUN on resume
             coordinator.pause()
@@ -162,6 +169,25 @@ class TunnelLifecycleCoordinatorTest {
             coordinator.resume()
             assertEquals(VpnState.ERROR, coordinator.state)
             assertEquals(DropReason.TUN_START_FAILED, ops.lastStoppedReason)
+        }
+    }
+
+    @Test
+    fun `resume falls back to full start when live core probe fails`() = runBlocking {
+        val ops = FakeOps()
+        val coordinator = TunnelLifecycleCoordinator(ops)
+
+        withTimeout(2_000L) {
+            coordinator.start(useFreshScan = false)
+            assertEquals(1, ops.startCoreCalls)
+
+            coordinator.pause()
+            ops.probeAlive = false
+
+            coordinator.resume()
+            assertEquals(VpnState.CONNECTED, coordinator.state)
+            assertEquals(2, ops.startCoreCalls)
+            assertEquals(false, ops.lastConnectedResumed)
         }
     }
 

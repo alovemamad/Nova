@@ -14,12 +14,14 @@
     <string name="boot_fgs_blocked_title">نوا وی‌پی‌ان برای اتصال به لمس نیاز دارد</string>
     <string name="boot_fgs_blocked_body">اندروید اجرای خودکار VPN در پس‌زمینه پس از بوت را محدود کرده است. برای اتصال برنامه را باز کنید.</string>
     <string name="notif_action_disconnect">قطع اتصال</string>
+    <string name="action_disconnect_completely">قطع کامل</string>
     <string name="notif_action_pause">توقف موقت</string>
     <string name="notif_action_resume">ادامه</string>
     <string name="status_disconnected">قطع‌شده</string>
     <string name="status_connecting">در حال اتصال…</string>
     <string name="status_connected">متصل</string>
     <string name="status_paused">متوقف موقت</string>
+    <string name="status_paused_tap_to_resume">متوقف موقت — برای ادامه لمس کنید</string>
     <string name="status_paused_direct_warning">متوقف موقت — ترافیک بدون حفاظت VPN مستقیماً عبور می‌کند</string>
     <string name="status_reconnecting">اتصال مجدد…</string>
     <string name="status_reconnecting_attempt">اتصال مجدد #%1$d</string>
@@ -326,12 +328,23 @@
 
     <!-- TUN Engine & Geo Diagnostics -->
     <string name="tun_engine_auto">خودکار (hev-socks5-tunnel)</string>
+    <string name="tun_engine_auto_singbox">خودکار (sing-box + hev)</string>
     <string name="tun_engine_hev">hev-socks5-tunnel</string>
+    <string name="tun_engine_hev_tcp">hev-socks5-tunnel (فقط TCP)</string>
     <string name="tun_engine_singbox_experimental">sing-box (آزمایشی)</string>
+    <string name="tun_engine_singbox_name">sing-box</string>
+    <string name="tun_engine_singbox_desc">تشخیص SNI، DNS از طریق TCP روی پروکسی، و جایگزینی سریع QUIC.</string>
     <string name="tun_engine_singbox_warning">آزمایشی: تشخیص دامنه (SNI) و مدیریت بهتر UDP/QUIC را اضافه می‌کند، اما حجم برنامه و مصرف باتری بیشتر است.</string>
     <string name="settings_tun_singbox_unavailable">در این نسخه قرار داده نشده است</string>
+    <string name="settings_tun_singbox_unavailable_reason">در این نسخه قرار داده نشده است (%1$s)</string>
     <string name="settings_tun_unavailable_badge">موجود نیست</string>
     <string name="tun_singbox_fallback_notice">خطا در sing-box؛ به hev تغییر یافت</string>
+    <string name="settings_singbox_auto_notice_title">حالت خودکار اکنون از sing-box استفاده می‌کند</string>
+    <string name="settings_singbox_auto_notice_body">حالت خودکار اکنون از sing-box استفاده می‌کند (سریع‌تر در برنامه‌های QUIC/DoH)؛ در صورت مشکل می‌توانید همین‌جا به hev برگردید.</string>
+    <string name="settings_singbox_switch_hev">تغییر به hev</string>
+    <string name="settings_pause_auto_stop">توقف خودکار هسته در حالت مکث</string>
+    <string name="settings_pause_auto_stop_off">خاموش</string>
+    <string name="settings_pause_auto_stop_min">%1$d دقیقه</string>
     <string name="stats_tun_engine">موتور TUN فعال</string>
     <string name="geo_available_tags">دسته‌های موجود در فایل‌های واردشده: %1$s</string>
     <string name="geo_iran_suggest_title">قوانین پیشنهادی برای iran.dat</string>

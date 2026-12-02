@@ -38,6 +38,7 @@ import app.novavpn.domain.model.DiagnosticFixAction
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.DomainTestResult
+import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
@@ -59,6 +60,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -142,11 +144,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         settings,
         activeProfile,
         geoResources,
-        runtimeStatus
-    ) { currentSettings, active, _, status ->
+        runtimeStatus.map { it.state to it.activeRoute }.distinctUntilChanged()
+    ) { currentSettings, active, _, (state, activeRoute) ->
         val profile = active ?: settingsRepo.getActiveProfile()
-        val effectiveRoute = if (status.state == VpnState.CONNECTED) {
-            status.activeRoute
+        val effectiveRoute = if (state == VpnState.CONNECTED) {
+            activeRoute
         } else {
             profile.routeChain
         }
@@ -280,6 +282,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             vpnController.resume()
         } else {
             vpnController.pause()
+        }
+    }
+
+    fun disconnectCompletely() {
+        vpnController.disconnect(DropReason.USER_DISCONNECTED)
+    }
+
+    fun dismissSingBoxAutoNotice() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(showSingBoxAutoNotice = false) }
         }
     }
 

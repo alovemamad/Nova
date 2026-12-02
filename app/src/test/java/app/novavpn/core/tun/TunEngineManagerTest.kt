@@ -29,29 +29,46 @@ class TunEngineManagerTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun `SingBoxTunEngine isAvailable returns false without libbox and true when both classes are present`() {
-        assertFalse(SingBoxTunEngine.isAvailable())
-        assertNull(SingBoxTunEngine.libboxVersion())
+    fun `SingBoxTunEngine isAvailable records exact missing class reason, avoids sticky false, and returns true when present`() {
+        SingBoxTunEngine.resetAvailabilityCacheForTest()
+        try {
+            assertFalse(SingBoxTunEngine.isAvailable())
+            val firstErr = SingBoxTunEngine.lastAvailabilityError
+            assertNotNull(firstErr)
+            assertTrue(firstErr!!.contains("io.nekohasekai.libbox.Libbox"))
+            assertTrue(firstErr.contains("ClassNotFoundException"))
+            assertNull(SingBoxTunEngine.libboxVersion())
 
-        fun loaderFor(vararg allowedNames: String): ClassLoader = object : ClassLoader(null) {
-            private val allowed = allowedNames.toSet()
-            override fun findClass(name: String): Class<*> {
-                if (name !in allowed) throw ClassNotFoundException(name)
-                val bytes = minimalClassBytes(name.replace('.', '/'))
-                return defineClass(name, bytes, 0, bytes.size)
+            fun loaderFor(vararg allowedNames: String): ClassLoader = object : ClassLoader(null) {
+                private val allowed = allowedNames.toSet()
+                override fun findClass(name: String): Class<*> {
+                    if (name !in allowed) throw ClassNotFoundException(name)
+                    val bytes = minimalClassBytes(name.replace('.', '/'))
+                    return defineClass(name, bytes, 0, bytes.size)
+                }
             }
-        }
 
-        assertFalse(SingBoxTunEngine.isAvailable(loaderFor("io.nekohasekai.libbox.Libbox")))
-        assertFalse(SingBoxTunEngine.isAvailable(loaderFor("app.novavpn.core.tun.TypedLibboxBridge")))
-        assertTrue(
-            SingBoxTunEngine.isAvailable(
-                loaderFor(
-                    "io.nekohasekai.libbox.Libbox",
-                    "app.novavpn.core.tun.TypedLibboxBridge"
+            assertFalse(SingBoxTunEngine.isAvailable(loaderFor("io.nekohasekai.libbox.Libbox")))
+            val bridgeMissingErr = SingBoxTunEngine.lastAvailabilityError
+            assertNotNull(bridgeMissingErr)
+            assertTrue(bridgeMissingErr!!.contains("app.novavpn.core.tun.TypedLibboxBridge"))
+            assertTrue(bridgeMissingErr.contains("ClassNotFoundException"))
+
+            assertFalse(SingBoxTunEngine.isAvailable(loaderFor("app.novavpn.core.tun.TypedLibboxBridge")))
+            assertNotNull(SingBoxTunEngine.lastAvailabilityError)
+
+            assertTrue(
+                SingBoxTunEngine.isAvailable(
+                    loaderFor(
+                        "io.nekohasekai.libbox.Libbox",
+                        "app.novavpn.core.tun.TypedLibboxBridge"
+                    )
                 )
             )
-        )
+            assertNull(SingBoxTunEngine.lastAvailabilityError)
+        } finally {
+            SingBoxTunEngine.resetAvailabilityCacheForTest()
+        }
     }
 
     private fun minimalClassBytes(internalName: String): ByteArray {
@@ -94,6 +111,7 @@ class TunEngineManagerTest {
             override fun version(): String = "1.12.25"
             override fun checkConfig(baseDir: File, configJson: String) {
                 calls += "checkConfig"
+                assertTrue(configJson.contains("\"auto_route\": true"))
                 assertTrue(configJson.contains("\"strict_route\": false"))
             }
             override fun start(
@@ -135,9 +153,10 @@ class TunEngineManagerTest {
     }
 
     @Test
-    fun `TunEngineManager AUTO never invokes sing-box even when available, while SINGBOX_ONLY falls back to hev on failure`() = runBlocking {
+    fun `TunEngineManager AUTO tries sing-box first when available and falls back to hev, while HEV_SOCKS5_TCP_ONLY uses hevTcp`() = runBlocking {
         val sbStarts = AtomicInteger(0)
         val hevStarts = AtomicInteger(0)
+        val hevTcpStarts = AtomicInteger(0)
 
         val failingSingBox = object : TunEngine {
             override val type: TunEngineType = TunEngineType.SING_BOX_LIBBOX
@@ -184,11 +203,34 @@ class TunEngineManagerTest {
             override suspend fun stop() = Unit
         }
 
+        val workingHevTcp = object : TunEngine {
+            override val type: TunEngineType = TunEngineType.HEV_SOCKS5_TUNNEL
+            override suspend fun start(
+                tunFd: Int,
+                socksHost: String,
+                socksPort: Int,
+                auth: SessionProxyAuth?,
+                profile: VpnProfile,
+                extraDirectCidrs: List<String>,
+                extraDirectDomains: List<String>,
+                extraBlockCidrs: List<String>,
+                extraBlockDomains: List<String>,
+                settings: AppSettings,
+                effectiveRoute: RouteChain,
+                debugConnections: Boolean,
+                protectFd: (Int) -> Boolean
+            ) {
+                hevTcpStarts.incrementAndGet()
+            }
+            override suspend fun stop() = Unit
+        }
+
         val manager = TunEngineManager(
             context = context,
             singBox = failingSingBox,
             hev = workingHev,
-            singBoxAvailabilityProvider = { true }
+            singBoxAvailabilityProvider = { true },
+            hevTcp = workingHevTcp
         )
 
         val autoResult = manager.startTunWithFd(
@@ -200,8 +242,25 @@ class TunEngineManagerTest {
             protectFd = { true }
         )
         assertEquals(TunEngineType.HEV_SOCKS5_TUNNEL, autoResult.getOrNull())
-        assertEquals(0, sbStarts.get())
+        assertEquals(1, sbStarts.get())
         assertEquals(1, hevStarts.get())
+        assertEquals(0, hevTcpStarts.get())
+        assertTrue(manager.lastStartDetails!!.fellBackFromSingBox)
+        assertFalse(manager.lastEngineError!!.contains("topsecret"))
+        assertFalse(TunEngineManager.lastKnownEngineError!!.contains("topsecret"))
+
+        val hevTcpResult = manager.startTunWithFd(
+            tunFd = 12,
+            socksPort = 24808,
+            auth = null,
+            profile = VpnProfile(id = "t", name = "HevTcp"),
+            preference = TunEnginePreference.HEV_SOCKS5_TCP_ONLY,
+            protectFd = { true }
+        )
+        assertEquals(TunEngineType.HEV_SOCKS5_TUNNEL, hevTcpResult.getOrNull())
+        assertEquals(1, sbStarts.get())
+        assertEquals(1, hevStarts.get())
+        assertEquals(1, hevTcpStarts.get())
         assertFalse(manager.lastStartDetails!!.fellBackFromSingBox)
 
         val singBoxFallbackResult = manager.startTunWithFd(
@@ -213,11 +272,9 @@ class TunEngineManagerTest {
             protectFd = { true }
         )
         assertEquals(TunEngineType.HEV_SOCKS5_TUNNEL, singBoxFallbackResult.getOrNull())
-        assertEquals(1, sbStarts.get())
+        assertEquals(2, sbStarts.get())
         assertEquals(2, hevStarts.get())
         assertTrue(manager.lastStartDetails!!.fellBackFromSingBox)
-        assertFalse(manager.lastEngineError!!.contains("topsecret"))
-        assertFalse(TunEngineManager.lastKnownEngineError!!.contains("topsecret"))
     }
 
     @Test

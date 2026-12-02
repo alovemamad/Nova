@@ -259,19 +259,36 @@ class SingBoxTunEngine(
         @Volatile
         private var cachedLibboxVersion: String? = null
 
+        @Volatile
+        var lastAvailabilityError: String? = null
+            private set
+
+        internal fun resetAvailabilityCacheForTest() {
+            cachedLibboxAvailable = null
+            cachedLibboxVersion = null
+            lastAvailabilityError = null
+        }
+
         fun isAvailable(): Boolean {
-            cachedLibboxAvailable?.let { return it }
+            if (cachedLibboxAvailable == true) return true
             val present = isAvailable(SingBoxTunEngine::class.java.classLoader)
             cachedLibboxAvailable = present
             return present
         }
 
-        internal fun isAvailable(classLoader: ClassLoader?): Boolean = try {
-            Class.forName(LIBBOX_CLASS, false, classLoader)
-            Class.forName(TYPED_BRIDGE_CLASS, false, classLoader)
-            true
-        } catch (_: Throwable) {
-            false
+        internal fun isAvailable(classLoader: ClassLoader?): Boolean {
+            var checking = LIBBOX_CLASS
+            return try {
+                Class.forName(LIBBOX_CLASS, false, classLoader)
+                checking = TYPED_BRIDGE_CLASS
+                Class.forName(TYPED_BRIDGE_CLASS, false, classLoader)
+                lastAvailabilityError = null
+                true
+            } catch (t: Throwable) {
+                val detail = t.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+                lastAvailabilityError = "$checking: ${t::class.java.simpleName}$detail"
+                false
+            }
         }
 
         fun libboxVersion(): String? {
@@ -300,11 +317,11 @@ class SingBoxTunEngine(
         }
 
         /**
-         * Builds a modern sing-box 1.12.x JSON configuration using kotlinx.serialization.json:
-         * - TUN inbound: `gvisor`, `auto_route: false`, `strict_route: false` (Nova owns VpnService routing)
+         * Builds a sing-box 1.12.x JSON configuration aligned with 8VPN's proven TUN setup:
+         * - TUN inbound: `198.18.0.1/32` (+ `fc00::1/128` only when IPv6 captured), `gvisor`, `auto_route: true`
+         * - Route rules in order: `sniff` -> `hijack-dns` -> QUIC (`udp/443`) reject -> full UDP reject on TCP-only chains -> IPv6 leak policy -> block/direct rules
+         * - DNS: single server `"remote"` of `type: "tcp"` with `detour: "proxy"` (no ISP `"local"` resolver)
          * - `proxy` SOCKS5 outbound: `network: "tcp"` for TCP-only chains (Psiphon / Tor), full TCP+UDP for Aether/Smart Auto
-         * - Route rules: `sniff` -> `hijack-dns` -> QUIC (`udp/443`) reject -> full UDP reject on TCP-only chains -> IPv6 leak policy -> block/direct rules
-         * - DNS: hijacked to `remote` DoH/DoT/TCP-DNS via `detour: "proxy"` (`"local"` used only via `default_domain_resolver`)
          */
         fun buildSingBoxConfig(
             socksHost: String,
@@ -320,7 +337,7 @@ class SingBoxTunEngine(
             debugConnections: Boolean = false
         ): String {
             val isTcpOnlyChain = effectiveRoute in TCP_ONLY_ROUTES
-            val remoteDnsServer = buildRemoteDnsServer(profile, isTcpOnlyChain)
+            val remoteDnsServer = buildRemoteDnsServer(profile)
             val excluded = settings.excludedGeoRules
             val skipGeoDirect = GeoRulePolicy.shouldSkipGeoDirectForChain(effectiveRoute, settings)
             val disableGeoDirect = settings.disableAllGeoDirectRules
@@ -357,14 +374,14 @@ class SingBoxTunEngine(
                     put("protocol", "dns")
                     put("action", "hijack-dns")
                 })
-                // Reject QUIC (UDP 443) immediately with fast ICMP/port-unreachable reject so apps fall back to TCP
+                // Reject QUIC (UDP 443) on every route so HTTP/3 falls back to TCP immediately
                 add(buildJsonObject {
                     put("network", "udp")
                     put("port", 443)
                     put("action", "reject")
                     put("method", "default")
                 })
-                // TCP-only chains (Psiphon / Tor) do not relay general UDP; reject immediately after DNS hijack
+                // TCP-only chains (Psiphon / Tor) do not relay general UDP; reject all remaining UDP
                 if (isTcpOnlyChain) {
                     add(buildJsonObject {
                         put("network", "udp")
@@ -406,10 +423,6 @@ class SingBoxTunEngine(
                 put("dns", buildJsonObject {
                     put("servers", buildJsonArray {
                         add(remoteDnsServer)
-                        add(buildJsonObject {
-                            put("tag", "local")
-                            put("type", "local")
-                        })
                     })
                     put("final", "remote")
                     put("strategy", if (profile.ipv6Enabled) "prefer_ipv4" else "ipv4_only")
@@ -420,14 +433,14 @@ class SingBoxTunEngine(
                         put("tag", "tun-in")
                         put("interface_name", "tun0")
                         put("address", buildJsonArray {
-                            add("10.10.0.1/24")
+                            add("198.18.0.1/32")
                             if (TunIpv6Policy.shouldConfigureTunIpv6Capture(profile.ipv6Enabled, settings.blockIpv6Leak, TunEngineType.SING_BOX_LIBBOX)) {
                                 add(TunIpv6Policy.TUN_IPV6_CIDR)
                             }
                         })
                         put("mtu", profile.mtu)
                         put("stack", "gvisor")
-                        put("auto_route", false)
+                        put("auto_route", true)
                         put("strict_route", false)
                     })
                 })
@@ -454,58 +467,53 @@ class SingBoxTunEngine(
                 put("route", buildJsonObject {
                     put("rules", routeRules)
                     put("final", "proxy")
-                    put("default_domain_resolver", "local")
                     put("auto_detect_interface", false)
                 })
             }
             return json.encodeToString(root)
         }
 
-        private fun buildRemoteDnsServer(profile: VpnProfile, isTcpOnlyChain: Boolean): JsonObject {
-            val raw = profile.customDnsPrimary.trim()
-            return when (profile.dnsMode) {
-                DnsMode.DOH -> {
-                    val hostPortPath = raw.removePrefix("https://").removePrefix("http://")
-                        .ifBlank { "cloudflare-dns.com/dns-query" }
-                    val hostPart = hostPortPath.substringBefore('/')
-                    val host = hostPart.substringBefore(':')
-                    val port = hostPart.substringAfter(':', "").toIntOrNull() ?: 443
-                    val path = "/" + hostPortPath.substringAfter('/', "dns-query").trimStart('/')
-                    buildJsonObject {
-                        put("tag", "remote")
-                        put("type", "https")
-                        put("server", host)
-                        put("server_port", port)
-                        put("path", path)
-                        put("detour", "proxy")
-                    }
-                }
-                DnsMode.DOT -> {
-                    val hostPart = raw.removePrefix("tls://").ifBlank { "1.1.1.1" }
-                    val host = hostPart.substringBefore(':')
-                    val port = hostPart.substringAfter(':', "").toIntOrNull() ?: 853
-                    buildJsonObject {
-                        put("tag", "remote")
-                        put("type", "tls")
-                        put("server", host)
-                        put("server_port", port)
-                        put("detour", "proxy")
-                    }
-                }
-                DnsMode.PLAIN -> {
-                    val hostPart = raw.ifBlank { "1.1.1.1" }
-                    val host = hostPart.substringBefore(':')
-                    val port = hostPart.substringAfter(':', "").toIntOrNull() ?: 53
-                    buildJsonObject {
-                        put("tag", "remote")
-                        // Never use UDP DNS over a TCP-only SOCKS5 chain
-                        put("type", if (isTcpOnlyChain) "tcp" else "udp")
-                        put("server", host)
-                        put("server_port", port)
-                        put("detour", "proxy")
-                    }
-                }
+        private fun buildRemoteDnsServer(profile: VpnProfile): JsonObject {
+            val (host, port) = resolveTunnelTcpDnsTarget(profile)
+            return buildJsonObject {
+                put("tag", "remote")
+                put("type", "tcp")
+                put("server", host)
+                put("server_port", port)
+                put("detour", "proxy")
             }
+        }
+
+        private fun resolveTunnelTcpDnsTarget(profile: VpnProfile): Pair<String, Int> {
+            val primary = profile.customDnsPrimary.trim()
+            val secondary = profile.customDnsSecondary.trim()
+            if (profile.dnsMode == DnsMode.PLAIN && primary.isNotBlank()) {
+                val hostPart = primary.removePrefix("https://").removePrefix("http://").removePrefix("tls://")
+                    .substringBefore('/')
+                val host = hostPart.substringBefore(':').ifBlank { "1.1.1.1" }
+                val port = hostPart.substringAfter(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
+                if (isLiteralIp(host)) return host to port
+            }
+            if (secondary.isNotBlank()) {
+                val host = secondary.substringBefore(':').ifBlank { "1.1.1.1" }
+                val port = secondary.substringAfter(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
+                if (isLiteralIp(host)) return host to port
+            }
+            if (primary.isNotBlank() && !primary.contains("://")) {
+                val host = primary.substringBefore(':').trim()
+                val port = primary.substringAfter(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
+                if (isLiteralIp(host)) return host to port
+            }
+            return "1.1.1.1" to 53
+        }
+
+        private fun isLiteralIp(candidate: String): Boolean {
+            if (candidate.isBlank()) return false
+            val parts = candidate.split('.')
+            if (parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }) {
+                return true
+            }
+            return candidate.contains(':') && candidate.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' || it == ':' }
         }
 
         private fun kotlinx.serialization.json.JsonArrayBuilder.addRuleGroup(
@@ -560,10 +568,13 @@ class SingBoxTunEngine(
 }
 
 /**
- * Default TUN engine backed strictly by hev-socks5-tunnel JNI (`hev.htproxy.TProxyService`).
- * Includes `mapdns` so virtual DNS at `10.10.0.2:53` resolves over SOCKS5 without leaking.
+ * TUN engine backed by hev-socks5-tunnel JNI (`hev.htproxy.TProxyService`).
+ * Includes `mapdns` so virtual DNS at `198.18.0.2:53` resolves over SOCKS5 without leaking.
  */
-class HevSocks5TunEngine(private val context: Context) : TunEngine {
+class HevSocks5TunEngine(
+    private val context: Context,
+    private val enableUdp: Boolean = true
+) : TunEngine {
     override val type: TunEngineType = TunEngineType.HEV_SOCKS5_TUNNEL
 
     @Volatile
@@ -592,7 +603,7 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
     ) = withContext(Dispatchers.IO) {
         val confFile = File(context.filesDir, "nova_core/hev_socks5.yml").apply {
             parentFile?.mkdirs()
-            writeText(buildHevYaml(socksHost, socksPort, auth, profile, debugConnections))
+            writeText(buildHevYaml(socksHost, socksPort, auth, profile, debugConnections, enableUdp))
         }
         lastConfPath = confFile.absolutePath
 
@@ -609,7 +620,7 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
                 throw TunEngineException("hev-socks5-tunnel TProxyStartService returned false")
             }
             usingJni = true
-            LogRepository.i("HevTun", "hev-socks5-tunnel started via JNI (fd=$tunFd)")
+            LogRepository.i("HevTun", "hev-socks5-tunnel started via JNI (fd=$tunFd, udp=$enableUdp)")
         } catch (e: TunEngineException) {
             usingJni = false
             throw e
@@ -661,12 +672,13 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
             socksPort: Int,
             auth: SessionProxyAuth?,
             profile: VpnProfile,
-            debugConnections: Boolean = false
+            debugConnections: Boolean = false,
+            enableUdp: Boolean = true
         ): String = buildString {
             val isSlowRoute = profile.routeChain in SingBoxTunEngine.TCP_ONLY_ROUTES
             appendLine("tunnel:")
             appendLine("  mtu: ${profile.mtu}")
-            appendLine("  ipv4: 10.10.0.1")
+            appendLine("  ipv4: 198.18.0.1")
             // Omit tunnel.ipv6 when ipv6Enabled == false (matching TUN interface).
             if (profile.ipv6Enabled) {
                 appendLine("  ipv6: '${TunIpv6Policy.TUN_IPV6_ADDRESS}'")
@@ -678,9 +690,11 @@ class HevSocks5TunEngine(private val context: Context) : TunEngine {
                 appendLine("  username: '${auth.username}'")
                 appendLine("  password: '${auth.password}'")
             }
-            appendLine("  udp: 'udp'")
+            if (enableUdp) {
+                appendLine("  udp: 'udp'")
+            }
             appendLine("mapdns:")
-            appendLine("  address: 10.10.0.2")
+            appendLine("  address: 198.18.0.2")
             appendLine("  port: 53")
             // RFC 6598 CGNAT range avoids Class-E (240/4) rejection in Android/OkHttp/Chromium stacks
             appendLine("  network: 100.64.0.0")
@@ -771,8 +785,9 @@ class SingBoxWatchdog(
 class TunEngineManager(
     private val context: Context,
     private val singBox: TunEngine = SingBoxTunEngine(context),
-    private val hev: TunEngine = HevSocks5TunEngine(context),
-    private val singBoxAvailabilityProvider: () -> Boolean = { SingBoxTunEngine.isAvailable() }
+    private val hev: TunEngine = HevSocks5TunEngine(context, enableUdp = true),
+    private val singBoxAvailabilityProvider: () -> Boolean = { SingBoxTunEngine.isAvailable() },
+    private val hevTcp: TunEngine = HevSocks5TunEngine(context, enableUdp = false)
 ) {
     @Volatile
     private var activeEngine: TunEngine? = null
@@ -792,10 +807,10 @@ class TunEngineManager(
         (singBox as? SingBoxTunEngine)?.setFatalErrorListener(listener)
     }
 
-    fun getHevStats(): LongArray? = if (activeEngine === hev) (hev as? HevSocks5TunEngine)?.getStats() else null
+    fun getHevStats(): LongArray? = (activeEngine as? HevSocks5TunEngine)?.getStats()
 
     suspend fun recycleHevIfActive(tunFd: Int): Boolean {
-        return if (activeEngine === hev) (hev as? HevSocks5TunEngine)?.recycle(tunFd) ?: false else false
+        return (activeEngine as? HevSocks5TunEngine)?.recycle(tunFd) ?: false
     }
 
     suspend fun startTun(
@@ -848,15 +863,17 @@ class TunEngineManager(
         val singBoxAvailable = singBoxAvailabilityProvider()
         val missingLibboxFallback = preference == TunEnginePreference.SINGBOX_ONLY && !singBoxAvailable
         if (missingLibboxFallback) {
-            val msg = "sing-box requested but libbox.aar is not bundled"
+            val detail = SingBoxTunEngine.lastAvailabilityError?.let { " ($it)" } ?: ""
+            val msg = "sing-box requested but libbox is not available$detail"
             recordEngineError(msg)
             LogRepository.w("TunManager", "$msg; falling back to hev-socks5-tunnel")
         }
 
+        val fallbackHev = if (preference == TunEnginePreference.HEV_SOCKS5_TCP_ONLY) hevTcp else hev
         val enginesToTry: List<TunEngine> = resolveEngineTypes(preference, singBoxAvailable).map { type ->
             when (type) {
                 TunEngineType.SING_BOX_LIBBOX -> singBox
-                TunEngineType.HEV_SOCKS5_TUNNEL, TunEngineType.NONE -> hev
+                TunEngineType.HEV_SOCKS5_TUNNEL, TunEngineType.NONE -> fallbackHev
             }
         }
 
@@ -996,25 +1013,26 @@ class TunEngineManager(
 
         /**
          * Resolves ordered TUN engines to attempt:
-         * - [TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV] ("Auto (hev-socks5-tunnel)") ALWAYS uses
-         *   `hev-socks5-tunnel` as the safe default, even when `libbox.aar` is bundled.
-         * - [TunEnginePreference.SINGBOX_ONLY] ("sing-box (experimental)") is strictly opt-in and
-         *   automatically falls back to `hev-socks5-tunnel` if sing-box is unavailable or fails.
-         * - [TunEnginePreference.HEV_SOCKS5_ONLY] uses `hev-socks5-tunnel`.
+         * - [TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV]: prefers `sing-box (libbox)` when
+         *   bundled and automatically falls back to `hev-socks5-tunnel` on error or when absent.
+         * - [TunEnginePreference.SINGBOX_ONLY]: attempts `sing-box (libbox)` with automatic
+         *   `hev-socks5-tunnel` fallback on error or missing `libbox.aar`.
+         * - [TunEnginePreference.HEV_SOCKS5_ONLY] / [TunEnginePreference.HEV_SOCKS5_TCP_ONLY]:
+         *   uses `hev-socks5-tunnel`.
          */
         fun resolveEngineTypes(
             preference: TunEnginePreference,
             singBoxAvailable: Boolean
         ): List<TunEngineType> = when (preference) {
-            TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV ->
-                listOf(TunEngineType.HEV_SOCKS5_TUNNEL)
+            TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
             TunEnginePreference.SINGBOX_ONLY ->
                 if (singBoxAvailable) {
                     listOf(TunEngineType.SING_BOX_LIBBOX, TunEngineType.HEV_SOCKS5_TUNNEL)
                 } else {
                     listOf(TunEngineType.HEV_SOCKS5_TUNNEL)
                 }
-            TunEnginePreference.HEV_SOCKS5_ONLY ->
+            TunEnginePreference.HEV_SOCKS5_ONLY,
+            TunEnginePreference.HEV_SOCKS5_TCP_ONLY ->
                 listOf(TunEngineType.HEV_SOCKS5_TUNNEL)
         }
     }

@@ -283,10 +283,61 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     val singBoxAvailable = remember { SingBoxTunEngine.isAvailable() }
+                    val singBoxErr = remember(singBoxAvailable) { SingBoxTunEngine.lastAvailabilityError }
                     val effectiveTunSelected = if (!singBoxAvailable && settings.tunEnginePreference == TunEnginePreference.SINGBOX_ONLY) {
                         TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV
                     } else {
                         settings.tunEnginePreference
+                    }
+                    if (settings.showSingBoxAutoNotice && singBoxAvailable) {
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .testTag("settings_singbox_auto_notice"),
+                            tintOverride = look.accent.copy(alpha = 0.14f)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.settings_singbox_auto_notice_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = look.textPrimary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_singbox_auto_notice_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textSecondary
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.settings_singbox_switch_hev),
+                                        icon = GlassIcons.Routing,
+                                        prominent = false,
+                                        onClick = {
+                                            onUpdateSettings {
+                                                it.copy(
+                                                    tunEnginePreference = TunEnginePreference.HEV_SOCKS5_ONLY,
+                                                    showSingBoxAutoNotice = false
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("settings_singbox_notice_switch_hev")
+                                    )
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.home_dismiss),
+                                        icon = GlassIcons.Check,
+                                        prominent = false,
+                                        onClick = {
+                                            onUpdateSettings { it.copy(showSingBoxAutoNotice = false) }
+                                        },
+                                        modifier = Modifier.testTag("settings_singbox_notice_dismiss")
+                                    )
+                                }
+                            }
+                        }
                     }
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -295,7 +346,10 @@ fun SettingsScreen(
                             .testTag("settings_tun_engine_segmented")
                     ) {
                         TunEngineOptionCard(
-                            title = stringResource(R.string.tun_engine_auto),
+                            title = stringResource(
+                                if (singBoxAvailable) R.string.tun_engine_auto_singbox
+                                else R.string.tun_engine_auto
+                            ),
                             subtitle = null,
                             selected = effectiveTunSelected == TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
                             enabled = true,
@@ -304,6 +358,27 @@ fun SettingsScreen(
                                 onUpdateSettings { it.copy(tunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV) }
                             },
                             modifier = Modifier.testTag("settings_tun_auto_row")
+                        )
+                        TunEngineOptionCard(
+                            title = stringResource(R.string.tun_engine_singbox_name),
+                            subtitle = if (singBoxAvailable) {
+                                stringResource(R.string.tun_engine_singbox_desc)
+                            } else if (!singBoxErr.isNullOrBlank()) {
+                                stringResource(R.string.settings_tun_singbox_unavailable_reason, singBoxErr)
+                            } else {
+                                stringResource(R.string.settings_tun_singbox_unavailable)
+                            },
+                            selected = singBoxAvailable && effectiveTunSelected == TunEnginePreference.SINGBOX_ONLY,
+                            enabled = singBoxAvailable,
+                            badgeText = if (singBoxAvailable) null else stringResource(R.string.settings_tun_unavailable_badge),
+                            onClick = {
+                                if (singBoxAvailable) {
+                                    onUpdateSettings { it.copy(tunEnginePreference = TunEnginePreference.SINGBOX_ONLY) }
+                                }
+                            },
+                            modifier = Modifier.testTag(
+                                if (singBoxAvailable) "settings_tun_singbox_row" else "settings_tun_singbox_unavailable_row"
+                            )
                         )
                         TunEngineOptionCard(
                             title = stringResource(R.string.tun_engine_hev),
@@ -317,27 +392,41 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_tun_hev_row")
                         )
                         TunEngineOptionCard(
-                            title = stringResource(R.string.tun_engine_singbox_experimental),
-                            subtitle = stringResource(
-                                if (singBoxAvailable) {
-                                    R.string.tun_engine_singbox_warning
-                                } else {
-                                    R.string.settings_tun_singbox_unavailable
-                                }
-                            ),
-                            selected = singBoxAvailable && effectiveTunSelected == TunEnginePreference.SINGBOX_ONLY,
-                            enabled = singBoxAvailable,
-                            badgeText = if (singBoxAvailable) null else stringResource(R.string.settings_tun_unavailable_badge),
+                            title = stringResource(R.string.tun_engine_hev_tcp),
+                            subtitle = null,
+                            selected = effectiveTunSelected == TunEnginePreference.HEV_SOCKS5_TCP_ONLY,
+                            enabled = true,
+                            badgeText = null,
                             onClick = {
-                                if (singBoxAvailable) {
-                                    onUpdateSettings { it.copy(tunEnginePreference = TunEnginePreference.SINGBOX_ONLY) }
-                                }
+                                onUpdateSettings { it.copy(tunEnginePreference = TunEnginePreference.HEV_SOCKS5_TCP_ONLY) }
                             },
-                            modifier = Modifier.testTag(
-                                if (singBoxAvailable) "settings_tun_singbox_row" else "settings_tun_singbox_unavailable_row"
-                            )
+                            modifier = Modifier.testTag("settings_tun_hev_tcp_row")
                         )
                     }
+                }
+                GlassDivider()
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_pause_auto_stop),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = look.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val pauseOptions = listOf(0, 5, 10, 15, 30)
+                    val selectedPause = if (settings.pauseAutoStopMinutes in pauseOptions) settings.pauseAutoStopMinutes else 10
+                    GlassSegmented(
+                        options = pauseOptions.map { mins ->
+                            val label = if (mins == 0) {
+                                stringResource(R.string.settings_pause_auto_stop_off)
+                            } else {
+                                fmtDigits(stringResource(R.string.settings_pause_auto_stop_min, mins))
+                            }
+                            mins to label
+                        },
+                        selected = selectedPause,
+                        onSelect = { mins -> onUpdateSettings { it.copy(pauseAutoStopMinutes = mins) } },
+                        modifier = Modifier.testTag("settings_pause_auto_stop_segmented")
+                    )
                 }
                 GlassDivider()
                 GlassSwitchRow(

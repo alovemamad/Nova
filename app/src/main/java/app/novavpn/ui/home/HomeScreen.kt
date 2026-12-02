@@ -124,6 +124,7 @@ fun HomeScreen(
     onOpenLogs: () -> Unit = {},
     onSwitchVpnMode: (VpnMode) -> Unit = {},
     onPauseResume: () -> Unit,
+    onDisconnectCompletely: () -> Unit = onToggleConnect,
     onSelectProfileClick: () -> Unit,
     onSelectCountryAndConnect: (String) -> Unit,
     onSuggestedFixClick: (SuggestedFixAction) -> Unit,
@@ -177,7 +178,7 @@ fun HomeScreen(
         VpnState.CONNECTED -> stringResource(R.string.status_connected)
         VpnState.CONNECTING -> stringResource(R.string.status_connecting)
         VpnState.RECONNECTING -> stringResource(R.string.status_reconnecting_attempt, status.reconnectAttempt)
-        VpnState.PAUSED -> stringResource(R.string.status_paused)
+        VpnState.PAUSED -> stringResource(R.string.status_paused_tap_to_resume)
         VpnState.ERROR -> stringResource(R.string.status_error)
         VpnState.DISCONNECTED -> stringResource(R.string.status_disconnected)
     }
@@ -363,6 +364,16 @@ fun HomeScreen(
                                     modifier = Modifier.testTag("pause_resume_button")
                                 )
                             }
+                            if (status.state == VpnState.PAUSED) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.action_disconnect_completely),
+                                    icon = GlassIcons.Power,
+                                    prominent = false,
+                                    onClick = onDisconnectCompletely,
+                                    backdrop = LocalGlassChrome.current?.wall,
+                                    modifier = Modifier.testTag("disconnect_completely_button")
+                                )
+                            }
                             GlassCircleButton(
                                 icon = GlassIcons.Bolt,
                                 contentDescription = stringResource(R.string.home_fresh_scan),
@@ -387,24 +398,23 @@ fun HomeScreen(
                         .testTag("pause_warning_banner"),
                     tintOverride = look.warning.copy(alpha = 0.16f)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(GlassIcons.Warning, contentDescription = null, tint = look.warning, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.home_paused_banner_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = look.warning
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.home_paused_banner_body),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = look.textPrimary
-                            )
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(GlassIcons.Warning, contentDescription = null, tint = look.warning, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.home_paused_banner_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = look.warning
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = stringResource(R.string.home_paused_banner_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textPrimary
+                                )
+                            }
                         }
                     }
                 }

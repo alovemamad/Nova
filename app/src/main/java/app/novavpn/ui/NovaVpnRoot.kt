@@ -471,6 +471,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                             viewModel.updateSettings { it.copy(vpnMode = mode) }
                                                         },
                                                         onPauseResume = { viewModel.pauseOrResume() },
+                                                        onDisconnectCompletely = { viewModel.disconnectCompletely() },
                                                         onSelectProfileClick = { navigateTo(NovaDestination.Profiles) },
                                                         onSelectCountryAndConnect = handleSelectCountryAndConnect,
                                                         onSuggestedFixClick = { action ->

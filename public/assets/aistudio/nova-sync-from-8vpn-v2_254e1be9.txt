@@ -1,0 +1,49 @@
+TASK: Make Nova (v1.0.18+) as fast as the sibling app 8VPN (github.com/clubapp8/8vpn, same Aether v2.4.0 core) by porting its WORKING sing-box (libbox) integration and its connect/pause behaviour. Do NOT touch signing/secrets, themes, remote-control. Phone + TV builds must keep working; strings English + Persian (StringResourcesParityTest passes); unit tests for every pure piece. Say plainly what you could not verify (no Go/NDK/device here).
+
+The attached file 8vpn-SingBox.kt.txt is 8VPN's proven SingBox.kt (typed against sing-box v1.13.x libbox). Treat it as the REFERENCE; adapt package/names to Nova. If you can read the repo, also read: app/src/main/java/app/vpn8/{SingBox.kt,TunnelService.kt (bringUpTun/startSingBox/resume)}, .github/workflows/main.yml (job "libbox"), app/proguard-rules.pro, app/build.gradle.kts.
+
+======================================================================
+A) CI: DO NOT CHANGE THE libbox BUILD
+======================================================================
+The current build-libbox job WORKS (sing-box v1.12.25, Go 1.23.1, gomobile v0.1.8, aar 33 MB, packaged in every APK). Do not rewrite it and do not change versions. A separate prompt (nova-fix-singbox-detect) handles why the app reports "not available" and the CI check of the APK. Only add: libbox status line in the release body ("sing-box: included/NOT included"). Keep the aar's real API in mind: the typed adapter must match the classes of the v1.12.25 aar (the attached 8VPN reference is written for v1.13.x; where signatures differ, follow the v1.12.25 sources: experimental/libbox/*.go, and say which parts are unverified).
+
+======================================================================
+B) PORT THE TYPED SingBox ADAPTER (replace Nova's reflection/older bridge)
+======================================================================
+Port 8VPN's SingBox object: Libbox.setup(SetupOptions{basePath, workingPath, tempPath, fixAndroidStack>=P, logMaxLines, debug=false}) once; CommandServer(Handler, Platform) + startOrReloadService(config, OverrideOptions()); a real PlatformInterface (openTun hands over the fd TunnelService already built - use a DUP so libbox's close does not double-close Nova's fd; autoDetectInterfaceControl -> protect(fd); default-interface monitor with ConnectivityManager callback; getInterfaces from ConnectivityManager/NetworkInterface; systemCertificates from AndroidCAStore; all remaining methods inert but NEVER returning null where an object is expected). Keep `available` = Class.forName("io.nekohasekai.libbox.Libbox"). On ANY Throwable at start or within a short watchdog (<=8 s), stop it and fall back to hev for this connect only (one fallback per connect, no loops), log "sing-box failed: <msg>, using hev" and show it in diagnostics. If Nova's typed source set (src/libbox/kotlin) is kept, update it to the v1.13 API of the aar; main code must still compile without the aar.
+
+======================================================================
+C) sing-box CONFIG (copy 8VPN's, plus Nova rules)
+======================================================================
+ - TUN inbound: address 198.18.0.1/32 (+ fc00::1/128 only if IPv6 captured), mtu from profile, stack gvisor, auto_route true as in 8VPN (VpnService owns the real routing; verify checkConfig accepts it with the provided fd).
+ - Route rules IN THIS ORDER: {"action":"sniff"}; {"protocol":"dns","action":"hijack-dns"}; reject UDP/443 on EVERY route (so QUIC falls back to TCP instantly); on Tor routes reject all UDP; Psiphon routes are TCP-only too -> reject non-DNS UDP there as well; then Nova's direct/block rules (geo-derived direct skipped on Psiphon/Tor chains as already implemented, force-proxy never direct, block -> reject, direct -> outbound direct which must bind to the protected interface).
+ - DNS: single server type "tcp" with detour "proxy" to the tunnel DNS (no ISP resolver, no 10.10.34.x block page); strategy ipv4_only unless IPv6 enabled.
+ - Outbounds: socks (version 5, server 127.0.0.1, port = Aether/Psiphon/Tor exit port, with the session SOCKS auth if Nova uses one) tag proxy + direct. route.final = proxy. Log level warn (info only with "Debug connections").
+ - With sing-box the hev "mapdns/remote DNS" mode is NOT used (names are resolved by sing-box), exactly like 8VPN's `remoteDns = !useSb && (...)`.
+ - Validate with Libbox.checkConfig(config) before starting and log the error text.
+ - Unit tests (pure JSON): tcp-only chains reject UDP, UDP/443 rejected everywhere, sniff first, dns detour proxy, no secrets in the log, direct/block mapping, IPv6 on/off.
+
+======================================================================
+D) ENGINE CHOICE
+======================================================================
+ - Engine order when libbox is present: Auto = sing-box, falling back to hev on failure/missing (same as 8VPN's default "singbox"). Keep explicit choices: Auto, sing-box, hev, hev-tcp. When libbox is absent Auto = hev and the sing-box row says "not bundled in this build".
+ - MIGRATION: existing users on Auto move to sing-box only once, and only if libbox is bundled; a user who explicitly picked hev stays on hev. Add a Settings notice "Auto now uses sing-box (faster on QUIC/DoH apps); switch to hev here if you have problems".
+ - Show the engine really in use on Home/Stats, in the ConnectBreakdown line (engine=..., engineStartMs=...) and in the diagnostics Connection row (engine, libbox version, last engine error).
+
+======================================================================
+E) PAUSE / RESUME WITH THE CORE KEPT ALIVE (8VPN does this; it makes Start instant)
+======================================================================
+Port 8VPN's behaviour: the Stop button tears down only the VPN interface/TUN engine while the Aether core process keeps running; Start brings the TUN back on the running core immediately (no new scan). Safeguards: auto-stop the core after N minutes of pause (default 10, setting), stop it at once on network change or if the core died, never leave Psiphon/Tor children orphaned (use the Leftovers-style cleanup of libaether/libpsiphon/liblyrebird before a fresh start), and a separate "Disconnect completely" action. Show "Paused - tap to resume" in the notification, tile and home. Do not break the existing hedged-start/connect-speed work (nova-fast-connect-fix) - resume simply skips it when the core is healthy (probe through the SOCKS port first, ~2 s, else do a normal start).
+
+======================================================================
+F) OTHER 8VPN SPEED-RELEVANT DETAILS TO MATCH (only if Nova differs)
+======================================================================
+ - hev (when used): tcp-buffer-size from a setting (default 64 KB+, 8VPN has tcpBufferKb), connect-timeout 15000 (30000 slow routes), tcp-read-write-timeout 300000, udp-read-write-timeout 60000, max-session-count 1024 on slow routes; `udp: 'udp'` except hev-tcp.
+ - Aether args: `--no-quick-reconnect` when starting fresh; otherwise `--quick-reconnect` (see how ArgBuilder does it).
+ - Do not keep geo rule compilation, diagnostics or banners running during connect (cache results; see nova-fast-connect-fix.txt section F).
+ - README (EN+FA): document engines, what sing-box adds (SNI sniff, DNS over TCP via proxy, instant QUIC fallback), pause/resume, APK size change; release notes entry.
+
+======================================================================
+FINAL
+======================================================================
+Run ./gradlew testDebugUnitTest and assembleDebug for phone and -PtvBuild=true WITHOUT libbox.aar (must pass, hev only) and WITH it if you can build it. In the final answer list changed files, the exact libbox build command/versions used, aar size and APK size before/after (or "not measured"), and exactly what is unverified (real device start, traffic through the TUN, sniffing, battery). Do not claim speed numbers.

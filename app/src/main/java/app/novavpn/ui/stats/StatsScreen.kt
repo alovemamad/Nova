@@ -441,12 +441,27 @@ fun StatsScreen(
                                 }
 
                                 val singBoxAvailable = remember { SingBoxTunEngine.isAvailable() }
-                                val effectiveEngineLabel = if (activeTunEngine != TunEngineType.NONE) {
+                                val effectiveEngineBase = if (activeTunEngine != TunEngineType.NONE) {
                                     activeTunEngine.displayLabel()
                                 } else {
                                     TunEngineManager.resolveEngineTypes(tunEnginePreference, singBoxAvailable)
                                         .first()
                                         .displayLabel()
+                                }
+                                val libboxVer = remember(singBoxAvailable) { SingBoxTunEngine.libboxVersion() }
+                                val availabilityErr = remember(singBoxAvailable) { SingBoxTunEngine.lastAvailabilityError }
+                                val lastErr = TunEngineManager.lastKnownEngineError ?: availabilityErr
+                                val effectiveEngineLabel = buildString {
+                                    append(effectiveEngineBase)
+                                    if (!libboxVer.isNullOrBlank()) {
+                                        append(" (libbox ")
+                                        append(libboxVer)
+                                        append(")")
+                                    }
+                                    if (!lastErr.isNullOrBlank()) {
+                                        append(" · ")
+                                        append(lastErr)
+                                    }
                                 }
                                 GlassDivider()
                                 GlassRow(

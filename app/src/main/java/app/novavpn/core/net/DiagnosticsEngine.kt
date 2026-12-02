@@ -957,10 +957,11 @@ class DiagnosticsEngine {
             TunEngineManager.resolveEngineTypes(appSettings.tunEnginePreference, singBox).first().displayLabel()
         }
         val libboxVer = SingBoxTunEngine.libboxVersion()
-        val activeTun = if (libboxVer != null) {
-            "$activeTunBase (libbox $libboxVer)"
-        } else {
-            activeTunBase
+        val availabilityErr = SingBoxTunEngine.lastAvailabilityError?.takeIf { it.isNotBlank() }
+        val activeTun = when {
+            libboxVer != null -> "$activeTunBase (libbox $libboxVer)"
+            availabilityErr != null -> "$activeTunBase (libbox unavailable: $availabilityErr)"
+            else -> activeTunBase
         }
         val activeRoute = if (vpnConnected) runtimeStatus.activeRoute.name else profile.routeChain.name
 
@@ -974,7 +975,7 @@ class DiagnosticsEngine {
         }
         val readyTiming = if (appSettings.lastCoreReadyMs > 0L) "${appSettings.lastCoreReadyMs}ms" else (if (isFa) "ثبت نشده" else "N/A")
         val lastFail = appSettings.lastConnectError.takeIf { it.isNotBlank() }
-        val lastTunError = TunEngineManager.lastKnownEngineError?.takeIf { it.isNotBlank() }
+        val lastTunError = TunEngineManager.lastKnownEngineError?.takeIf { it.isNotBlank() } ?: availabilityErr
 
         val requiredForProfile = when (profile.routeChain) {
             RouteChain.AETHER -> listOf("libaether.so")

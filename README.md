@@ -22,10 +22,17 @@ Device Apps ──▶ Android VpnService TUN (tun0)
 ```
 
 ### TUN Engines (`TunEnginePreference`)
-- **`Auto (hev-socks5-tunnel)` (`2.20.0`, safe default)**: Always uses the lightweight, proven JNI `hev-socks5-tunnel` engine (`app/libs/hev-socks5-tunnel.aar`), including on upgrades from older releases.
-- **`sing-box (experimental)` (`libbox.aar`, SagerNet/sing-box `v1.12.25`)**: Opt-in in Settings. Adds **TLS SNI / HTTP host sniffing** (so domain routing rules still match apps using private DNS / DoH), **QUIC (`UDP/443`) + TCP-only UDP rejection**, and **direct UDP relay** over Aether/MASQUE — at the cost of a **larger APK size** and **higher battery usage**.
-  - If `libbox.aar` is absent from a local build, the option is disabled (`not bundled in this build`).
-  - If `sing-box` fails to start or hits a fatal error within ~8 s, Nova automatically switches back to `hev-socks5-tunnel` once without tearing down the upstream Aether/Psiphon/Tor session and shows `"sing-box failed, switched to hev"`.
+- **`Auto` (default)**: Uses **`sing-box` (`libbox.aar`, SagerNet/sing-box `v1.12.25`)** when bundled and automatically falls back to **`hev-socks5-tunnel` (`2.20.0`)** if absent or if startup fails.
+  - **What `sing-box` adds**: **TLS SNI / HTTP host sniffing** (domain routing rules still match apps with DoH/Private DNS), **DNS over TCP via proxy** (no ISP resolver fallback), **instant QUIC (`UDP/443`) fallback** so HTTP/3 traffic fails over to TCP cleanly, and direct UDP relay on Aether/Smart Auto routes.
+  - Adds ~15–20 MB per split ABI APK (`libbox.so`) and slightly higher memory/CPU vs `hev-socks5-tunnel`.
+  - If `sing-box` fails to start or hits a fatal error within ~8 s, Nova falls back once to `hev-socks5-tunnel` without tearing down the upstream Aether/Psiphon/Tor session (`"sing-box failed, switched to hev"`).
+- **`sing-box`**: Prefers `sing-box` (`libbox.aar`) with fallback notice if unavailable or incompatible. Shows *"not bundled in this build"* (plus exact class/loader reason) when absent.
+- **`hev-socks5-tunnel`**: Lightweight JNI engine (`198.18.0.1/32` TUN, `198.18.0.2:53` `mapdns`). Users who explicitly pick `hev` remain on `hev` across upgrades.
+- **`hev-socks5-tunnel (TCP only)` (`hev-tcp`)**: Runs `hev-socks5-tunnel` without UDP relay (`udp: 'udp'` omitted) for stricter TCP-only compatibility.
+
+### Pause / Resume (Fast Reconnect)
+- Tapping Stop / Pause in VPN mode closes only the TUN interface while keeping the upstream Aether/Psiphon/Tor core alive; tapping Start / Resume probes the live SOCKS port (~2 s) and restores the TUN immediately without re-scanning gateways.
+- Safeguards: automatic core stop after **N minutes** (default `10 min`, configurable in Settings), immediate core teardown on network change or core exit, orphan cleanup (`libaether`/`libpsiphon`/`liblyrebird`), `"Paused - tap to resume"` status across notification/tile/widget/Home, and a separate **Disconnect completely** action.
 
 ### Supported Route Chains & Protocols
 - **Routes**: `SMART_AUTO`, `AETHER`, `AETHER_PSIPHON`, `AETHER_TOR`, `PSIPHON_ONLY`, `TOR_ONLY`
@@ -141,8 +148,10 @@ chmod +x scripts/build-libbox.sh
 > **حداقل نسخه اندروید:** اندروید ۸.۰ (API 26) · [مشاهده تاریخچه تغییرات](CHANGELOG.md)
 
 ### معماری و موتورهای TUN
-- موتور پیش‌فرض و پایدار برنامه **`Auto (hev-socks5-tunnel)` (`2.20.0`)** است و کاربران قدیمی نیز روی همین موتور باقی می‌مانند.
-- موتور اختیاری و آزمایشی **`sing-box (آزمایشی)` (`libbox.aar` نسخه `v1.12.25`)** در صورت انتخاب کاربر از تنظیمات، قابلیت **تشخیص دامنه از TLS SNI/HTTP Host** (برای اعمال قوانین حتی با DoH/Private DNS)، **مسدودسازی سریع QUIC (`UDP/443`)** و **پشتیبانی بهتر UDP** روی Aether را اضافه می‌کند؛ اما حجم APK و مصرف باتری را افزایش می‌دهد. در نسخه‌های رسمی در صورت موفقیت کار CI (`build-libbox` با کش Go `1.23.1` و NDK) داخل APK قرار می‌گیرد و در صورت بروز خطا به‌طور خودکار به `hev-socks5-tunnel` برمی‌گردد.
+- موتور پیش‌فرض در حالت **خودکار (Auto)**: در صورت وجود `libbox.aar` (`SagerNet/sing-box v1.12.25`) از **`sing-box`** استفاده کرده و در نبود یا بروز خطا، به‌صورت خودکار روی **`hev-socks5-tunnel` (`2.20.0`)** برمی‌گردد.
+- قابلیت‌های `sing-box`: **تشخیص دامنه TLS SNI / HTTP Host**، **ارسال DNS از طریق TCP روی پروکسی** (بدون استفاده از DNS ارائه‌دهنده اینترنت)، و **جایگزینی سریع QUIC (`UDP/443`) با TCP**. وجود `libbox.so` حجم APK هر معماری را حدود ۱۵ تا ۲۰ مگابایت افزایش می‌دهد.
+- گزینه‌های صریح موتور TUN در تنظیمات: **خودکار (`sing-box + hev`)**، **`sing-box`**، **`hev-socks5-tunnel`** و **`hev-socks5-tunnel (فقط TCP)`**. کاربرانی که قبلاً `hev` را انتخاب کرده باشند روی `hev` باقی می‌مانند.
+- **مکث و ادامه سریع (Pause / Resume)**: دکمه توقف/مکث در حالت VPN فقط رابط TUN را می‌بندد و هسته را زنده نگه می‌دارد تا اتصال بعدی با تست سریع پورت SOCKS (~۲ ثانیه) بدون اسکن مجدد برقرار شود؛ به‌همراه **توقف خودکار پس از ۱۰ دقیقه** (قابل تنظیم)، توقف فوری هنگام تغییر شبکه یا مرگ هسته، پیام **«متوقف موقت — برای ادامه لمس کنید»** در اعلان/کاشی/ویجت/خانه و دکمه جداگانه **«قطع کامل»**.
 - مسیرهای ترکیبی پشتیبانی‌شده: `SMART_AUTO`، `AETHER`، `AETHER_PSIPHON`، `AETHER_TOR`، `PSIPHON_ONLY`، `TOR_ONLY` با پروتکل‌های `MASQUE` و `WireGuard` و حالت‌های مبهم‌سازی (`AUTO` تا `AGGRESSIVE_DPI`) و تکه‌تکه‌سازی TLS (`--fragment`).
 
 ### امکانات اصلی
@@ -160,6 +169,6 @@ chmod +x scripts/build-libbox.sh
 - برای اطمینان از سلامت فایل، هش SHA-256 را با `SHA256SUMS.txt` تطبیق دهید.
 
 ### محدودیت‌های شناخته‌شده
-- هسته `sing-box` آزمایشی و اختیاری است و موتور `hev-socks5-tunnel` برای پایداری، حجم کمتر و مصرف باتری پایین‌تر به‌عنوان پیش‌فرض باقی می‌ماند.
+- در نبود `libbox.aar` در ساخت‌های محلی، موتور `hev-socks5-tunnel` به‌صورت خودکار فعال است.
 - رفتار برخی رام‌های متفرقه اندروید تی‌وی در باز کردن صفحه تنظیمات باتری یا مجوز نصب ممکن است متفاوت باشد.
 - تست سرعت کلودفلر تنها با کلیک کاربر اجرا می‌شود (حدود ۴ مگابایت ترافیک مصرف می‌کند).

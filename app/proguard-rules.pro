@@ -24,6 +24,8 @@
 -dontwarn io.nekohasekai.libbox.**
 -keep class go.** { *; }
 -dontwarn go.**
+-keep interface app.novavpn.core.tun.LibboxBridge { *; }
+-keep class * implements app.novavpn.core.tun.LibboxBridge { *; }
 -keep class app.novavpn.core.tun.TypedLibboxBridge { *; }
 -dontwarn app.novavpn.core.tun.TypedLibboxBridge
 -keep class hev.htproxy.** { *; }

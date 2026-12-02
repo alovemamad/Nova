@@ -57,7 +57,8 @@ enum class TunEngineType {
 enum class TunEnginePreference {
     AUTO_SINGBOX_FALLBACK_HEV,
     SINGBOX_ONLY,
-    HEV_SOCKS5_ONLY
+    HEV_SOCKS5_ONLY,
+    HEV_SOCKS5_TCP_ONLY
 }
 
 @Serializable
@@ -281,10 +282,13 @@ data class AppSettings(
     val useFullIranDatDirectList: Boolean = true,
     val applyGeoDirectOnChainedRoutes: Boolean = true,
     val debugConnections: Boolean = false,
-    val blockIpv6Leak: Boolean = false
+    val blockIpv6Leak: Boolean = false,
+    val singBoxAutoMigrated: Boolean = false,
+    val showSingBoxAutoNotice: Boolean = false,
+    val pauseAutoStopMinutes: Int = 10
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 7
+        const val CURRENT_SCHEMA_VERSION = 8
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }

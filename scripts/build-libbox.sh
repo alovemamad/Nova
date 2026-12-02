@@ -15,7 +15,7 @@ OUT_AAR="${ROOT_DIR}/app/libs/libbox.aar"
 SING_BOX_REF="${SING_BOX_REF:-v1.12.25}"
 GOMOBILE_REF="${GOMOBILE_REF:-v0.1.8}"
 BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_conntrack}"
-FORCE_REBUILD="${FORCE_REBUILD:-false}"
+BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_conntrack,with_clash_api}"
 
 if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD}" != "true" ]]; then
   echo "==> ${OUT_AAR} already exists (set FORCE_REBUILD=true to overwrite)."

@@ -1,3 +1,4 @@
+
 package app.novavpn.core.tun
 
 import android.annotation.SuppressLint
@@ -47,8 +48,8 @@ import kotlin.coroutines.resumeWithException
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 
 /**
- * Typed `io.nekohasekai.libbox.*` adapter compiled only when `app/libs/libbox.aar` is bundled.
- * Targets SagerNet/sing-box `v1.12.x` `PlatformInterface` & `Libbox` signatures cleanly.
+ * Typed adapter for io.nekohasekai.libbox.
+ * SetupOptions properties are kept compatible with the available AAR API.
  */
 class TypedLibboxBridge : LibboxBridge {
 
@@ -73,15 +74,20 @@ class TypedLibboxBridge : LibboxBridge {
         if (setupDone.compareAndSet(false, true)) {
             val working = File(baseDir, "working").apply { mkdirs() }
             val temp = File(baseDir, "temp").apply { mkdirs() }
+
             val opts = SetupOptions().apply {
                 basePath = baseDir.absolutePath
                 workingPath = working.absolutePath
                 tempPath = temp.absolutePath
                 fixAndroidStack = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                logMaxLines = 300
-                debug = false
             }
-            Libbox.setup(opts)
+
+            try {
+                Libbox.setup(opts)
+            } catch (t: Throwable) {
+                setupDone.set(false)
+                throw t
+            }
         }
     }
 
@@ -103,15 +109,18 @@ class TypedLibboxBridge : LibboxBridge {
         onFatalError: (String) -> Unit
     ) {
         require(tunFd >= 0) { "Invalid TUN file descriptor: $tunFd" }
+
         ensureSetup(baseDir)
         Libbox.checkConfig(configJson)
 
         val appContext = context.applicationContext
         val cm = appContext.getSystemService(ConnectivityManager::class.java)
         val pm = appContext.packageManager
+
         underlyingNetwork = findNonVpnNetwork(cm)
 
         val platform = object : PlatformInterface {
+
             private val dnsTransport = AndroidLocalDnsTransport(cm)
 
             override fun localDNSTransport(): LocalDNSTransport = dnsTransport
@@ -125,29 +134,38 @@ class TypedLibboxBridge : LibboxBridge {
             }
 
             /**
-             * Hand over a duplicated TUN descriptor via [ParcelFileDescriptor.fromFd] so `libbox`
-             * owns and closes only the dup fd while leaving [NovaVpnService]'s `tunInterface`
-             * untouched (no double-close on stop or fallback to hev).
+             * Give libbox a duplicated TUN descriptor.
+             * libbox owns and closes only the duplicated descriptor.
              */
             override fun openTun(options: TunOptions?): Int {
                 val dupFd = ParcelFileDescriptor.fromFd(tunFd).detachFd()
+
                 LogRepository.d(
                     "LibboxTun",
                     "openTun dupFd=$dupFd (from $tunFd) mtu=${options?.mtu ?: -1} autoRoute=${options?.autoRoute ?: false}"
                 )
+
                 return dupFd
             }
 
             override fun writeLog(message: String?) {
-                val clean = InputValidators.redactSensitiveForLog(message.orEmpty().trim())
+                val clean = InputValidators
+                    .redactSensitiveForLog(message.orEmpty().trim())
+
                 if (clean.isEmpty()) return
+
                 LogRepository.d("Libbox", clean)
-                if (clean.contains("FATAL", ignoreCase = true) || clean.contains("panic:", ignoreCase = true)) {
+
+                if (
+                    clean.contains("FATAL", ignoreCase = true) ||
+                    clean.contains("panic:", ignoreCase = true)
+                ) {
                     onFatalError(clean)
                 }
             }
 
-            override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+            override fun useProcFS(): Boolean =
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
             override fun findConnectionOwner(
                 ipProtocol: Int,
@@ -156,96 +174,197 @@ class TypedLibboxBridge : LibboxBridge {
                 destinationAddress: String?,
                 destinationPort: Int
             ): Int {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cm != null &&
-                    !sourceAddress.isNullOrBlank() && !destinationAddress.isNullOrBlank()
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    cm != null &&
+                    !sourceAddress.isNullOrBlank() &&
+                    !destinationAddress.isNullOrBlank()
                 ) {
                     val uid = cm.getConnectionOwnerUid(
                         ipProtocol,
                         InetSocketAddress(sourceAddress, sourcePort),
                         InetSocketAddress(destinationAddress, destinationPort)
                     )
+
                     if (uid != Process.INVALID_UID) {
                         return uid
                     }
                 }
+
                 throw IllegalStateException("Connection owner not found")
             }
 
             override fun packageNameByUid(uid: Int): String =
-                runCatching { pm.getPackagesForUid(uid)?.firstOrNull() }.getOrNull() ?: ""
+                runCatching {
+                    pm.getPackagesForUid(uid)?.firstOrNull()
+                }.getOrNull() ?: ""
 
             override fun uidByPackageName(packageName: String?): Int {
                 if (packageName.isNullOrBlank()) return -1
-                return runCatching { pm.getPackageUid(packageName, 0) }.getOrDefault(-1)
+
+                return runCatching {
+                    pm.getPackageUid(packageName, 0)
+                }.getOrDefault(-1)
             }
 
-            override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+            override fun startDefaultInterfaceMonitor(
+                listener: InterfaceUpdateListener?
+            ) {
                 activeInterfaceListener = listener
+
                 if (cm == null || listener == null) return
+
                 unregisterMonitor()
-                emitInterfaceUpdate(cm, findNonVpnNetwork(cm), listener)
+
+                emitInterfaceUpdate(
+                    cm,
+                    findNonVpnNetwork(cm),
+                    listener
+                )
+
                 val cb = object : ConnectivityManager.NetworkCallback() {
+
                     override fun onAvailable(network: Network) {
                         val caps = cm.getNetworkCapabilities(network) ?: return
-                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+
+                        if (
+                            caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_VPN
+                            )
+                        ) return
+
                         underlyingNetwork = network
-                        emitInterfaceUpdate(cm, network, activeInterfaceListener)
+
+                        emitInterfaceUpdate(
+                            cm,
+                            network,
+                            activeInterfaceListener
+                        )
                     }
 
-                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                        if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        networkCapabilities: NetworkCapabilities
+                    ) {
+                        if (
+                            networkCapabilities.hasTransport(
+                                NetworkCapabilities.TRANSPORT_VPN
+                            )
+                        ) return
+
                         underlyingNetwork = network
-                        emitInterfaceUpdate(cm, network, activeInterfaceListener)
+
+                        emitInterfaceUpdate(
+                            cm,
+                            network,
+                            activeInterfaceListener
+                        )
                     }
 
                     override fun onLost(network: Network) {
                         if (network == underlyingNetwork) {
                             val replacement = findNonVpnNetwork(cm)
                             underlyingNetwork = replacement
-                            emitInterfaceUpdate(cm, replacement, activeInterfaceListener)
+
+                            emitInterfaceUpdate(
+                                cm,
+                                replacement,
+                                activeInterfaceListener
+                            )
                         }
                     }
                 }
+
                 registeredCm = cm
                 defaultNetworkCallback = cb
-                runCatching { cm.registerDefaultNetworkCallback(cb) }
+
+                runCatching {
+                    cm.registerDefaultNetworkCallback(cb)
+                }
             }
 
-            override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+            override fun closeDefaultInterfaceMonitor(
+                listener: InterfaceUpdateListener?
+            ) {
                 activeInterfaceListener = null
                 unregisterMonitor()
             }
 
             @SuppressLint("SoonBlockedPrivateApi")
             override fun getInterfaces(): NetworkInterfaceIterator {
-                if (cm == null) return InterfaceArray(emptyList<LibboxNetworkInterface>().iterator())
-                val sysInterfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }.getOrNull().orEmpty()
+                if (cm == null) {
+                    return InterfaceArray(emptyList<LibboxNetworkInterface>().iterator())
+                }
+
+                val sysInterfaces = runCatching {
+                    NetworkInterface.getNetworkInterfaces()?.toList()
+                }.getOrNull().orEmpty()
+
                 val result = mutableListOf<LibboxNetworkInterface>()
+
                 for (network in cm.allNetworks) {
                     val caps = cm.getNetworkCapabilities(network) ?: continue
-                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+
+                    if (
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_VPN
+                        )
+                    ) continue
+
                     val lp = cm.getLinkProperties(network) ?: continue
                     val ifName = lp.interfaceName ?: continue
-                    val sysIf = sysInterfaces.firstOrNull { it.name == ifName } ?: continue
+
+                    val sysIf = sysInterfaces.firstOrNull {
+                        it.name == ifName
+                    } ?: continue
+
                     val boxIf = LibboxNetworkInterface().apply {
                         index = sysIf.index
                         mtu = sysIf.mtu
                         name = ifName
-                        addresses = StringArray(sysIf.interfaceAddresses.map { it.toCidr() })
+
+                        addresses = StringArray(
+                            sysIf.interfaceAddresses.map {
+                                it.toCidr()
+                            }
+                        )
+
                         flags = runCatching {
-                            NetworkInterface::class.java.getDeclaredMethod("getFlags").invoke(sysIf) as Int
+                            NetworkInterface::class.java
+                                .getDeclaredMethod("getFlags")
+                                .invoke(sysIf) as Int
                         }.getOrDefault(0)
+
                         type = when {
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                            caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_WIFI
+                            ) -> Libbox.InterfaceTypeWIFI
+
+                            caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_CELLULAR
+                            ) -> Libbox.InterfaceTypeCellular
+
+                            caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_ETHERNET
+                            ) -> Libbox.InterfaceTypeEthernet
+
                             else -> Libbox.InterfaceTypeOther
                         }
-                        dnsServer = StringArray(lp.dnsServers.mapNotNull { it.hostAddress })
-                        metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+
+                        dnsServer = StringArray(
+                            lp.dnsServers.mapNotNull {
+                                it.hostAddress
+                            }
+                        )
+
+                        metered = !caps.hasCapability(
+                            NetworkCapabilities.NET_CAPABILITY_NOT_METERED
+                        )
                     }
+
                     result.add(boxIf)
                 }
+
                 return InterfaceArray(result.iterator())
             }
 
@@ -257,16 +376,29 @@ class TypedLibboxBridge : LibboxBridge {
 
             override fun systemCertificates(): StringIterator {
                 val pems = runCatching {
-                    val ks = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+                    val ks = KeyStore.getInstance("AndroidCAStore").apply {
+                        load(null, null)
+                    }
+
                     val list = mutableListOf<String>()
                     val aliases = ks.aliases()
+
                     while (aliases.hasMoreElements()) {
-                        val cert = ks.getCertificate(aliases.nextElement()) as? X509Certificate ?: continue
-                        val b64 = Base64.getEncoder().encodeToString(cert.encoded)
-                        list.add("-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n")
+                        val cert = ks.getCertificate(
+                            aliases.nextElement()
+                        ) as? X509Certificate ?: continue
+
+                        val b64 = Base64.getEncoder()
+                            .encodeToString(cert.encoded)
+
+                        list.add(
+                            "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
+                        )
                     }
+
                     list
                 }.getOrDefault(emptyList())
+
                 return StringArray(pems)
             }
 
@@ -275,19 +407,27 @@ class TypedLibboxBridge : LibboxBridge {
             override fun sendNotification(notification: Notification?) {
                 val title = notification?.title.orEmpty()
                 val body = notification?.body.orEmpty()
+
                 if (title.isNotBlank() || body.isNotBlank()) {
-                    LogRepository.i("LibboxNotify", "$title: $body")
+                    LogRepository.i(
+                        "LibboxNotify",
+                        "$title: $body"
+                    )
                 }
             }
         }
 
         val boxService = Libbox.newService(configJson, platform)
             ?: throw TunEngineException("Libbox.newService returned null")
+
         try {
             boxService.start()
             service = boxService
         } catch (t: Throwable) {
-            runCatching { boxService.close() }
+            runCatching {
+                boxService.close()
+            }
+
             unregisterMonitor()
             throw t
         }
@@ -296,29 +436,51 @@ class TypedLibboxBridge : LibboxBridge {
     override fun stop() {
         unregisterMonitor()
         activeInterfaceListener = null
+
         val instance = service ?: return
         service = null
-        runCatching { instance.close() }
+
+        runCatching {
+            instance.close()
+        }
     }
 
     private fun unregisterMonitor() {
         val cb = defaultNetworkCallback ?: return
+
         defaultNetworkCallback = null
+
         val cm = registeredCm
         registeredCm = null
-        runCatching { cm?.unregisterNetworkCallback(cb) }
+
+        runCatching {
+            cm?.unregisterNetworkCallback(cb)
+        }
     }
 
-    private fun findNonVpnNetwork(cm: ConnectivityManager?): Network? {
+    private fun findNonVpnNetwork(
+        cm: ConnectivityManager?
+    ): Network? {
         if (cm == null) return null
+
         val active = cm.activeNetwork
-        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false) {
+
+        if (
+            active != null &&
+            cm.getNetworkCapabilities(active)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
+        ) {
             return active
         }
+
         return cm.allNetworks.firstOrNull { net ->
-            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+            val caps = cm.getNetworkCapabilities(net)
+                ?: return@firstOrNull false
+
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET
+                )
         }
     }
 
@@ -328,39 +490,77 @@ class TypedLibboxBridge : LibboxBridge {
         listener: InterfaceUpdateListener?
     ) {
         if (listener == null) return
+
         if (network == null) {
-            runCatching { listener.updateDefaultInterface("", -1, false, false) }
+            runCatching {
+                listener.updateDefaultInterface("", -1, false, false)
+            }
             return
         }
-        val lp: LinkProperties = cm.getLinkProperties(network) ?: return
+
+        val lp: LinkProperties =
+            cm.getLinkProperties(network) ?: return
+
         val ifName = lp.interfaceName ?: return
-        val ifIndex = runCatching { NetworkInterface.getByName(ifName)?.index ?: -1 }.getOrDefault(-1)
+
+        val ifIndex = runCatching {
+            NetworkInterface.getByName(ifName)?.index ?: -1
+        }.getOrDefault(-1)
+
         if (ifIndex < 0) return
+
         val caps = cm.getNetworkCapabilities(network)
-        val isExpensive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-        runCatching { listener.updateDefaultInterface(ifName, ifIndex, isExpensive, false) }
+
+        val isExpensive =
+            caps?.hasCapability(
+                NetworkCapabilities.NET_CAPABILITY_NOT_METERED
+            ) == false
+
+        runCatching {
+            listener.updateDefaultInterface(
+                ifName,
+                ifIndex,
+                isExpensive,
+                false
+            )
+        }
     }
 
     private inner class AndroidLocalDnsTransport(
         private val cm: ConnectivityManager?
     ) : LocalDNSTransport {
-        override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        override fun raw(): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
         @RequiresApi(Build.VERSION_CODES.Q)
-        override fun exchange(ctx: ExchangeContext?, message: ByteArray?) {
+        override fun exchange(
+            ctx: ExchangeContext?,
+            message: ByteArray?
+        ) {
             if (ctx == null || message == null) return
+
             val net = underlyingNetwork ?: findNonVpnNetwork(cm)
+
             if (net == null) {
-                ctx.errorCode(2) // SERVFAIL
+                ctx.errorCode(2)
                 return
             }
+
             runBlocking(Dispatchers.IO) {
                 suspendCancellableCoroutine<Unit> { cont ->
                     val signal = CancellationSignal()
+
                     ctx.onCancel {
                         signal.cancel()
-                        if (cont.isActive) cont.resumeWithException(java.util.concurrent.CancellationException())
+
+                        if (cont.isActive) {
+                            cont.resumeWithException(
+                                java.util.concurrent.CancellationException()
+                            )
+                        }
                     }
+
                     DnsResolver.getInstance().rawQuery(
                         net,
                         message,
@@ -368,18 +568,34 @@ class TypedLibboxBridge : LibboxBridge {
                         Dispatchers.IO.asExecutor(),
                         signal,
                         object : DnsResolver.Callback<ByteArray> {
-                            override fun onAnswer(answer: ByteArray, rcode: Int) {
-                                if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
-                                if (cont.isActive) cont.resume(Unit)
+
+                            override fun onAnswer(
+                                answer: ByteArray,
+                                rcode: Int
+                            ) {
+                                if (rcode == 0) {
+                                    ctx.rawSuccess(answer)
+                                } else {
+                                    ctx.errorCode(rcode)
+                                }
+
+                                if (cont.isActive) {
+                                    cont.resume(Unit)
+                                }
                             }
 
-                            override fun onError(error: DnsResolver.DnsException) {
+                            override fun onError(
+                                error: DnsResolver.DnsException
+                            ) {
                                 val cause = error.cause
+
                                 if (cause is ErrnoException) {
                                     ctx.errnoCode(cause.errno)
-                                    if (cont.isActive) cont.resume(Unit)
-                                } else if (cont.isActive) {
+                                } else {
                                     ctx.errorCode(2)
+                                }
+
+                                if (cont.isActive) {
                                     cont.resume(Unit)
                                 }
                             }
@@ -389,22 +605,39 @@ class TypedLibboxBridge : LibboxBridge {
             }
         }
 
-        override fun lookup(ctx: ExchangeContext?, network: String?, domain: String?) {
+        override fun lookup(
+            ctx: ExchangeContext?,
+            network: String?,
+            domain: String?
+        ) {
             if (ctx == null || domain.isNullOrBlank()) return
+
             val net = underlyingNetwork ?: findNonVpnNetwork(cm)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && net != null) {
+
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                net != null
+            ) {
                 runBlocking(Dispatchers.IO) {
                     suspendCancellableCoroutine<Unit> { cont ->
                         val signal = CancellationSignal()
+
                         ctx.onCancel {
                             signal.cancel()
-                            if (cont.isActive) cont.resumeWithException(java.util.concurrent.CancellationException())
+
+                            if (cont.isActive) {
+                                cont.resumeWithException(
+                                    java.util.concurrent.CancellationException()
+                                )
+                            }
                         }
+
                         val qType = when (network) {
                             "ip4" -> DnsResolver.TYPE_A
                             "ip6" -> DnsResolver.TYPE_AAAA
                             else -> DnsResolver.TYPE_A
                         }
+
                         DnsResolver.getInstance().query(
                             net,
                             domain,
@@ -413,24 +646,40 @@ class TypedLibboxBridge : LibboxBridge {
                             Dispatchers.IO.asExecutor(),
                             signal,
                             object : DnsResolver.Callback<Collection<InetAddress>> {
-                                override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
+
+                                override fun onAnswer(
+                                    answer: Collection<InetAddress>,
+                                    rcode: Int
+                                ) {
                                     if (rcode == 0) {
-                                        val joined = answer.mapNotNull { it.hostAddress }.joinToString("\n")
+                                        val joined = answer
+                                            .mapNotNull { it.hostAddress }
+                                            .joinToString("\n")
+
                                         ctx.success(joined)
                                     } else {
                                         ctx.errorCode(rcode)
                                     }
-                                    if (cont.isActive) cont.resume(Unit)
+
+                                    if (cont.isActive) {
+                                        cont.resume(Unit)
+                                    }
                                 }
 
-                                override fun onError(error: DnsResolver.DnsException) {
+                                override fun onError(
+                                    error: DnsResolver.DnsException
+                                ) {
                                     val cause = error.cause
+
                                     if (cause is ErrnoException) {
                                         ctx.errnoCode(cause.errno)
                                     } else {
                                         ctx.errorCode(2)
                                     }
-                                    if (cont.isActive) cont.resume(Unit)
+
+                                    if (cont.isActive) {
+                                        cont.resume(Unit)
+                                    }
                                 }
                             }
                         )
@@ -438,15 +687,23 @@ class TypedLibboxBridge : LibboxBridge {
                 }
             } else {
                 val addrsResult = runCatching {
-                    val all = (net?.getAllByName(domain) ?: InetAddress.getAllByName(domain)).toList()
+                    val all = (
+                        net?.getAllByName(domain)
+                            ?: InetAddress.getAllByName(domain)
+                    ).toList()
+
                     when (network) {
                         "ip4" -> all.filterIsInstance<Inet4Address>()
                         "ip6" -> all.filterIsInstance<Inet6Address>()
                         else -> all
                     }
                 }
+
                 addrsResult.onSuccess { addrs ->
-                    ctx.success(addrs.mapNotNull { it.hostAddress }.joinToString("\n"))
+                    ctx.success(
+                        addrs.mapNotNull { it.hostAddress }
+                            .joinToString("\n")
+                    )
                 }.onFailure {
                     ctx.errorCode(2)
                 }
@@ -454,25 +711,32 @@ class TypedLibboxBridge : LibboxBridge {
         }
     }
 
-    private fun InterfaceAddress.toCidr(): String = if (address is Inet6Address) {
-        "${Inet6Address.getByAddress(address.address).hostAddress}/$networkPrefixLength"
-    } else {
-        "${address.hostAddress}/$networkPrefixLength"
-    }
+    private fun InterfaceAddress.toCidr(): String =
+        if (address is Inet6Address) {
+            "${Inet6Address.getByAddress(address.address).hostAddress}/$networkPrefixLength"
+        } else {
+            "${address.hostAddress}/$networkPrefixLength"
+        }
 
     private class InterfaceArray(
         private val iterator: Iterator<LibboxNetworkInterface>
     ) : NetworkInterfaceIterator {
+
         override fun hasNext(): Boolean = iterator.hasNext()
+
         override fun next(): LibboxNetworkInterface = iterator.next()
     }
 
     private class StringArray(
         private val items: Collection<String>
     ) : StringIterator {
+
         private val iterator: Iterator<String> = items.iterator()
+
         override fun len(): Int = items.size
+
         override fun hasNext(): Boolean = iterator.hasNext()
+
         override fun next(): String = iterator.next()
     }
 }

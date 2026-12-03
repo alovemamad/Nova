@@ -472,4 +472,52 @@ class GeoRuleCompilationTest {
         )
         assertEquals(keyA, keyB)
     }
+
+    @Test
+    fun `default unlimited compile handles over 50000 rules without truncation while reporting Aether 96KB limit`() {
+        val hugeEntries = (1..52_000).map { 2 to "host$it.iran-service.com" }
+        val bytes = GeoDatParserTest.buildGeoSiteList("other" to hugeEntries)
+        val file = File(tempFolder.root, "huge_other.dat").apply { writeBytes(bytes) }
+        val item = GeoResourceItem(
+            id = "geo-huge",
+            name = "huge_other.dat",
+            sourceType = GeoSourceType.LOCAL_FILE,
+            sourceUrl = null,
+            localFileName = "huge_other.dat",
+            sizeBytes = file.length(),
+            sha256 = "sha-huge",
+            lastUpdatedMs = 3_000L,
+            status = GeoResourceStatus.READY,
+            format = GeoResourceFormat.V2RAY_GEOSITE,
+            entryCount = 1
+        )
+        val profile = VpnProfile(
+            id = "p-huge",
+            name = "Huge",
+            directRules = "geosite:other",
+            blockRules = ""
+        )
+
+        val logs = mutableListOf<Triple<Boolean, String, String>>()
+        val compiled = GeoResourceRepository.compileRulesFromItems(
+            profile = profile,
+            readyItems = listOf(item),
+            resolveFile = { file },
+            settings = AppSettings(useFullIranDatDirectList = true),
+            curatedIranList = emptyList(),
+            logSink = { isWarn, tag, msg -> logs += Triple(isWarn, tag, msg) }
+        )
+
+        assertTrue("Expected >50000 compiled direct rules, got ${compiled.directDomains.size}", compiled.directDomains.size >= 52_000)
+        assertTrue(logs.none { it.third.contains("truncated ") })
+        assertTrue(logs.any { !it.first && it.third.contains("Compiled geo rules: direct=") })
+
+        val aetherCount = app.novavpn.core.process.AetherCoreAdapter.measureRoutingRulesCsv(
+            rawRules = "",
+            extraCompiledRules = compiled.directRules
+        )
+        assertTrue(aetherCount.clipped)
+        assertTrue(aetherCount.applied < compiled.directRules.size)
+        assertTrue(aetherCount.applied > 0)
+    }
 }

@@ -49,6 +49,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
@@ -473,12 +474,12 @@ class TypedLibboxBridge : LibboxBridge {
         }
 
         val doneLatch = CountDownLatch(1)
-        @Volatile var closeError: Throwable? = null
+        val closeError = AtomicReference<Throwable?>(null)
         val closerThread = Thread({
             try {
                 instance.close()
             } catch (t: Throwable) {
-                closeError = t
+                closeError.set(t)
             } finally {
                 doneLatch.countDown()
             }
@@ -489,12 +490,20 @@ class TypedLibboxBridge : LibboxBridge {
             doneLatch.await(2_500L, TimeUnit.MILLISECONDS)
         }.getOrDefault(false)
 
-        if (finishedInTime && closeError == null) {
+        val err = closeError.get()
+        if (finishedInTime && err == null) {
             // libbox closed cleanly and owns/closed its duplicated TUN fd
             openedDupFd.set(-1)
         } else {
-            val why = if (!finishedInTime) "close timed out (>2500ms)" else "close threw ${closeError?.message}"
-            LogRepository.w("LibboxTun", "Force-closing duplicated TUN fd after libbox $why")
+            val errMsg = err?.message.orEmpty()
+            val isExpectedCancel = errMsg.contains("operation was canceled", ignoreCase = true) ||
+                errMsg.contains("context canceled", ignoreCase = true)
+            if (isExpectedCancel) {
+                LogRepository.d("LibboxTun", "libbox close ended with expected cancel: $errMsg")
+            } else {
+                val why = if (!finishedInTime) "close timed out (>2500ms)" else "close threw $errMsg"
+                LogRepository.w("LibboxTun", "Force-closing duplicated TUN fd after libbox $why")
+            }
             closeLeakedDupFd()
         }
     }
@@ -505,7 +514,14 @@ class TypedLibboxBridge : LibboxBridge {
             runCatching {
                 ParcelFileDescriptor.adoptFd(leakedFd).close()
             }.onFailure { err ->
-                LogRepository.w("LibboxTun", "Failed to close leaked dupFd=$leakedFd: ${err.message}")
+                val msg = err.message.orEmpty()
+                if (msg.contains("EBADF", ignoreCase = true) ||
+                    msg.contains("canceled", ignoreCase = true)
+                ) {
+                    LogRepository.d("LibboxTun", "dupFd=$leakedFd already closed ($msg)")
+                } else {
+                    LogRepository.w("LibboxTun", "Failed to close leaked dupFd=$leakedFd: $msg")
+                }
             }
         }
     }

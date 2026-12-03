@@ -68,10 +68,13 @@ class NovaTileService : TileService() {
                     tile.subtitle = status.activeRoute.name
                 }
             }
-            VpnState.CONNECTING, VpnState.RECONNECTING -> {
+            VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.RECOVERING -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.status_connecting)
+                    tile.subtitle = getString(
+                        if (status.state == VpnState.RECOVERING) R.string.status_recovering
+                        else R.string.status_connecting
+                    )
                 }
             }
             VpnState.PAUSED -> {

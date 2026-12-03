@@ -1,0 +1,45 @@
+NOVA PART 1/2 - RELIABILITY (do this first). Base: GitHub main v1.0.23.
+
+WORKING RULES (save tokens, keep quality)
+- Sync the working copy with GitHub main first. NEVER delete/rewrite sing-box code (TypedLibboxBridge, LibboxBridge, build-libbox.sh, libbox-stub sources, SingBoxTunEngine). Fix call sites instead.
+- Read only the files you change (grep first). Do not re-print unchanged files; answer with a short change list. No README/release-notes work until the very end (one short entry). Tests: pure-logic unit tests only, compact (table-driven, fake clocks).
+- Phone+TV must work (D-pad focus), strings EN+FA (StringResourcesParityTest). Don't touch signing/secrets/remote-control. Finish with ./gradlew testDebugUnitTest assembleDebug (phone and -PtvBuild=true) and state plainly what is unverified (device/network).
+
+EVIDENCE (real log)
+a) A connected Aether session dies silently: "[h2] no PING response from edge within 20s" -> "MASQUE tunnel ended: h2 keepalive timeout; reconnecting" -> "data-plane validation timed out" -> "gateway failed 2 times; leaving it out for 300s". The notification still says connected, DNS fails (EOF), and the app never notices. This is the "Telegram hangs until I open Nova" bug.
+b) sing-box on AETHER_PSIPHON: hundreds of "socks5: request rejected, code=5" (DoT :853, 198.18/15, 100.64/10, odd ports) = traffic Psiphon cannot carry.
+c) sing-box "direct" dials 10.10.x.x:443 -> refused: ISP block-page IPs (10.10.34.34-36) returned to apps that resolve DNS themselves, then matched by the built-in 10.0.0.0/8 direct rule.
+d) hev on Psiphon: "SOCKS command was 0x05" every 1-3 s (hev UDP-over-TCP rejected by Psiphon).
+e) With sing-box, pressing Off removes the notification but the VPN key icon stays.
+f) Stats history stays empty for some cores/routes.
+
+1) WATCHDOG (data-plane health + recovery ladder) - main item
+- While connected only (screen-on: probe every 20 s; screen-off: 45-60 s; paused: none): a small HTTPS request through the local SOCKS port (reuse the existing probe, 4 s timeout). NOT ICMP/ping and NOT 8.8.8.8 (ICMP cannot go through SOCKS; Psiphon may block it) and not every 5 s (battery).
+- Fast signals that skip waiting: Aether log lines "keepalive timeout", "no PING response", "data-plane validation timed out", "no longer responds; rescanning"; or sing-box service closed unexpectedly; or hev stopped.
+- Debounce: 2 consecutive failed probes (or one fast signal + one failed probe) => state "Recovering" (notification + Home text) and run a ladder, stop at the first step that restores a probe: (1) re-probe/validate core; if the core is dead, restart the core with the existing cached->hedged fast-connect logic; (2) restart only the TUN engine; (3) switch TUN engine sing-box<->hev (section 2); (4) full reconnect with fresh scan. Target: recovery in ~10-15 s without user action. Rate limit: at most one ladder run per 60 s; never while a connect is in progress.
+- Quality (silent "slow internet until I tap the bolt"): keep a rolling baseline (median of last 10 probes). Degraded = latency > max(3x baseline, baseline+1200 ms) for 3 probes, or >=40% failures of last 10, or stall signature (bytes-in flat while bytes-out grows for 8 s). Then run the same ladder silently, at most once per 90 s, never with screen off, show only a small "Optimizing connection..." chip. The manual bolt/reconnect button must call ladder step 4 (shared code). Optional throughput sample (256 KB, max once per 2 min, screen on) only if cheap to add.
+- Settings: "Auto-heal connection" switch (default ON) + sensitivity Normal/Aggressive/Battery saver. Log each decision; show last 5 in diagnostics.
+- Keep the foreground service as is (START_STICKY alone does not fix this; the cause is a dead data plane, not the OS killing the service).
+- Tests (pure decision logic, fake clock/probe): healthy no-op, single failure no-op, dead -> recovers at step 2, ladder exhausted, rate limit, screen-off, stall, degraded.
+
+2) ENGINE FAILOVER + RECONNECT ON CHANGES
+- If the engine fails to start or the watchdog finds it dead (probes fail via TUN but succeed via SOCKS), switch sing-box<->hev keeping the same core, show "<engine> failed, switched to <other>", log reason. Max one auto switch per 60 s; after two failures of one engine in 10 min stay on the working one for the session. Manual explicit choice is honored first; if it fails say so and fall back.
+- Pure function requiresReconnect(oldSettings, newSettings) -> None | RestartTunOnly | RestartCore for every tunnel-affecting setting (engine, hev/tcp mode, DNS, IPv6/MTU, route/carrier/protocol, geo/direct/block rules, split tunnel apps, proxy/TUN mode). Apply automatically while connected (debounce 800 ms so several toggles = one reconnect; queue if a connect is running; show "Applying changes..."). Tests for the mapping.
+- Network changes: Nova already has a default-network callback + debounce + pause guard in NovaVpnService; do NOT blindly restart on onAvailable/onLost (onAvailable fires on registration and flaps cause loops). Reconnect only when the underlying network identity really changed (netId/transport/interface differs from the last validated one) and stayed changed >= 1.5 s, or after a loss: show "Waiting for network" and reconnect as soon as a validated network returns. Keep the existing Pause behaviour. Test the identity-change decision.
+
+3) sing-box CONFIG FIXES (buildSingBoxConfig; schema of v1.12.25 only; `domain_strategy` on inbounds is deprecated - use the existing sniff rule action)
+- TCP-only chains (Psiphon/Tor): reject UDP; reject port 853; reject dest 198.18.0.0/15 and 100.64.0.0/10 on the proxy path so they fail fast.
+- ISP block page: before the direct rules add a rule for ip_cidr 10.10.34.34/32, .35/32, .36/32 so they are NOT sent direct: use route action "resolve" with the tunnel DNS server (RouteActionResolve has server/strategy in option/rule_action.go) when the domain was sniffed, else reject. Exclude that /24 from the built-in 10.0.0.0/8 direct rule. Verify the option names against the 1.12.25 sources/ scripts/check-libbox-config.sh style CheckConfig if available; if you cannot verify semantics, keep the rule minimal (reject) and say so.
+- On stop log "operation was canceled" at debug, not ERROR.
+- hev: keep `udp: 'udp'` on every route except explicit hev-tcp (omitting it triggers the 0x05 command). Verify against hev docs.
+
+4) sing-box OFF LEAVES THE KEY ICON
+On disconnect: stop engine -> close the dup'ed TUN fd AND the original ParcelFileDescriptor -> close the VpnService interface -> stopSelf, each bounded (<=3 s total) with a hard fallback that closes everything anyway. Key icon must disappear within 1-2 s with sing-box. (Calling libbox close() alone is not enough if our own fd stays open.)
+
+5) HISTORY
+NovaVpnService.handleStop records a session only if sessionStartMs>0 && uptimeSeconds>=2; VpnController.handleProxyStopLocked likewise. Make recording engine/route independent: set the start at "connected" on ALL paths (resume from pause, Smart Auto winner, engine switch, proxy-only, Psiphon/Tor-only), use elapsedRealtime wall clock >=2 s, store engine+route, one record per session (pause/resume/engine switch must not duplicate or lose it). Do not add a new listener framework; fix the existing path. Tests per start path.
+
+6) HOME BUTTONS
+One BIG round power button (connect when off, full disconnect when on). Under it a smaller "Pause"/"Resume" button using the EXISTING pause (tunnel down, core kept alive; do not implement pause by blocking traffic). State text: Connected/Connecting/Paused/Recovering/Waiting for network. Both D-pad focusable.
+
+FINAL: list changed files; mark each of the 6 items done/partly/not done.

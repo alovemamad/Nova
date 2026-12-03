@@ -23,12 +23,13 @@ class NovaVpnWidgetProvider : AppWidgetProvider() {
             VpnState.CONNECTED -> "${context.getString(R.string.status_connected)} · ${status.activeRoute.name}"
             VpnState.CONNECTING -> context.getString(R.string.status_connecting)
             VpnState.RECONNECTING -> context.getString(R.string.status_reconnecting)
+            VpnState.RECOVERING -> context.getString(R.string.status_recovering)
             VpnState.PAUSED -> context.getString(R.string.status_paused_tap_to_resume)
             VpnState.ERROR -> context.getString(R.string.status_error)
             VpnState.DISCONNECTED -> context.getString(R.string.status_disconnected)
         }
         val actionText = when (status.state) {
-            VpnState.CONNECTED, VpnState.CONNECTING, VpnState.RECONNECTING ->
+            VpnState.CONNECTED, VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.RECOVERING ->
                 context.getString(R.string.notif_action_disconnect)
             VpnState.PAUSED -> context.getString(R.string.notif_action_resume)
             else -> context.getString(R.string.tap_to_connect)

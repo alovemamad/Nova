@@ -5,6 +5,7 @@ import app.novavpn.core.runCatchingCancellable
 import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SuggestedFixAction
+import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.TunEngineType
 import app.novavpn.domain.model.VpnState
 import kotlinx.coroutines.NonCancellable
@@ -16,7 +17,8 @@ import kotlinx.coroutines.withContext
  * Pure coroutine coordinator owning `lifecycleMutex` for all VPN tunnel transitions.
  *
  * Invariant:
- * - Public entrypoints (`start`, `pause`, `resume`, `reconnect`, `stop`) acquire `lifecycleMutex` ONCE.
+ * - Public entrypoints (`start`, `pause`, `resume`, `reconnect`, `restartTunOnly`, `stop`)
+ *   acquire `lifecycleMutex` ONCE.
  * - Internal helpers (`*Locked`) NEVER acquire `lifecycleMutex`, eliminating re-entrant deadlocks.
  * - Cleanup runs under `withContext(NonCancellable)` so external cancellation cannot leave half-torn state.
  */
@@ -25,6 +27,7 @@ class TunnelLifecycleCoordinator(
 ) {
     interface Ops {
         suspend fun onConnecting()
+        suspend fun onRecovering() {}
         suspend fun startCoreAndProbe(
             useFreshScan: Boolean,
             isUserStopping: () -> Boolean
@@ -34,7 +37,8 @@ class TunnelLifecycleCoordinator(
         suspend fun probeCoreAlive(socksPort: Int, auth: SessionProxyAuth?): Boolean = true
         suspend fun openAndStartTun(
             socksPort: Int,
-            auth: SessionProxyAuth?
+            auth: SessionProxyAuth?,
+            preferenceOverride: TunEnginePreference? = null
         ): TunStepResult
 
         suspend fun stopTunOnly(closeTunFd: Boolean)
@@ -117,6 +121,99 @@ class TunnelLifecycleCoordinator(
         isUserStopping = true
     }
 
+    suspend fun enterRecovering(): Boolean = lifecycleMutex.withLock {
+        if (isUserStopping || isPaused || state != VpnState.CONNECTED) return@withLock false
+        state = VpnState.RECOVERING
+        ops.onRecovering()
+        true
+    }
+
+    suspend fun restoreConnectedAfterRecovery(engineType: TunEngineType, pingMs: Int? = null) = lifecycleMutex.withLock {
+        if (isUserStopping || isPaused || !hasActiveCoreSession) return@withLock
+        state = VpnState.CONNECTED
+        ops.onConnected(
+            route = activeRoute,
+            tunEngine = engineType,
+            socksPort = activeSocksPort,
+            httpPort = activeHttpPort,
+            auth = activeAuth,
+            pingMs = pingMs,
+            resumed = true
+        )
+    }
+
+    suspend fun restartCoreOnly(useFreshScan: Boolean): CoreStepResult = lifecycleMutex.withLock {
+        if (isUserStopping || isPaused) {
+            return@withLock CoreStepResult.Failed(DropReason.USER_DISCONNECTED, "Stopped", SuggestedFixAction.NONE)
+        }
+        val coreRes = runCatchingCancellable {
+            ops.startCoreAndProbe(useFreshScan) { isUserStopping }
+        }.getOrElse {
+            CoreStepResult.Failed(
+                DropReason.CORE_EXITED,
+                it.message ?: "Core failed to start",
+                SuggestedFixAction.RUN_DIAGNOSTICS
+            )
+        }
+        if (coreRes is CoreStepResult.Ready) {
+            hasActiveCoreSession = true
+            activeSocksPort = coreRes.socksPort
+            activeHttpPort = coreRes.httpPort
+            activeAuth = coreRes.auth
+            activeRoute = coreRes.route
+        }
+        coreRes
+    }
+
+    suspend fun restartTunOnly(
+        closeTunFd: Boolean = false,
+        preferenceOverride: TunEnginePreference? = null,
+        stopOnFailure: Boolean = false
+    ): TunStepResult = lifecycleMutex.withLock {
+        if (isUserStopping || isPaused || !hasActiveCoreSession) {
+            return@withLock TunStepResult.Failed(
+                DropReason.TUN_START_FAILED,
+                "No active core session for TUN restart",
+                SuggestedFixAction.SWITCH_TO_HEV_TUN
+            )
+        }
+        runCatchingCancellable { ops.stopTunOnly(closeTunFd = closeTunFd) }
+        val auth = activeAuth
+        val tunRes = runCatchingCancellable {
+            ops.openAndStartTun(activeSocksPort, auth, preferenceOverride)
+        }.getOrElse {
+            TunStepResult.Failed(
+                DropReason.TUN_START_FAILED,
+                it.message ?: "TUN restart failed",
+                SuggestedFixAction.SWITCH_TO_HEV_TUN
+            )
+        }
+        if (isUserStopping) {
+            stopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE, stopService = true)
+            return@withLock TunStepResult.Failed(DropReason.USER_DISCONNECTED, "Stopped by user", SuggestedFixAction.NONE)
+        }
+        when (tunRes) {
+            is TunStepResult.Ready -> {
+                state = VpnState.CONNECTED
+                ops.onConnected(
+                    route = activeRoute,
+                    tunEngine = tunRes.engineType,
+                    socksPort = activeSocksPort,
+                    httpPort = activeHttpPort,
+                    auth = auth,
+                    pingMs = null,
+                    resumed = true
+                )
+            }
+            is TunStepResult.Failed -> {
+                if (stopOnFailure) {
+                    stopLocked(tunRes.reason, tunRes.errorMessage, tunRes.suggestedFix, stopService = true)
+                }
+            }
+        }
+        tunRes
+    }
+
     suspend fun start(useFreshScan: Boolean) = lifecycleMutex.withLock {
         startLocked(useFreshScan = useFreshScan, keepExistingTun = false)
     }
@@ -131,7 +228,7 @@ class TunnelLifecycleCoordinator(
     }
 
     suspend fun pause() = lifecycleMutex.withLock {
-        if (isPaused || state != VpnState.CONNECTED) return@withLock
+        if (isPaused || (state != VpnState.CONNECTED && state != VpnState.RECOVERING)) return@withLock
         isPaused = true
         state = VpnState.PAUSED
         withContext(NonCancellable) {

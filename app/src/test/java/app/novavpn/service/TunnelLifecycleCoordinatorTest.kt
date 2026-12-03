@@ -4,6 +4,7 @@ import app.novavpn.core.SessionProxyAuth
 import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SuggestedFixAction
+import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.TunEngineType
 import app.novavpn.domain.model.VpnState
 import kotlinx.coroutines.delay
@@ -55,7 +56,8 @@ class TunnelLifecycleCoordinatorTest {
 
         override suspend fun openAndStartTun(
             socksPort: Int,
-            auth: SessionProxyAuth?
+            auth: SessionProxyAuth?,
+            preferenceOverride: TunEnginePreference?
         ): TunnelLifecycleCoordinator.TunStepResult {
             if (tunResult is TunnelLifecycleCoordinator.TunStepResult.Ready) {
                 tunOpen = true

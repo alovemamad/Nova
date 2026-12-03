@@ -78,6 +78,7 @@ import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.TunEngineManager
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.core.tun.shortTag
+import app.novavpn.domain.model.AutoHealDecision
 import app.novavpn.domain.model.BufferbloatGrade
 import app.novavpn.domain.model.DataUsageDay
 import app.novavpn.domain.model.DiagnosticCheckRow
@@ -134,6 +135,10 @@ fun StatsScreen(
     domainTestRunning: Boolean = false,
     activeTunEngine: TunEngineType = TunEngineType.NONE,
     tunEnginePreference: TunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
+    liveAutoHealDecisions: List<AutoHealDecision> = emptyList(),
+    compiledRuleCount: Int = 0,
+    aetherAppliedRuleCount: Int = 0,
+    aetherRuleLimitExceeded: Boolean = false,
     undoAvailable: Boolean = false,
     onRunDiagnostics: () -> Unit,
     onRerunFailedDiagnostics: () -> Unit = {},
@@ -497,6 +502,142 @@ fun StatsScreen(
                             onExcludeDomain = { onExcludeGeoRule(it) },
                             modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()
                         )
+                    }
+
+                    // 1c. Aether 96 KB CLI Rule Limit Warning Card
+                    if (
+                        aetherRuleLimitExceeded &&
+                        activeTunEngine != TunEngineType.SING_BOX_LIBBOX &&
+                        tunEnginePreference != TunEnginePreference.SINGBOX_ONLY
+                    ) {
+                        item(key = "diag_aether_geo_limit") {
+                            GlassCard(
+                                modifier = Modifier
+                                    .widthIn(max = contentMaxWidth)
+                                    .fillMaxWidth()
+                                    .testTag("diag_aether_limit_card"),
+                                tintOverride = look.warning.copy(alpha = 0.14f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = GlassIcons.Warning,
+                                            contentDescription = null,
+                                            tint = look.warning,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.diag_geo_aether_limit_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = look.warning
+                                        )
+                                    }
+                                    Text(
+                                        text = fmtDigits(
+                                            stringResource(
+                                                R.string.diag_geo_aether_limit_body,
+                                                compiledRuleCount,
+                                                aetherAppliedRuleCount
+                                            )
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 1d. Recent Auto-Heal Decisions Card
+                    item(key = "diag_auto_heal_history") {
+                        val decisions = (diagnosticReport.autoHealDecisions.ifEmpty { liveAutoHealDecisions })
+                            .takeLast(5)
+                            .reversed()
+                        GlassCard(
+                            modifier = Modifier
+                                .widthIn(max = contentMaxWidth)
+                                .fillMaxWidth()
+                                .testTag("diag_auto_heal_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = GlassIcons.Bolt,
+                                        contentDescription = null,
+                                        tint = look.accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.diag_auto_heal_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = look.textPrimary
+                                    )
+                                }
+                                if (decisions.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.diag_auto_heal_empty),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.textSecondary
+                                    )
+                                } else {
+                                    decisions.forEachIndexed { idx, d ->
+                                        if (idx > 0) GlassDivider(insetStart = 0.dp)
+                                        val timeLabel = remember(d.timestampMs) {
+                                            DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
+                                                .withZone(ZoneId.systemDefault())
+                                                .format(Instant.ofEpochMilli(d.timestampMs))
+                                        }
+                                        val isPositive = d.outcome.contains("ok", ignoreCase = true) ||
+                                            d.outcome.contains("recover", ignoreCase = true) ||
+                                            d.outcome.contains("success", ignoreCase = true) ||
+                                            d.outcome.contains("failover", ignoreCase = true)
+                                        val outcomeColor = if (isPositive) look.success else look.warning
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = fmtDigits(
+                                                        buildString {
+                                                            append(timeLabel)
+                                                            append(" · ")
+                                                            append(d.reason)
+                                                            d.latencyMs?.let { append(" (${it} ms)") }
+                                                        }
+                                                    ),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = look.textPrimary,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                GlassBadge(text = d.outcome, color = outcomeColor)
+                                            }
+                                            Text(
+                                                text = d.stepTaken,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = look.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // 2. Collapsible Diagnostic Groups (Connection, Routing & Geo, Leaks & DNS, Device)

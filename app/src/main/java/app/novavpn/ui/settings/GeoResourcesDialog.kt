@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,9 +45,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.novavpn.core.process.AetherCoreAdapter
+import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.data.store.GeoResourceRepository
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.CompiledRuleDirection
+import app.novavpn.domain.model.ExtensionCatalog
 import app.novavpn.domain.model.GeoResourceFormat
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
@@ -251,6 +255,34 @@ fun GeoResourcesDialog(
                                 color = look.accent
                             )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onClearError()
+                                onOpenExtensions()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .testTag("geo_extensions_one_line_hint"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = GlassIcons.Sparkles,
+                            contentDescription = null,
+                            tint = look.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.geo_extensions_one_line_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.accent,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -521,6 +553,50 @@ fun GeoResourcesDialog(
                         color = look.accent,
                         modifier = Modifier.testTag("geo_compiled_summary_text")
                     )
+                    val singBoxAvailable = remember { SingBoxTunEngine.isAvailable() }
+                    val usesSingBox = remember(settings.tunEnginePreference, singBoxAvailable) {
+                        ExtensionCatalog.usesSingBoxCore(settings.tunEnginePreference, singBoxAvailable)
+                    }
+                    val aetherRuleCount = remember(compiledGeo.directRules, settings.excludedGeoRules) {
+                        AetherCoreAdapter.measureRoutingRulesCsv(
+                            rawRules = "",
+                            extraCompiledRules = compiledGeo.directRules,
+                            excludedRules = settings.excludedGeoRules
+                        )
+                    }
+                    if (!usesSingBox && aetherRuleCount.clipped) {
+                        val warnShape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(warnShape)
+                                .background(look.warning.copy(alpha = 0.14f), warnShape)
+                                .border(0.8.dp, look.warning.copy(alpha = 0.45f), warnShape)
+                                .padding(10.dp)
+                                .testTag("geo_aether_limit_warning_banner"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = GlassIcons.Warning,
+                                contentDescription = null,
+                                tint = look.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = fmtDigits(
+                                    stringResource(
+                                        R.string.geo_aether_limit_warning,
+                                        compiledGeo.directRules.size,
+                                        aetherRuleCount.applied
+                                    )
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                     if (compiledGeo.tagStats.isNotEmpty()) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -532,30 +608,18 @@ fun GeoResourcesDialog(
                                 } else {
                                     stringResource(R.string.geo_dir_block)
                                 }
-                                val text = if (stat.truncated) {
-                                    fmtDigits(
-                                        stringResource(
-                                            R.string.geo_truncated_badge,
-                                            stat.tag,
-                                            dirLabel,
-                                            stat.includedCount,
-                                            stat.totalAvailable
-                                        )
+                                val text = fmtDigits(
+                                    stringResource(
+                                        R.string.geo_tag_count_badge,
+                                        stat.tag,
+                                        dirLabel,
+                                        stat.includedCount,
+                                        stat.totalAvailable
                                     )
-                                } else {
-                                    fmtDigits(
-                                        stringResource(
-                                            R.string.geo_tag_count_badge,
-                                            stat.tag,
-                                            dirLabel,
-                                            stat.includedCount,
-                                            stat.totalAvailable
-                                        )
-                                    )
-                                }
+                                )
                                 GlassBadge(
                                     text = text,
-                                    color = if (stat.truncated) look.warning else look.secondaryAccent
+                                    color = look.secondaryAccent
                                 )
                             }
                         }

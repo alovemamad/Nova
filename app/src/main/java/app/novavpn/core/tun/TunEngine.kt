@@ -170,25 +170,36 @@ class SingBoxTunEngine(
             )
 
         val srsRuleSets = discoverLocalSrsRuleSets(context, settings)
-        val configJson = buildSingBoxConfig(
-            socksHost = socksHost,
-            socksPort = socksPort,
-            auth = auth,
+        val coreDir = File(context.filesDir, "nova_core").apply { mkdirs() }
+        val localJsonRuleSets = writeLocalJsonRuleSetFiles(
+            coreDir = coreDir,
             profile = profile,
             extraDirectCidrs = extraDirectCidrs,
             extraDirectDomains = extraDirectDomains,
             extraBlockCidrs = extraBlockCidrs,
             extraBlockDomains = extraBlockDomains,
             settings = settings,
+            effectiveRoute = effectiveRoute
+        )
+        val combinedRuleSets = (srsRuleSets + localJsonRuleSets).distinctBy { it.tag }
+        val configJson = buildSingBoxConfig(
+            socksHost = socksHost,
+            socksPort = socksPort,
+            auth = auth,
+            profile = profile,
+            extraDirectCidrs = if (localJsonRuleSets.any { !it.isBlock }) emptyList() else extraDirectCidrs,
+            extraDirectDomains = if (localJsonRuleSets.any { !it.isBlock }) emptyList() else extraDirectDomains,
+            extraBlockCidrs = if (localJsonRuleSets.any { it.isBlock }) emptyList() else extraBlockCidrs,
+            extraBlockDomains = if (localJsonRuleSets.any { it.isBlock }) emptyList() else extraBlockDomains,
+            settings = settings,
             effectiveRoute = effectiveRoute,
             debugConnections = debugConnections,
-            srsRuleSets = srsRuleSets
+            srsRuleSets = combinedRuleSets
         )
-        val coreDir = File(context.filesDir, "nova_core").apply { mkdirs() }
         File(coreDir, "singbox_tun.json").writeText(configJson)
         val libboxBaseDir = File(coreDir, "libbox").apply { mkdirs() }
 
-        LogRepository.d("SingBoxTun", "Checking & starting libbox gVisor TUN on fd=$tunFd -> $socksHost:$socksPort ($effectiveRoute, srs=${srsRuleSets.size})")
+        LogRepository.d("SingBoxTun", "Checking & starting libbox gVisor TUN on fd=$tunFd -> $socksHost:$socksPort ($effectiveRoute, rulesets=${combinedRuleSets.size})")
 
         activeBridge = bridge
         runCatching {
@@ -218,8 +229,13 @@ class SingBoxTunEngine(
                     protectFd = protectFd,
                     onFatalError = { rawMsg ->
                         val clean = InputValidators.redactSensitiveForLog(rawMsg)
-                        LogRepository.e("SingBoxTun", "libbox fatal error: $clean")
-                        fatalErrorListener?.invoke(clean)
+                        val isStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
+                        if (isStopCancel) {
+                            LogRepository.d("SingBoxTun", "libbox stop notice: $clean")
+                        } else {
+                            LogRepository.e("SingBoxTun", "libbox fatal error: $clean")
+                            fatalErrorListener?.invoke(clean)
+                        }
                     }
                 )
             }
@@ -239,6 +255,10 @@ class SingBoxTunEngine(
             }
             if (err is CancellationException) throw err
             val clean = InputValidators.redactSensitiveForLog(err.cause?.message ?: err.message ?: "unknown error")
+            if (stopRequested.get() && isExpectedCancelMessage(clean)) {
+                LogRepository.d("SingBoxTun", "libbox interrupted during stop: $clean")
+                throw CancellationException(clean, err)
+            }
             LogRepository.e("SingBoxTun", "libbox failed to start: $clean")
             if (err is TunEngineException) throw err
             throw TunEngineException("libbox failed to start: $clean", err)
@@ -255,7 +275,11 @@ class SingBoxTunEngine(
                 runCatching { bridge.stop() }
                     .onFailure { err ->
                         val clean = InputValidators.redactSensitiveForLog(err.message ?: "stop error")
-                        LogRepository.w("SingBoxTun", "libbox stop error: $clean")
+                        if (isExpectedCancelMessage(clean)) {
+                            LogRepository.d("SingBoxTun", "libbox stop canceled: $clean")
+                        } else {
+                            LogRepository.w("SingBoxTun", "libbox stop error: $clean")
+                        }
                     }
             }
         }
@@ -264,7 +288,7 @@ class SingBoxTunEngine(
 
     companion object {
         private const val START_TIMEOUT_MS = 15_000L
-        private const val STOP_TIMEOUT_MS = 4_000L
+        private const val STOP_TIMEOUT_MS = 2_400L
         private const val LIBBOX_CLASS = "io.nekohasekai.libbox.Libbox"
         private const val STUB_MARKER_CLASS = "io.nekohasekai.libbox.StubMarker"
         private const val TYPED_BRIDGE_CLASS = "app.novavpn.core.tun.TypedLibboxBridge"
@@ -357,11 +381,82 @@ class SingBoxTunEngine(
             }
         }
 
+        internal fun isExpectedCancelMessage(message: String?): Boolean {
+            if (message.isNullOrBlank()) return false
+            return message.contains("operation was canceled", ignoreCase = true) ||
+                message.contains("context canceled", ignoreCase = true)
+        }
+
         data class SingBoxSrsRuleSet(
             val tag: String,
             val path: String,
-            val isBlock: Boolean
+            val isBlock: Boolean,
+            val format: String = "binary"
         )
+
+        internal fun writeLocalJsonRuleSetFiles(
+            coreDir: File,
+            profile: VpnProfile,
+            extraDirectCidrs: List<String>,
+            extraDirectDomains: List<String>,
+            extraBlockCidrs: List<String>,
+            extraBlockDomains: List<String>,
+            settings: AppSettings,
+            effectiveRoute: RouteChain
+        ): List<SingBoxSrsRuleSet> {
+            val result = mutableListOf<SingBoxSrsRuleSet>()
+            val excluded = settings.excludedGeoRules
+            val skipGeoDirect = GeoRulePolicy.shouldSkipGeoDirectForChain(effectiveRoute, settings)
+            val disableGeoDirect = settings.disableAllGeoDirectRules
+
+            val filteredBlockCidrs = extraBlockCidrs.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }.distinct()
+            val filteredBlockDomains = extraBlockDomains.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }.distinct()
+            if (filteredBlockCidrs.isNotEmpty() || filteredBlockDomains.isNotEmpty()) {
+                val blockFile = File(coreDir, "nova_geo_block.json")
+                blockFile.writeText(buildLocalRuleSetJson(filteredBlockCidrs, filteredBlockDomains))
+                result += SingBoxSrsRuleSet(
+                    tag = "geo-json-block",
+                    path = blockFile.absolutePath,
+                    isBlock = true,
+                    format = "source"
+                )
+            }
+
+            if (!skipGeoDirect && !disableGeoDirect) {
+                val filteredDirectCidrs = extraDirectCidrs.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }.distinct()
+                val filteredDirectDomains = extraDirectDomains.filterNot { GeoRulePolicy.isRuleExcluded(it, excluded) }.distinct()
+                if (filteredDirectCidrs.isNotEmpty() || filteredDirectDomains.isNotEmpty()) {
+                    val directFile = File(coreDir, "nova_geo_direct.json")
+                    directFile.writeText(buildLocalRuleSetJson(filteredDirectCidrs, filteredDirectDomains))
+                    result += SingBoxSrsRuleSet(
+                        tag = "geo-json-direct",
+                        path = directFile.absolutePath,
+                        isBlock = false,
+                        format = "source"
+                    )
+                }
+            }
+            return result
+        }
+
+        internal fun buildLocalRuleSetJson(
+            cidrs: List<String>,
+            domainEntries: List<String>
+        ): String {
+            val domains = domainEntries.filterNot { it.startsWith("*.") }.map { it.trim().lowercase() }.distinct()
+            val suffixes = domainEntries.filter { it.startsWith("*.") }.map { it.removePrefix("*.").trim().lowercase() }.distinct()
+            val cleanCidrs = cidrs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val ruleObj = buildJsonObject {
+                if (domains.isNotEmpty()) put("domain", JsonArray(domains.map(::JsonPrimitive)))
+                if (suffixes.isNotEmpty()) put("domain_suffix", JsonArray(suffixes.map(::JsonPrimitive)))
+                if (cleanCidrs.isNotEmpty()) put("ip_cidr", JsonArray(cleanCidrs.map(::JsonPrimitive)))
+            }
+            val root = buildJsonObject {
+                put("version", 2)
+                put("rules", buildJsonArray { add(ruleObj) })
+            }
+            return json.encodeToString(root)
+        }
 
         internal fun discoverLocalSrsRuleSets(
             context: Context,
@@ -460,10 +555,23 @@ class SingBoxTunEngine(
                     put("action", "reject")
                     put("method", "default")
                 })
-                // TCP-only chains (Psiphon / Tor) do not relay general UDP; reject all remaining UDP
+                // TCP-only chains (Psiphon / Tor) do not relay general UDP, DoT :853, or synthetic DNS CIDRs; reject fast
                 if (isTcpOnlyChain) {
                     add(buildJsonObject {
                         put("network", "udp")
+                        put("action", "reject")
+                        put("method", "default")
+                    })
+                    add(buildJsonObject {
+                        put("port", 853)
+                        put("action", "reject")
+                        put("method", "default")
+                    })
+                    add(buildJsonObject {
+                        put("ip_cidr", buildJsonArray {
+                            add("198.18.0.0/15")
+                            add("100.64.0.0/10")
+                        })
                         put("action", "reject")
                         put("method", "default")
                     })
@@ -476,6 +584,15 @@ class SingBoxTunEngine(
                         put("method", "default")
                     })
                 }
+
+                // Reject Iran ISP DNS-hijack block-page IPs BEFORE direct rules so 10.0.0.0/8 never routes them direct
+                add(buildJsonObject {
+                    put("ip_cidr", buildJsonArray {
+                        GeoRulePolicy.IRAN_ISP_BLOCK_PAGE_IPS.forEach { ip -> add("$ip/32") }
+                    })
+                    put("action", "reject")
+                    put("method", "default")
+                })
 
                 val activeSrs = srsRuleSets.filter { spec ->
                     if (spec.isBlock) true else (!skipGeoDirect && !disableGeoDirect)
@@ -576,7 +693,7 @@ class SingBoxTunEngine(
                                 add(buildJsonObject {
                                     put("type", "local")
                                     put("tag", spec.tag)
-                                    put("format", "binary")
+                                    put("format", spec.format)
                                     put("path", spec.path)
                                 })
                             }
@@ -838,7 +955,8 @@ data class TunStartDetails(
     val engineType: TunEngineType,
     val startDurationMs: Long,
     val fellBackFromSingBox: Boolean,
-    val fallbackReason: String?
+    val fallbackReason: String?,
+    val fellBackFromHev: Boolean = false
 )
 
 /**
@@ -1021,22 +1139,26 @@ class TunEngineManager(
                 activeEngine = engine
                 val elapsedMs = (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(0L)
                 val fellBackFromSingBox = (index > 0 && enginesToTry.first().type == TunEngineType.SING_BOX_LIBBOX) || missingLibboxFallback
+                val fellBackFromHev = index > 0 && enginesToTry.first().type == TunEngineType.HEV_SOCKS5_TUNNEL
                 val fallbackReason = when {
-                    index > 0 -> InputValidators.redactSensitiveForLog(lastError?.message ?: "sing-box start failed")
+                    index > 0 -> InputValidators.redactSensitiveForLog(lastError?.message ?: "${enginesToTry.first().type.shortTag()} start failed")
                     missingLibboxFallback -> "libbox.aar not bundled"
                     else -> null
                 }
-                if (!fellBackFromSingBox) {
+                if (!fellBackFromSingBox && !fellBackFromHev) {
                     recordEngineError(null)
                 }
                 lastStartDetails = TunStartDetails(
                     engineType = engine.type,
                     startDurationMs = elapsedMs,
                     fellBackFromSingBox = fellBackFromSingBox,
-                    fallbackReason = fallbackReason
+                    fallbackReason = fallbackReason,
+                    fellBackFromHev = fellBackFromHev
                 )
                 if (fellBackFromSingBox) {
                     LogRepository.w("TunManager", "sing-box failed ($fallbackReason); fell back to ${engine.type}")
+                } else if (fellBackFromHev) {
+                    LogRepository.w("TunManager", "hev-socks5-tunnel failed ($fallbackReason); fell back to ${engine.type}")
                 }
                 return Result.success(engine.type)
             } catch (c: CancellationException) {
@@ -1220,7 +1342,12 @@ class TunEngineManager(
                 } else {
                     listOf(TunEngineType.HEV_SOCKS5_TUNNEL)
                 }
-            TunEnginePreference.HEV_SOCKS5_ONLY,
+            TunEnginePreference.HEV_SOCKS5_ONLY ->
+                if (singBoxAvailable) {
+                    listOf(TunEngineType.HEV_SOCKS5_TUNNEL, TunEngineType.SING_BOX_LIBBOX)
+                } else {
+                    listOf(TunEngineType.HEV_SOCKS5_TUNNEL)
+                }
             TunEnginePreference.HEV_SOCKS5_TCP_ONLY ->
                 listOf(TunEngineType.HEV_SOCKS5_TUNNEL)
         }

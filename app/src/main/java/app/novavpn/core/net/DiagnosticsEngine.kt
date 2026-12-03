@@ -116,7 +116,7 @@ data class Ipv6Evaluation(
  * Custom SocketFactory performing RFC 1928 / RFC 1929 SOCKS5 greeting + username/password
  * authentication directly per socket, avoiding unsafe global java.net.Authenticator state.
  */
-private class Socks5AuthSocketFactory(
+internal class Socks5AuthSocketFactory(
     private val proxyHost: String,
     private val proxyPort: Int,
     private val auth: SessionProxyAuth?
@@ -252,6 +252,21 @@ internal object Socks5RemoteDns : Dns {
         return listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1)))
     }
 }
+
+internal fun createProxiedHttpClient(
+    socksPort: Int,
+    auth: SessionProxyAuth?,
+    connectTimeoutMs: Long = 15_000L,
+    readTimeoutMs: Long = 35_000L,
+    callTimeoutMs: Long = 60_000L
+): OkHttpClient = SharedHttpClient.forProxy(
+    dns = Socks5RemoteDns,
+    socketFactory = Socks5AuthSocketFactory("127.0.0.1", socksPort, auth),
+    timeoutMs = connectTimeoutMs,
+    readTimeoutMs = readTimeoutMs,
+    writeTimeoutMs = connectTimeoutMs,
+    callTimeoutMs = callTimeoutMs
+)
 
 class DiagnosticsEngine {
     private val json = Json { ignoreUnknownKeys = true }
@@ -566,7 +581,8 @@ class DiagnosticsEngine {
                 speedTestProgress = previousReport?.speedTestProgress ?: 0f,
                 speedTestError = previousReport?.speedTestError,
                 hasFailedChecks = hasFailed,
-                cancelled = cancelled
+                cancelled = cancelled,
+                autoHealDecisions = runtimeStatus.autoHealDecisions
             )
         }
 
@@ -2459,6 +2475,13 @@ class DiagnosticsEngine {
                 }
                 if (report.recommendedMtu != null) {
                     appendLine("Recommended MTU: ${report.recommendedMtu}")
+                }
+                if (report.autoHealDecisions.isNotEmpty()) {
+                    appendLine()
+                    appendLine("--- Auto-Heal Decisions (last ${report.autoHealDecisions.size}) ---")
+                    report.autoHealDecisions.forEach { d ->
+                        appendLine("• [${d.outcome}] ${d.reason}: ${d.stepTaken}")
+                    }
                 }
                 appendLine()
                 appendLine("--- Checks ---")

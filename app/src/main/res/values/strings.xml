@@ -583,4 +583,60 @@
     <string name="ext_bm_yaml_clash_ads_desc">Clash YAML advertising and tracker payload automatically converted to Nova block rules.</string>
     <string name="ext_bm_acl_hysteria_title">Hysteria Direct ACL (.acl)</string>
     <string name="ext_bm_acl_hysteria_desc">ACL bypass rules for Iranian hosts parsed directly into Nova direct routing rules.</string>
+    <string name="ext_c4u_dat_security_ip_title">Security IP Ranges (.dat)</string>
+    <string name="ext_c4u_dat_security_ip_desc">Chocolate4U CIDR blocklist for malicious hosts, botnets, and phishing servers (geoip security-ip.dat).</string>
+
+    <!-- Reliability Status, Auto-Heal, Tour, Aether Limits & Extensions v2 -->
+    <string name="status_recovering">Recovering…</string>
+    <string name="status_waiting_network_badge">Waiting for network</string>
+    <string name="status_optimizing_connection">Optimizing connection…</string>
+    <string name="status_applying_changes">Applying changes…</string>
+
+    <string name="settings_auto_heal">Auto-heal stalled connections</string>
+    <string name="settings_auto_heal_desc">Detects frozen connections when switching apps or after standby and recovers automatically</string>
+    <string name="settings_auto_heal_sensitivity">Auto-heal sensitivity</string>
+    <string name="auto_heal_normal">Normal</string>
+    <string name="auto_heal_aggressive">Aggressive</string>
+    <string name="auto_heal_battery_saver">Battery saver</string>
+    <string name="settings_dynamic_color_requires_android_12">Needs Android 12+</string>
+    <string name="settings_replay_tour">Replay Feature Tour</string>
+    <string name="settings_replay_tour_desc">Walk through the power button, pause, profiles, diagnostics, and geo extensions</string>
+
+    <string name="tour_skip">Skip</string>
+    <string name="tour_next">Next</string>
+    <string name="tour_back">Back</string>
+    <string name="tour_done">Done</string>
+    <string name="tour_step_counter">Step %1$d of %2$d</string>
+    <string name="tour_power_title">One Power Button</string>
+    <string name="tour_power_body">Tap the big round power button in the center to connect or completely disconnect your VPN.</string>
+    <string name="tour_pause_title">Pause &amp; Resume</string>
+    <string name="tour_pause_body">Right below the power button while connected, Pause temporarily turns off the tunnel and keeps your session ready to resume.</string>
+    <string name="tour_route_title">Smart Auto &amp; Engine Badges</string>
+    <string name="tour_route_body">Watch which route chain and TUN engine (sing-box or hev-socks5) is active—Nova fails over automatically if a core stalls.</string>
+    <string name="tour_profiles_title">Profiles &amp; Country Picker</string>
+    <string name="tour_profiles_body">Switch exit countries or import/edit profiles in the Profiles tab. Changes reconnect the active tunnel cleanly.</string>
+    <string name="tour_stats_title">Stats &amp; Diagnostics</string>
+    <string name="tour_stats_body">Inspect live traffic, session history across all cores, DNS/IPv6 leak checks, and the last 5 Auto-Heal actions.</string>
+    <string name="tour_settings_title">Settings &amp; Geo Extensions</string>
+    <string name="tour_settings_body">Manage TUN core selection, dynamic wallpaper colors (Android 12+), unlimited geo files, and the Extensions store.</string>
+
+    <string name="diag_auto_heal_title">Recent Auto-Heal Decisions</string>
+    <string name="diag_auto_heal_empty">No auto-heal recoveries triggered in the current session.</string>
+    <string name="diag_geo_aether_limit_title">Aether Core 96 KB Rule Limit Reached</string>
+    <string name="diag_geo_aether_limit_body">Compiled %1$d total geo rules, but Aether v2.4.0 CLI flags only accept ~%2$d rules (96 KB). Switch TUN Engine to sing-box for unlimited local JSON rule-sets.</string>
+
+    <string name="geo_aether_limit_warning">Compiled %1$d rules, but Aether v2.4.0 CLI flags only load ~%2$d rules (96 KB limit). Use sing-box to apply all rules without clipping.</string>
+    <string name="geo_extensions_one_line_hint">Want one-tap rule lists from Chocolate4U or bootmortis? Open Extensions below.</string>
+
+    <string name="ext_custom_url_title">Custom Geo-Resource URL</string>
+    <string name="ext_custom_url_desc">Download any HTTPS .srs, .dat, .yaml, .txt, or .acl file directly (routed via VPN when connected)</string>
+    <string name="ext_custom_url_hint">https://example.com/rules.srs</string>
+    <string name="ext_custom_url_https_only">Only secure https:// URLs are supported</string>
+    <string name="ext_custom_url_download">Download</string>
+    <string name="ext_badge_recommended_singbox">Recommended for sing-box</string>
+    <string name="ext_badge_aether_only">Aether only</string>
+    <string name="ext_badge_creates_direct_rules">Adds DIRECT rules</string>
+    <string name="ext_installed_date">Installed %1$s</string>
+    <string name="ext_refresh_catalog">Refresh Catalog</string>
+    <string name="ext_catalog_refreshed">Catalog refreshed (%1$d remote rule-sets)</string>
 </resources>

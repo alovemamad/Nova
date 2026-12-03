@@ -23,9 +23,16 @@ import app.novavpn.ServiceLocator
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.process.CoreProcessManager
+import app.novavpn.core.reconnect.AutoHealPolicy
+import app.novavpn.core.reconnect.NetworkIdentityAction
+import app.novavpn.core.reconnect.NetworkIdentityPolicy
 import app.novavpn.core.reconnect.ReconnectActionType
 import app.novavpn.core.reconnect.ReconnectDecision
 import app.novavpn.core.reconnect.ReconnectStateMachine
+import app.novavpn.core.reconnect.SessionDurationTracker
+import app.novavpn.core.reconnect.TunFailoverDecision
+import app.novavpn.core.reconnect.TunFailoverTracker
+import app.novavpn.core.reconnect.WatchdogTrigger
 import app.novavpn.core.runCatchingCancellable
 import app.novavpn.core.tun.CoreProbeOutcome
 import app.novavpn.core.tun.SingBoxTunEngine
@@ -41,6 +48,7 @@ import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.SuggestedFixAction
+import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.TunEngineType
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
@@ -56,8 +64,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 class NovaVpnService : VpnService() {
 
@@ -68,12 +80,18 @@ class NovaVpnService : VpnService() {
     private lateinit var coordinator: TunnelLifecycleCoordinator
     private val reconnectMachine = ReconnectStateMachine()
     private val singBoxWatchdog = SingBoxWatchdog()
+    private val autoHealPolicy = AutoHealPolicy(nowMs = { SystemClock.elapsedRealtime() })
+    private val tunFailoverTracker = TunFailoverTracker(nowMs = { SystemClock.elapsedRealtime() })
+    private val networkIdentityPolicy = NetworkIdentityPolicy(elapsedMs = { SystemClock.elapsedRealtime() })
+    private val sessionDurationTracker = SessionDurationTracker(
+        elapsedMs = { SystemClock.elapsedRealtime() },
+        wallMs = { System.currentTimeMillis() }
+    )
+    private val recoveryMutex = Mutex()
+    private val fastProbeRequested = AtomicBoolean(false)
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
-
-    @Volatile
-    private var sessionStartMs: Long = 0L
 
     @Volatile
     private var connectStartedElapsedMs: Long = 0L
@@ -97,6 +115,7 @@ class NovaVpnService : VpnService() {
     private var activePhysicalNetwork: Network? = null
 
     private var telemetryJob: Job? = null
+    private var recoveryJob: Job? = null
     private var reconnectJob: Job? = null
     private var networkDebounceJob: Job? = null
     private var pauseAutoStopJob: Job? = null
@@ -160,8 +179,15 @@ class NovaVpnService : VpnService() {
                         }
                     } else if (coordinator.state == VpnState.CONNECTED) {
                         LogRepository.w("NovaVpnService", "Unexpected exit of $binaryName ($exitCode)")
-                        val decision = reconnectMachine.onCoreDied()
-                        serviceScope.launch { handleReconnectDecision(decision) }
+                        serviceScope.launch {
+                            val settings = ServiceLocator.settingsRepository.getSettings()
+                            if (settings.autoHealEnabled) {
+                                triggerFastSignalAndProbe("core_exit:$binaryName($exitCode)")
+                            } else {
+                                val decision = reconnectMachine.onCoreDied()
+                                handleReconnectDecision(decision)
+                            }
+                        }
                     }
                 }
             },
@@ -173,8 +199,7 @@ class NovaVpnService : VpnService() {
                             coordinator.stop(DropReason.CORE_EXITED, errorMessage = null, stopService = true)
                         }
                     } else if (coordinator.state == VpnState.CONNECTED) {
-                        LogRepository.w("NovaVpnService", "Fatal tunnel error ($summary); triggering immediate reconnect")
-                        // The cached gateway/endpoint just died: make the next connect skip the stale cache.
+                        LogRepository.w("NovaVpnService", "Fatal tunnel error ($summary); triggering immediate probe/recovery")
                         serviceScope.launch {
                             runCatching {
                                 val redacted = app.novavpn.domain.validation.InputValidators.redactSensitiveForLog(summary)
@@ -182,10 +207,20 @@ class NovaVpnService : VpnService() {
                                     it.copy(lastConnectFailed = true, lastConnectError = redacted)
                                 }
                             }
+                            val settings = ServiceLocator.settingsRepository.getSettings()
+                            if (settings.autoHealEnabled) {
+                                triggerFastSignalAndProbe("fatal_tunnel_error:$summary")
+                            } else {
+                                val decision = reconnectMachine.onCoreDied()
+                                handleReconnectDecision(decision)
+                            }
                         }
-                        val decision = reconnectMachine.onCoreDied()
-                        serviceScope.launch { handleReconnectDecision(decision) }
                     }
+                }
+            },
+            onFastWatchdogSignal = { reason ->
+                if (!coordinator.isUserStopping && !coordinator.isPaused && coordinator.state == VpnState.CONNECTED) {
+                    triggerFastSignalAndProbe(reason)
                 }
             }
         )
@@ -219,17 +254,36 @@ class NovaVpnService : VpnService() {
                     when {
                         coordinator.state == VpnState.CONNECTED ||
                             coordinator.state == VpnState.RECONNECTING ||
+                            coordinator.state == VpnState.RECOVERING ||
                             (forceFreshTun && (coordinator.state == VpnState.PAUSED || coordinator.state == VpnState.CONNECTING)) -> {
-                            coordinator.reconnect(
+                            executeFreshScanReconnect(
                                 useFreshScan = fresh,
                                 keepTunOpen = !forceFreshTun && settings.keepTunOnReconnect,
                                 forceFreshStart = forceFreshTun
                             )
                         }
                         coordinator.state != VpnState.CONNECTING -> {
+                            tunFailoverTracker.resetSession()
                             coordinator.start(useFreshScan = fresh)
                         }
                     }
+                }
+            }
+            ACTION_RESTART_TUN_ONLY -> {
+                serviceScope.launch {
+                    val settings = ServiceLocator.settingsRepository.getSettings()
+                    if (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.RECOVERING) {
+                        val pref = tunFailoverTracker.effectivePreferenceForSession(
+                            settings.tunEnginePreference,
+                            SingBoxTunEngine.isAvailable()
+                        )
+                        coordinator.restartTunOnly(
+                            closeTunFd = true,
+                            preferenceOverride = pref,
+                            stopOnFailure = false
+                        )
+                    }
+                    ServiceLocator.vpnController.updateRuntimeStatus { it.copy(applyingChanges = false) }
                 }
             }
             ACTION_STOP -> {
@@ -245,6 +299,8 @@ class NovaVpnService : VpnService() {
                 reconnectJob = null
                 telemetryJob?.cancel()
                 telemetryJob = null
+                recoveryJob?.cancel()
+                recoveryJob = null
                 serviceScope.launch {
                     coordinator.pause()
                 }
@@ -347,6 +403,9 @@ class NovaVpnService : VpnService() {
 
     private fun cancelBackgroundJobs() {
         singBoxWatchdog.cancel()
+        fastProbeRequested.set(false)
+        recoveryJob?.cancel()
+        recoveryJob = null
         pauseAutoStopJob?.cancel()
         pauseAutoStopJob = null
         telemetryJob?.cancel()
@@ -394,6 +453,15 @@ class NovaVpnService : VpnService() {
                     )
                 }
                 updateNotification(getString(R.string.status_connecting), isPaused = false)
+            }
+
+            override suspend fun onRecovering() {
+                telemetryJob?.cancel()
+                telemetryJob = null
+                ServiceLocator.vpnController.updateRuntimeStatus {
+                    it.copy(state = VpnState.RECOVERING, waitingForNetwork = false)
+                }
+                updateNotification(getString(R.string.status_recovering), isPaused = false)
             }
 
             override suspend fun startCoreAndProbe(
@@ -456,7 +524,8 @@ class NovaVpnService : VpnService() {
 
             override suspend fun openAndStartTun(
                 socksPort: Int,
-                auth: SessionProxyAuth?
+                auth: SessionProxyAuth?,
+                preferenceOverride: TunEnginePreference?
             ): TunnelLifecycleCoordinator.TunStepResult {
                 val settings = settingsRepo.getSettings()
                 val profile = settingsRepo.getActiveProfile()
@@ -484,12 +553,16 @@ class NovaVpnService : VpnService() {
                 val tunStartMs = SystemClock.elapsedRealtime()
                 val geo = latestCompiledGeo
                 val effectiveRoute = latestProbeReady?.route ?: profile.routeChain
+                val effectivePref = preferenceOverride ?: tunFailoverTracker.effectivePreferenceForSession(
+                    userPreference = settings.tunEnginePreference,
+                    singBoxAvailable = SingBoxTunEngine.isAvailable()
+                )
                 val tunRes = tunManager.startTun(
                     tunInterface = pfd,
                     socksPort = socksPort,
                     auth = auth,
                     profile = profile,
-                    preference = settings.tunEnginePreference,
+                    preference = effectivePref,
                     extraDirectCidrs = geo.directCidrs,
                     extraDirectDomains = geo.directDomains,
                     extraBlockCidrs = geo.blockCidrs,
@@ -515,7 +588,29 @@ class NovaVpnService : VpnService() {
                 val startDetails = tunManager.lastStartDetails
                 if (startDetails?.fellBackFromSingBox == true) {
                     singBoxWatchdog.markFallbackAlreadyHandled()
-                    controller.emitUserNotice(getString(R.string.tun_singbox_fallback_notice))
+                    val reason = startDetails.fallbackReason ?: "sing-box failed"
+                    val decision = tunFailoverTracker.recordFailureAndDecideSwitch(
+                        failingEngine = TunEngineType.SING_BOX_LIBBOX,
+                        singBoxAvailable = SingBoxTunEngine.isAvailable(),
+                        reason = reason
+                    )
+                    val msg = (decision as? TunFailoverDecision.SwitchTo)?.toastMessage
+                        ?: getString(R.string.tun_singbox_fallback_notice)
+                    controller.emitUserNotice(msg)
+                    val updatedDecisions = autoHealPolicy.recordDecision("start_failover:$reason", "switch_to_hev", "ok")
+                    controller.updateRuntimeStatus { it.copy(autoHealDecisions = updatedDecisions) }
+                } else if (startDetails?.fellBackFromHev == true) {
+                    val reason = startDetails.fallbackReason ?: "hev failed"
+                    val decision = tunFailoverTracker.recordFailureAndDecideSwitch(
+                        failingEngine = TunEngineType.HEV_SOCKS5_TUNNEL,
+                        singBoxAvailable = SingBoxTunEngine.isAvailable(),
+                        reason = reason
+                    )
+                    val msg = (decision as? TunFailoverDecision.SwitchTo)?.toastMessage
+                        ?: "hev-socks5-tunnel failed, switched to sing-box"
+                    controller.emitUserNotice(msg)
+                    val updatedDecisions = autoHealPolicy.recordDecision("start_failover:$reason", "switch_to_singbox", "ok")
+                    controller.updateRuntimeStatus { it.copy(autoHealDecisions = updatedDecisions) }
                 }
                 LogRepository.i("Timing", "TUN ($tunEngine) started in ${SystemClock.elapsedRealtime() - tunStartMs}ms")
                 return TunnelLifecycleCoordinator.TunStepResult.Ready(tunEngine)
@@ -523,7 +618,11 @@ class NovaVpnService : VpnService() {
 
             override suspend fun stopTunOnly(closeTunFd: Boolean) {
                 singBoxWatchdog.cancel()
-                runCatchingCancellable { tunManager.stopTun() }
+                runCatchingCancellable {
+                    withTimeoutOrNull(2_400L) {
+                        tunManager.stopTun()
+                    }
+                }
                 if (closeTunFd) {
                     val fd = tunInterface
                     tunInterface = null
@@ -533,11 +632,25 @@ class NovaVpnService : VpnService() {
 
             override suspend fun stopAllCoreAndTun() {
                 singBoxWatchdog.cancel()
-                runCatchingCancellable { tunManager.stopTun() }
-                val fd = tunInterface
-                tunInterface = null
-                runCatching { fd?.close() }
-                runCatchingCancellable { coreManager.stopAll() }
+                recoveryJob?.cancel()
+                recoveryJob = null
+                withContext(NonCancellable) {
+                    val completed = withTimeoutOrNull(2_500L) {
+                        runCatchingCancellable { tunManager.stopTun() }
+                        val fd = tunInterface
+                        tunInterface = null
+                        runCatching { fd?.close() }
+                        runCatchingCancellable { coreManager.stopAll() }
+                        true
+                    } ?: false
+                    if (!completed) {
+                        LogRepository.w("NovaVpnService", "Disconnect cleanup timed out; force-closing TUN fd and aborting cores")
+                        val fd = tunInterface
+                        tunInterface = null
+                        runCatching { fd?.close() }
+                        runCatching { coreManager.forceAbort() }
+                    }
+                }
             }
 
             override suspend fun onConnected(
@@ -572,27 +685,27 @@ class NovaVpnService : VpnService() {
                     LogRepository.i("ConnectSummary", summary)
                 }
                 val startDetails = tunManager.lastStartDetails
-                val fallbackPart = if (startDetails?.fellBackFromSingBox == true) {
-                    ", fallbackFrom=singbox, reason=${startDetails.fallbackReason ?: "unavailable"}"
-                } else {
-                    ""
+                val fallbackPart = when {
+                    startDetails?.fellBackFromSingBox == true -> ", fallbackFrom=singbox, reason=${startDetails.fallbackReason ?: "unavailable"}"
+                    startDetails?.fellBackFromHev == true -> ", fallbackFrom=hev, reason=${startDetails.fallbackReason ?: "failed"}"
+                    else -> ""
                 }
                 LogRepository.i(
                     "ConnectBreakdown",
                     "engine=${tunEngine.shortTag()}, engineStartMs=${startDetails?.startDurationMs ?: 0L}$fallbackPart"
                 )
-                if (!resumed && sessionStartMs > 0L) {
-                    // Preserve completed segment stats when switching cores/engines mid-session
-                    recordActiveSessionIfNeeded(DropReason.NETWORK_SWITCHED)
-                }
                 settingsRepo.setVpnActiveState(true)
                 reconnectMachine.reset()
-                if (!resumed || sessionStartMs == 0L) {
-                    sessionStartMs = System.currentTimeMillis()
+                if (!resumed) {
+                    autoHealPolicy.reset()
                 }
+                sessionDurationTracker.onConnected(routeChain = route, tunEngine = tunEngine)
                 currentConnectedRoute = route
                 currentConnectedTunEngine = tunEngine
                 refreshUnderlyingNetworks()
+                val cm = getSystemService(ConnectivityManager::class.java)
+                networkIdentityPolicy.onConnected(PausedNetworkPolicy.capturePhysicalNetworkSnapshot(cm))
+
                 controller.updateSessionProxyAuth(auth)
                 controller.updateRuntimeStatus {
                     it.copy(
@@ -610,6 +723,10 @@ class NovaVpnService : VpnService() {
                         lanShareActive = settings.shareProxyOnLan,
                         sessionProxyUser = auth?.username,
                         sessionProxyPass = auth?.password,
+                        waitingForNetwork = false,
+                        optimizingConnection = false,
+                        applyingChanges = false,
+                        autoHealDecisions = autoHealPolicy.recentDecisions(),
                         errorMessage = null,
                         suggestedFix = SuggestedFixAction.NONE
                     )
@@ -635,6 +752,21 @@ class NovaVpnService : VpnService() {
                         }
                         val fd = tunInterface?.fd ?: -1
                         if (fd < 0) return@start
+                        val failover = tunFailoverTracker.recordFailureAndDecideSwitch(
+                            failingEngine = TunEngineType.SING_BOX_LIBBOX,
+                            singBoxAvailable = SingBoxTunEngine.isAvailable(),
+                            reason = reason
+                        )
+                        if (failover is TunFailoverDecision.KeepCurrent) {
+                            LogRepository.w("NovaVpnService", "TUN failover deferred (${failover.skipReason}); entering recovery ladder")
+                            if (settings.autoHealEnabled) {
+                                triggerRecoveryAsync("singbox_fatal:$reason", isQualityPass = false)
+                            } else {
+                                val decision = reconnectMachine.onRouteStalled(DropReason.TUN_START_FAILED)
+                                handleReconnectDecision(decision)
+                            }
+                            return@start
+                        }
                         val switchRes = tunManager.switchFromSingBoxToHev(
                             tunFd = fd,
                             socksPort = socksPort,
@@ -652,12 +784,19 @@ class NovaVpnService : VpnService() {
                         )
                         switchRes.onSuccess { hevDetails ->
                             currentConnectedTunEngine = TunEngineType.HEV_SOCKS5_TUNNEL
+                            sessionDurationTracker.onEngineSwitched(TunEngineType.HEV_SOCKS5_TUNNEL)
                             LogRepository.i(
                                 "ConnectBreakdown",
                                 "engine=hev, engineStartMs=${hevDetails.startDurationMs}, fallbackFrom=singbox, reason=${hevDetails.fallbackReason ?: reason}"
                             )
-                            controller.updateRuntimeStatus { it.copy(activeTunEngine = TunEngineType.HEV_SOCKS5_TUNNEL) }
-                            controller.emitUserNotice(getString(R.string.tun_singbox_fallback_notice))
+                            val updatedDecisions = autoHealPolicy.recordDecision("singbox_fatal:$reason", "switch_to_hev", "ok")
+                            controller.updateRuntimeStatus {
+                                it.copy(
+                                    activeTunEngine = TunEngineType.HEV_SOCKS5_TUNNEL,
+                                    autoHealDecisions = updatedDecisions
+                                )
+                            }
+                            controller.emitUserNotice((failover as TunFailoverDecision.SwitchTo).toastMessage)
                             startTelemetryLoop(profile, socksPort, auth, TunEngineType.HEV_SOCKS5_TUNNEL, route)
                         }.onFailure { err ->
                             LogRepository.e("NovaVpnService", "Watchdog fallback to hev failed: ${err.message}")
@@ -671,13 +810,15 @@ class NovaVpnService : VpnService() {
 
             override suspend fun onPaused() {
                 singBoxWatchdog.cancel()
+                sessionDurationTracker.onPaused()
                 releaseLocks()
                 controller.updateRuntimeStatus {
                     it.copy(
                         state = VpnState.PAUSED,
                         activeTunEngine = TunEngineType.NONE,
                         downSpeedBps = 0L,
-                        upSpeedBps = 0L
+                        upSpeedBps = 0L,
+                        optimizingConnection = false
                     )
                 }
                 updateNotification(getString(R.string.status_paused_tap_to_resume), isPaused = true)
@@ -707,9 +848,12 @@ class NovaVpnService : VpnService() {
                 stopService: Boolean
             ) {
                 singBoxWatchdog.cancel()
+                fastProbeRequested.set(false)
                 pauseAutoStopJob?.cancel()
                 pauseAutoStopJob = null
                 pausedNetworkGuard.onResumedOrStopped()
+                networkIdentityPolicy.reset()
+                tunFailoverTracker.resetSession()
                 releaseLocks()
                 connectStartedElapsedMs = 0L
                 latestProbeReady = null
@@ -728,6 +872,9 @@ class NovaVpnService : VpnService() {
                         downSpeedBps = 0L,
                         upSpeedBps = 0L,
                         smartProbeStatus = null,
+                        waitingForNetwork = false,
+                        optimizingConnection = false,
+                        applyingChanges = false,
                         lastDropReason = reason,
                         errorMessage = errorMessage,
                         suggestedFix = suggestedFix,
@@ -950,7 +1097,7 @@ class NovaVpnService : VpnService() {
                     }
                 }
 
-                val uptime = if (sessionStartMs > 0L) (System.currentTimeMillis() - sessionStartMs) / 1000L else 0L
+                val uptime = sessionDurationTracker.currentUptimeSeconds()
 
                 controller.pushSpeedSample(downBps, upBps)
                 controller.updateRuntimeStatus {
@@ -963,37 +1110,108 @@ class NovaVpnService : VpnService() {
                     )
                 }
 
-                if (tick % 4 == 0 && powerManager?.isInteractive != false) {
+                val isScreenOn = powerManager?.isInteractive != false
+                if (tick % 4 == 0 && isScreenOn) {
                     val speedSummary = "↓ ${formatCompactRate(downBps)} · ↑ ${formatCompactRate(upBps)}"
                     updateNotification(speedSummary, isPaused = false)
                 }
 
-                val effectiveInterval = if (isSlowRoute) {
-                    maxOf(profile.pingIntervalSec, 15).coerceIn(5, 120)
+                val currentSettings = ServiceLocator.settingsRepository.getSettings()
+                if (currentSettings.autoHealEnabled) {
+                    val stallTrigger = autoHealPolicy.onTrafficBytes(
+                        txBytes = totalUp,
+                        rxBytes = totalDown,
+                        enabled = true,
+                        connectInProgress = coordinator.state == VpnState.CONNECTING || coordinator.state == VpnState.RECOVERING,
+                        isPaused = coordinator.isPaused,
+                        isScreenOn = isScreenOn
+                    )
+                    if (stallTrigger == WatchdogTrigger.OPTIMIZE_QUALITY) {
+                        LogRepository.w("AutoHeal", "TX-up / RX-0 stall for 8s; starting silent optimization pass")
+                        triggerRecoveryAsync("tx_up_rx_0_stall_8s", isQualityPass = true)
+                        return@launch
+                    }
+
+                    val probeIntervalSec = ((AutoHealPolicy.probeIntervalMs(
+                        sensitivity = currentSettings.autoHealSensitivity,
+                        isScreenOn = isScreenOn,
+                        isPaused = coordinator.isPaused
+                    ) ?: 20_000L) / 1000L).toInt().coerceAtLeast(5)
+                    val fastTriggered = fastProbeRequested.compareAndSet(true, false)
+                    val timerDue = tick % probeIntervalSec == 0
+                    if ((fastTriggered || timerDue) && pingProbeJob?.isActive != true) {
+                        pingProbeJob = launch {
+                            val result = diagnostics.verifyRealHttpsConnectivity(
+                                socksPort,
+                                auth,
+                                AutoHealPolicy.PROBE_TIMEOUT_MS
+                            )
+                            if (coordinator.isPaused || coordinator.isUserStopping) return@launch
+                            val nowAfterProbe = SystemClock.elapsedRealtime()
+                            val recentData = latestDownBps > 0L || (nowAfterProbe - latestRxAtMs < aliveDataWindowMs)
+                            val stalledNow = stallSince != 0L && latestDownBps == 0L
+                            val effectiveSuccess = result.isSuccess || (recentData && !stalledNow && !fastTriggered)
+                            val latency = result.getOrNull()
+                            if (result.isSuccess) {
+                                reconnectMachine.onPingSucceeded()
+                                controller.updateRuntimeStatus { it.copy(pingMs = latency) }
+                            } else if (effectiveSuccess) {
+                                reconnectMachine.onPingSucceeded()
+                                controller.updateRuntimeStatus { it.copy(pingMs = null) }
+                            }
+
+                            val decision = autoHealPolicy.onProbeResult(
+                                success = effectiveSuccess,
+                                latencyMs = latency,
+                                enabled = true,
+                                connectInProgress = coordinator.state == VpnState.CONNECTING || coordinator.state == VpnState.RECOVERING,
+                                isPaused = coordinator.isPaused,
+                                isScreenOn = isScreenOn
+                            )
+                            when (decision.trigger) {
+                                WatchdogTrigger.NONE -> {
+                                    if (decision.skipReason != null) {
+                                        LogRepository.d("AutoHeal", "Probe skip=${decision.skipReason} baseline=${decision.baselineMs}ms fail=${decision.failureRatePct}%")
+                                    }
+                                }
+                                WatchdogTrigger.RECOVER_DEAD -> {
+                                    LogRepository.w("AutoHeal", "Dead data plane detected (fail=${decision.failureRatePct}%); starting 4-step recovery ladder")
+                                    triggerRecoveryAsync("dead_data_plane", isQualityPass = false)
+                                    telemetryJob?.cancel()
+                                }
+                                WatchdogTrigger.OPTIMIZE_QUALITY -> {
+                                    LogRepository.w("AutoHeal", "Degraded quality detected (baseline=${decision.baselineMs}ms fail=${decision.failureRatePct}%); optimizing")
+                                    triggerRecoveryAsync("degraded_quality", isQualityPass = true)
+                                    telemetryJob?.cancel()
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    profile.pingIntervalSec.coerceIn(5, 120)
-                }
-                if (tick % effectiveInterval == 0 && pingProbeJob?.isActive != true) {
-                    pingProbeJob = launch {
-                        val result = diagnostics.verifyRealHttpsConnectivity(socksPort, auth, probeTimeoutMs)
-                        if (coordinator.isPaused || coordinator.isUserStopping) return@launch
-                        val nowAfterProbe = SystemClock.elapsedRealtime()
-                        val recentData = latestDownBps > 0L || (nowAfterProbe - latestRxAtMs < aliveDataWindowMs)
-                        val stalledNow = stallSince != 0L && latestDownBps == 0L
-                        if (result.isSuccess) {
-                            reconnectMachine.onPingSucceeded()
-                            controller.updateRuntimeStatus { it.copy(pingMs = result.getOrNull()) }
-                        } else if (recentData && !stalledNow) {
-                            // Active downlink traffic is flowing; probe timeout is likely link saturation rather than a dead tunnel
-                            reconnectMachine.onPingSucceeded()
-                            controller.updateRuntimeStatus { it.copy(pingMs = null) }
-                        } else {
-                            val decision = reconnectMachine.onPingFailed()
-                            if (decision.action != ReconnectActionType.NONE) {
-                                // Never run stop/reconnect inside telemetryJob (it cancels telemetryJob).
-                                // Dispatch to a sibling job on serviceScope and cancel telemetry cleanly.
-                                serviceScope.launch { handleReconnectDecision(decision) }
-                                telemetryJob?.cancel()
+                    val effectiveInterval = if (isSlowRoute) {
+                        maxOf(profile.pingIntervalSec, 15).coerceIn(5, 120)
+                    } else {
+                        profile.pingIntervalSec.coerceIn(5, 120)
+                    }
+                    if (tick % effectiveInterval == 0 && pingProbeJob?.isActive != true) {
+                        pingProbeJob = launch {
+                            val result = diagnostics.verifyRealHttpsConnectivity(socksPort, auth, probeTimeoutMs)
+                            if (coordinator.isPaused || coordinator.isUserStopping) return@launch
+                            val nowAfterProbe = SystemClock.elapsedRealtime()
+                            val recentData = latestDownBps > 0L || (nowAfterProbe - latestRxAtMs < aliveDataWindowMs)
+                            val stalledNow = stallSince != 0L && latestDownBps == 0L
+                            if (result.isSuccess) {
+                                reconnectMachine.onPingSucceeded()
+                                controller.updateRuntimeStatus { it.copy(pingMs = result.getOrNull()) }
+                            } else if (recentData && !stalledNow) {
+                                reconnectMachine.onPingSucceeded()
+                                controller.updateRuntimeStatus { it.copy(pingMs = null) }
+                            } else {
+                                val decision = reconnectMachine.onPingFailed()
+                                if (decision.action != ReconnectActionType.NONE) {
+                                    serviceScope.launch { handleReconnectDecision(decision) }
+                                    telemetryJob?.cancel()
+                                }
                             }
                         }
                     }
@@ -1002,32 +1220,219 @@ class NovaVpnService : VpnService() {
         }
     }
 
-    private suspend fun recordActiveSessionIfNeeded(reason: DropReason) {
-        val startMs = sessionStartMs
-        if (startMs <= 0L) return
-        sessionStartMs = 0L
-        val prev = ServiceLocator.vpnController.status.value
-        val elapsedWallSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
-        val durationSec = maxOf(prev.uptimeSeconds, elapsedWallSec)
-        val hasTraffic = prev.sessionDownBytes > 0L || prev.sessionUpBytes > 0L
-        if (durationSec >= 1L || hasTraffic) {
-            val engine = prev.activeTunEngine.takeIf { it != TunEngineType.NONE } ?: currentConnectedTunEngine
-            val route = currentConnectedRoute ?: prev.activeRoute
-            ServiceLocator.statsRepository.recordSession(
-                SessionRecord(
-                    id = UUID.randomUUID().toString(),
-                    profileName = prev.activeProfileName.ifBlank { "Nova" },
-                    routeChain = route,
-                    tunEngine = engine,
-                    startedAtMs = startMs,
-                    durationSec = durationSec.coerceAtLeast(1L),
-                    downloadBytes = prev.sessionDownBytes,
-                    uploadBytes = prev.sessionUpBytes,
-                    exitCountryCode = prev.exitCountryCode,
-                    dropReason = reason
-                )
+    private fun triggerFastSignalAndProbe(reason: String) {
+        autoHealPolicy.onFastSignal(reason)
+        fastProbeRequested.set(true)
+        LogRepository.d("AutoHeal", "Fast signal received ($reason); requesting immediate 4s probe")
+        serviceScope.launch {
+            if (coordinator.isUserStopping || coordinator.isPaused || coordinator.state != VpnState.CONNECTED) {
+                return@launch
+            }
+            val result = ServiceLocator.diagnosticsEngine.verifyRealHttpsConnectivity(
+                coordinator.activeSocksPort,
+                coordinator.activeAuth,
+                AutoHealPolicy.PROBE_TIMEOUT_MS
             )
+            if (coordinator.isUserStopping || coordinator.isPaused || coordinator.state != VpnState.CONNECTED) {
+                return@launch
+            }
+            val pm = getSystemService(PowerManager::class.java)
+            val isScreenOn = pm?.isInteractive != false
+            val decision = autoHealPolicy.onProbeResult(
+                success = result.isSuccess,
+                latencyMs = result.getOrNull(),
+                enabled = ServiceLocator.settingsRepository.getSettings().autoHealEnabled,
+                connectInProgress = coordinator.state == VpnState.CONNECTING || coordinator.state == VpnState.RECOVERING,
+                isPaused = coordinator.isPaused,
+                isScreenOn = isScreenOn
+            )
+            if (decision.trigger == WatchdogTrigger.RECOVER_DEAD) {
+                triggerRecoveryAsync("fast_signal:$reason", isQualityPass = false)
+            }
         }
+    }
+
+    private fun triggerRecoveryAsync(reason: String, isQualityPass: Boolean) {
+        if (recoveryJob?.isActive == true) return
+        recoveryJob = serviceScope.launch {
+            runRecoveryLadder(reason = reason, isQualityPass = isQualityPass)
+        }
+    }
+
+    private suspend fun executeFreshScanReconnect(
+        useFreshScan: Boolean,
+        keepTunOpen: Boolean,
+        forceFreshStart: Boolean
+    ) {
+        coordinator.reconnect(
+            useFreshScan = useFreshScan,
+            keepTunOpen = keepTunOpen,
+            forceFreshStart = forceFreshStart
+        )
+        ServiceLocator.vpnController.updateRuntimeStatus { it.copy(applyingChanges = false) }
+    }
+
+    private suspend fun runRecoveryLadder(reason: String, isQualityPass: Boolean) = recoveryMutex.withLock {
+        if (coordinator.isUserStopping || coordinator.isPaused) return@withLock
+        val controller = ServiceLocator.vpnController
+        val diagnostics = ServiceLocator.diagnosticsEngine
+        val settingsRepo = ServiceLocator.settingsRepository
+        val settings = settingsRepo.getSettings()
+        if (!settings.autoHealEnabled) return@withLock
+
+        val profile = settingsRepo.getActiveProfile()
+        val route = currentConnectedRoute ?: profile.routeChain
+
+        if (isQualityPass) {
+            controller.updateRuntimeStatus { it.copy(optimizingConnection = true) }
+        } else {
+            if (!coordinator.enterRecovering()) return@withLock
+        }
+
+        suspend fun recordAndPublish(step: String, outcome: String, latencyMs: Int? = null) {
+            val list = autoHealPolicy.recordDecision(reason, step, outcome, latencyMs)
+            LogRepository.i("AutoHeal", "reason=$reason step=$step outcome=$outcome latency=${latencyMs ?: -1}ms")
+            controller.updateRuntimeStatus {
+                it.copy(optimizingConnection = false, autoHealDecisions = list)
+            }
+        }
+
+        try {
+            // Step 1: Validate core via 4s SOCKS probe; if dead, restart core only with cached->hedged fast-connect
+            val coreAliveBefore = diagnostics.verifyRealHttpsConnectivity(
+                coordinator.activeSocksPort,
+                coordinator.activeAuth,
+                AutoHealPolicy.PROBE_TIMEOUT_MS
+            )
+            if (coreAliveBefore.isFailure) {
+                val coreStep = coordinator.restartCoreOnly(useFreshScan = false)
+                if (coreStep is TunnelLifecycleCoordinator.CoreStepResult.Ready) {
+                    val afterCoreRestart = diagnostics.verifyRealHttpsConnectivity(
+                        coreStep.socksPort,
+                        coreStep.auth,
+                        AutoHealPolicy.PROBE_TIMEOUT_MS
+                    )
+                    if (afterCoreRestart.isSuccess && !isQualityPass) {
+                        val engineNow = tunManager.activeEngineType.takeIf { it != TunEngineType.NONE }
+                            ?: currentConnectedTunEngine
+                        coordinator.restoreConnectedAfterRecovery(engineNow, afterCoreRestart.getOrNull())
+                        recordAndPublish("step1_restart_core", "recovered", afterCoreRestart.getOrNull())
+                        return@withLock
+                    }
+                }
+            } else if (!isQualityPass && !reason.startsWith("tx_up_rx_0") && !reason.startsWith("singbox_fatal")) {
+                val engineNow = tunManager.activeEngineType.takeIf { it != TunEngineType.NONE }
+                    ?: currentConnectedTunEngine
+                coordinator.restoreConnectedAfterRecovery(engineNow, coreAliveBefore.getOrNull())
+                recordAndPublish("step1_validate_core", "recovered", coreAliveBefore.getOrNull())
+                return@withLock
+            }
+
+            if (coordinator.isUserStopping || coordinator.isPaused) return@withLock
+
+            // Step 2: Restart only the TUN engine on the active core
+            val currentPref = tunFailoverTracker.effectivePreferenceForSession(
+                settings.tunEnginePreference,
+                SingBoxTunEngine.isAvailable()
+            )
+            val tunRestartRes = coordinator.restartTunOnly(
+                closeTunFd = false,
+                preferenceOverride = currentPref,
+                stopOnFailure = false
+            )
+            if (tunRestartRes is TunnelLifecycleCoordinator.TunStepResult.Ready) {
+                val probeAfterTun = diagnostics.verifyRealHttpsConnectivity(
+                    coordinator.activeSocksPort,
+                    coordinator.activeAuth,
+                    AutoHealPolicy.PROBE_TIMEOUT_MS
+                )
+                if (probeAfterTun.isSuccess) {
+                    recordAndPublish("step2_restart_tun", "recovered", probeAfterTun.getOrNull())
+                    return@withLock
+                }
+            }
+
+            if (coordinator.isUserStopping || coordinator.isPaused) return@withLock
+
+            // Step 3: Switch TUN engine sing-box <-> hev via TunFailoverTracker
+            val failingEngine = currentConnectedTunEngine.takeIf { it != TunEngineType.NONE }
+                ?: tunManager.activeEngineType
+            val failover = tunFailoverTracker.recordFailureAndDecideSwitch(
+                failingEngine = failingEngine,
+                singBoxAvailable = SingBoxTunEngine.isAvailable(),
+                reason = reason
+            )
+            if (failover is TunFailoverDecision.SwitchTo) {
+                val switchPref = when (failover.targetEngine) {
+                    TunEngineType.HEV_SOCKS5_TUNNEL ->
+                        if (settings.tunEnginePreference == TunEnginePreference.HEV_SOCKS5_TCP_ONLY) {
+                            TunEnginePreference.HEV_SOCKS5_TCP_ONLY
+                        } else {
+                            TunEnginePreference.HEV_SOCKS5_ONLY
+                        }
+                    TunEngineType.SING_BOX_LIBBOX -> TunEnginePreference.SINGBOX_ONLY
+                    TunEngineType.NONE -> settings.tunEnginePreference
+                }
+                val switchRes = coordinator.restartTunOnly(
+                    closeTunFd = false,
+                    preferenceOverride = switchPref,
+                    stopOnFailure = false
+                )
+                if (switchRes is TunnelLifecycleCoordinator.TunStepResult.Ready) {
+                    sessionDurationTracker.onEngineSwitched(switchRes.engineType)
+                    controller.emitUserNotice(failover.toastMessage)
+                    val probeAfterSwitch = diagnostics.verifyRealHttpsConnectivity(
+                        coordinator.activeSocksPort,
+                        coordinator.activeAuth,
+                        AutoHealPolicy.PROBE_TIMEOUT_MS
+                    )
+                    if (probeAfterSwitch.isSuccess) {
+                        recordAndPublish(
+                            "step3_switch_${switchRes.engineType.shortTag()}",
+                            "recovered",
+                            probeAfterSwitch.getOrNull()
+                        )
+                        return@withLock
+                    }
+                }
+            }
+
+            if (coordinator.isUserStopping || coordinator.isPaused) return@withLock
+
+            // Step 4: Full reconnect with fresh scan (shared with manual bolt button)
+            executeFreshScanReconnect(
+                useFreshScan = true,
+                keepTunOpen = settings.keepTunOnReconnect,
+                forceFreshStart = false
+            )
+            val finalOutcome = if (coordinator.state == VpnState.CONNECTED) "recovered" else "failed"
+            recordAndPublish("step4_fresh_scan_reconnect", finalOutcome, null)
+        } finally {
+            controller.updateRuntimeStatus { it.copy(optimizingConnection = false) }
+        }
+    }
+
+    private suspend fun recordActiveSessionIfNeeded(reason: DropReason) {
+        val finished = sessionDurationTracker.finishAndReset() ?: return
+        val prev = ServiceLocator.vpnController.status.value
+        val engine = prev.activeTunEngine.takeIf { it != TunEngineType.NONE }
+            ?: finished.tunEngine.takeIf { it != TunEngineType.NONE }
+            ?: currentConnectedTunEngine
+        val route = currentConnectedRoute ?: finished.routeChain
+        ServiceLocator.statsRepository.recordSession(
+            SessionRecord(
+                id = UUID.randomUUID().toString(),
+                profileName = prev.activeProfileName.ifBlank { "Nova" },
+                routeChain = route,
+                tunEngine = engine,
+                startedAtMs = finished.startedAtWallMs,
+                durationSec = finished.durationSec,
+                downloadBytes = prev.sessionDownBytes,
+                uploadBytes = prev.sessionUpBytes,
+                exitCountryCode = prev.exitCountryCode,
+                dropReason = reason
+            )
+        )
     }
 
     private suspend fun demoteFailingRouteForSwitch() {
@@ -1240,19 +1645,31 @@ class NovaVpnService : VpnService() {
                 }
                 // Only mark offline if no non-VPN underlying network remains
                 val remaining = ConnectivityHelper.underlyingNetworkCapabilities(cm)
-                if (remaining != null) return
                 networkDebounceJob?.cancel()
                 networkDebounceJob = serviceScope.launch {
-                    delay(1_000L)
-                    if (!coordinator.isUserStopping && ConnectivityHelper.underlyingNetworkCapabilities(cm) == null) {
-                        val decision = reconnectMachine.onNetworkLost()
-                        handleReconnectDecision(decision)
+                    delay(600L)
+                    if (coordinator.isUserStopping || coordinator.isPaused) return@launch
+                    val stillPresent = ConnectivityHelper.underlyingNetworkCapabilities(cm) != null
+                    when (val action = networkIdentityPolicy.onNetworkLost(stillPresent)) {
+                        is NetworkIdentityAction.EnterWaitingForNetwork -> {
+                            ServiceLocator.vpnController.updateRuntimeStatus {
+                                it.copy(
+                                    state = VpnState.RECONNECTING,
+                                    waitingForNetwork = true,
+                                    lastDropReason = DropReason.NETWORK_LOST
+                                )
+                            }
+                            updateNotification(getString(R.string.status_waiting_network), isPaused = false)
+                        }
+                        else -> Unit
                     }
                 }
             }
         }
         networkCallback = cb
-        pausedNetworkGuard.onCallbackRegistered(PausedNetworkPolicy.capturePhysicalNetworkSnapshot(cm))
+        val initialSnapshot = PausedNetworkPolicy.capturePhysicalNetworkSnapshot(cm)
+        pausedNetworkGuard.onCallbackRegistered(initialSnapshot)
+        networkIdentityPolicy.onConnected(initialSnapshot)
         runCatching { cm.registerDefaultNetworkCallback(cb) }
     }
 
@@ -1302,18 +1719,54 @@ class NovaVpnService : VpnService() {
         network: Network,
         knownCaps: NetworkCapabilities? = null
     ) {
-        networkDebounceJob?.cancel()
-        networkDebounceJob = serviceScope.launch {
-            delay(1_000L)
-            if (coordinator.isUserStopping) return@launch
-            val caps = knownCaps ?: cm.getNetworkCapabilities(network) ?: ConnectivityHelper.underlyingNetworkCapabilities(cm)
-            if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@launch
-            refreshUnderlyingNetworks(network)
-            val key = ConnectivityHelper.keyForCapabilities(applicationContext, caps)
-            val decision = reconnectMachine.onNetworkAvailable(key)
-            if (decision.action != ReconnectActionType.NONE) {
-                handleReconnectDecision(decision)
+        val capsNow = knownCaps ?: cm.getNetworkCapabilities(network) ?: ConnectivityHelper.underlyingNetworkCapabilities(cm)
+        if (capsNow == null || capsNow.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+        val validatedNow = capsNow.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val snapshotNow = PausedNetworkPolicy.capturePhysicalNetworkSnapshot(cm)
+        when (val immediate = networkIdentityPolicy.onNetworkEvaluated(snapshotNow, validatedNow)) {
+            is NetworkIdentityAction.NoOp -> {
+                refreshUnderlyingNetworks(network)
             }
+            is NetworkIdentityAction.ScheduleIdentityConfirm -> {
+                networkDebounceJob?.cancel()
+                networkDebounceJob = serviceScope.launch {
+                    delay(immediate.delayMs.coerceAtLeast(NetworkIdentityPolicy.IDENTITY_CHANGE_SETTLE_MS))
+                    if (coordinator.isUserStopping || coordinator.isPaused) return@launch
+                    val settledCaps = ConnectivityHelper.underlyingNetworkCapabilities(cm) ?: return@launch
+                    val settledValidated = settledCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val settledSnap = PausedNetworkPolicy.capturePhysicalNetworkSnapshot(cm)
+                    when (val confirmed = networkIdentityPolicy.onNetworkEvaluated(settledSnap, settledValidated)) {
+                        is NetworkIdentityAction.TriggerReconnect -> {
+                            LogRepository.i("NovaVpnService", "Confirmed network transition (${confirmed.reason}); reconnecting")
+                            refreshUnderlyingNetworks()
+                            ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
+                            val settings = ServiceLocator.settingsRepository.getSettings()
+                            executeFreshScanReconnect(
+                                useFreshScan = false,
+                                keepTunOpen = settings.keepTunOnReconnect,
+                                forceFreshStart = false
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+            is NetworkIdentityAction.TriggerReconnect -> {
+                networkDebounceJob?.cancel()
+                networkDebounceJob = serviceScope.launch {
+                    if (coordinator.isUserStopping || coordinator.isPaused) return@launch
+                    LogRepository.i("NovaVpnService", "Validated network returned (${immediate.reason}); reconnecting")
+                    refreshUnderlyingNetworks(network)
+                    ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
+                    val settings = ServiceLocator.settingsRepository.getSettings()
+                    executeFreshScanReconnect(
+                        useFreshScan = false,
+                        keepTunOpen = settings.keepTunOnReconnect,
+                        forceFreshStart = false
+                    )
+                }
+            }
+            is NetworkIdentityAction.EnterWaitingForNetwork -> Unit
         }
     }
 
@@ -1375,6 +1828,7 @@ class NovaVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "app.novavpn.ACTION_START"
+        const val ACTION_RESTART_TUN_ONLY = "app.novavpn.ACTION_RESTART_TUN_ONLY"
         const val ACTION_STOP = "app.novavpn.ACTION_STOP"
         const val ACTION_PAUSE = "app.novavpn.ACTION_PAUSE"
         const val ACTION_RESUME = "app.novavpn.ACTION_RESUME"

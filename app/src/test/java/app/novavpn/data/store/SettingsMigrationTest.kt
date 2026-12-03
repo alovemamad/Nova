@@ -188,7 +188,7 @@ class SettingsMigrationTest {
             TunEngineManager.resolveEngineTypes(TunEnginePreference.SINGBOX_ONLY, singBoxAvailable = true)
         )
         assertEquals(
-            listOf(TunEngineType.HEV_SOCKS5_TUNNEL),
+            listOf(TunEngineType.HEV_SOCKS5_TUNNEL, TunEngineType.SING_BOX_LIBBOX),
             TunEngineManager.resolveEngineTypes(TunEnginePreference.HEV_SOCKS5_ONLY, singBoxAvailable = true)
         )
         assertEquals(

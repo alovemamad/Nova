@@ -105,7 +105,7 @@ private fun NovaOrbControl(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val isConnected = vpnState == VpnState.CONNECTED
-    val isBusy = vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING
+    val isBusy = vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING || vpnState == VpnState.RECOVERING
     val isError = vpnState == VpnState.ERROR
     val isPaused = vpnState == VpnState.PAUSED
     val animateMotion = (isConnected || isBusy) && isResumed
@@ -271,7 +271,7 @@ private fun NovaZedGlassControl(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val isConnected = vpnState == VpnState.CONNECTED
-    val isBusy = vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING
+    val isBusy = vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING || vpnState == VpnState.RECOVERING
     val isPaused = vpnState == VpnState.PAUSED
     val isError = vpnState == VpnState.ERROR
     val animateMotion = (isConnected || isBusy) && isResumed
@@ -477,7 +477,7 @@ private fun NovaSwitchControl(
     val look = LocalGlassLook.current
     val wallBackdrop = LocalGlassChrome.current?.wall
     val density = LocalDensity.current
-    val isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING
+    val isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING || vpnState == VpnState.RECOVERING
     val source = remember { MutableInteractionSource() }
     val startPx = with(density) { 8.dp.toPx() }
     val endPx = with(density) { 74.dp.toPx() }

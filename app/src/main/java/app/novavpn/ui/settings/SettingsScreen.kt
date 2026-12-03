@@ -82,6 +82,7 @@ import app.novavpn.data.store.GeoDiagnosticsState
 import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.AppThemeMode
+import app.novavpn.domain.model.AutoHealSensitivity
 import app.novavpn.domain.model.DigitMode
 import app.novavpn.domain.model.ExtensionCatalog
 import app.novavpn.domain.model.GeoResourceItem
@@ -105,6 +106,7 @@ import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
 import app.novavpn.ui.glass.GlassRow
 import app.novavpn.ui.glass.GlassSegmented
+import app.novavpn.ui.glass.GlassSwitch
 import app.novavpn.ui.glass.GlassSwitchRow
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
@@ -179,6 +181,7 @@ fun SettingsScreen(
         onUpdateSettings { it.copy(debugConnections = enabled) }
     },
     onOpenExtensions: () -> Unit = {},
+    onReplayTour: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
 ) {
@@ -432,6 +435,39 @@ fun SettingsScreen(
                 }
                 GlassDivider()
                 GlassSwitchRow(
+                    title = stringResource(R.string.settings_auto_heal),
+                    subtitle = stringResource(R.string.settings_auto_heal_desc),
+                    icon = GlassIcons.Bolt,
+                    checked = settings.autoHealEnabled,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(autoHealEnabled = checked) } },
+                    modifier = Modifier.testTag("settings_auto_heal_switch")
+                )
+                AnimatedVisibility(visible = settings.autoHealEnabled) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_auto_heal_sensitivity),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.textSecondary
+                        )
+                        GlassSegmented(
+                            options = listOf(
+                                AutoHealSensitivity.NORMAL to stringResource(R.string.auto_heal_normal),
+                                AutoHealSensitivity.AGGRESSIVE to stringResource(R.string.auto_heal_aggressive),
+                                AutoHealSensitivity.BATTERY_SAVER to stringResource(R.string.auto_heal_battery_saver)
+                            ),
+                            selected = settings.autoHealSensitivity,
+                            onSelect = { mode -> onUpdateSettings { it.copy(autoHealSensitivity = mode) } },
+                            modifier = Modifier.testTag("settings_auto_heal_sensitivity")
+                        )
+                    }
+                }
+                GlassDivider()
+                GlassSwitchRow(
                     title = stringResource(R.string.settings_prefer_last),
                     subtitle = stringResource(R.string.settings_prefer_last_desc),
                     icon = GlassIcons.Speed,
@@ -625,8 +661,8 @@ fun SettingsScreen(
 
                 }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    GlassDivider()
+                GlassDivider()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     GlassSwitchRow(
                         title = stringResource(R.string.settings_dynamic_color),
                         subtitle = stringResource(
@@ -635,7 +671,8 @@ fun SettingsScreen(
                         ),
                         icon = GlassIcons.Palette,
                         checked = settings.dynamicColor,
-                        onCheckedChange = { checked -> onUpdateSettings { it.copy(dynamicColor = checked) } }
+                        onCheckedChange = { checked -> onUpdateSettings { it.copy(dynamicColor = checked) } },
+                        modifier = Modifier.testTag("settings_dynamic_color_switch")
                     )
                     if (settings.dynamicColor) {
                         val scheme = MaterialTheme.colorScheme
@@ -656,6 +693,22 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                } else {
+                    GlassRow(
+                        title = stringResource(R.string.settings_dynamic_color),
+                        subtitle = stringResource(R.string.settings_dynamic_color_requires_android_12),
+                        icon = GlassIcons.Palette,
+                        onClick = null,
+                        modifier = Modifier
+                            .alpha(0.55f)
+                            .testTag("settings_dynamic_color_disabled_row")
+                    ) {
+                        GlassSwitch(
+                            checked = false,
+                            onCheckedChange = null,
+                            enabled = false
+                        )
                     }
                 }
 
@@ -1110,6 +1163,14 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.about_engines_list),
                     icon = GlassIcons.Code,
                     modifier = Modifier.tvReadOnlyFocusable(RoundedCornerShape(14.dp))
+                )
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.settings_replay_tour),
+                    subtitle = stringResource(R.string.settings_replay_tour_desc),
+                    icon = GlassIcons.Sparkles,
+                    onClick = onReplayTour,
+                    modifier = Modifier.testTag("settings_replay_tour_row")
                 )
                 GlassDivider()
                 GlassRow(

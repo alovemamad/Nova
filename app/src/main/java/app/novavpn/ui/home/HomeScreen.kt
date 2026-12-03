@@ -168,7 +168,7 @@ fun HomeScreen(
 
     val stateColor = when (status.state) {
         VpnState.CONNECTED -> look.accent
-        VpnState.CONNECTING, VpnState.RECONNECTING -> look.secondaryAccent
+        VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.RECOVERING -> look.secondaryAccent
         VpnState.PAUSED -> look.warning
         VpnState.ERROR -> look.danger
         VpnState.DISCONNECTED -> look.textSecondary
@@ -178,6 +178,7 @@ fun HomeScreen(
         VpnState.CONNECTED -> stringResource(R.string.status_connected)
         VpnState.CONNECTING -> stringResource(R.string.status_connecting)
         VpnState.RECONNECTING -> stringResource(R.string.status_reconnecting_attempt, status.reconnectAttempt)
+        VpnState.RECOVERING -> stringResource(R.string.status_recovering)
         VpnState.PAUSED -> stringResource(R.string.status_paused_tap_to_resume)
         VpnState.ERROR -> stringResource(R.string.status_error)
         VpnState.DISCONNECTED -> stringResource(R.string.status_disconnected)
@@ -295,6 +296,27 @@ fun HomeScreen(
                         GlassBadge(
                             text = status.smartProbeStatus,
                             color = look.secondaryAccent
+                        )
+                    }
+                    if (status.waitingForNetwork) {
+                        GlassBadge(
+                            text = stringResource(R.string.status_waiting_network_badge),
+                            color = look.warning,
+                            modifier = Modifier.testTag("home_waiting_network_badge")
+                        )
+                    }
+                    if (status.optimizingConnection) {
+                        GlassBadge(
+                            text = stringResource(R.string.status_optimizing_connection),
+                            color = look.secondaryAccent,
+                            modifier = Modifier.testTag("home_optimizing_badge")
+                        )
+                    }
+                    if (status.applyingChanges) {
+                        GlassBadge(
+                            text = stringResource(R.string.status_applying_changes),
+                            color = look.accent,
+                            modifier = Modifier.testTag("home_applying_changes_badge")
                         )
                     }
                 }

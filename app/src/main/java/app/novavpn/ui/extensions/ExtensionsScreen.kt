@@ -69,6 +69,8 @@ import app.novavpn.ui.theme.JetBrainsMonoFamily
 import app.novavpn.ui.theme.fmtDigits
 import app.novavpn.ui.theme.formatBytes
 import com.example.R
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private enum class ExtensionFilter {
@@ -85,6 +87,10 @@ fun ExtensionsScreen(
     settings: AppSettings,
     geoResources: List<GeoResourceItem>,
     installingIds: Set<String>,
+    discoveredPlugins: List<ExtensionPlugin> = emptyList(),
+    isRefreshingCatalog: Boolean = false,
+    onRefreshCatalog: () -> Unit = {},
+    onInstallCustomUrl: (String) -> Unit = {},
     onInstallPlugin: (ExtensionPlugin) -> Unit,
     onInstallRecommendedPack: (List<ExtensionPlugin>) -> Unit,
     onDeleteResource: (String) -> Unit,
@@ -107,15 +113,31 @@ fun ExtensionsScreen(
 
     var selectedFilter by remember(usesSingBox) { mutableStateOf(ExtensionFilter.RECOMMENDED) }
     var searchQuery by remember { mutableStateOf("") }
+    var customUrlInput by remember { mutableStateOf("") }
+    var customUrlError by remember { mutableStateOf<String?>(null) }
+    val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
+
+    val allCatalogPlugins = remember(discoveredPlugins) {
+        val seenFiles = HashSet<String>()
+        buildList {
+            ExtensionCatalog.plugins.forEach { plugin ->
+                if (seenFiles.add(plugin.fileName.lowercase(Locale.US))) add(plugin)
+            }
+            discoveredPlugins.forEach { plugin ->
+                if (seenFiles.add(plugin.fileName.lowercase(Locale.US))) add(plugin)
+            }
+        }
+    }
 
     val recommendedPack = remember(settings.tunEnginePreference, singBoxAvailable) {
         ExtensionCatalog.recommendedPack(settings.tunEnginePreference, singBoxAvailable)
     }
 
-    val installedByPluginId = remember(geoResources) {
-        ExtensionCatalog.plugins.associate { plugin ->
+    val installedByPluginId = remember(geoResources, allCatalogPlugins) {
+        allCatalogPlugins.associate { plugin ->
             val match = geoResources.firstOrNull { res ->
                 res.sourceUrl == plugin.downloadUrl ||
+                    (res.sourceUrl != null && res.sourceUrl in plugin.mirrorUrls) ||
                     res.name.equals(plugin.fileName, ignoreCase = true)
             }
             plugin.id to match
@@ -134,13 +156,15 @@ fun ExtensionsScreen(
     }
 
     val filteredPlugins = remember(
+        allCatalogPlugins,
         selectedFilter,
         searchQuery,
         settings.tunEnginePreference,
-        singBoxAvailable
+        singBoxAvailable,
+        usesSingBox
     ) {
         val q = searchQuery.trim().lowercase(Locale.US)
-        ExtensionCatalog.plugins.filter { plugin ->
+        val filtered = allCatalogPlugins.filter { plugin ->
             val matchesFilter = when (selectedFilter) {
                 ExtensionFilter.RECOMMENDED -> ExtensionCatalog.isRecommendedFor(
                     plugin,
@@ -156,9 +180,11 @@ fun ExtensionsScreen(
                 plugin.fileName.lowercase(Locale.US).contains(q) ||
                 plugin.repoOwner.lowercase(Locale.US).contains(q) ||
                 plugin.repoName.lowercase(Locale.US).contains(q) ||
-                plugin.tagsSummary.lowercase(Locale.US).contains(q)
+                plugin.tagsSummary.lowercase(Locale.US).contains(q) ||
+                (plugin.customTitle?.lowercase(Locale.US)?.contains(q) == true)
             matchesFilter && matchesSearch
         }
+        ExtensionCatalog.sortPluginsForCore(filtered, usesSingBox)
     }
 
     LazyColumn(
@@ -253,29 +279,118 @@ fun ExtensionsScreen(
                         color = look.textSecondary
                     )
                     val packComplete = missingRecommended.isEmpty()
-                    GlassCapsuleButton(
-                        text = when {
-                            anyRecommendedInstalling -> stringResource(R.string.ext_installing)
-                            packComplete -> stringResource(R.string.ext_recommended_pack_installed)
-                            else -> fmtDigits(
-                                stringResource(
-                                    R.string.ext_install_recommended_pack,
-                                    missingRecommended.size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassCapsuleButton(
+                            text = when {
+                                anyRecommendedInstalling -> stringResource(R.string.ext_installing)
+                                packComplete -> stringResource(R.string.ext_recommended_pack_installed)
+                                else -> fmtDigits(
+                                    stringResource(
+                                        R.string.ext_install_recommended_pack,
+                                        missingRecommended.size
+                                    )
                                 )
+                            },
+                            icon = if (packComplete) GlassIcons.CheckCircle else GlassIcons.Download,
+                            prominent = !packComplete,
+                            tint = if (packComplete) look.success else look.accent,
+                            onClick = {
+                                if (!packComplete && !anyRecommendedInstalling) {
+                                    onInstallRecommendedPack(missingRecommended)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("extensions_install_recommended_button")
+                        )
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.ext_refresh_catalog),
+                            icon = GlassIcons.Refresh,
+                            onClick = {
+                                if (!isRefreshingCatalog) onRefreshCatalog()
+                            },
+                            modifier = Modifier.testTag("extensions_refresh_catalog_button")
+                        )
+                        if (isRefreshingCatalog) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = look.accent
                             )
-                        },
-                        icon = if (packComplete) GlassIcons.CheckCircle else GlassIcons.Download,
-                        prominent = !packComplete,
-                        tint = if (packComplete) look.success else look.accent,
-                        onClick = {
-                            if (!packComplete && !anyRecommendedInstalling) {
-                                onInstallRecommendedPack(missingRecommended)
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("extensions_install_recommended_button")
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "extensions_custom_url_card") {
+            val httpsOnlyMsg = stringResource(R.string.ext_custom_url_https_only)
+            GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.ext_custom_url_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = look.textPrimary
                     )
+                    Text(
+                        text = stringResource(R.string.ext_custom_url_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customUrlInput,
+                            onValueChange = {
+                                customUrlInput = it
+                                customUrlError = null
+                            },
+                            placeholder = { Text(stringResource(R.string.ext_custom_url_hint)) },
+                            singleLine = true,
+                            isError = customUrlError != null,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = novaOutlinedTextFieldColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusVisual(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
+                                .testTag("extensions_custom_url_input")
+                        )
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.ext_custom_url_download),
+                            icon = GlassIcons.Download,
+                            prominent = true,
+                            onClick = {
+                                val trimmed = customUrlInput.trim()
+                                if (!trimmed.startsWith("https://", ignoreCase = true)) {
+                                    customUrlError = httpsOnlyMsg
+                                } else {
+                                    customUrlError = null
+                                    onInstallCustomUrl(trimmed)
+                                }
+                            },
+                            modifier = Modifier.testTag("extensions_custom_url_download")
+                        )
+                    }
+                    customUrlError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = look.danger
+                        )
+                    }
                 }
             }
         }
@@ -406,7 +521,7 @@ fun ExtensionsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = stringResource(plugin.titleRes),
+                                text = plugin.customTitle ?: stringResource(plugin.titleRes),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = look.textPrimary,
@@ -444,6 +559,24 @@ fun ExtensionsScreen(
                                 text = compatLabel,
                                 color = if (plugin.compat == ExtensionCoreCompat.SING_BOX) look.accent else look.textSecondary
                             )
+                            if (usesSingBox && plugin.compat == ExtensionCoreCompat.SING_BOX) {
+                                GlassBadge(
+                                    text = stringResource(R.string.ext_badge_recommended_singbox),
+                                    color = look.accent
+                                )
+                            }
+                            if (plugin.compat == ExtensionCoreCompat.HEV_AETHER) {
+                                GlassBadge(
+                                    text = stringResource(R.string.ext_badge_aether_only),
+                                    color = look.warning
+                                )
+                            }
+                            if (plugin.hasDirectRules) {
+                                GlassBadge(
+                                    text = stringResource(R.string.ext_badge_creates_direct_rules),
+                                    color = look.success
+                                )
+                            }
                             GlassBadge(
                                 text = plugin.tagsSummary,
                                 color = look.textMuted
@@ -451,7 +584,7 @@ fun ExtensionsScreen(
                         }
 
                         Text(
-                            text = stringResource(plugin.descRes),
+                            text = plugin.customDesc ?: stringResource(plugin.descRes),
                             style = MaterialTheme.typography.bodySmall,
                             color = look.textSecondary
                         )
@@ -466,8 +599,18 @@ fun ExtensionsScreen(
 
                         if (installed != null) {
                             val sizeInfo = fmtDigits(formatBytes(installed.sizeBytes))
+                            val datePart = if (installed.lastUpdatedMs > 0L) {
+                                " · " + fmtDigits(
+                                    stringResource(
+                                        R.string.ext_installed_date,
+                                        dateFormatter.format(Date(installed.lastUpdatedMs))
+                                    )
+                                )
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = fmtDigits("${installed.name} · $sizeInfo · ${installed.entryCount}"),
+                                text = fmtDigits("${installed.name} · $sizeInfo · ${installed.entryCount}$datePart"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (installed.status == GeoResourceStatus.ERROR) look.danger else look.success
                             )

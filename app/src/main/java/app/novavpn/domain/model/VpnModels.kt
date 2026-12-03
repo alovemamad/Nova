@@ -9,6 +9,7 @@ enum class VpnState {
     CONNECTED,
     PAUSED,
     RECONNECTING,
+    RECOVERING,
     ERROR
 }
 
@@ -95,6 +96,28 @@ enum class DigitMode {
     LATIN,
     PERSIAN
 }
+
+@Serializable
+enum class AutoHealSensitivity {
+    NORMAL,
+    AGGRESSIVE,
+    BATTERY_SAVER
+}
+
+enum class ReconnectRequirement {
+    NONE,
+    RESTART_TUN_ONLY,
+    RESTART_CORE
+}
+
+@Serializable
+data class AutoHealDecision(
+    val timestampMs: Long,
+    val reason: String,
+    val stepTaken: String,
+    val outcome: String,
+    val latencyMs: Int? = null
+)
 
 @Serializable
 enum class GlassMaterial {
@@ -285,10 +308,13 @@ data class AppSettings(
     val blockIpv6Leak: Boolean = false,
     val singBoxAutoMigrated: Boolean = false,
     val showSingBoxAutoNotice: Boolean = false,
-    val pauseAutoStopMinutes: Int = 10
+    val pauseAutoStopMinutes: Int = 10,
+    val autoHealEnabled: Boolean = true,
+    val autoHealSensitivity: AutoHealSensitivity = AutoHealSensitivity.NORMAL,
+    val tourCompleted: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 8
+        const val CURRENT_SCHEMA_VERSION = 9
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }
@@ -333,7 +359,11 @@ data class VpnRuntimeStatus(
     val httpPort: Int? = null,
     val lanShareActive: Boolean = false,
     val sessionProxyUser: String? = null,
-    val sessionProxyPass: String? = null
+    val sessionProxyPass: String? = null,
+    val waitingForNetwork: Boolean = false,
+    val optimizingConnection: Boolean = false,
+    val applyingChanges: Boolean = false,
+    val autoHealDecisions: List<AutoHealDecision> = emptyList()
 )
 
 @Serializable
@@ -474,7 +504,8 @@ data class DiagnosticReport(
     val speedTestProgress: Float = 0f,
     val speedTestError: String? = null,
     val hasFailedChecks: Boolean = false,
-    val cancelled: Boolean = false
+    val cancelled: Boolean = false,
+    val autoHealDecisions: List<AutoHealDecision> = emptyList()
 )
 
 data class UpdateInfo(

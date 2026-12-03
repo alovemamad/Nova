@@ -96,7 +96,8 @@ class CoreProcessManager(
     private val context: Context,
     private val scope: CoroutineScope,
     private val onUnexpectedExit: (Int, String) -> Unit,
-    private val onFatalTunnelError: ((String) -> Unit)? = null
+    private val onFatalTunnelError: ((String) -> Unit)? = null,
+    private val onFastWatchdogSignal: ((String) -> Unit)? = null
 ) {
     private data class ManagedProcess(
         val proc: Process,
@@ -274,16 +275,20 @@ class CoreProcessManager(
                                 readySignaled = true
                                 readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))
                             } else if (readySignaled &&
-                                !fatalSignaled &&
                                 !managed.intentionalStop.get() &&
                                 !shuttingDown &&
-                                managed.generation == activeGeneration.get() &&
-                                AetherCoreAdapter.isFatalTunnelLine(line)
+                                managed.generation == activeGeneration.get()
                             ) {
-                                fatalSignaled = true
-                                val summary = InputValidators.redactSensitiveForLog(line.trim())
-                                LogRepository.w("CoreProcess", "Detected fatal tunnel error: $summary")
-                                onFatalTunnelError?.invoke(summary)
+                                if (!fatalSignaled && AetherCoreAdapter.isFatalTunnelLine(line)) {
+                                    fatalSignaled = true
+                                    val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                    LogRepository.w("CoreProcess", "Detected fatal tunnel error: $summary")
+                                    onFatalTunnelError?.invoke(summary)
+                                } else if (AetherCoreAdapter.isFastWatchdogSignal(line)) {
+                                    val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                    LogRepository.w("CoreProcess", "Detected fast watchdog signal: $summary")
+                                    onFastWatchdogSignal?.invoke(summary)
+                                }
                             }
                         }
                     }

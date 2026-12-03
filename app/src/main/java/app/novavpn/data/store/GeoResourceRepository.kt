@@ -3,11 +3,15 @@ package app.novavpn.data.store
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.net.SharedHttpClient
+import app.novavpn.core.net.createProxiedHttpClient
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.CompiledRuleDirection
 import app.novavpn.domain.model.CompiledRuleEntry
+import app.novavpn.domain.model.ExtensionCatalog
+import app.novavpn.domain.model.ExtensionPlugin
 import app.novavpn.domain.model.GeoBatchUpdateSummary
 import app.novavpn.domain.model.GeoResourceFormat
 import app.novavpn.domain.model.GeoResourceItem
@@ -237,7 +241,12 @@ class GeoResourceRepository(private val context: Context) {
         }
     }
 
-    suspend fun addFromUrl(rawUrl: String, customName: String? = null): Result<GeoResourceItem> = withContext(Dispatchers.IO) {
+    suspend fun addFromUrl(
+        rawUrl: String,
+        customName: String? = null,
+        socksPort: Int? = null,
+        proxyAuth: SessionProxyAuth? = null
+    ): Result<GeoResourceItem> = withContext(Dispatchers.IO) {
         val validUrl = validateUrl(rawUrl).getOrElse { return@withContext Result.failure(it) }
         val normalizedKey = "url:${validUrl.lowercase(Locale.US)}"
 
@@ -245,7 +254,7 @@ class GeoResourceRepository(private val context: Context) {
             it.sourceType == GeoSourceType.URL && it.sourceUrl.equals(validUrl, ignoreCase = true)
         }
         if (existing != null) {
-            return@withContext updateSingleUrlResource(existing.id)
+            return@withContext updateSingleUrlResource(existing.id, socksPort = socksPort, proxyAuth = proxyAuth)
         }
 
         if (!tryAcquireInFlight(normalizedKey)) {
@@ -261,7 +270,12 @@ class GeoResourceRepository(private val context: Context) {
             val targetFile = File(storageDir, targetFileName)
             val partFile = File(storageDir, "$targetFileName.part")
 
-            val dlResult = downloadAndValidateToTemp(validUrl, partFile)
+            val dlResult = downloadAndValidateToTemp(
+                url = validUrl,
+                partFile = partFile,
+                socksPort = socksPort,
+                proxyAuth = proxyAuth
+            )
             if (dlResult.isFailure) {
                 partFile.delete()
                 return@withContext Result.failure(dlResult.exceptionOrNull()!!)
@@ -311,7 +325,86 @@ class GeoResourceRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateSingleUrlResource(id: String): Result<GeoResourceItem> = withContext(Dispatchers.IO) {
+    suspend fun addFromUrlWithMirrors(
+        urls: List<String>,
+        customName: String? = null,
+        socksPort: Int? = null,
+        proxyAuth: SessionProxyAuth? = null
+    ): Result<GeoResourceItem> {
+        val candidates = urls.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (candidates.isEmpty()) {
+            return Result.failure(GeoValidationException.InvalidUrl("No download URL provided"))
+        }
+        var lastError: Throwable = GeoValidationException.NetworkFailure("Download failed")
+        for ((idx, candidate) in candidates.withIndex()) {
+            val res = addFromUrl(
+                rawUrl = candidate,
+                customName = customName,
+                socksPort = socksPort,
+                proxyAuth = proxyAuth
+            )
+            if (res.isSuccess) {
+                if (idx > 0) {
+                    LogRepository.i("GeoResources", "Mirror #${idx + 1} succeeded for ${customName ?: candidate}")
+                }
+                return res
+            }
+            lastError = res.exceptionOrNull() ?: lastError
+            if (idx + 1 < candidates.size) {
+                LogRepository.w(
+                    "GeoResources",
+                    "Primary/mirror #$idx failed ($candidate: ${lastError.message}), trying fallback mirror"
+                )
+            }
+        }
+        return Result.failure(lastError)
+    }
+
+    suspend fun fetchChocolate4uSrsCatalog(
+        socksPort: Int? = null,
+        proxyAuth: SessionProxyAuth? = null
+    ): Result<List<ExtensionPlugin>> = withContext(Dispatchers.IO) {
+        val client = if (socksPort != null && socksPort > 0) {
+            createProxiedHttpClient(
+                socksPort = socksPort,
+                auth = proxyAuth,
+                connectTimeoutMs = 15_000L,
+                readTimeoutMs = 25_000L,
+                callTimeoutMs = 40_000L
+            )
+        } else {
+            SharedHttpClient.forTimeout(connectMs = 15_000L, readMs = 25_000L, writeMs = 15_000L)
+        }
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/Chocolate4U/Iran-sing-box-rules/contents?ref=rule-set")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "NovaVPN-GeoUpdater/1.0")
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        GeoValidationException.NetworkFailure("GitHub catalog HTTP ${resp.code}")
+                    )
+                }
+                val bodyText = resp.body?.string().orEmpty()
+                val parsed = ExtensionCatalog.parseGitHubContentsSrsJson(bodyText)
+                if (parsed.isEmpty()) {
+                    Result.failure(GeoValidationException.InvalidDatFile("No .srs rule-sets found in catalog response"))
+                } else {
+                    Result.success(parsed)
+                }
+            }
+        } catch (t: Throwable) {
+            Result.failure(GeoValidationException.NetworkFailure(t.message ?: "Failed to refresh catalog"))
+        }
+    }
+
+    suspend fun updateSingleUrlResource(
+        id: String,
+        socksPort: Int? = null,
+        proxyAuth: SessionProxyAuth? = null
+    ): Result<GeoResourceItem> = withContext(Dispatchers.IO) {
         val snapshot = _resources.value.firstOrNull { it.id == id }
             ?: return@withContext Result.failure(IllegalArgumentException("Geo resource not found"))
         val url = snapshot.sourceUrl
@@ -330,7 +423,25 @@ class GeoResourceRepository(private val context: Context) {
             val targetFile = File(storageDir, snapshot.localFileName)
             val partFile = File(storageDir, "${snapshot.localFileName}.part")
 
-            val dlResult = downloadAndValidateToTemp(url, partFile)
+            val mirrorCandidate = ExtensionCatalog.jsDelivrMirrorFor(url)
+            val dlResult = downloadAndValidateToTemp(
+                url = url,
+                partFile = partFile,
+                socksPort = socksPort,
+                proxyAuth = proxyAuth
+            ).let { primaryRes ->
+                if (primaryRes.isSuccess || mirrorCandidate == null) {
+                    primaryRes
+                } else {
+                    partFile.delete()
+                    downloadAndValidateToTemp(
+                        url = mirrorCandidate,
+                        partFile = partFile,
+                        socksPort = socksPort,
+                        proxyAuth = proxyAuth
+                    )
+                }
+            }
             if (dlResult.isFailure) {
                 partFile.delete()
                 val err = dlResult.exceptionOrNull() ?: IOException("Download failed")
@@ -388,7 +499,10 @@ class GeoResourceRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateAllUrlResources(): GeoBatchUpdateSummary = withContext(Dispatchers.IO) {
+    suspend fun updateAllUrlResources(
+        socksPort: Int? = null,
+        proxyAuth: SessionProxyAuth? = null
+    ): GeoBatchUpdateSummary = withContext(Dispatchers.IO) {
         if (!batchMutex.tryLock()) {
             val count = _resources.value.count { it.sourceType == GeoSourceType.URL }
             return@withContext GeoBatchUpdateSummary(
@@ -404,7 +518,7 @@ class GeoResourceRepository(private val context: Context) {
             var ok = 0
             var fail = 0
             for (item in urlItems) {
-                val res = updateSingleUrlResource(item.id)
+                val res = updateSingleUrlResource(item.id, socksPort = socksPort, proxyAuth = proxyAuth)
                 if (res.isSuccess) ok++ else fail++
             }
             GeoBatchUpdateSummary(
@@ -448,13 +562,17 @@ class GeoResourceRepository(private val context: Context) {
         connectInProgress: Boolean = false
     ): GeoDatParser.CompiledProfileGeoRules = withContext(Dispatchers.IO) {
         val readyItems = _resources.value.filter { it.status == GeoResourceStatus.READY }
+        val fileMtimes = readyItems.joinToString(",") { item ->
+            val f = File(storageDir, item.localFileName)
+            if (f.isFile) "${f.length()}:${f.lastModified()}" else "missing"
+        }
         val cacheKey = compileCacheKey(
             profile = profile,
             readyItems = readyItems,
             settings = settings,
             effectiveRoute = effectiveRoute,
             maxPerDirection = maxPerDirection
-        )
+        ) + "|$fileMtimes"
         compiledProfileCache[cacheKey]?.let { return@withContext it }
 
         val denyList = GeoRulePolicy.loadDenyList(context)
@@ -520,8 +638,23 @@ class GeoResourceRepository(private val context: Context) {
         }
     }
 
-    private fun downloadAndValidateToTemp(url: String, partFile: File): Result<Pair<Long, String>> {
-        val client = SharedHttpClient.forTimeout(connectMs = 15_000L, readMs = 45_000L, writeMs = 15_000L)
+    private fun downloadAndValidateToTemp(
+        url: String,
+        partFile: File,
+        socksPort: Int? = null,
+        proxyAuth: SessionProxyAuth? = null
+    ): Result<Pair<Long, String>> {
+        val client = if (socksPort != null && socksPort > 0) {
+            createProxiedHttpClient(
+                socksPort = socksPort,
+                auth = proxyAuth,
+                connectTimeoutMs = 15_000L,
+                readTimeoutMs = 45_000L,
+                callTimeoutMs = 90_000L
+            )
+        } else {
+            SharedHttpClient.forTimeout(connectMs = 15_000L, readMs = 45_000L, writeMs = 15_000L)
+        }
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "NovaVPN-GeoUpdater/1.0")
@@ -762,6 +895,7 @@ class GeoResourceRepository(private val context: Context) {
             missingTagLogGate: MissingGeoTagLogGate? = null,
             logSink: (isWarn: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> }
         ): GeoDatParser.CompiledProfileGeoRules {
+            val compileStartNs = System.nanoTime()
             val filesSignature = importedFilesSignature(readyItems)
             val directParsed = RoutingRuleParser.parse(profile.directRules).validRules
             val blockParsed = RoutingRuleParser.parse(profile.blockRules).validRules
@@ -895,10 +1029,11 @@ class GeoResourceRepository(private val context: Context) {
                 val otherDirectTags = directGeoSiteTags.filterNot { it in BIG_IRAN_DAT_SITE_TAGS }.toSet()
 
                 if (!connectInProgress && !skipForChain && !disabledAll && settings.useFullIranDatDirectList && bigTags.isNotEmpty()) {
+                    val limitNote = if (maxPerDirection == Int.MAX_VALUE) "unlimited" else "limit=$maxPerDirection"
                     logSink(
                         false,
                         "GeoResources",
-                        "Full iran.dat direct list enabled (curated popular Iranian domains prioritized first, limit=$maxPerDirection)"
+                        "Full iran.dat direct list enabled (curated popular Iranian domains prioritized first, $limitNote)"
                     )
                 }
 
@@ -1044,7 +1179,10 @@ class GeoResourceRepository(private val context: Context) {
                     val foundCount = totalCounts[tag] ?: 0
                     tokenCounts[token] = foundCount
                     val includedForTag = compiledEntries.count { it.direction == direction && it.sourceTag == token }
-                    val truncated = foundCount > includedForTag && (direction == CompiledRuleDirection.BLOCK || settings.useFullIranDatDirectList || tag !in BIG_IRAN_DAT_SITE_TAGS)
+                    val truncated = maxPerDirection < Int.MAX_VALUE &&
+                        foundCount > maxPerDirection &&
+                        includedForTag < foundCount &&
+                        (direction == CompiledRuleDirection.BLOCK || settings.useFullIranDatDirectList || tag !in BIG_IRAN_DAT_SITE_TAGS)
                     if (foundCount > 0) {
                         tagStats.add(
                             TagCompilationStat(
@@ -1060,7 +1198,7 @@ class GeoResourceRepository(private val context: Context) {
                                 logSink(false, "GeoResources", "$token -> $foundCount entries in .dat (curated non-.ir allow-list used instead of alphabetical cut)")
                             } else {
                                 logSink(false, "GeoResources", "$token -> $foundCount entries found in loaded .dat")
-                                if (foundCount > maxPerDirection) {
+                                if (maxPerDirection < Int.MAX_VALUE && foundCount > maxPerDirection) {
                                     logSink(
                                         true,
                                         "GeoResources",
@@ -1088,9 +1226,17 @@ class GeoResourceRepository(private val context: Context) {
             logTokens("geoip", blockGeoIpTags, totalCountsGeoIp, CompiledRuleDirection.BLOCK)
             logTokens("geosite", blockGeoSiteTags, totalCountsGeoSite, CompiledRuleDirection.BLOCK)
 
-            if (!connectInProgress && sourceCounts.isNotEmpty()) {
-                val breakdown = sourceCounts.entries.joinToString(", ") { "${it.key}=${it.value}" }
-                logSink(false, "GeoResources", "Compiled rule counts by source: $breakdown")
+            if (!connectInProgress) {
+                val elapsedMs = ((System.nanoTime() - compileStartNs) / 1_000_000L).coerceAtLeast(0L)
+                logSink(
+                    false,
+                    "GeoResources",
+                    "Compiled geo rules: direct=${dCidrs.size + dDomains.size} block=${bCidrs.size + bDomains.size} in ${elapsedMs} ms"
+                )
+                if (sourceCounts.isNotEmpty()) {
+                    val breakdown = sourceCounts.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                    logSink(false, "GeoResources", "Compiled rule counts by source: $breakdown")
+                }
             }
             val selectedDirectPreview = (dCidrs + dDomains).take(30)
             if (!connectInProgress && selectedDirectPreview.isNotEmpty()) {

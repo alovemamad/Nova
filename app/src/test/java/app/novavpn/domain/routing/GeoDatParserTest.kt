@@ -123,7 +123,7 @@ class GeoDatParserTest {
     }
 
     @Test
-    fun `parses Clash YAML payload and extracts >512 text rules without artificial cap`() {
+    fun `parses Clash YAML payload and extracts over 512 text rules without artificial cap`() {
         val yamlLines = buildString {
             appendLine("payload:")
             for (i in 1..600) {

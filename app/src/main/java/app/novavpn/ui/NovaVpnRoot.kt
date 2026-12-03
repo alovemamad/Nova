@@ -68,6 +68,7 @@ import androidx.navigation.compose.rememberNavController
 import app.novavpn.core.BatteryExemptResolution
 import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.VpnState
@@ -91,6 +92,7 @@ import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.extensions.ExtensionsScreen
 import app.novavpn.ui.home.HomeScreen
 import app.novavpn.ui.onboarding.OnboardingScreen
+import app.novavpn.ui.onboarding.TourOverlay
 import app.novavpn.ui.profiles.ProfilesScreen
 import app.novavpn.ui.settings.LogsViewerDialog
 import app.novavpn.ui.settings.SettingsScreen
@@ -157,6 +159,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val unresolvedGeoTags by viewModel.unresolvedGeoTags.collectAsStateWithLifecycle()
         val geoActionError by viewModel.geoActionError.collectAsStateWithLifecycle()
         val installingExtensionIds by viewModel.installingExtensionIds.collectAsStateWithLifecycle()
+        val discoveredExtensions by viewModel.discoveredExtensions.collectAsStateWithLifecycle()
+        val isRefreshingExtensionsCatalog by viewModel.isRefreshingExtensionsCatalog.collectAsStateWithLifecycle()
         val compiledGeoPreview by viewModel.compiledGeoPreview.collectAsStateWithLifecycle()
         val domainTestResult by viewModel.domainTestResult.collectAsStateWithLifecycle()
         val domainTestRunning by viewModel.domainTestRunning.collectAsStateWithLifecycle()
@@ -527,6 +531,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                     )
                                                 }
                                                 composable<NovaDestination.Stats> {
+                                                    val aetherCsvStats = remember(compiledGeoPreview.directRules, settings.excludedGeoRules) {
+                                                        AetherCoreAdapter.measureRoutingRulesCsv(
+                                                            rawRules = "",
+                                                            extraCompiledRules = compiledGeoPreview.directRules,
+                                                            excludedRules = settings.excludedGeoRules
+                                                        )
+                                                    }
                                                     StatsScreen(
                                                         dailyUsage = dailyUsage,
                                                         sessions = sessions,
@@ -535,6 +546,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         domainTestRunning = domainTestRunning,
                                                         activeTunEngine = status.activeTunEngine,
                                                         tunEnginePreference = settings.tunEnginePreference,
+                                                        liveAutoHealDecisions = status.autoHealDecisions,
+                                                        compiledRuleCount = compiledGeoPreview.directRules.size,
+                                                        aetherAppliedRuleCount = aetherCsvStats.applied,
+                                                        aetherRuleLimitExceeded = aetherCsvStats.clipped,
                                                         undoAvailable = undoDiagnosticProfile != null,
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
                                                         onRerunFailedDiagnostics = { viewModel.rerunFailedDiagnostics() },
@@ -605,6 +620,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSetApplyOnChainedRoutes = { enabled -> viewModel.setApplyGeoDirectOnChainedRoutes(enabled) },
                                                         onSetDebugConnections = { enabled -> viewModel.setDebugConnections(enabled) },
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
+                                                        onReplayTour = { viewModel.replayTour() },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
@@ -614,6 +630,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         settings = settings,
                                                         geoResources = geoResources,
                                                         installingIds = installingExtensionIds,
+                                                        discoveredPlugins = discoveredExtensions,
+                                                        isRefreshingCatalog = isRefreshingExtensionsCatalog,
+                                                        onRefreshCatalog = { viewModel.refreshExtensionsCatalog() },
+                                                        onInstallCustomUrl = { url -> viewModel.installCustomExtensionUrl(url) },
                                                         onInstallPlugin = { plugin -> viewModel.installExtensionPlugin(plugin) },
                                                         onInstallRecommendedPack = { pack -> viewModel.installRecommendedExtensions(pack) },
                                                         onDeleteResource = { id -> viewModel.deleteGeoResource(id) },
@@ -650,6 +670,15 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                 onClear = { viewModel.clearLogs() },
                                 onDismiss = { showLogsDialog = false }
                             )
+                        }
+
+                        if (settings.onboardingCompleted &&
+                            !settings.tourCompleted &&
+                            !showLogsDialog &&
+                            pendingDeepLinkProfile == null &&
+                            !(updateInfo.isAutoPrompt && updateInfo.updateAvailable)
+                        ) {
+                            TourOverlay(onDismiss = { viewModel.markTourCompleted() })
                         }
 
                         pendingDeepLinkProfile?.let { incoming ->

@@ -16,6 +16,7 @@ import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.process.CoreProcessManager
+import app.novavpn.core.reconnect.SessionDurationTracker
 import app.novavpn.core.tun.CoreProbeOutcome
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
@@ -133,7 +134,19 @@ class VpnController(
     )
 
     private var proxyMonitorJob: Job? = null
-    private var proxySessionStartMs: Long = 0L
+    private val proxySessionTracker = SessionDurationTracker(
+        elapsedMs = { SystemClock.elapsedRealtime() },
+        wallMs = { System.currentTimeMillis() }
+    )
+
+    private data class PendingSettingsReconnect(
+        val tunOnly: Boolean,
+        val forceFreshTunRebuild: Boolean,
+        val useFreshScan: Boolean
+    )
+
+    @Volatile
+    private var pendingSettingsReconnect: PendingSettingsReconnect? = null
 
     @Volatile
     private var lastSurfaceNotifyMs: Long = 0L
@@ -151,7 +164,8 @@ class VpnController(
                 VpnState.CONNECTED,
                 VpnState.PAUSED,
                 VpnState.CONNECTING,
-                VpnState.RECONNECTING -> {
+                VpnState.RECONNECTING,
+                VpnState.RECOVERING -> {
                     proxyUserCancelled = true
                     proxyProcessManager.forceAbort()
                     disconnectInternal(DropReason.USER_DISCONNECTED)
@@ -247,37 +261,64 @@ class VpnController(
 
     fun reconnectForSettingsChange(
         forceFreshTunRebuild: Boolean = false,
-        useFreshScan: Boolean = false
+        useFreshScan: Boolean = false,
+        tunOnly: Boolean = false
     ) {
         scope.launch {
             val curState = _status.value.state
+            if (curState == VpnState.CONNECTING) {
+                val existing = pendingSettingsReconnect
+                pendingSettingsReconnect = if (existing == null) {
+                    PendingSettingsReconnect(tunOnly, forceFreshTunRebuild, useFreshScan)
+                } else {
+                    PendingSettingsReconnect(
+                        tunOnly = existing.tunOnly && tunOnly,
+                        forceFreshTunRebuild = existing.forceFreshTunRebuild || forceFreshTunRebuild,
+                        useFreshScan = existing.useFreshScan || useFreshScan
+                    )
+                }
+                _status.update { it.copy(applyingChanges = true) }
+                return@launch
+            }
             if (curState != VpnState.CONNECTED &&
-                curState != VpnState.CONNECTING &&
                 curState != VpnState.RECONNECTING &&
+                curState != VpnState.RECOVERING &&
                 curState != VpnState.PAUSED
             ) {
                 return@launch
             }
-            val settings = settingsRepo.getSettings()
-            if (settings.vpnMode == VpnMode.VPN) {
-                if (needsVpnPermission(settings)) {
-                    connectInternal(useFreshScan = useFreshScan)
-                } else {
-                    sendServiceAction(
-                        action = NovaVpnService.ACTION_START,
-                        useFreshScan = useFreshScan,
-                        forceFreshTun = forceFreshTunRebuild
-                    )
-                }
-            } else {
-                proxyUserCancelled = true
-                proxyProcessManager.forceAbort()
-                stateMutex.withLock {
-                    handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE)
-                }
-                delay(200)
+            applySettingsReconnectNow(tunOnly, forceFreshTunRebuild, useFreshScan)
+        }
+    }
+
+    private suspend fun applySettingsReconnectNow(
+        tunOnly: Boolean,
+        forceFreshTunRebuild: Boolean,
+        useFreshScan: Boolean
+    ) {
+        _status.update { it.copy(applyingChanges = true) }
+        val settings = settingsRepo.getSettings()
+        if (settings.vpnMode == VpnMode.VPN) {
+            if (needsVpnPermission(settings)) {
                 connectInternal(useFreshScan = useFreshScan)
+            } else if (tunOnly && _status.value.state == VpnState.CONNECTED) {
+                sendServiceAction(action = NovaVpnService.ACTION_RESTART_TUN_ONLY)
+            } else {
+                sendServiceAction(
+                    action = NovaVpnService.ACTION_START,
+                    useFreshScan = useFreshScan,
+                    forceFreshTun = forceFreshTunRebuild
+                )
             }
+        } else {
+            proxyUserCancelled = true
+            proxyProcessManager.forceAbort()
+            stateMutex.withLock {
+                handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE)
+            }
+            delay(200)
+            connectInternal(useFreshScan = useFreshScan)
+            _status.update { it.copy(applyingChanges = false) }
         }
     }
 
@@ -381,6 +422,7 @@ class VpnController(
     }
 
     private suspend fun disconnectInternal(reason: DropReason) = stateMutex.withLock {
+        pendingSettingsReconnect = null
         val settings = settingsRepo.getSettings()
         if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
             sendServiceAction(NovaVpnService.ACTION_STOP)
@@ -388,7 +430,7 @@ class VpnController(
             proxyMonitorJob?.cancel()
             proxyMonitorJob = null
             proxyProcessManager.stopAll()
-            if (proxySessionStartMs > 0L) {
+            if (proxySessionTracker.isActive) {
                 handleProxyStopLocked(reason, null, SuggestedFixAction.NONE)
             }
         } else {
@@ -425,7 +467,7 @@ class VpnController(
                     )
                 )
                 currentSessionAuth = outcome.auth
-                proxySessionStartMs = System.currentTimeMillis()
+                proxySessionTracker.onConnected(outcome.route, TunEngineType.NONE)
                 _status.update {
                     it.copy(
                         state = VpnState.CONNECTED,
@@ -436,6 +478,8 @@ class VpnController(
                         pingMs = outcome.initialPingMs,
                         smartProbeStatus = null,
                         smartAutoDecisionReason = outcome.smartAutoDecisionReason,
+                        applyingChanges = false,
+                        waitingForNetwork = false,
                         socksPort = outcome.socksPort,
                         httpPort = outcome.httpPort,
                         lanShareActive = settings.shareProxyOnLan,
@@ -488,7 +532,7 @@ class VpnController(
                 pushSpeedSample(downBps, upBps)
                 _status.update {
                     it.copy(
-                        uptimeSeconds = (System.currentTimeMillis() - proxySessionStartMs) / 1000L,
+                        uptimeSeconds = proxySessionTracker.currentUptimeSeconds(),
                         downSpeedBps = downBps,
                         upSpeedBps = upBps,
                         sessionDownBytes = totalDown,
@@ -527,19 +571,16 @@ class VpnController(
         currentSessionAuth = null
 
         val prev = _status.value
-        val now = System.currentTimeMillis()
-        val wallDurationSec = if (proxySessionStartMs > 0L) ((now - proxySessionStartMs) / 1000L).coerceAtLeast(0L) else 0L
-        val effectiveDurationSec = maxOf(prev.uptimeSeconds, wallDurationSec)
-        val hasTraffic = prev.sessionDownBytes > 0L || prev.sessionUpBytes > 0L
-        if (proxySessionStartMs > 0L && (effectiveDurationSec >= 1L || hasTraffic)) {
+        val finished = proxySessionTracker.finishAndReset()
+        if (finished != null) {
             statsRepo.recordSession(
                 SessionRecord(
                     id = UUID.randomUUID().toString(),
                     profileName = prev.activeProfileName.ifBlank { "Nova" },
-                    routeChain = prev.activeRoute,
+                    routeChain = finished.routeChain,
                     tunEngine = TunEngineType.NONE,
-                    startedAtMs = proxySessionStartMs,
-                    durationSec = effectiveDurationSec.coerceAtLeast(1L),
+                    startedAtMs = finished.startedAtWallMs,
+                    durationSec = finished.durationSec,
                     downloadBytes = prev.sessionDownBytes,
                     uploadBytes = prev.sessionUpBytes,
                     exitCountryCode = prev.exitCountryCode,
@@ -547,7 +588,6 @@ class VpnController(
                 )
             )
         }
-        proxySessionStartMs = 0L
 
         val finalState = if (errorMsg != null) VpnState.ERROR else VpnState.DISCONNECTED
         _status.update {
@@ -557,6 +597,9 @@ class VpnController(
                 downSpeedBps = 0L,
                 upSpeedBps = 0L,
                 smartProbeStatus = null,
+                waitingForNetwork = false,
+                optimizingConnection = false,
+                applyingChanges = false,
                 lastDropReason = reason,
                 errorMessage = errorMsg,
                 suggestedFix = suggestedFix,
@@ -575,6 +618,19 @@ class VpnController(
             (after.pingMs != null && after.pingMs != before.pingMs)
         ) {
             _telemetryUpdatedAtMs.value = System.currentTimeMillis()
+        }
+        if (before.state == VpnState.CONNECTING && after.state == VpnState.CONNECTED) {
+            val queued = pendingSettingsReconnect
+            if (queued != null) {
+                pendingSettingsReconnect = null
+                scope.launch {
+                    applySettingsReconnectNow(
+                        tunOnly = queued.tunOnly,
+                        forceFreshTunRebuild = queued.forceFreshTunRebuild,
+                        useFreshScan = queued.useFreshScan
+                    )
+                }
+            }
         }
         val stateChanged = after.state != before.state ||
             after.activeRoute != before.activeRoute ||

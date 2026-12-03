@@ -583,4 +583,60 @@
     <string name="ext_bm_yaml_clash_ads_desc">فهرست تبلیغات و ردیاب‌ها در قالب YAML کلش که به قوانین مسدودکننده Nova تبدیل می‌شود.</string>
     <string name="ext_bm_acl_hysteria_title">قوانین ACL هیستریا برای ایران (.acl)</string>
     <string name="ext_bm_acl_hysteria_desc">فایل ACL مسیریابی مستقیم سایت‌های ایرانی با پشتیبانی خودکار در موتور قوانین Nova.</string>
+    <string name="ext_c4u_dat_security_ip_title">رنج آی‌پی‌های امنیتی (.dat)</string>
+    <string name="ext_c4u_dat_security_ip_desc">لیست مسدودسازی آی‌پی‌های مخرب، بات‌نت‌ها و سرورهای فیشینگ از Chocolate4U (فایل security-ip.dat).</string>
+
+    <!-- Reliability Status, Auto-Heal, Tour, Aether Limits & Extensions v2 -->
+    <string name="status_recovering">در حال بازیابی…</string>
+    <string name="status_waiting_network_badge">در انتظار شبکه</string>
+    <string name="status_optimizing_connection">در حال بهینه‌سازی اتصال…</string>
+    <string name="status_applying_changes">در حال اعمال تغییرات…</string>
+
+    <string name="settings_auto_heal">ترمیم خودکار اتصال‌های متوقف‌شده</string>
+    <string name="settings_auto_heal_desc">هنگام جابه‌جایی بین برنامه‌ها یا بازگشت از حالت خواب، کندی یا قطع شدن پنهان را تشخیص داده و خودکار ترمیم می‌کند</string>
+    <string name="settings_auto_heal_sensitivity">حساسیت ترمیم خودکار</string>
+    <string name="auto_heal_normal">عادی</string>
+    <string name="auto_heal_aggressive">سریع</string>
+    <string name="auto_heal_battery_saver">کم‌مصرف</string>
+    <string name="settings_dynamic_color_requires_android_12">نیازمند اندروید ۱۲ به بالا</string>
+    <string name="settings_replay_tour">نمایش مجدد راهنمای برنامه</string>
+    <string name="settings_replay_tour_desc">مرور سریع دکمه اتصال، توقف موقت، پروفایل‌ها، عیب‌یابی و افزونه‌ها</string>
+
+    <string name="tour_skip">رد شدن</string>
+    <string name="tour_next">بعدی</string>
+    <string name="tour_back">قبلی</string>
+    <string name="tour_done">پایان</string>
+    <string name="tour_step_counter">مرحله %1$d از %2$d</string>
+    <string name="tour_power_title">دکمه اصلی اتصال</string>
+    <string name="tour_power_body">دکمه گرد بزرگ وسط صفحه برای روشن یا قطع کامل VPN است.</string>
+    <string name="tour_pause_title">توقف موقت و ادامه</string>
+    <string name="tour_pause_body">دکمه توقف موقت دقیقاً زیر دکمه اتصال قرار دارد و تونل را موقتاً می‌بندد تا با یک لمس دوباره وصل شوید.</string>
+    <string name="tour_route_title">مسیر هوشمند و نشانگر هسته</string>
+    <string name="tour_route_body">اینجا هسته فعال (sing-box یا hev-socks5) را می‌بینید؛ در صورت اختلال هر هسته، برنامه خودکار به جایگزین می‌رود.</string>
+    <string name="tour_profiles_title">پروفایل‌ها و انتخاب کشور</string>
+    <string name="tour_profiles_body">در بخش پروفایل‌ها کشور خروجی یا تنظیمات اتصال را عوض کنید تا تونل خودکار با تنظیمات جدید متصل شود.</string>
+    <string name="tour_stats_title">آمار و عیب‌یابی</string>
+    <string name="tour_stats_body">مصرف ترافیک، تاریخچه همه هسته‌ها، تست نشت DNS/IPv6 و ۵ تصمیم اخیر ترمیم خودکار را اینجا ببینید.</string>
+    <string name="tour_settings_title">تنظیمات و فروشگاه افزونه‌ها</string>
+    <string name="tour_settings_body">انتخاب هسته، رنگ پویا از پس‌زمینه (اندروید ۱۲+)، فایل‌های جغرافیایی نامحدود و افزونه‌های آماده اینجاست.</string>
+
+    <string name="diag_auto_heal_title">۵ تصمیم اخیر ترمیم خودکار</string>
+    <string name="diag_auto_heal_empty">در این نشست هنوز نیاز به ترمیم خودکار نبوده است.</string>
+    <string name="diag_geo_aether_limit_title">محدودیت ۹۶ کیلوبایتی قوانین در هسته Aether</string>
+    <string name="diag_geo_aether_limit_body">در مجموع %1$d قانون کامپایل شد، اما Aether v2.4.0 از طریق خط فرمان حداکثر حدود %2$d قانون (۹۶ کیلوبایت) را می‌پذیرد. برای اعمال نامحدود از sing-box استفاده کنید.</string>
+
+    <string name="geo_aether_limit_warning">%1$d قانون کامپایل شد، اما هسته Aether v2.4.0 فقط حدود %2$d قانون (سقف ۹۶ کیلوبایت) را می‌پذیرد. برای اعمال کامل، موتور TUN را روی sing-box بگذارید.</string>
+    <string name="geo_extensions_one_line_hint">برای نصب یک‌کلیکی لیست‌های Chocolate4U یا bootmortis بخش افزونه‌ها را باز کنید.</string>
+
+    <string name="ext_custom_url_title">آدرس لینک دلخواه منبع Geo</string>
+    <string name="ext_custom_url_desc">دانلود مستقیم فایل .srs، .dat، .yaml، .txt یا .acl از لینک HTTPS (هنگام اتصال از طریق تونل دریافت می‌شود)</string>
+    <string name="ext_custom_url_hint">https://example.com/rules.srs</string>
+    <string name="ext_custom_url_https_only">فقط لینک‌های امن https:// مجاز هستند</string>
+    <string name="ext_custom_url_download">دانلود</string>
+    <string name="ext_badge_recommended_singbox">پیشنهادی برای sing-box</string>
+    <string name="ext_badge_aether_only">مخصوص Aether</string>
+    <string name="ext_badge_creates_direct_rules">قانون مستقیم (Direct) می‌سازد</string>
+    <string name="ext_installed_date">نصب‌شده در %1$s</string>
+    <string name="ext_refresh_catalog">به‌روزرسانی فهرست</string>
+    <string name="ext_catalog_refreshed">فهرست به‌روزرسانی شد (%1$d مجموعه قانون)</string>
 </resources>

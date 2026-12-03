@@ -369,13 +369,45 @@ object AetherCoreAdapter : CoreAdapter {
         }
     }
 
-    internal fun formatRoutingRulesCsv(
+    data class CsvRuleCount(
+        val applied: Int,
+        val total: Int,
+        val clipped: Boolean
+    )
+
+    internal fun measureRoutingRulesCsv(
         rawRules: String,
         extraCompiledRules: List<String> = emptyList(),
         maxCsvChars: Int = 96_000,
         excludedRules: Set<String> = emptySet(),
         safeDefaultsOnly: Boolean = false
-    ): String {
+    ): CsvRuleCount {
+        val combined = collectRoutingRulesForCsv(
+            rawRules = rawRules,
+            extraCompiledRules = extraCompiledRules,
+            excludedRules = excludedRules,
+            safeDefaultsOnly = safeDefaultsOnly
+        )
+        if (combined.isEmpty()) return CsvRuleCount(applied = 0, total = 0, clipped = false)
+        var len = 0
+        var applied = 0
+        for (rule in combined) {
+            val needed = if (applied == 0) rule.length else rule.length + 1
+            if (len + needed > maxCsvChars) {
+                return CsvRuleCount(applied = applied, total = combined.size, clipped = true)
+            }
+            len += needed
+            applied++
+        }
+        return CsvRuleCount(applied = applied, total = combined.size, clipped = false)
+    }
+
+    private fun collectRoutingRulesForCsv(
+        rawRules: String,
+        extraCompiledRules: List<String>,
+        excludedRules: Set<String>,
+        safeDefaultsOnly: Boolean
+    ): LinkedHashSet<String> {
         val combined = LinkedHashSet<String>()
         if (safeDefaultsOnly) {
             GeoRulePolicy.BUILTIN_SAFE_DIRECT_RULES.forEach { safe ->
@@ -402,6 +434,22 @@ object AetherCoreAdapter : CoreAdapter {
                 }
             }
         }
+        return combined
+    }
+
+    internal fun formatRoutingRulesCsv(
+        rawRules: String,
+        extraCompiledRules: List<String> = emptyList(),
+        maxCsvChars: Int = 96_000,
+        excludedRules: Set<String> = emptySet(),
+        safeDefaultsOnly: Boolean = false
+    ): String {
+        val combined = collectRoutingRulesForCsv(
+            rawRules = rawRules,
+            extraCompiledRules = extraCompiledRules,
+            excludedRules = excludedRules,
+            safeDefaultsOnly = safeDefaultsOnly
+        )
         if (combined.isEmpty()) return ""
         val sb = StringBuilder()
         for (rule in combined) {
@@ -456,6 +504,14 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("no valid data from peer") ||
             lower.contains("fatal:") ||
             lower.contains("panic:")
+    }
+
+    fun isFastWatchdogSignal(line: String): Boolean {
+        val lower = line.lowercase()
+        return lower.contains("keepalive timeout") ||
+            lower.contains("no ping response") ||
+            lower.contains("data-plane validation timed out") ||
+            lower.contains("no longer responds; rescanning")
     }
 
     override fun extractEndpoint(line: String): String? {

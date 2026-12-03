@@ -82,7 +82,8 @@ object SettingsMigrator {
                     localHttpPort = safeHttp,
                     portsInitialized = true,
                     useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
-                    applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes
+                    applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
+                    autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled
                 )
             } else {
                 decoded

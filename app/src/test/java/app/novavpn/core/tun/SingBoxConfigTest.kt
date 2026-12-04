@@ -19,7 +19,7 @@ class SingBoxConfigTest {
     private val auth = SessionProxyAuth("nova_user", "p@ss\"word\\test")
 
     @Test
-    fun `generates modern sing-box 1_12 config with single TCP remote DNS, auto_route, and escaped credentials`() {
+    fun `generates modern sing-box 1_14 config with single TCP remote DNS, auto_route, and escaped credentials`() {
         val profile = VpnProfile(
             id = "p1",
             name = "DoH",

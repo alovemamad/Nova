@@ -137,7 +137,7 @@ class TunFdReaperAndSingBoxStopTest {
     fun `SingBoxTunEngine stop completes bounded wait cleanly even when bridge close blocks and clears active after exit`() = runBlocking {
         val stopFinishedGate = CountDownLatch(1)
         val fakeBridge = object : LibboxBridge {
-            override fun version(): String? = "1.12.0"
+            override fun version(): String? = "1.14.0"
             override fun checkConfig(baseDir: File, configJson: String) = Unit
             override fun start(
                 context: Context,
@@ -182,7 +182,7 @@ class TunFdReaperAndSingBoxStopTest {
         val releaseSlowBridgeStop = CountDownLatch(1)
 
         val slowBridge = object : LibboxBridge {
-            override fun version(): String? = "1.12.0"
+            override fun version(): String? = "1.14.0"
             override fun checkConfig(baseDir: File, configJson: String) = Unit
             override fun start(
                 context: Context,

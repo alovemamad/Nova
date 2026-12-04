@@ -123,7 +123,7 @@ fun `SingBoxTunEngine isAvailable records exact missing class reason, avoids sti
         val calls = mutableListOf<String>()
         var capturedFatalCallback: ((String) -> Unit)? = null
         val bridge = object : LibboxBridge {
-            override fun version(): String = "1.12.25"
+            override fun version(): String = "1.14.0"
             override fun checkConfig(baseDir: File, configJson: String) {
                 calls += "checkConfig"
                 assertTrue(configJson.contains("\"auto_route\": true"))

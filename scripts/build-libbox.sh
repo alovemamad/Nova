@@ -4,7 +4,7 @@ set -euo pipefail
 # Reproducible build script for sing-box libbox.aar from pinned SagerNet/sing-box source.
 # Output: app/libs/libbox.aar (gitignored; bundled optionally by CI or local builds).
 #
-# Verified upstream toolchain for SagerNet/sing-box v1.12.25:
+# Verified upstream toolchain for SagerNet/sing-box v1.14.0:
 #   - Go 1.23.1+ (go.mod specifies `go 1.23.1`)
 #   - SagerNet/gomobile v0.1.8 (Makefile `lib_install` pins @v0.1.8)
 #   - Android SDK + NDK 28.0.13004108 (via ANDROID_NDK_HOME or ANDROID_HOME/ndk/28.0.13004108)
@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_AAR="${ROOT_DIR}/app/libs/libbox.aar"
-SING_BOX_REF="${SING_BOX_REF:-v1.12.25}"
+SING_BOX_REF="${SING_BOX_REF:-v1.14.0}"
 GOMOBILE_REF="${GOMOBILE_REF:-v0.1.8}"
 BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack}"
 

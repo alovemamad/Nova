@@ -10,7 +10,7 @@
 
 2. **Real `libbox.aar` vs. Compile-Only Stub (`app/src/libbox-stub/java`)**
    - When `app/libs/libbox.aar` **exists** (CI or local build after `./scripts/build-libbox.sh`), Gradle adds `implementation(files(libboxAar))` and does **not** include `src/libbox-stub/java`.
-   - When `app/libs/libbox.aar` is **absent**, Gradle adds `src/libbox-stub/java` (minimal Java stubs mirroring `SagerNet/sing-box` `v1.12.25` `libbox` APIs) so the project still compiles cleanly. The real AAR and the stub sources are mutually exclusive so classes never collide.
+   - When `app/libs/libbox.aar` is **absent**, Gradle adds `src/libbox-stub/java` (minimal Java stubs mirroring `SagerNet/sing-box` `v1.14.0` `libbox` APIs) so the project still compiles cleanly. The real AAR and the stub sources are mutually exclusive so classes never collide.
 
 3. **Runtime Safety (`StubMarker`)**
    - `app/src/libbox-stub/java/io/nekohasekai/libbox/StubMarker.java` exists **only** in the stub sources (never in `libbox.aar`).

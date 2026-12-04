@@ -60,8 +60,7 @@ import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
  */
 class TypedLibboxBridge : LibboxBridge {
 
-    @Volatile
-    private var service: BoxService? = null
+    private val serviceRef = AtomicReference<BoxService?>(null)
 
     @Volatile
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -78,7 +77,7 @@ class TypedLibboxBridge : LibboxBridge {
     private val setupDone = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     private val openedDupFd = AtomicInteger(-1)
-    private val activeDnsSignals = ConcurrentHashMap.newKeySet<CancellationSignal>()
+    private val activeDnsCancels = ConcurrentHashMap.newKeySet<() -> Unit>()
 
     private fun ensureSetup(baseDir: File) {
         if (setupDone.compareAndSet(false, true)) {
@@ -150,7 +149,14 @@ class TypedLibboxBridge : LibboxBridge {
              * libbox owns and closes only the duplicated descriptor.
              */
             override fun openTun(options: TunOptions?): Int {
+                if (stopRequested.get()) {
+                    throw IllegalStateException("libbox stop already requested before openTun")
+                }
                 val dupFd = ParcelFileDescriptor.fromFd(tunFd).detachFd()
+                if (stopRequested.get()) {
+                    runCatching { ParcelFileDescriptor.adoptFd(dupFd).close() }
+                    throw IllegalStateException("libbox stop requested during openTun")
+                }
                 val prev = openedDupFd.getAndSet(dupFd)
                 if (prev >= 0 && prev != dupFd) {
                     runCatching { ParcelFileDescriptor.adoptFd(prev).close() }
@@ -172,9 +178,11 @@ class TypedLibboxBridge : LibboxBridge {
 
                 LogRepository.d("Libbox", clean)
 
-                if (
-                    clean.contains("FATAL", ignoreCase = true) ||
-                    clean.contains("panic:", ignoreCase = true)
+                val isExpectedStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
+                if (!isExpectedStopCancel && (
+                        clean.contains("FATAL", ignoreCase = true) ||
+                        clean.contains("panic:", ignoreCase = true)
+                    )
                 ) {
                     onFatalError(clean)
                 }
@@ -440,7 +448,7 @@ class TypedLibboxBridge : LibboxBridge {
         val boxService = Libbox.newService(configJson, platform)
             ?: throw TunEngineException("Libbox.newService returned null")
 
-        service = boxService
+        serviceRef.set(boxService)
         try {
             if (stopRequested.get()) {
                 throw TunEngineException("libbox start aborted before service start")
@@ -450,7 +458,7 @@ class TypedLibboxBridge : LibboxBridge {
                 throw TunEngineException("libbox stopped during service startup")
             }
         } catch (t: Throwable) {
-            service = null
+            serviceRef.compareAndSet(boxService, null)
             closeServiceAndCleanup(boxService)
             throw t
         }
@@ -458,8 +466,7 @@ class TypedLibboxBridge : LibboxBridge {
 
     override fun stop() {
         stopRequested.set(true)
-        val instance = service
-        service = null
+        val instance = serviceRef.getAndSet(null)
         closeServiceAndCleanup(instance)
     }
 
@@ -487,7 +494,7 @@ class TypedLibboxBridge : LibboxBridge {
         closerThread.start()
 
         val finishedInTime = runCatching {
-            doneLatch.await(2_500L, TimeUnit.MILLISECONDS)
+            doneLatch.await(1_200L, TimeUnit.MILLISECONDS)
         }.getOrDefault(false)
 
         val err = closeError.get()
@@ -496,12 +503,10 @@ class TypedLibboxBridge : LibboxBridge {
             openedDupFd.set(-1)
         } else {
             val errMsg = err?.message.orEmpty()
-            val isExpectedCancel = errMsg.contains("operation was canceled", ignoreCase = true) ||
-                errMsg.contains("context canceled", ignoreCase = true)
-            if (isExpectedCancel) {
+            if (isExpectedCancelMessage(errMsg)) {
                 LogRepository.d("LibboxTun", "libbox close ended with expected cancel: $errMsg")
             } else {
-                val why = if (!finishedInTime) "close timed out (>2500ms)" else "close threw $errMsg"
+                val why = if (!finishedInTime) "close timed out (>1200ms)" else "close threw $errMsg"
                 LogRepository.w("LibboxTun", "Force-closing duplicated TUN fd after libbox $why")
             }
             closeLeakedDupFd()
@@ -516,6 +521,7 @@ class TypedLibboxBridge : LibboxBridge {
             }.onFailure { err ->
                 val msg = err.message.orEmpty()
                 if (msg.contains("EBADF", ignoreCase = true) ||
+                    isExpectedCancelMessage(msg) ||
                     msg.contains("canceled", ignoreCase = true)
                 ) {
                     LogRepository.d("LibboxTun", "dupFd=$leakedFd already closed ($msg)")
@@ -527,11 +533,17 @@ class TypedLibboxBridge : LibboxBridge {
     }
 
     private fun cancelActiveDnsQueries() {
-        val snapshot = activeDnsSignals.toList()
-        activeDnsSignals.clear()
-        for (signal in snapshot) {
-            runCatching { signal.cancel() }
+        val snapshot = activeDnsCancels.toList()
+        activeDnsCancels.clear()
+        for (cancelFn in snapshot) {
+            runCatching { cancelFn() }
         }
+    }
+
+    private fun isExpectedCancelMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        return message.contains("operation was canceled", ignoreCase = true) ||
+            message.contains("context canceled", ignoreCase = true)
     }
 
     private fun unregisterMonitor() {
@@ -661,15 +673,26 @@ class TypedLibboxBridge : LibboxBridge {
                     suspendCancellableCoroutine<Unit> { cont ->
                         val signal = CancellationSignal()
                         val replied = AtomicBoolean(false)
-                        activeDnsSignals.add(signal)
+                        lateinit var cancelEntry: () -> Unit
+                        cancelEntry = {
+                            activeDnsCancels.remove(cancelEntry)
+                            runCatching { signal.cancel() }
+                            if (replied.compareAndSet(false, true)) {
+                                runCatching { ctx.errorCode(2) }
+                            }
+                            if (cont.isActive) {
+                                cont.resume(Unit)
+                            }
+                        }
+                        activeDnsCancels.add(cancelEntry)
 
                         cont.invokeOnCancellation {
-                            activeDnsSignals.remove(signal)
+                            activeDnsCancels.remove(cancelEntry)
                             runCatching { signal.cancel() }
                         }
 
                         ctx.onCancel {
-                            activeDnsSignals.remove(signal)
+                            activeDnsCancels.remove(cancelEntry)
                             runCatching { signal.cancel() }
 
                             if (cont.isActive) {
@@ -689,7 +712,7 @@ class TypedLibboxBridge : LibboxBridge {
                                     answer: ByteArray,
                                     rcode: Int
                                 ) {
-                                    activeDnsSignals.remove(signal)
+                                    activeDnsCancels.remove(cancelEntry)
                                     if (replied.compareAndSet(false, true)) {
                                         if (rcode == 0) {
                                             ctx.rawSuccess(answer)
@@ -706,7 +729,7 @@ class TypedLibboxBridge : LibboxBridge {
                                 override fun onError(
                                     error: DnsResolver.DnsException
                                 ) {
-                                    activeDnsSignals.remove(signal)
+                                    activeDnsCancels.remove(cancelEntry)
                                     if (replied.compareAndSet(false, true)) {
                                         val cause = error.cause
                                         if (cause is ErrnoException) {
@@ -748,15 +771,26 @@ class TypedLibboxBridge : LibboxBridge {
                         suspendCancellableCoroutine<Unit> { cont ->
                             val signal = CancellationSignal()
                             val replied = AtomicBoolean(false)
-                            activeDnsSignals.add(signal)
+                            lateinit var cancelEntry: () -> Unit
+                            cancelEntry = {
+                                activeDnsCancels.remove(cancelEntry)
+                                runCatching { signal.cancel() }
+                                if (replied.compareAndSet(false, true)) {
+                                    runCatching { ctx.errorCode(2) }
+                                }
+                                if (cont.isActive) {
+                                    cont.resume(Unit)
+                                }
+                            }
+                            activeDnsCancels.add(cancelEntry)
 
                             cont.invokeOnCancellation {
-                                activeDnsSignals.remove(signal)
+                                activeDnsCancels.remove(cancelEntry)
                                 runCatching { signal.cancel() }
                             }
 
                             ctx.onCancel {
-                                activeDnsSignals.remove(signal)
+                                activeDnsCancels.remove(cancelEntry)
                                 runCatching { signal.cancel() }
 
                                 if (cont.isActive) {
@@ -783,7 +817,7 @@ class TypedLibboxBridge : LibboxBridge {
                                         answer: Collection<InetAddress>,
                                         rcode: Int
                                     ) {
-                                        activeDnsSignals.remove(signal)
+                                        activeDnsCancels.remove(cancelEntry)
                                         if (replied.compareAndSet(false, true)) {
                                             if (rcode == 0) {
                                                 val joined = answer
@@ -804,7 +838,7 @@ class TypedLibboxBridge : LibboxBridge {
                                     override fun onError(
                                         error: DnsResolver.DnsException
                                     ) {
-                                        activeDnsSignals.remove(signal)
+                                        activeDnsCancels.remove(cancelEntry)
                                         if (replied.compareAndSet(false, true)) {
                                             val cause = error.cause
                                             if (cause is ErrnoException) {

@@ -165,7 +165,7 @@ data class GlassPrefs(
     val material: GlassMaterial = GlassMaterial.CLEAR,
     val wallpaper: GlassWallpaper = GlassWallpaper.LAGOON,
     val tint: GlassTint = GlassTint.TEAL,
-    val connectControl: GlassConnectControl = GlassConnectControl.ORB,
+    val connectControl: GlassConnectControl = GlassConnectControl.ZED_GLASS,
     val glassLists: Boolean = true,
     val shrinkTabBar: Boolean = true,
     val motionHighlights: Boolean = false,
@@ -262,6 +262,13 @@ data class AutoConnectSettings(
 )
 
 @Serializable
+data class NetworkCacheFailureState(
+    val consecutiveFailures: Int = 0,
+    val turboFirstUntilMs: Long = 0L,
+    val adaptiveValidateSecs: Int = VpnProfile.DEFAULT_VALIDATE_SECS
+)
+
+@Serializable
 data class AppSettings(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val onboardingCompleted: Boolean = false,
@@ -287,6 +294,7 @@ data class AppSettings(
     val expandedSettingsSections: Set<String> = setOf("connection"),
     val bestRoutePerNetwork: Map<String, RouteChain> = emptyMap(),
     val bestCarrierPerNetwork: Map<String, CarrierHint> = emptyMap(),
+    val networkCacheFailureStates: Map<String, NetworkCacheFailureState> = emptyMap(),
     val lastKnownGoodEndpoint: String = "",
     val lastKnownGoodEndpointProtocol: AetherProtocol? = null,
     val lastKnownGoodEndpointNetworkKey: String = "",
@@ -314,7 +322,7 @@ data class AppSettings(
     val tourCompleted: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 9
+        const val CURRENT_SCHEMA_VERSION = 10
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }
@@ -363,7 +371,8 @@ data class VpnRuntimeStatus(
     val waitingForNetwork: Boolean = false,
     val optimizingConnection: Boolean = false,
     val applyingChanges: Boolean = false,
-    val autoHealDecisions: List<AutoHealDecision> = emptyList()
+    val autoHealDecisions: List<AutoHealDecision> = emptyList(),
+    val lastClassifiedExitReason: String? = null
 )
 
 @Serializable
@@ -480,7 +489,9 @@ data class SpeedTestResult(
     val uploadBufferbloatDeltaMs: Int? = null,
     val uploadBufferbloatGrade: BufferbloatGrade? = null,
     val viaTunnel: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val downloadHost: String = "",
+    val uploadHost: String = ""
 )
 
 data class DiagnosticReport(
@@ -505,7 +516,8 @@ data class DiagnosticReport(
     val speedTestError: String? = null,
     val hasFailedChecks: Boolean = false,
     val cancelled: Boolean = false,
-    val autoHealDecisions: List<AutoHealDecision> = emptyList()
+    val autoHealDecisions: List<AutoHealDecision> = emptyList(),
+    val lastClassifiedExitReason: String? = null
 )
 
 data class UpdateInfo(

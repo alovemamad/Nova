@@ -54,6 +54,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+enum class ToggleAction {
+    CONNECT,
+    DISCONNECT
+}
+
 /**
  * Thin command/state facade between the UI/QuickSettings/Widgets and the underlying tunnel owner:
  * - In [VpnMode.VPN]: delegates tunnel lifecycle directly to [NovaVpnService].
@@ -159,14 +164,12 @@ class VpnController(
 
     fun toggleConnect(useFreshScan: Boolean = false) {
         scope.launch {
-            when (_status.value.state) {
-                VpnState.DISCONNECTED, VpnState.ERROR -> connectInternal(useFreshScan)
-                VpnState.CONNECTED,
-                VpnState.PAUSED,
-                VpnState.CONNECTING,
-                VpnState.RECONNECTING,
-                VpnState.RECOVERING -> {
+            when (decideToggleAction(_status.value.state)) {
+                ToggleAction.CONNECT -> connectInternal(useFreshScan)
+                ToggleAction.DISCONNECT -> {
                     proxyUserCancelled = true
+                    NovaVpnService.markActiveStopRequested()
+                    proxyProcessManager.markIntentionalStop()
                     proxyProcessManager.forceAbort()
                     disconnectInternal(DropReason.USER_DISCONNECTED)
                 }
@@ -184,6 +187,8 @@ class VpnController(
 
     fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
         proxyUserCancelled = true
+        NovaVpnService.markActiveStopRequested()
+        proxyProcessManager.markIntentionalStop()
         proxyProcessManager.forceAbort()
         scope.launch { disconnectInternal(reason) }
     }
@@ -239,6 +244,7 @@ class VpnController(
                 return@launch
             }
             if (previousMode == VpnMode.VPN) {
+                NovaVpnService.markActiveStopRequested()
                 sendServiceAction(NovaVpnService.ACTION_STOP)
                 var waitedMs = 0L
                 while (waitedMs < 3_000L) {
@@ -423,13 +429,15 @@ class VpnController(
 
     private suspend fun disconnectInternal(reason: DropReason) = stateMutex.withLock {
         pendingSettingsReconnect = null
+        NovaVpnService.markActiveStopRequested()
         val settings = settingsRepo.getSettings()
         if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
             sendServiceAction(NovaVpnService.ACTION_STOP)
-            // Ensure any leftover proxy-only manager is cleaned up if user switched modes
+            // Never scan /proc with killOrphans=true here: NovaVpnService owns the active VPN core
+            // process and must shut it down intentionally via SIGTERM without triggering 143 crash alerts.
             proxyMonitorJob?.cancel()
             proxyMonitorJob = null
-            proxyProcessManager.stopAll()
+            proxyProcessManager.stopAll(killOrphans = false)
             if (proxySessionTracker.isActive) {
                 handleProxyStopLocked(reason, null, SuggestedFixAction.NONE)
             }
@@ -455,15 +463,27 @@ class VpnController(
         when (outcome) {
             is CoreProbeOutcome.Ready -> {
                 val elapsedMs = SystemClock.elapsedRealtime() - connectStartMs
+                val effectiveCarrier = outcome.carrierLabel.ifBlank { profile.aetherProtocol.name }
                 LogRepository.i(
                     "ConnectSummary",
                     TunnelStartOrchestrator.formatConnectSummary(
                         route = outcome.route,
-                        carrier = outcome.carrierLabel.ifBlank { profile.aetherProtocol.name },
+                        carrier = effectiveCarrier,
                         usedSavedEndpoint = outcome.usedSavedEndpoint,
                         usedQuickCache = outcome.usedQuickCache,
                         winningCandidate = outcome.winningCandidate,
                         timeToConnectedMs = elapsedMs
+                    )
+                )
+                LogRepository.i(
+                    "ConnectBreakdown",
+                    TunnelStartOrchestrator.formatConnectBreakdownLine(
+                        probeMeta = outcome,
+                        route = outcome.route,
+                        carrier = effectiveCarrier,
+                        totalMs = elapsedMs,
+                        engineTag = "none",
+                        engineStartMs = 0L
                     )
                 )
                 currentSessionAuth = outcome.auth
@@ -699,6 +719,18 @@ class VpnController(
                 }
                 context.sendBroadcast(intent)
             }
+        }
+    }
+
+    companion object {
+        fun decideToggleAction(state: VpnState): ToggleAction = when (state) {
+            VpnState.DISCONNECTED,
+            VpnState.ERROR -> ToggleAction.CONNECT
+            VpnState.CONNECTED,
+            VpnState.PAUSED,
+            VpnState.CONNECTING,
+            VpnState.RECONNECTING,
+            VpnState.RECOVERING -> ToggleAction.DISCONNECT
         }
     }
 }

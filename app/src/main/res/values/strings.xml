@@ -639,4 +639,12 @@
     <string name="ext_installed_date">Installed %1$s</string>
     <string name="ext_refresh_catalog">Refresh Catalog</string>
     <string name="ext_catalog_refreshed">Catalog refreshed (%1$d remote rule-sets)</string>
+
+    <!-- Teardown, Connection Lost & Speed Test Feedback (Part 3) -->
+    <string name="status_disconnecting">Disconnecting…</string>
+    <string name="notice_connection_lost_tap_reconnect">Connection lost - tap to reconnect</string>
+    <string name="speed_test_server_refused_hint">The test server refused this exit IP; trying another server</string>
+    <string name="speed_test_tested_via_tunnel">Tested via tunnel</string>
+    <string name="speed_test_tested_direct">Tested direct</string>
+    <string name="speed_test_host_used">Server: %1$s</string>
 </resources>

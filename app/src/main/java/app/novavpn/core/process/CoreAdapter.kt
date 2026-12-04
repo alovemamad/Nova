@@ -481,6 +481,21 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("connect-ip status: 200")
     }
 
+    /**
+     * Lines proving the current gateway/session rejected the handshake cleanly before validation
+     * (so waiting for Aether's 2s+5s internal retry wastes connect time).
+     */
+    fun isFailFastLine(line: String): Boolean = failFastReason(line) != null
+
+    fun failFastReason(line: String): String? {
+        val lower = line.lowercase()
+        return when {
+            lower.contains("connect-ip status: 400") -> "connect-ip_400"
+            lower.contains("tunnel failed before validation") -> "failed_before_validation"
+            else -> null
+        }
+    }
+
     fun isPsiphonReadinessLine(line: String): Boolean {
         val lower = line.lowercase()
         return lower.contains("psiphon is ready") ||

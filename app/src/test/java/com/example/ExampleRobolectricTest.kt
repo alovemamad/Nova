@@ -9,16 +9,21 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [33])
 class ExampleRobolectricTest {
 
   @Test
-  fun `read string from context`() {
+  fun `app_name stays English Nova in default locale`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertTrue(
-      "app_name should start with Nova, was: $appName",
-      appName.startsWith("Nova") || appName.startsWith("نوا")
-    )
+    assertTrue("Expected English app_name starting with Nova, got $appName", appName.startsWith("Nova"))
+  }
+
+  @Test
+  @Config(sdk = [33], qualifiers = "fa")
+  fun `app_name stays English Nova even in Persian locale`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val appName = context.getString(R.string.app_name)
+    assertTrue("Expected English app_name starting with Nova in fa locale, got $appName", appName.startsWith("Nova"))
   }
 }

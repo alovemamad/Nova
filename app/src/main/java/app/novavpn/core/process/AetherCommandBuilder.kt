@@ -23,7 +23,8 @@ data class LaunchStage(
      * is not killed by a short fast-path timeout.
      */
     val progressMatcher: ((String) -> Boolean)? = null,
-    val progressExtensionMs: Long = 0L
+    val progressExtensionMs: Long = 0L,
+    val failFastMatcher: ((String) -> Boolean)? = null
 )
 
 data class BuiltLaunchPlan(
@@ -66,7 +67,8 @@ object AetherCommandBuilder {
         readinessTimeoutOverrideMs: Long? = null,
         socksPortOverride: Int? = null,
         httpPortOverride: Int? = null,
-        workDirOverride: File? = null
+        workDirOverride: File? = null,
+        validateSecsOverride: Int? = null
     ): Result<BuiltLaunchPlan> = runCatching {
         val effectiveWorkDir = (workDirOverride ?: workDir).apply { mkdirs() }
         val socksPort = socksPortOverride ?: settings.localSocksPort
@@ -102,7 +104,7 @@ object AetherCommandBuilder {
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
         val aetherInternalPort = if (socksPort + 20 <= 65535) socksPort + 20 else socksPort - 20
         val mtuValue = profile.mtu.coerceIn(576, 1500).toString()
-        val validateSecsValue = profile.validateSecs.coerceIn(2, 30).toString()
+        val validateSecsValue = (validateSecsOverride ?: profile.validateSecs).coerceIn(2, 30).toString()
 
         val aetherBin = File(nativeDir, "libaether.so")
         val psiphonBin = File(nativeDir, "libpsiphon.so")
@@ -158,7 +160,8 @@ object AetherCommandBuilder {
                     readinessTimeoutMs = computedAetherTimeoutMs,
                     readinessMatcher = AetherCoreAdapter::isReadinessLine,
                     progressMatcher = AetherCoreAdapter::isValidationProgressLine,
-                    progressExtensionMs = PROGRESS_EXTENSION_MS
+                    progressExtensionMs = PROGRESS_EXTENSION_MS,
+                    failFastMatcher = AetherCoreAdapter::isFailFastLine
                 )
             }
 
@@ -213,7 +216,10 @@ object AetherCommandBuilder {
                     preflightBinaries = listOf(aetherBin, psiphonBin),
                     envVars = aetherEnv,
                     readinessTimeoutMs = computedAetherTimeoutMs + 35_000L,
-                    readinessMatcher = AetherCoreAdapter::isPsiphonReadinessLine
+                    readinessMatcher = AetherCoreAdapter::isPsiphonReadinessLine,
+                    progressMatcher = AetherCoreAdapter::isValidationProgressLine,
+                    progressExtensionMs = PROGRESS_EXTENSION_MS,
+                    failFastMatcher = AetherCoreAdapter::isFailFastLine
                 )
             }
 
@@ -268,7 +274,10 @@ object AetherCommandBuilder {
                     preflightBinaries = listOf(aetherBin, lyrebirdBin),
                     envVars = aetherEnv,
                     readinessTimeoutMs = computedAetherTimeoutMs + 50_000L,
-                    readinessMatcher = AetherCoreAdapter::isTorReadinessLine
+                    readinessMatcher = AetherCoreAdapter::isTorReadinessLine,
+                    progressMatcher = AetherCoreAdapter::isValidationProgressLine,
+                    progressExtensionMs = PROGRESS_EXTENSION_MS,
+                    failFastMatcher = AetherCoreAdapter::isFailFastLine
                 )
             }
         }

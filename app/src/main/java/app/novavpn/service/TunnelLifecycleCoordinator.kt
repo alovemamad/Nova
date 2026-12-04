@@ -12,6 +12,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Pure coroutine coordinator owning `lifecycleMutex` for all VPN tunnel transitions.
@@ -87,6 +89,7 @@ class TunnelLifecycleCoordinator(
     }
 
     private val lifecycleMutex = Mutex()
+    private val stopEpoch = AtomicLong(0L)
 
     @Volatile
     var isUserStopping: Boolean = false
@@ -118,6 +121,7 @@ class TunnelLifecycleCoordinator(
     private var activeHttpPort: Int? = null
 
     fun requestStop() {
+        stopEpoch.incrementAndGet()
         isUserStopping = true
     }
 
@@ -214,17 +218,24 @@ class TunnelLifecycleCoordinator(
         tunRes
     }
 
-    suspend fun start(useFreshScan: Boolean) = lifecycleMutex.withLock {
-        startLocked(useFreshScan = useFreshScan, keepExistingTun = false)
+    suspend fun start(useFreshScan: Boolean) {
+        val enqueueEpoch = stopEpoch.get()
+        lifecycleMutex.withLock {
+            if (stopEpoch.get() != enqueueEpoch) return@withLock
+            startLocked(useFreshScan = useFreshScan, keepExistingTun = false, enqueueEpoch = enqueueEpoch)
+        }
     }
 
     suspend fun reconnect(
         useFreshScan: Boolean,
         keepTunOpen: Boolean,
         forceFreshStart: Boolean = false
-    ) = lifecycleMutex.withLock {
-        if (isUserStopping || (isPaused && !forceFreshStart)) return@withLock
-        startLocked(useFreshScan = useFreshScan, keepExistingTun = keepTunOpen)
+    ) {
+        val enqueueEpoch = stopEpoch.get()
+        lifecycleMutex.withLock {
+            if (stopEpoch.get() != enqueueEpoch || isUserStopping || (isPaused && !forceFreshStart)) return@withLock
+            startLocked(useFreshScan = useFreshScan, keepExistingTun = keepTunOpen, enqueueEpoch = enqueueEpoch)
+        }
     }
 
     suspend fun pause() = lifecycleMutex.withLock {
@@ -239,8 +250,9 @@ class TunnelLifecycleCoordinator(
 
     suspend fun resume() = lifecycleMutex.withLock {
         if (!isPaused || isUserStopping) return@withLock
+        val enqueueEpoch = stopEpoch.get()
         if (!hasActiveCoreSession) {
-            startLocked(useFreshScan = false, keepExistingTun = false)
+            startLocked(useFreshScan = false, keepExistingTun = false, enqueueEpoch = enqueueEpoch)
             return@withLock
         }
 
@@ -248,7 +260,7 @@ class TunnelLifecycleCoordinator(
         val coreHealthy = runCatchingCancellable { ops.probeCoreAlive(activeSocksPort, auth) }
             .getOrDefault(false)
         if (!coreHealthy) {
-            startLocked(useFreshScan = false, keepExistingTun = false)
+            startLocked(useFreshScan = false, keepExistingTun = false, enqueueEpoch = enqueueEpoch)
             return@withLock
         }
 
@@ -280,11 +292,41 @@ class TunnelLifecycleCoordinator(
         errorMessage: String?,
         suggestedFix: SuggestedFixAction = SuggestedFixAction.NONE,
         stopService: Boolean = true
-    ) = lifecycleMutex.withLock {
-        stopLocked(reason, errorMessage, suggestedFix, stopService)
+    ) {
+        stopEpoch.incrementAndGet()
+        isUserStopping = true
+        var stopExecuted = false
+        val completedWithinTimeout = withTimeoutOrNull(1_800L) {
+            lifecycleMutex.withLock {
+                stopExecuted = true
+                stopLocked(reason, errorMessage, suggestedFix, stopService)
+                true
+            }
+        } ?: false
+        if (!completedWithinTimeout && !stopExecuted) {
+            withContext(NonCancellable) {
+                isUserStopping = true
+                isPaused = false
+                hasActiveCoreSession = false
+                activeAuth = null
+                state = if (errorMessage != null) VpnState.ERROR else VpnState.DISCONNECTED
+                withTimeoutOrNull(1_000L) {
+                    runCatchingCancellable { ops.stopAllCoreAndTun() }
+                }
+                ops.onStopped(reason, errorMessage, suggestedFix, stopService)
+            }
+        }
     }
 
-    private suspend fun startLocked(useFreshScan: Boolean, keepExistingTun: Boolean) {
+    private suspend fun startLocked(
+        useFreshScan: Boolean,
+        keepExistingTun: Boolean,
+        enqueueEpoch: Long = stopEpoch.get()
+    ) {
+        if (stopEpoch.get() != enqueueEpoch) {
+            stopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE, stopService = true)
+            return
+        }
         isUserStopping = false
         isPaused = false
         state = VpnState.CONNECTING
@@ -298,7 +340,7 @@ class TunnelLifecycleCoordinator(
         }
 
         val coreRes = runCatchingCancellable {
-            ops.startCoreAndProbe(useFreshScan) { isUserStopping }
+            ops.startCoreAndProbe(useFreshScan) { isUserStopping || stopEpoch.get() != enqueueEpoch }
         }.getOrElse {
             CoreStepResult.Failed(
                 DropReason.CORE_EXITED,
@@ -307,7 +349,7 @@ class TunnelLifecycleCoordinator(
             )
         }
 
-        if (isUserStopping) {
+        if (isUserStopping || stopEpoch.get() != enqueueEpoch) {
             stopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE, stopService = true)
             return
         }
@@ -333,7 +375,7 @@ class TunnelLifecycleCoordinator(
                     )
                 }
 
-                if (isUserStopping) {
+                if (isUserStopping || stopEpoch.get() != enqueueEpoch) {
                     stopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE, stopService = true)
                     return
                 }
@@ -370,7 +412,9 @@ class TunnelLifecycleCoordinator(
         hasActiveCoreSession = false
         activeAuth = null
         state = if (errorMessage != null) VpnState.ERROR else VpnState.DISCONNECTED
-        runCatchingCancellable { ops.stopAllCoreAndTun() }
+        withTimeoutOrNull(1_600L) {
+            runCatchingCancellable { ops.stopAllCoreAndTun() }
+        }
         ops.onStopped(reason, errorMessage, suggestedFix, stopService)
     }
 }

@@ -32,6 +32,7 @@ sealed class CoreStartResult {
     data class Ready(val socksPort: Int, val httpPort: Int?, val detectedEndpoint: String?) : CoreStartResult()
     data class MissingBinary(val binaryName: String, val expectedPath: String) : CoreStartResult()
     data class PortConflict(val port: Int) : CoreStartResult()
+    data class FailFast(val reason: String, val shortTag: String = reason) : CoreStartResult()
     data class Failed(val reason: String) : CoreStartResult()
 }
 
@@ -99,11 +100,23 @@ class CoreProcessManager(
     private val onFatalTunnelError: ((String) -> Unit)? = null,
     private val onFastWatchdogSignal: ((String) -> Unit)? = null
 ) {
-    private data class ManagedProcess(
+    internal data class ManagedProcess(
         val proc: Process,
         val generation: Long,
         val intentionalStop: AtomicBoolean = AtomicBoolean(false)
     )
+
+    class LaunchedAttempt internal constructor(
+        internal val managed: ManagedProcess,
+        val readyDeferred: CompletableDeferred<CoreStartResult>,
+        val startElapsedMs: Long
+    ) {
+        @Volatile
+        internal var readerJob: Job? = null
+        val validationStartedAtMs = AtomicLong(0L)
+        val validatedAtMs = AtomicLong(0L)
+        val detectedEndpoint = AtomicReference<String?>(null)
+    }
 
     private val mutex = Mutex()
     private val procLock = Any()
@@ -127,24 +140,36 @@ class CoreProcessManager(
 
     fun nonVpnDnsServers(): List<String> = ConnectivityHelper.nonVpnIpv4DnsServers(context)
 
+    fun hasAliveProcess(): Boolean = synchronized(procLock) {
+        activeProcesses.any { runCatching { it.proc.isAlive }.getOrDefault(false) }
+    }
+
+    /**
+     * Marks all active processes as intentionally stopping BEFORE sending SIGTERM so exit/crash
+     * detectors ignore exit code 143 and do not trigger Watchdog / AutoHeal.
+     */
+    fun markIntentionalStop() {
+        shuttingDown = true
+        activeGeneration.incrementAndGet()
+        synchronized(procLock) {
+            activeProcesses.forEach { it.intentionalStop.set(true) }
+        }
+    }
+
     suspend fun cleanupOrphansNow() {
         killOrphanedHelpers()
     }
 
     /**
-     * Immediately interrupts any in-flight readiness wait and destroys live processes
+     * Immediately interrupts any in-flight readiness wait and begins stopping live processes
      * without waiting for [mutex] (e.g. when the user cancels during a long scan).
      */
     fun forceAbort() {
-        shuttingDown = true
-        activeGeneration.incrementAndGet()
+        markIntentionalStop()
         currentReadyDeferred?.complete(Result.failure(CancellationException("Aborted by user")))
         val snapshot = synchronized(procLock) { activeProcesses.toList() }
         snapshot.forEach { managed ->
             managed.intentionalStop.set(true)
-            runCatching { managed.proc.inputStream.close() }
-            runCatching { managed.proc.errorStream.close() }
-            runCatching { managed.proc.outputStream.close() }
             runCatching {
                 if (managed.proc.isAlive) {
                     managed.proc.destroy()
@@ -262,6 +287,16 @@ class CoreProcessManager(
                                 lastDetectedEndpoint.set(ep)
                             }
 
+                            if (!readySignaled && stage.failFastMatcher?.invoke(line) == true) {
+                                val failTag = AetherCoreAdapter.failFastReason(line) ?: "fail_fast"
+                                LogRepository.w(stageName, "Fail-fast matcher hit ($failTag); aborting retry loop")
+                                managed.intentionalStop.set(true)
+                                readySignaled = true
+                                readyDeferred.complete(Result.failure(FailFastException(failTag, InputValidators.redactSensitiveForLog(line.trim()))))
+                                runCatching { if (proc.isAlive) proc.destroy() }
+                                break
+                            }
+
                             if (!readySignaled && !progressExtended &&
                                 stage.progressExtensionMs > 0L &&
                                 stage.progressMatcher?.invoke(line) == true
@@ -340,8 +375,12 @@ class CoreProcessManager(
                 return@withLock CoreStartResult.Failed("$stageName timed out waiting for readiness log")
             }
             if (readyResult.isFailure) {
-                val msg = readyResult.exceptionOrNull()?.message ?: "$stageName failed to start"
+                val ex = readyResult.exceptionOrNull()
                 stopInternal()
+                if (ex is FailFastException) {
+                    return@withLock CoreStartResult.FailFast(ex.message ?: ex.shortTag, ex.shortTag)
+                }
+                val msg = ex?.message ?: "$stageName failed to start"
                 return@withLock CoreStartResult.Failed(msg)
             }
         }
@@ -349,9 +388,219 @@ class CoreProcessManager(
         CoreStartResult.Ready(plan.finalSocksPort, plan.finalHttpPort, lastDetectedEndpoint.get())
     }
 
-    suspend fun stopAll(killOrphans: Boolean = true) = mutex.withLock {
+    /**
+     * Prepares a clean multi-process session (max 2 parallel hedged Aether attempts).
+     * Returns the session generation token.
+     */
+    suspend fun beginHedgedSession(cleanupOrphans: Boolean = true): Long = mutex.withLock {
         shuttingDown = true
+        stopInternal()
+        if (cleanupOrphans) {
+            killOrphanedHelpers()
+        }
+        shuttingDown = false
         activeGeneration.incrementAndGet()
+    }
+
+    /**
+     * Launches a single-stage [BuiltLaunchPlan] asynchronously inside an existing [sessionGen]
+     * without grabbing [mutex], allowing at most 2 parallel candidates to race cleanly.
+     */
+    suspend fun launchAttempt(
+        plan: BuiltLaunchPlan,
+        bindHost: String,
+        debugConnections: Boolean,
+        sessionGen: Long,
+        onValidationProgress: (LaunchedAttempt, Long) -> Unit = { _, _ -> },
+        onTunnelValidated: (LaunchedAttempt, Long) -> Unit = { _, _ -> }
+    ): Result<LaunchedAttempt> {
+        val stage = plan.stages.firstOrNull()
+            ?: return Result.failure(IllegalArgumentException("Empty launch plan"))
+        for (binFile in stage.preflightBinaries) {
+            if (!binFile.exists() || !binFile.canExecute()) {
+                return Result.failure(MissingBinaryException(binFile.name, binFile.absolutePath))
+            }
+        }
+        if (!isTcpPortAvailable(bindHost, plan.finalSocksPort)) {
+            return Result.failure(PortConflictException(plan.finalSocksPort))
+        }
+        plan.finalHttpPort?.let { hp ->
+            if (!isTcpPortAvailable(bindHost, hp)) {
+                return Result.failure(PortConflictException(hp))
+            }
+        }
+        if (shuttingDown || activeGeneration.get() != sessionGen) {
+            return Result.failure(CancellationException("Session aborted before launch"))
+        }
+
+        val stageName = stage.adapter.id
+        val isReadyLine = stage.readinessMatcher ?: stage.adapter::isReadinessLine
+        val effectiveDir = (plan.workDir ?: workDir()).apply { mkdirs() }
+        val pb = ProcessBuilder(stage.args)
+            .directory(effectiveDir)
+            .redirectErrorStream(true)
+        pb.environment()["HOME"] = effectiveDir.absolutePath
+        pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
+        stage.envVars.forEach { (k, v) -> pb.environment()[k] = v }
+
+        val proc = try {
+            withContext(Dispatchers.IO) { pb.start() }
+        } catch (e: Exception) {
+            return Result.failure(IllegalStateException("Failed to launch $stageName: ${e.message}", e))
+        }
+
+        val managed = ManagedProcess(proc, sessionGen)
+        synchronized(procLock) {
+            activeProcesses.add(managed)
+        }
+        if (shuttingDown || activeGeneration.get() != sessionGen) {
+            terminateManagedList(listOf(managed), waitTimeoutMs = 400L)
+            return Result.failure(CancellationException("Session aborted during launch"))
+        }
+
+        val readyDeferred = CompletableDeferred<CoreStartResult>()
+        val launchTimeMs = SystemClock.elapsedRealtime()
+        val attempt = LaunchedAttempt(
+            managed = managed,
+            readyDeferred = readyDeferred,
+            startElapsedMs = launchTimeMs
+        )
+        val lastErrorLine = AtomicReference<String?>(null)
+        val resetTracker = if (debugConnections) ConnectionResetTracker() else null
+
+        val job = scope.launch(Dispatchers.IO) {
+            var readySignaled = false
+            var fatalSignaled = false
+            try {
+                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                    var line: String?
+                    while (isActive) {
+                        line = reader.readLine() ?: break
+                        LogRepository.i(stageName, line)
+                        if (AetherCoreAdapter.isPsiphonDatastoreError(line)) {
+                            psiphonSlot = (psiphonSlot + 1) % 8
+                        }
+                        if (line.contains("error", ignoreCase = true) || line.contains("[-]")) {
+                            lastErrorLine.set(InputValidators.redactSensitiveForLog(line.trim()))
+                        }
+                        if (resetTracker != null) {
+                            resetTracker.inspectLine(line, plan.effectiveRoute.name)?.let { warnMsg ->
+                                LogRepository.w("ConnReset", warnMsg)
+                            }
+                        }
+                        stage.adapter.extractEndpoint(line)?.let { ep ->
+                            attempt.detectedEndpoint.set(ep)
+                        }
+
+                        if (!readySignaled && stage.failFastMatcher?.invoke(line) == true) {
+                            val failTag = AetherCoreAdapter.failFastReason(line) ?: "fail_fast"
+                            LogRepository.w(stageName, "Hedged attempt hit fail-fast ($failTag)")
+                            managed.intentionalStop.set(true)
+                            readySignaled = true
+                            readyDeferred.complete(CoreStartResult.FailFast(InputValidators.redactSensitiveForLog(line.trim()), failTag))
+                            runCatching { if (proc.isAlive) proc.destroy() }
+                            break
+                        }
+
+                        if (!readySignaled && stage.progressMatcher?.invoke(line) == true) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (attempt.validationStartedAtMs.compareAndSet(0L, now)) {
+                                onValidationProgress(attempt, now)
+                            }
+                        }
+
+                        if (!readySignaled && stage.adapter.isReadinessLine(line)) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (attempt.validatedAtMs.compareAndSet(0L, now)) {
+                                onTunnelValidated(attempt, now)
+                            }
+                        }
+
+                        if (!readySignaled && isReadyLine(line)) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (attempt.validatedAtMs.compareAndSet(0L, now)) {
+                                onTunnelValidated(attempt, now)
+                            }
+                            readySignaled = true
+                            readyDeferred.complete(
+                                CoreStartResult.Ready(
+                                    socksPort = plan.finalSocksPort,
+                                    httpPort = plan.finalHttpPort,
+                                    detectedEndpoint = attempt.detectedEndpoint.get()
+                                )
+                            )
+                        } else if (readySignaled &&
+                            !managed.intentionalStop.get() &&
+                            !shuttingDown &&
+                            managed.generation == activeGeneration.get()
+                        ) {
+                            if (!fatalSignaled && AetherCoreAdapter.isFatalTunnelLine(line)) {
+                                fatalSignaled = true
+                                val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                LogRepository.w("CoreProcess", "Detected fatal tunnel error: $summary")
+                                onFatalTunnelError?.invoke(summary)
+                            } else if (AetherCoreAdapter.isFastWatchdogSignal(line)) {
+                                val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                LogRepository.w("CoreProcess", "Detected fast watchdog signal: $summary")
+                                onFastWatchdogSignal?.invoke(summary)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (!readySignaled) {
+                    readyDeferred.complete(CoreStartResult.Failed(e.message ?: "Read failed"))
+                }
+            }
+
+            val code = runCatching { proc.waitFor() }.getOrDefault(-1)
+            val why = when (code) {
+                137 -> " (SIGKILL)"
+                139 -> " (SIGSEGV)"
+                134 -> " (SIGABRT)"
+                143 -> " (SIGTERM)"
+                else -> ""
+            }
+            val isCurrent = !managed.intentionalStop.get() &&
+                !shuttingDown &&
+                managed.generation == activeGeneration.get()
+            if (!readySignaled) {
+                val detail = lastErrorLine.get()?.let { ": $it" } ?: ""
+                readyDeferred.complete(CoreStartResult.Failed("$stageName exited before ready (code=$code$why)$detail"))
+            } else if (isCurrent) {
+                LogRepository.w("CoreProcess", "$stageName exited unexpectedly with code $code$why")
+                onUnexpectedExit(code, stageName)
+            }
+        }
+        attempt.readerJob = job
+        synchronized(procLock) {
+            readerJobs.add(job)
+        }
+        return Result.success(attempt)
+    }
+
+    suspend fun stopAttempt(attempt: LaunchedAttempt, waitTimeoutMs: Long = 1_500L) = withContext(Dispatchers.IO) {
+        attempt.managed.intentionalStop.set(true)
+        synchronized(procLock) {
+            activeProcesses.remove(attempt.managed)
+            attempt.readerJob?.let { readerJobs.remove(it) }
+        }
+        terminateManagedList(listOf(attempt.managed), waitTimeoutMs)
+        attempt.readerJob?.cancel()
+        attempt.readerJob?.let { job -> withTimeoutOrNull(400L) { job.join() } }
+        Unit
+    }
+
+    suspend fun keepOnlyWinner(winner: LaunchedAttempt, others: List<LaunchedAttempt>) {
+        others.forEach { loser ->
+            if (loser.managed !== winner.managed) {
+                stopAttempt(loser, waitTimeoutMs = 900L)
+            }
+        }
+    }
+
+    suspend fun stopAll(killOrphans: Boolean = true) = mutex.withLock {
+        markIntentionalStop()
         currentReadyDeferred?.complete(Result.failure(CancellationException("Stopped")))
         stopInternal()
         if (killOrphans) {
@@ -368,25 +617,39 @@ class CoreProcessManager(
             readerJobs.clear()
             p to j
         }
+        terminateManagedList(procs, waitTimeoutMs = GRACEFUL_STOP_WAIT_MS)
+        jobs.forEach { it.cancel() }
+        withTimeoutOrNull(600L) {
+            jobs.forEach { it.join() }
+        }
+    }
+
+    private fun terminateManagedList(procs: List<ManagedProcess>, waitTimeoutMs: Long) {
+        if (procs.isEmpty()) return
+        // Send SIGTERM first so Aether can close its connect-ip H2 stream cleanly before exit.
         procs.forEach { managed ->
             managed.intentionalStop.set(true)
-            runCatching { managed.proc.inputStream.close() }
-            runCatching { managed.proc.errorStream.close() }
-            runCatching { managed.proc.outputStream.close() }
             runCatching {
                 if (managed.proc.isAlive) {
                     managed.proc.destroy()
-                    val exited = managed.proc.waitFor(1500, TimeUnit.MILLISECONDS)
-                    if (!exited && managed.proc.isAlive) {
-                        managed.proc.destroyForcibly()
-                        managed.proc.waitFor(500, TimeUnit.MILLISECONDS)
-                    }
                 }
             }
         }
-        jobs.forEach { it.cancel() }
-        withTimeoutOrNull(1500L) {
-            jobs.forEach { it.join() }
+        val deadlineMs = SystemClock.elapsedRealtime() + waitTimeoutMs
+        for (managed in procs) {
+            val remaining = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+            runCatching {
+                if (managed.proc.isAlive) {
+                    val exited = managed.proc.waitFor(remaining, TimeUnit.MILLISECONDS)
+                    if (!exited && managed.proc.isAlive) {
+                        managed.proc.destroyForcibly()
+                        managed.proc.waitFor(250, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }
+            runCatching { managed.proc.inputStream.close() }
+            runCatching { managed.proc.errorStream.close() }
+            runCatching { managed.proc.outputStream.close() }
         }
     }
 
@@ -430,5 +693,13 @@ class CoreProcessManager(
         } catch (_: Exception) {
             false
         }
+    }
+
+    internal class FailFastException(val shortTag: String, message: String) : IllegalStateException(message)
+    internal class MissingBinaryException(val binaryName: String, val expectedPath: String) : IllegalStateException(expectedPath)
+    internal class PortConflictException(val port: Int) : IllegalStateException("Port $port in use")
+
+    companion object {
+        const val GRACEFUL_STOP_WAIT_MS = 1_500L
     }
 }

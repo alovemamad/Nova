@@ -136,8 +136,8 @@ class SingBoxTunEngine(
 ) : TunEngine {
     override val type: TunEngineType = TunEngineType.SING_BOX_LIBBOX
 
-    @Volatile
-    private var activeBridge: LibboxBridge? = null
+    private val activeBridge = java.util.concurrent.atomic.AtomicReference<LibboxBridge?>(null)
+    private val stopFuture = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
 
     private val stopRequested = AtomicBoolean(false)
 
@@ -146,6 +146,46 @@ class SingBoxTunEngine(
 
     fun setFatalErrorListener(listener: ((String) -> Unit)?) {
         fatalErrorListener = listener
+    }
+
+    fun hasActiveBridge(): Boolean = activeBridge.get() != null || stopFuture.get() != null
+
+    fun isRunning(): Boolean = activeBridge.get() != null && !stopRequested.get()
+
+    fun markIntentionalStop() {
+        stopRequested.set(true)
+    }
+
+    fun forceAbort() {
+        startStopAsync()
+    }
+
+    private fun startStopAsync(): CompletableDeferred<Unit>? {
+        stopRequested.set(true)
+        val bridge = activeBridge.getAndSet(null) ?: return stopFuture.get()
+        val deferred = CompletableDeferred<Unit>()
+        if (stopFuture.compareAndSet(null, deferred)) {
+            Thread({
+                try {
+                    runCatching { bridge.stop() }
+                        .onFailure { err ->
+                            val clean = InputValidators.redactSensitiveForLog(err.message ?: "stop error")
+                            if (isExpectedCancelMessage(clean)) {
+                                LogRepository.d("SingBoxTun", "libbox stop canceled: $clean")
+                            } else {
+                                LogRepository.w("SingBoxTun", "libbox stop error: $clean")
+                            }
+                        }
+                } finally {
+                    deferred.complete(Unit)
+                }
+            }, "nova-singbox-stop").apply {
+                isDaemon = true
+                start()
+            }
+            return deferred
+        }
+        return stopFuture.get() ?: deferred
     }
 
     override suspend fun start(
@@ -201,7 +241,8 @@ class SingBoxTunEngine(
 
         LogRepository.d("SingBoxTun", "Checking & starting libbox gVisor TUN on fd=$tunFd -> $socksHost:$socksPort ($effectiveRoute, rulesets=${combinedRuleSets.size})")
 
-        activeBridge = bridge
+        stopFuture.set(null)
+        activeBridge.set(bridge)
         runCatching {
             withTimeout(START_TIMEOUT_MS) {
                 if (stopRequested.get()) {
@@ -230,8 +271,8 @@ class SingBoxTunEngine(
                     onFatalError = { rawMsg ->
                         val clean = InputValidators.redactSensitiveForLog(rawMsg)
                         val isStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
-                        if (isStopCancel) {
-                            LogRepository.d("SingBoxTun", "libbox stop notice: $clean")
+                        if (isStopCancel || isExpectedCancelMessage(clean)) {
+                            LogRepository.d("SingBoxTun", "libbox notice: $clean")
                         } else {
                             LogRepository.e("SingBoxTun", "libbox fatal error: $clean")
                             fatalErrorListener?.invoke(clean)
@@ -241,7 +282,7 @@ class SingBoxTunEngine(
             }
         }.onSuccess {
             if (stopRequested.get()) {
-                activeBridge = null
+                activeBridge.compareAndSet(bridge, null)
                 withContext(NonCancellable) {
                     runCatching { bridge.stop() }
                 }
@@ -249,7 +290,7 @@ class SingBoxTunEngine(
             }
             LogRepository.i("SingBoxTun", "libbox gVisor TUN started successfully")
         }.onFailure { err ->
-            activeBridge = null
+            activeBridge.compareAndSet(bridge, null)
             withContext(NonCancellable) {
                 runCatching { bridge.stop() }
             }
@@ -267,28 +308,19 @@ class SingBoxTunEngine(
     }
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
-        stopRequested.set(true)
-        val bridge = activeBridge ?: return@withContext
-        activeBridge = null
+        val deferred = startStopAsync() ?: return@withContext
         withContext(NonCancellable) {
             withTimeoutOrNull(STOP_TIMEOUT_MS) {
-                runCatching { bridge.stop() }
-                    .onFailure { err ->
-                        val clean = InputValidators.redactSensitiveForLog(err.message ?: "stop error")
-                        if (isExpectedCancelMessage(clean)) {
-                            LogRepository.d("SingBoxTun", "libbox stop canceled: $clean")
-                        } else {
-                            LogRepository.w("SingBoxTun", "libbox stop error: $clean")
-                        }
-                    }
+                deferred.await()
             }
+            stopFuture.compareAndSet(deferred, null)
         }
         LogRepository.i("SingBoxTun", "libbox TUN stopped")
     }
 
     companion object {
         private const val START_TIMEOUT_MS = 15_000L
-        private const val STOP_TIMEOUT_MS = 2_400L
+        private const val STOP_TIMEOUT_MS = 1_400L
         private const val LIBBOX_CLASS = "io.nekohasekai.libbox.Libbox"
         private const val STUB_MARKER_CLASS = "io.nekohasekai.libbox.StubMarker"
         private const val TYPED_BRIDGE_CLASS = "app.novavpn.core.tun.TypedLibboxBridge"
@@ -1044,6 +1076,19 @@ class TunEngineManager(
     val activeEngineType: TunEngineType
         get() = activeEngine?.type ?: TunEngineType.NONE
 
+    fun isRunning(): Boolean {
+        val current = activeEngine ?: return false
+        return if (current is SingBoxTunEngine) current.isRunning() else true
+    }
+
+    fun markIntentionalStop() {
+        (singBox as? SingBoxTunEngine)?.markIntentionalStop()
+    }
+
+    fun forceAbort() {
+        (singBox as? SingBoxTunEngine)?.forceAbort()
+    }
+
     fun setSingBoxFatalErrorListener(listener: ((String) -> Unit)?) {
         (singBox as? SingBoxTunEngine)?.setFatalErrorListener(listener)
     }
@@ -1300,6 +1345,13 @@ class TunEngineManager(
         if (current != null) {
             try {
                 current.stop()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+            }
+        } else if ((singBox as? SingBoxTunEngine)?.hasActiveBridge() == true) {
+            try {
+                singBox.stop()
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Throwable) {

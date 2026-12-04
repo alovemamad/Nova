@@ -70,6 +70,39 @@ import app.novavpn.domain.model.VpnState
 import com.example.R
 import kotlin.math.roundToInt
 
+object ConnectControlPolicy {
+    fun isBusyState(state: VpnState): Boolean =
+        state == VpnState.CONNECTING ||
+            state == VpnState.RECONNECTING ||
+            state == VpnState.RECOVERING
+
+    fun isControlEnabled(state: VpnState): Boolean = !isBusyState(state)
+
+    fun isActiveVisual(state: VpnState): Boolean =
+        state == VpnState.CONNECTED || state == VpnState.PAUSED || isBusyState(state)
+
+    fun sliderThresholdPx(maxOffsetPx: Float): Float = (maxOffsetPx * 0.42f).coerceAtLeast(1f)
+
+    fun shouldTriggerSlider(
+        dragDeltaPx: Float,
+        maxOffsetPx: Float,
+        currentlyActive: Boolean
+    ): Boolean {
+        val threshold = sliderThresholdPx(maxOffsetPx)
+        return if (!currentlyActive) {
+            dragDeltaPx >= threshold
+        } else {
+            dragDeltaPx <= -threshold
+        }
+    }
+
+    fun shouldTriggerSwitchSwipe(
+        dragDeltaPx: Float,
+        thresholdPx: Float,
+        currentlyActive: Boolean
+    ): Boolean = if (!currentlyActive) dragDeltaPx >= thresholdPx else dragDeltaPx <= -thresholdPx
+}
+
 @Composable
 fun NovaConnectControl(
     controlType: GlassConnectControl,
@@ -468,45 +501,84 @@ private fun NovaPillButtonControl(
 }
 
 @Composable
-private fun NovaSwitchControl(
+fun NovaSwitchControl(
     vpnState: VpnState,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null
 ) {
+    val isTv = LocalIsTv.current
     val look = LocalGlassLook.current
     val wallBackdrop = LocalGlassChrome.current?.wall
     val density = LocalDensity.current
-    val isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING || vpnState == VpnState.RECOVERING
+    val enabled = ConnectControlPolicy.isControlEnabled(vpnState)
+    val isActive = ConnectControlPolicy.isActiveVisual(vpnState)
+    val isPaused = vpnState == VpnState.PAUSED
+    val isError = vpnState == VpnState.ERROR
     val source = remember { MutableInteractionSource() }
     val startPx = with(density) { 8.dp.toPx() }
-    val endPx = with(density) { 74.dp.toPx() }
+    val endPx = with(density) { 82.dp.toPx() }
+    val swipeThresholdPx = with(density) { 24.dp.toPx() }
+    var dragX by remember { mutableFloatStateOf(0f) }
+
+    val targetX = ((if (isActive) endPx else startPx) + dragX).coerceIn(startPx, endPx)
     val thumbX by animateFloatAsState(
-        targetValue = if (isConnected) endPx else startPx,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+        targetValue = targetX,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
         label = "switch_thumb"
     )
     val switchShape = RoundedCornerShape(37.dp)
+    val desc = stringResource(if (isActive) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
+
     Box(
         modifier = modifier
             .width(148.dp)
             .height(74.dp)
+            .clip(switchShape)
             .glassPress(source, scale = 0.95f)
             .liquidGlass(
                 shape = switchShape,
                 elevated = true,
-                tintOverride = if (isConnected) look.accent.copy(alpha = 0.25f) else null,
+                tintOverride = when {
+                    isPaused -> look.warning.copy(alpha = 0.22f)
+                    isActive -> look.accent.copy(alpha = 0.25f)
+                    isError -> look.danger.copy(alpha = 0.16f)
+                    else -> null
+                },
                 backdrop = wallBackdrop
+            )
+            .then(
+                if (!isTv && enabled) {
+                    Modifier.pointerInput(enabled, isActive, swipeThresholdPx) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (ConnectControlPolicy.shouldTriggerSwitchSwipe(dragX, swipeThresholdPx, isActive)) {
+                                    onToggle()
+                                }
+                                dragX = 0f
+                            },
+                            onDragCancel = { dragX = 0f },
+                            onHorizontalDrag = { change, delta ->
+                                change.consume()
+                                dragX = (dragX + delta).coerceIn(-(endPx - startPx), (endPx - startPx))
+                            }
+                        )
+                    }
+                } else {
+                    Modifier
+                }
             )
             .tvFocusable(
                 shape = switchShape,
                 scaleOnFocus = 1.06f,
+                enabled = enabled,
                 interactionSource = source,
                 indication = null,
                 role = Role.Switch,
                 focusRequester = focusRequester,
                 onClick = onToggle
             )
+            .semantics { contentDescription = desc }
             .testTag("connect_switch_button"),
         contentAlignment = Alignment.CenterStart
     ) {
@@ -515,8 +587,17 @@ private fun NovaSwitchControl(
                 .offset { IntOffset(thumbX.roundToInt(), 0) }
                 .size(58.dp)
                 .clip(CircleShape)
-                .background(if (isConnected) look.accent else look.textSecondary.copy(alpha = 0.7f))
-                .glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp),
+                .background(
+                    when {
+                        !enabled -> look.secondaryAccent.copy(alpha = 0.85f)
+                        isPaused -> look.warning
+                        isActive -> look.accent
+                        isError -> look.danger
+                        else -> look.textSecondary.copy(alpha = 0.78f)
+                    }
+                )
+                .glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp)
+                .testTag("connect_switch_thumb"),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -529,7 +610,7 @@ private fun NovaSwitchControl(
 }
 
 @Composable
-private fun NovaSlideControl(
+fun NovaSlideControl(
     vpnState: VpnState,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
@@ -538,21 +619,33 @@ private fun NovaSlideControl(
     val isTv = LocalIsTv.current
     val look = LocalGlassLook.current
     val wallBackdrop = LocalGlassChrome.current?.wall
-    val isConnected = vpnState == VpnState.CONNECTED
+    val enabled = ConnectControlPolicy.isControlEnabled(vpnState)
+    val isActive = ConnectControlPolicy.isActiveVisual(vpnState)
+    val isBusy = ConnectControlPolicy.isBusyState(vpnState)
+    val isPaused = vpnState == VpnState.PAUSED
+    val isError = vpnState == VpnState.ERROR
     val density = LocalDensity.current
-    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragX by remember(vpnState) { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = dragX,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "slider_snap"
+    )
     val slideShape = RoundedCornerShape(32.dp)
+    val desc = stringResource(if (isActive) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(64.dp)
+            .clip(slideShape)
             .liquidGlass(shape = slideShape, elevated = true, backdrop = wallBackdrop)
             .then(
                 if (isTv) {
                     Modifier.tvFocusable(
                         shape = slideShape,
                         scaleOnFocus = 1.04f,
+                        enabled = enabled,
                         role = Role.Button,
                         focusRequester = focusRequester,
                         onClick = onToggle
@@ -561,60 +654,81 @@ private fun NovaSlideControl(
                     Modifier
                 }
             )
+            .semantics { contentDescription = desc }
             .testTag("connect_slide_button")
     ) {
         val maxOffsetPx = with(density) { (maxWidth - 64.dp).toPx().coerceAtLeast(1f) }
-        val baseOffset = if (isConnected) maxOffsetPx else 0f
-        val currentOffset = (baseOffset + dragX).coerceIn(0f, maxOffsetPx)
+        val baseOffset = if (isActive) maxOffsetPx else 0f
+        val currentOffset = (baseOffset + animatedDragX).coerceIn(0f, maxOffsetPx)
 
-        Text(
-            text = stringResource(
-                when {
-                    isTv && isConnected -> R.string.ctrl_press_to_disconnect
-                    isTv -> R.string.ctrl_press_to_toggle
-                    isConnected -> R.string.slide_to_disconnect
-                    else -> R.string.slide_to_connect
-                }
-            ),
-            style = MaterialTheme.typography.titleMedium,
-            color = look.textSecondary,
-            modifier = Modifier.align(Alignment.Center)
-        )
+        // Whole-track horizontal drag detector anchored to the stationary track so the thumb
+        // can animate/offset cleanly without losing pointer capture inside LazyColumn.
+        val trackGestureMod = if (!isTv && enabled) {
+            Modifier.pointerInput(enabled, isActive, maxOffsetPx) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (ConnectControlPolicy.shouldTriggerSlider(dragX, maxOffsetPx, isActive)) {
+                            onToggle()
+                        }
+                        dragX = 0f
+                    },
+                    onDragCancel = { dragX = 0f },
+                    onHorizontalDrag = { change, delta ->
+                        change.consume()
+                        dragX = (dragX + delta).coerceIn(-maxOffsetPx, maxOffsetPx)
+                    }
+                )
+            }
+        } else {
+            Modifier
+        }
 
         Box(
             modifier = Modifier
-                .offset { IntOffset(currentOffset.roundToInt(), 0) }
-                .padding(4.dp)
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(if (isConnected) look.danger else look.accent)
-                .glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp)
-                .then(
-                    if (!isTv) {
-                        Modifier.pointerInput(isConnected, maxOffsetPx) {
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
-                                    val threshold = maxOffsetPx * 0.45f
-                                    if ((!isConnected && dragX > threshold) || (isConnected && dragX < -threshold)) {
-                                        onToggle()
-                                    }
-                                    dragX = 0f
-                                },
-                                onDragCancel = { dragX = 0f },
-                                onHorizontalDrag = { _, delta -> dragX += delta }
-                            )
-                        }
-                    } else {
-                        Modifier
+                .fillMaxSize()
+                .then(trackGestureMod)
+        ) {
+            Text(
+                text = stringResource(
+                    when {
+                        isBusy -> R.string.ctrl_linking
+                        isTv && isActive -> R.string.ctrl_press_to_disconnect
+                        isTv -> R.string.ctrl_press_to_toggle
+                        isActive -> R.string.slide_to_disconnect
+                        else -> R.string.slide_to_connect
                     }
                 ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = GlassIcons.Power,
-                contentDescription = stringResource(R.string.ctrl_slide_desc),
-                tint = Color(0xFF041412)
+                style = MaterialTheme.typography.titleMedium,
+                color = look.textSecondary,
+                modifier = Modifier.align(Alignment.Center)
             )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset { IntOffset(currentOffset.roundToInt(), 0) }
+                    .padding(4.dp)
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isBusy -> look.secondaryAccent
+                            isPaused -> look.warning
+                            isActive -> look.danger
+                            isError -> look.danger
+                            else -> look.accent
+                        }
+                    )
+                    .glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp)
+                    .testTag("connect_slide_thumb"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = GlassIcons.Power,
+                    contentDescription = stringResource(R.string.ctrl_slide_desc),
+                    tint = Color(0xFF041412)
+                )
+            }
         }
     }
 }

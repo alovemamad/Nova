@@ -12,6 +12,7 @@ import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.GlassConnectControl
 import app.novavpn.domain.model.NovaBackupPayload
 import app.novavpn.domain.model.ObfuscationProfile
 import app.novavpn.domain.model.RouteChain
@@ -83,7 +84,12 @@ object SettingsMigrator {
                     portsInitialized = true,
                     useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
-                    autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled
+                    autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
+                    glass = if (version < 10) {
+                        decoded.glass.copy(connectControl = GlassConnectControl.ZED_GLASS)
+                    } else {
+                        decoded.glass
+                    }
                 )
             } else {
                 decoded

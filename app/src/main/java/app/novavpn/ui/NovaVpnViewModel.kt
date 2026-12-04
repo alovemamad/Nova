@@ -1135,6 +1135,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 auth = auth,
                 vpnConnected = isConnected,
                 baselineLatencyMs = null,
+                languageCode = activeLanguageCode(),
                 onProgress = { pct ->
                     _diagnosticReport.value = _diagnosticReport.value.copy(speedTestProgress = pct)
                 }
@@ -1167,10 +1168,15 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun buildDiagnosticsReportText(): String {
         val mergedReport = _diagnosticReport.value.let { current ->
-            if (current.autoHealDecisions.isEmpty()) {
+            val withDecisions = if (current.autoHealDecisions.isEmpty()) {
                 current.copy(autoHealDecisions = runtimeStatus.value.autoHealDecisions)
             } else {
                 current
+            }
+            if (withDecisions.lastClassifiedExitReason.isNullOrBlank()) {
+                withDecisions.copy(lastClassifiedExitReason = runtimeStatus.value.lastClassifiedExitReason)
+            } else {
+                withDecisions
             }
         }
         return DiagnosticsEngine.formatPlainTextReport(

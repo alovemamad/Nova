@@ -30,27 +30,27 @@ Device Apps ──▶ Android VpnService TUN (tun0)
 - **`hev-socks5-tunnel`**: Lightweight JNI engine (`198.18.0.1/32` TUN, `198.18.0.2:53` `mapdns`). Users who explicitly pick `hev` remain on `hev` across upgrades.
 - **`hev-socks5-tunnel (TCP only)` (`hev-tcp`)**: Runs `hev-socks5-tunnel` without UDP relay (`udp: 'udp'` omitted) for stricter TCP-only compatibility.
 
-### Pause / Resume (Fast Reconnect)
-- Tapping Stop / Pause in VPN mode closes only the TUN interface while keeping the upstream Aether/Psiphon/Tor core alive; tapping Start / Resume probes the live SOCKS port (~2 s) and restores the TUN immediately without re-scanning gateways.
-- Safeguards: automatic core stop after **N minutes** (default `10 min`, configurable in Settings), immediate core teardown on network change or core exit, orphan cleanup (`libaether`/`libpsiphon`/`liblyrebird`), `"Paused - tap to resume"` status across notification/tile/widget/Home, and a separate **Disconnect completely** action.
+### Pause / Resume & Bounded Teardown
+- **Fast Pause / Resume**: Tapping **Pause** closes only the TUN interface while keeping the upstream Aether/Psiphon/Tor core warm (`~2s` resume check); **Disconnect / Off** runs a bounded (`≤3s`), idempotent teardown across `sing-box` (`libbox`), `hev-socks5-tunnel`, `ParcelFileDescriptor`, foreground notification, and `VpnService` interface without triggering false crash alerts.
+- **Zombie-State & Exit Classification**: A ~10s consistency monitor tears down stale sessions and surfaces `ExitReasonClassifier` diagnostics (`USER_STOP`, `SYSTEM_KILLED`, `CRASH`, `VPN_REVOKED`, `NETWORK_LOST`).
 
 ### Supported Route Chains & Protocols
 - **Routes**: `SMART_AUTO`, `AETHER`, `AETHER_PSIPHON`, `AETHER_TOR`, `PSIPHON_ONLY`, `TOR_ONLY`
   - `TOR_ONLY` and `AETHER_TOR` require **both** `libtor.so` and `liblyrebird.so`.
   - `PSIPHON_ONLY` and `AETHER_PSIPHON` require `libpsiphon.so`.
   - Missing required core binaries fail fast with `MISSING_BINARY` instead of hanging or simulating a connection.
-- **Aether Protocols**: `MASQUE`, `WIREGUARD`, `WARP_IN_MASQUE`, `WARP_IN_WARP`, `MASQUE_IN_MASQUE` (default validation window: `8s`).
+- **Aether Protocols & Hedged Fast Connect**: `MASQUE`, `WIREGUARD`, `WARP_IN_MASQUE`, `WARP_IN_WARP`, `MASQUE_IN_MASQUE` with adaptive validation (`8s` → `12s` → `15s`), fail-fast gateway error detection (`connect-ip status: 400`, `tunnel failed before validation`), and parallel turbo hedging after a `3.5s` validation stall (plus per-network `20 min` turbo-first cooldown after 2 cached failures).
 - **Obfuscation Profiles**: `AUTO`, `NONE`, `QUIC_TLS_CAMO`, `WIREGUARD_NOISE`, `AGGRESSIVE_DPI` (plus MASQUE H2/H3 carrier & `--fragment` TLS ClientHello split options).
 - **Operation Modes**: Full device **VPN** (`VpnService`) or **Proxy Only** (`SOCKS5` + `HTTP` local listeners on per-install randomized ports `20000..44999` with per-session credentials and optional LAN sharing).
 
 ---
 
 ## Key Features
-- **One-Tap Connect & Live Telemetry**: 5 connect control styles (`ORB`, `ZED_GLASS`, `BUTTON`, `SWITCH`, `SLIDER`), uptime timer, live HTTPS ping, download/upload speeds + sparkline, exit IP + country flag, and last drop diagnostics.
-- **Auto-Heal Watchdog & Seamless Core Failover**: Background health prober with configurable sensitivity (`Normal`, `Aggressive`, `Battery saver`), TX-up/RX-0 stall detection, `sing-box` ↔ `hev-socks5` automatic failover (`1/60s` rate limit with 2-strike session lock), physical network identity debounce, automatic reconnect when switching TUN cores or changing active network/routing settings, monotonic session history across all cores, and a 5-entry Auto-Heal history card in Diagnostics.
+- **One-Tap Connect & Live Telemetry**: 5 connect control styles (`ZED_GLASS` default, `ORB`, `BUTTON`, responsive draggable `SLIDER` & `SWITCH`), uptime timer, live HTTPS ping, download/upload speeds + sparkline, exit IP + country flag, and classified last-drop diagnostics.
+- **Auto-Heal Watchdog & Seamless Core Failover**: Background health prober with configurable sensitivity (`Normal`, `Aggressive`, `Battery saver`), TX-up/RX-0 stall detection, `sing-box` ↔ `hev-socks5` automatic failover (`1/60s` rate limit with 2-strike session lock), physical network identity debounce, automatic reconnect when switching TUN cores or changing active network/routing settings, monotonic session history across all cores, and Auto-Heal + Speed-Test endpoint diagnostics (mobile `User-Agent`, Cloudflare/Hetzner/OVH fallback mirrors, `403`/`429` session skip, host display).
 - **Liquid Glass UI, Dynamic Color & Feature Tour**: Powered by `io.github.kyant0:backdrop:1.0.6` with a draggable liquid-glass bottom pill tab bar (`Home`, `Profiles`, `Stats`, `Settings`) supporting LTR and RTL, 5 wallpapers, 13 accent tints, **Clear** / **Tinted** glass materials, Android 12+ (`API 31+`) live Material You wallpaper colors, motion tilt highlights, **Reduce Transparency** mode, and a skippable 6-step visual Feature Tour (replayable from Settings).
 - **Split Tunneling, Unlimited Geo Rules & Extensions Store**: Exclude or include apps; import unlimited `.dat`/`.srs`/`.txt`/`.yaml`/`.acl` GeoIP/GeoSite files from storage, URL, QR code, or the **Extensions Store** (powered by `Chocolate4U/Iran-sing-box-rules`, `Chocolate4U/Iran-v2ray-rules`, `bootmortis/sing-geosite`, and `bootmortis/iran-hosted-domains` with jsDelivr mirrors, live GitHub catalog refresh, custom HTTPS URL download, VPN-proxied fetches when connected, and core-aware sorting). Compiles rules without truncation (`sing-box` JSON supports unlimited rules; Aether CLI displays a 96 KB limit warning when clipped).
-- **Bilingual UI (English + فارسی)**: Full RTL support (`Nova❤️‍🔥` / `نوا❤️‍🔥` on Android 12+), live in-app language switching, bundled `Vazirmatn`, `Plus Jakarta Sans`, and `JetBrains Mono` fonts, and Latin/Persian digit formatting.
+- **Bilingual UI (English + فارسی)**: Full RTL support (`Nova❤️‍🔥` launcher label on Android 12+ / `Nova` on older APIs across both English and Persian), bundled `Vazirmatn`, `Plus Jakarta Sans`, and `JetBrains Mono` fonts, and Latin/Persian digit formatting.
 
 ---
 
@@ -150,17 +150,9 @@ chmod +x scripts/build-libbox.sh
 - موتور پیش‌فرض در حالت **خودکار (Auto)**: در صورت وجود `libbox.aar` (`SagerNet/sing-box v1.12.25`) از **`sing-box`** استفاده کرده و در نبود یا بروز خطا، به‌صورت خودکار روی **`hev-socks5-tunnel` (`2.20.0`)** برمی‌گردد.
 - قابلیت‌های `sing-box`: **تشخیص دامنه TLS SNI / HTTP Host**، **ارسال DNS از طریق TCP روی پروکسی** (بدون استفاده از DNS ارائه‌دهنده اینترنت)، و **جایگزینی سریع QUIC (`UDP/443`) با TCP**. وجود `libbox.so` حجم APK هر معماری را حدود ۱۵ تا ۲۰ مگابایت افزایش می‌دهد.
 - گزینه‌های صریح موتور TUN در تنظیمات: **خودکار (`sing-box + hev`)**، **`sing-box`**، **`hev-socks5-tunnel`** و **`hev-socks5-tunnel (فقط TCP)`**. کاربرانی که قبلاً `hev` را انتخاب کرده باشند روی `hev` باقی می‌مانند.
-- **مکث و ادامه سریع (Pause / Resume)**: دکمه توقف/مکث در حالت VPN فقط رابط TUN را می‌بندد و هسته را زنده نگه می‌دارد تا اتصال بعدی با تست سریع پورت SOCKS (~۲ ثانیه) بدون اسکن مجدد برقرار شود؛ به‌همراه **توقف خودکار پس از ۱۰ دقیقه** (قابل تنظیم)، توقف فوری هنگام تغییر شبکه یا مرگ هسته، پیام **«متوقف موقت — برای ادامه لمس کنید»** در اعلان/کاشی/ویجت/خانه و دکمه جداگانه **«قطع کامل»**.
-- مسیرهای ترکیبی پشتیبانی‌شده: `SMART_AUTO`، `AETHER`، `AETHER_PSIPHON`، `AETHER_TOR`، `PSIPHON_ONLY`، `TOR_ONLY` با پروتکل‌های `MASQUE` و `WireGuard` و حالت‌های مبهم‌سازی (`AUTO` تا `AGGRESSIVE_DPI`) و تکه‌تکه‌سازی TLS (`--fragment`).
-
-### امکانات اصلی
-- **اتصال تک‌لمسی و تله‌متری زنده**: ۵ نوع دکمه اتصال، تایمر، پینگ واقعی HTTPS، سرعت لحظه‌ای، آی‌پی خروجی و دلیل آخرین قطع اتصال.
-- **ظاهر Liquid Glass**: نوار پایین شیشه‌ای با کپسول قابل کشیدن (سازگار با راست‌به‌چپ فارسی)، ۵ پس‌زمینه، ۱۳ رنگ تاکیدی، جنس شیشه شفاف/رنگی و حالت کاهش شفافیت.
-- **نسخه اندروید تی‌وی**: رابط بهینه برای کنترل D-pad و فایل‌های نصبی مجزا (`NovaVPN-TV-<tag>-{a64,a32,intel,all}.apk`).
-- **مسیریابی هوشمند (Smart Auto) و فایل‌های `.dat`**: مسیر سریع کش‌شده برای هر شبکه را حفظ می‌کند (~۱ تا ۷ ثانیه) و هنگام خطا یا افت سرعت، حداکثر **۲ مسیر غیرتور** را به‌صورت موازی با پورت‌های مجزا مسابقه می‌دهد. قوانین مستقیم ایمن به‌طور پیش‌فرض از `*.ir`، رنج‌های محلی، `geoip:ir` و فهرست گلچین سرویس‌های ایرانی غیر‌`.ir` (با حذف خودکار پلتفرم‌های جهانی و دسته `proxy` قبل از سقف ۵۱۲ تایی) استفاده کرده و در زنجیره‌های `Psiphon` و `Tor` به‌صورت خودکار غیرفعال می‌شوند (قابل تغییر در تنظیمات منابع جغرافیایی به‌همراه پیش‌نمایش قابل جستجو و حذف تک‌تک قوانین).
-- **عیب‌یابی ۵ گروهه و تستر دامنه**: بررسی وضعیت اتصال، مسیریابی، نشت DNS/IPv6 (با تشخیص صفحه فیلترینگ `10.10.34.x` هنگام قطع بودن VPN)، **تستر تعاملی دامنه** (نمایش قانون منطبق، آی‌پی سیستم در برابر DoH تونل و حذف تک‌لمسی از قوانین مستقیم)، گزینه **اشکال‌زدایی اتصال‌ها** در حریم خصوصی، و تست اختیاری سرعت + بافربلوت کلودفلر با دکمه‌های رفع خطا، بازگشت (Undo) و رفع همه.
-- **به‌روزرسانی مستقیم داخل برنامه**: بررسی انتشارهای گیت‌هاب، انتخاب خودکار نسخه گوشی یا تلویزیون بر اساس ABI، بررسی SHA-256 و امضا، و نمایش یادداشت‌های انتشار دوزبانه.
-- **ابزارهای سیستمی**: میان‌بر Always-on VPN، محافظت TUN حین اتصال مجدد، درخواست مستقیم استثنای باتری، تونل‌زنی انتخابی برنامه‌ها، کاشی تنظیمات سریع و ویجت صفحه اصلی (گوشی)، و پشتیبانی کامل از زبان فارسی با فونت **وزیرمتن**.
+- **مکث، ادامه سریع و قطع کامل مطمئن**: دکمه مکث فقط رابط TUN را می‌بندد، اما دکمه خاموش/قطع حتی در هسته `sing-box` طی حداکثر ۳ ثانیه هسته، فایل‌دیسکریپتور و سرویس VPN را کامل می‌بندد. پایشگر ۱۰ ثانیه‌ای نیز از باقی‌ماندن اعلان شبح جلوگیری کرده و دلیل خروج هسته (`ExitReasonClassifier`) را نمایش می‌دهد.
+- **اتصال سریع Aether (Hedged Racing)**: مسابقه موازی حالت توربو پس از ۳.۵ ثانیه توقف در اعتبارسنجی یا بلافاصله با تشخیص خطای سریع (`connect-ip status: 400`) همراه با پنجره تطبیقی اعتبارسنجی (`۸→۱۲→۱۵` ثانیه).
+- **امکانات اصلی**: ۵ کنترل اتصال شیشه‌ای (پیش‌فرض `ZED_GLASS` به‌همراه سوییچ و اسلایدر کاملاً لمسی)، تم پویای Material You واقعی، راهنمای تصویری ۶ مرحله‌ای، فروشگاه افزونه‌ها، تاریخچه تمام هسته‌ها و تست سرعت مقاوم با سرورهای پشتیبان (جلوگیری از خطای ۴۰۳ کلودفلر).
 
 ### راهنمای دانلود فایل مناسب
 - **گوشی و تبلت**: برای اغلب گوشی‌های جدید `arm64-v8a`، برای گوشی‌های قدیمی ۳۲ بیتی `armeabi-v7a`، برای پردازنده‌های اینتل `x86_64` و در صورت اطمینان نداشتن `universal` را دانلود کنید.

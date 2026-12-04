@@ -782,7 +782,8 @@ fun StatsScreen(
                                     val dlBytes = fmtDigits(formatBytes(speed.bytesDownloaded))
                                     val dlDur = fmtDigits(speed.durationMs.toString())
                                     Text(
-                                        text = stringResource(R.string.speed_download_label, dlMbps, dlBytes, dlDur),
+                                        text = stringResource(R.string.speed_download_label, dlMbps, dlBytes, dlDur) +
+                                            (speed.downloadHost.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                                         style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
                                         color = look.accent
                                     )
@@ -791,7 +792,8 @@ fun StatsScreen(
                                         val ulBytes = fmtDigits(formatBytes(speed.bytesUploaded))
                                         val ulDur = fmtDigits(speed.uploadDurationMs.toString())
                                         Text(
-                                            text = stringResource(R.string.speed_upload_label, ulMbps, ulBytes, ulDur),
+                                            text = stringResource(R.string.speed_upload_label, ulMbps, ulBytes, ulDur) +
+                                                (speed.uploadHost.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                                             style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
                                             color = look.secondaryAccent
                                         )

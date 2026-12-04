@@ -639,4 +639,12 @@
     <string name="ext_installed_date">نصب‌شده در %1$s</string>
     <string name="ext_refresh_catalog">به‌روزرسانی فهرست</string>
     <string name="ext_catalog_refreshed">فهرست به‌روزرسانی شد (%1$d مجموعه قانون)</string>
+
+    <!-- Teardown, Connection Lost & Speed Test Feedback (Part 3) -->
+    <string name="status_disconnecting">در حال قطع اتصال…</string>
+    <string name="notice_connection_lost_tap_reconnect">اتصال قطع شد - برای اتصال مجدد لمس کنید</string>
+    <string name="speed_test_server_refused_hint">سرور تست این آی‌پی خروجی را رد کرد؛ در حال تلاش با سرور دیگر</string>
+    <string name="speed_test_tested_via_tunnel">تست از طریق تونل</string>
+    <string name="speed_test_tested_direct">تست مستقیم (بدون تونل)</string>
+    <string name="speed_test_host_used">سرور: %1$s</string>
 </resources>

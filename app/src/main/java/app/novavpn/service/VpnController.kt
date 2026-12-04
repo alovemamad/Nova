@@ -696,7 +696,15 @@ class VpnController(
             putExtra(NovaVpnService.EXTRA_FRESH_SCAN, useFreshScan)
             putExtra(NovaVpnService.EXTRA_FORCE_FRESH_TUN, forceFreshTun)
         }
-        ContextCompat.startForegroundService(context, intent)
+        if (action == NovaVpnService.ACTION_STOP) {
+            runCatching {
+                context.startService(intent)
+            }.onFailure {
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+            }
+        } else {
+            ContextCompat.startForegroundService(context, intent)
+        }
     }
 
     internal fun notifySystemSurfaces() {

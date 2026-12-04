@@ -120,6 +120,8 @@ class TunnelLifecycleCoordinator(
     @Volatile
     private var activeHttpPort: Int? = null
 
+    fun currentStopEpoch(): Long = stopEpoch.get()
+
     fun requestStop() {
         stopEpoch.incrementAndGet()
         isUserStopping = true
@@ -218,8 +220,9 @@ class TunnelLifecycleCoordinator(
         tunRes
     }
 
-    suspend fun start(useFreshScan: Boolean) {
-        val enqueueEpoch = stopEpoch.get()
+    suspend fun start(useFreshScan: Boolean, preCapturedEpoch: Long? = null) {
+        val enqueueEpoch = preCapturedEpoch ?: stopEpoch.get()
+        if (preCapturedEpoch != null && stopEpoch.get() != preCapturedEpoch) return
         lifecycleMutex.withLock {
             if (stopEpoch.get() != enqueueEpoch) return@withLock
             startLocked(useFreshScan = useFreshScan, keepExistingTun = false, enqueueEpoch = enqueueEpoch)
@@ -296,7 +299,7 @@ class TunnelLifecycleCoordinator(
         stopEpoch.incrementAndGet()
         isUserStopping = true
         var stopExecuted = false
-        val completedWithinTimeout = withTimeoutOrNull(1_800L) {
+        val completedWithinTimeout = withTimeoutOrNull(2_900L) {
             lifecycleMutex.withLock {
                 stopExecuted = true
                 stopLocked(reason, errorMessage, suggestedFix, stopService)
@@ -310,7 +313,7 @@ class TunnelLifecycleCoordinator(
                 hasActiveCoreSession = false
                 activeAuth = null
                 state = if (errorMessage != null) VpnState.ERROR else VpnState.DISCONNECTED
-                withTimeoutOrNull(1_000L) {
+                withTimeoutOrNull(1_200L) {
                     runCatchingCancellable { ops.stopAllCoreAndTun() }
                 }
                 ops.onStopped(reason, errorMessage, suggestedFix, stopService)
@@ -412,7 +415,7 @@ class TunnelLifecycleCoordinator(
         hasActiveCoreSession = false
         activeAuth = null
         state = if (errorMessage != null) VpnState.ERROR else VpnState.DISCONNECTED
-        withTimeoutOrNull(1_600L) {
+        withTimeoutOrNull(2_700L) {
             runCatchingCancellable { ops.stopAllCoreAndTun() }
         }
         ops.onStopped(reason, errorMessage, suggestedFix, stopService)

@@ -41,6 +41,8 @@ import app.novavpn.core.tun.SmartAutoCandidate
 import app.novavpn.core.tun.SmartAutoScorer
 import app.novavpn.core.tun.SplitTunnelPlanner
 import app.novavpn.core.tun.TunEngineManager
+import app.novavpn.core.tun.TunFdIdentity
+import app.novavpn.core.tun.TunFdReaper
 import app.novavpn.core.tun.shortTag
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AppSettings
@@ -72,6 +74,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class NovaVpnService : VpnService() {
 
@@ -92,9 +95,13 @@ class NovaVpnService : VpnService() {
     private val recoveryMutex = Mutex()
     private val stopCleanupMutex = Mutex()
     private val fastProbeRequested = AtomicBoolean(false)
+    private val commandGeneration = AtomicLong(0L)
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var lastKnownTunIdentity: TunFdIdentity? = null
 
     @Volatile
     private var isForegroundStarted: Boolean = false
@@ -291,6 +298,8 @@ class NovaVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                val cmdGen = commandGeneration.incrementAndGet()
+                val enqueueEpoch = coordinator.currentStopEpoch()
                 stopStartedElapsedMs = 0L
                 startForegroundCompat(buildNotification(getString(R.string.status_connecting), isPaused = false))
                 lastClassifiedExitReason = null
@@ -301,6 +310,10 @@ class NovaVpnService : VpnService() {
                 reconnectJob = null
                 serviceScope.launch {
                     val settings = ServiceLocator.settingsRepository.getSettings()
+                    if (commandGeneration.get() != cmdGen || coordinator.currentStopEpoch() != enqueueEpoch) {
+                        LogRepository.d("NovaVpnService", "ACTION_START superseded by newer stop/start command")
+                        return@launch
+                    }
                     when {
                         coordinator.state == VpnState.CONNECTED ||
                             coordinator.state == VpnState.RECONNECTING ||
@@ -314,7 +327,7 @@ class NovaVpnService : VpnService() {
                         }
                         coordinator.state != VpnState.CONNECTING -> {
                             tunFailoverTracker.resetSession()
-                            coordinator.start(useFreshScan = fresh)
+                            coordinator.start(useFreshScan = fresh, preCapturedEpoch = enqueueEpoch)
                         }
                     }
                 }
@@ -348,7 +361,11 @@ class NovaVpnService : VpnService() {
                 ServiceLocator.vpnController.updateRuntimeStatus {
                     it.copy(lastClassifiedExitReason = classified.summary)
                 }
-                updateNotification(getString(R.string.status_disconnecting), isPaused = false, allowWhileStopping = true)
+                if (!isForegroundStarted) {
+                    startForegroundCompat(buildNotification(getString(R.string.status_disconnecting), isPaused = false))
+                } else {
+                    updateNotification(getString(R.string.status_disconnecting), isPaused = false, allowWhileStopping = true)
+                }
                 initiateIntentionalStop(DropReason.USER_DISCONNECTED)
             }
             ACTION_PAUSE -> {
@@ -440,9 +457,12 @@ class NovaVpnService : VpnService() {
         removeForegroundNotificationAndCancel()
         val fdToClose = tunInterface
         tunInterface = null
+        val capturedIdentity = fdToClose?.let {
+            TunFdReaper.captureIdentity(it.fileDescriptor)
+        } ?: lastKnownTunIdentity
         serviceScope.launch(Dispatchers.IO) {
             withContext(NonCancellable) {
-                withTimeoutOrNull(2_200L) {
+                withTimeoutOrNull(2_400L) {
                     runCatchingCancellable { if (::tunManager.isInitialized) tunManager.stopTun() }
                     runCatching { fdToClose?.close() }
                     runCatchingCancellable { if (::coreManager.isInitialized) coreManager.stopAll(killOrphans = true) }
@@ -450,6 +470,19 @@ class NovaVpnService : VpnService() {
                     runCatching { if (::tunManager.isInitialized) tunManager.forceAbort() }
                     runCatching { fdToClose?.close() }
                     runCatching { if (::coreManager.isInitialized) coreManager.forceAbort() }
+                }
+                val reap = TunFdReaper.reapLeakedTunFds(
+                    expectedIdentity = capturedIdentity,
+                    allowPathFallback = true
+                )
+                if (reap.leakedCountBefore > 0) {
+                    LogRepository.w(
+                        "NovaVpnService",
+                        "onDestroy TUN reaper: closed=${reap.closedFds}, remaining=${reap.remainingFds}"
+                    )
+                }
+                if (reap.remainingCountAfter == 0) {
+                    lastKnownTunIdentity = null
                 }
                 val ctrlStatus = ServiceLocator.vpnController.status.value
                 if (ctrlStatus.state != VpnState.DISCONNECTED && ctrlStatus.state != VpnState.ERROR) {
@@ -472,15 +505,42 @@ class NovaVpnService : VpnService() {
     }
 
     private fun markIntentionalStopImmediate() {
+        commandGeneration.incrementAndGet()
         if (::coordinator.isInitialized) {
             coordinator.requestStop()
         }
         if (::tunManager.isInitialized) {
             tunManager.markIntentionalStop()
+            tunManager.forceAbort()
         }
         if (::coreManager.isInitialized) {
             coreManager.markIntentionalStop()
+            coreManager.forceAbort()
         }
+    }
+
+    private fun closeTunInterfaceAndReap(stage: String): Boolean {
+        val fd = tunInterface
+        tunInterface = null
+        val capturedIdentity = fd?.let { TunFdReaper.captureIdentity(it.fileDescriptor) } ?: lastKnownTunIdentity
+        if (capturedIdentity != null) {
+            lastKnownTunIdentity = capturedIdentity
+        }
+        runCatching { fd?.close() }
+        val reap = TunFdReaper.reapLeakedTunFds(
+            expectedIdentity = capturedIdentity,
+            allowPathFallback = true
+        )
+        if (reap.leakedCountBefore > 0) {
+            LogRepository.w(
+                "NovaVpnService",
+                "$stage: reaped ${reap.closedFds.size}/${reap.leakedCountBefore} leaked TUN fd(s) ${reap.closedFds}, remaining=${reap.remainingCountAfter}"
+            )
+        }
+        if (reap.remainingCountAfter == 0) {
+            lastKnownTunIdentity = null
+        }
+        return fd != null
     }
 
     private fun initiateIntentionalStop(
@@ -753,6 +813,7 @@ class NovaVpnService : VpnService() {
                     }
                     pfd = builtResult.getOrThrow()
                     tunInterface = pfd
+                    lastKnownTunIdentity = TunFdReaper.captureIdentity(pfd.fileDescriptor)
                     createdHere = true
                     refreshUnderlyingNetworks()
                 }
@@ -781,8 +842,7 @@ class NovaVpnService : VpnService() {
                 )
                 if (tunRes.isFailure) {
                     if (createdHere) {
-                        runCatching { pfd.close() }
-                        tunInterface = null
+                        closeTunInterfaceAndReap("openAndStartTun_failed")
                     }
                     return TunnelLifecycleCoordinator.TunStepResult.Failed(
                         reason = DropReason.TUN_START_FAILED,
@@ -825,15 +885,17 @@ class NovaVpnService : VpnService() {
 
             override suspend fun stopTunOnly(closeTunFd: Boolean) {
                 singBoxWatchdog.cancel()
-                runCatchingCancellable {
+                val stoppedInTime = runCatchingCancellable {
                     withTimeoutOrNull(2_400L) {
                         tunManager.stopTun()
-                    }
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                if (!stoppedInTime) {
+                    runCatching { tunManager.forceAbort() }
                 }
                 if (closeTunFd) {
-                    val fd = tunInterface
-                    tunInterface = null
-                    runCatching { fd?.close() }
+                    closeTunInterfaceAndReap("stopTunOnly")
                 }
             }
 
@@ -859,11 +921,9 @@ class NovaVpnService : VpnService() {
                                     engineStoppedLogged = true
 
                                     val fdStart = SystemClock.elapsedRealtime()
-                                    val fd = tunInterface
-                                    tunInterface = null
-                                    runCatching { fd?.close() }
+                                    val hadFd = closeTunInterfaceAndReap("stopAll")
                                     val fdMs = (SystemClock.elapsedRealtime() - fdStart).coerceAtLeast(0L)
-                                    LogRepository.i("NovaVpnService", "Stop: fd closed (hadFd=${fd != null}) in ${fdMs}ms")
+                                    LogRepository.i("NovaVpnService", "Stop: fd closed (hadFd=$hadFd) in ${fdMs}ms")
                                     fdClosedLogged = true
 
                                     val ifaceMs = (SystemClock.elapsedRealtime() - stopStartMs).coerceAtLeast(0L)
@@ -882,16 +942,14 @@ class NovaVpnService : VpnService() {
                         if (!completed) {
                             LogRepository.w("NovaVpnService", "Stop: cleanup hit 2.7s bound; forcing immediate fallback close")
                             runCatching { tunManager.forceAbort() }
-                            val fd = tunInterface
-                            tunInterface = null
-                            runCatching { fd?.close() }
+                            val hadFd = closeTunInterfaceAndReap("stopAll_forced")
                             runCatching { coreManager.forceAbort() }
                             val elapsed = (SystemClock.elapsedRealtime() - stopStartMs).coerceAtLeast(0L)
                             if (!engineStoppedLogged) {
                                 LogRepository.i("NovaVpnService", "Stop: engine stopped ($engineTag-forced) in ${elapsed}ms")
                             }
                             if (!fdClosedLogged) {
-                                LogRepository.i("NovaVpnService", "Stop: fd closed (forced, hadFd=${fd != null}) in ${elapsed}ms")
+                                LogRepository.i("NovaVpnService", "Stop: fd closed (forced, hadFd=$hadFd) in ${elapsed}ms")
                             }
                             if (!ifaceClosedLogged) {
                                 LogRepository.i("NovaVpnService", "Stop: interface closed (forced) in ${elapsed}ms")

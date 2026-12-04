@@ -165,6 +165,9 @@ class SingBoxTunEngine(
         val bridge = activeBridge.getAndSet(null) ?: return stopFuture.get()
         val deferred = CompletableDeferred<Unit>()
         if (stopFuture.compareAndSet(null, deferred)) {
+            deferred.invokeOnCompletion {
+                stopFuture.compareAndSet(deferred, null)
+            }
             Thread({
                 try {
                     runCatching { bridge.stop() }
@@ -241,7 +244,9 @@ class SingBoxTunEngine(
 
         LogRepository.d("SingBoxTun", "Checking & starting libbox gVisor TUN on fd=$tunFd -> $socksHost:$socksPort ($effectiveRoute, rulesets=${combinedRuleSets.size})")
 
-        stopFuture.set(null)
+        stopFuture.get()?.let { previousStop ->
+            withTimeoutOrNull(STOP_TIMEOUT_MS) { previousStop.await() }
+        }
         activeBridge.set(bridge)
         runCatching {
             withTimeout(START_TIMEOUT_MS) {
@@ -282,17 +287,29 @@ class SingBoxTunEngine(
             }
         }.onSuccess {
             if (stopRequested.get()) {
-                activeBridge.compareAndSet(bridge, null)
+                val removedHere = activeBridge.compareAndSet(bridge, null)
                 withContext(NonCancellable) {
-                    runCatching { bridge.stop() }
+                    if (removedHere) {
+                        withTimeoutOrNull(STOP_TIMEOUT_MS) { runCatching { bridge.stop() } }
+                    } else {
+                        stopFuture.get()?.let { existing ->
+                            withTimeoutOrNull(STOP_TIMEOUT_MS) { existing.await() }
+                        }
+                    }
                 }
                 throw CancellationException("libbox stopped immediately after startup")
             }
             LogRepository.i("SingBoxTun", "libbox gVisor TUN started successfully")
         }.onFailure { err ->
-            activeBridge.compareAndSet(bridge, null)
+            val removedHere = activeBridge.compareAndSet(bridge, null)
             withContext(NonCancellable) {
-                runCatching { bridge.stop() }
+                if (removedHere) {
+                    withTimeoutOrNull(STOP_TIMEOUT_MS) { runCatching { bridge.stop() } }
+                } else {
+                    stopFuture.get()?.let { existing ->
+                        withTimeoutOrNull(STOP_TIMEOUT_MS) { existing.await() }
+                    }
+                }
             }
             if (err is CancellationException) throw err
             val clean = InputValidators.redactSensitiveForLog(err.cause?.message ?: err.message ?: "unknown error")
@@ -313,14 +330,13 @@ class SingBoxTunEngine(
             withTimeoutOrNull(STOP_TIMEOUT_MS) {
                 deferred.await()
             }
-            stopFuture.compareAndSet(deferred, null)
         }
         LogRepository.i("SingBoxTun", "libbox TUN stopped")
     }
 
     companion object {
         private const val START_TIMEOUT_MS = 15_000L
-        private const val STOP_TIMEOUT_MS = 1_400L
+        private const val STOP_TIMEOUT_MS = 2_000L
         private const val LIBBOX_CLASS = "io.nekohasekai.libbox.Libbox"
         private const val STUB_MARKER_CLASS = "io.nekohasekai.libbox.StubMarker"
         private const val TYPED_BRIDGE_CLASS = "app.novavpn.core.tun.TypedLibboxBridge"
@@ -1349,7 +1365,8 @@ class TunEngineManager(
                 throw c
             } catch (_: Throwable) {
             }
-        } else if ((singBox as? SingBoxTunEngine)?.hasActiveBridge() == true) {
+        }
+        if (current !== singBox && (singBox as? SingBoxTunEngine)?.hasActiveBridge() == true) {
             try {
                 singBox.stop()
             } catch (c: CancellationException) {

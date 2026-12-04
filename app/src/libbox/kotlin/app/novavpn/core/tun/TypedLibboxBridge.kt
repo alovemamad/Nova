@@ -28,7 +28,6 @@ import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.runBlocking
@@ -51,7 +50,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 
 /**
@@ -77,6 +75,8 @@ class TypedLibboxBridge : LibboxBridge {
     private val setupDone = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     private val openedDupFd = AtomicInteger(-1)
+    private val openedDupIdentity = AtomicReference<TunFdIdentity?>(null)
+    private val inFlightCloseLatch = AtomicReference<CountDownLatch?>(null)
     private val activeDnsCancels = ConcurrentHashMap.newKeySet<() -> Unit>()
 
     private fun ensureSetup(baseDir: File) {
@@ -153,13 +153,17 @@ class TypedLibboxBridge : LibboxBridge {
                     throw IllegalStateException("libbox stop already requested before openTun")
                 }
                 val dupFd = ParcelFileDescriptor.fromFd(tunFd).detachFd()
+                val dupIdentity = TunFdReaper.captureIdentity(dupFd)
                 if (stopRequested.get()) {
-                    runCatching { ParcelFileDescriptor.adoptFd(dupFd).close() }
+                    if (!TunFdReaper.closeSingleFdIfMatches(dupFd, dupIdentity, allowPathFallback = true)) {
+                        runCatching { ParcelFileDescriptor.adoptFd(dupFd).close() }
+                    }
                     throw IllegalStateException("libbox stop requested during openTun")
                 }
+                val prevId = openedDupIdentity.getAndSet(dupIdentity)
                 val prev = openedDupFd.getAndSet(dupFd)
                 if (prev >= 0 && prev != dupFd) {
-                    runCatching { ParcelFileDescriptor.adoptFd(prev).close() }
+                    TunFdReaper.closeSingleFdIfMatches(prev, prevId, allowPathFallback = true)
                 }
 
                 LogRepository.d(
@@ -476,11 +480,15 @@ class TypedLibboxBridge : LibboxBridge {
         cancelActiveDnsQueries()
 
         if (instance == null) {
+            inFlightCloseLatch.get()?.let { existing ->
+                runCatching { existing.await(LIBBOX_CLOSE_WAIT_MS, TimeUnit.MILLISECONDS) }
+            }
             closeLeakedDupFd()
             return
         }
 
         val doneLatch = CountDownLatch(1)
+        inFlightCloseLatch.set(doneLatch)
         val closeError = AtomicReference<Throwable?>(null)
         val closerThread = Thread({
             try {
@@ -488,47 +496,54 @@ class TypedLibboxBridge : LibboxBridge {
             } catch (t: Throwable) {
                 closeError.set(t)
             } finally {
+                inFlightCloseLatch.compareAndSet(doneLatch, null)
                 doneLatch.countDown()
             }
         }, "NovaLibboxCloser").apply { isDaemon = true }
         closerThread.start()
 
         val finishedInTime = runCatching {
-            doneLatch.await(1_200L, TimeUnit.MILLISECONDS)
+            doneLatch.await(LIBBOX_CLOSE_WAIT_MS, TimeUnit.MILLISECONDS)
         }.getOrDefault(false)
 
         val err = closeError.get()
         if (finishedInTime && err == null) {
-            // libbox closed cleanly and owns/closed its duplicated TUN fd
-            openedDupFd.set(-1)
+            // Verify Go actually closed dupFd instead of silently retaining it after instance.close()
+            val closedLeaked = closeLeakedDupFd()
+            if (closedLeaked) {
+                LogRepository.w("LibboxTun", "libbox close returned cleanly but left dupFd open; force-closed")
+            }
         } else {
             val errMsg = err?.message.orEmpty()
             if (isExpectedCancelMessage(errMsg)) {
                 LogRepository.d("LibboxTun", "libbox close ended with expected cancel: $errMsg")
             } else {
-                val why = if (!finishedInTime) "close timed out (>1200ms)" else "close threw $errMsg"
+                val why = if (!finishedInTime) {
+                    "close timed out (>${LIBBOX_CLOSE_WAIT_MS}ms)"
+                } else {
+                    "close threw $errMsg"
+                }
                 LogRepository.w("LibboxTun", "Force-closing duplicated TUN fd after libbox $why")
             }
             closeLeakedDupFd()
         }
     }
 
-    private fun closeLeakedDupFd() {
+    private fun closeLeakedDupFd(): Boolean {
         val leakedFd = openedDupFd.getAndSet(-1)
-        if (leakedFd >= 0) {
-            runCatching {
-                ParcelFileDescriptor.adoptFd(leakedFd).close()
-            }.onFailure { err ->
-                val msg = err.message.orEmpty()
-                if (msg.contains("EBADF", ignoreCase = true) ||
-                    isExpectedCancelMessage(msg) ||
-                    msg.contains("canceled", ignoreCase = true)
-                ) {
-                    LogRepository.d("LibboxTun", "dupFd=$leakedFd already closed ($msg)")
-                } else {
-                    LogRepository.w("LibboxTun", "Failed to close leaked dupFd=$leakedFd: $msg")
-                }
+        val leakedIdentity = openedDupIdentity.getAndSet(null)
+        if (leakedFd < 0) return false
+        return if (TunFdReaper.isMatchingTunFd(leakedFd, leakedIdentity, allowPathFallback = true)) {
+            val closed = TunFdReaper.closeSingleFdIfMatches(leakedFd, leakedIdentity, allowPathFallback = true)
+            if (closed) {
+                LogRepository.d("LibboxTun", "Closed remaining libbox dupFd=$leakedFd")
+            } else {
+                LogRepository.w("LibboxTun", "Failed to close matching libbox dupFd=$leakedFd")
             }
+            closed
+        } else {
+            // Either already closed by Go (ENOENT/EBADF) or fd number reused for a non-TUN descriptor
+            false
         }
     }
 
@@ -660,11 +675,15 @@ class TypedLibboxBridge : LibboxBridge {
             message: ByteArray?
         ) {
             if (ctx == null || message == null) return
+            if (stopRequested.get()) {
+                runCatching { ctx.errorCode(2) }
+                return
+            }
 
             val net = underlyingNetwork ?: findNonVpnNetwork(cm)
 
             if (net == null) {
-                ctx.errorCode(2)
+                runCatching { ctx.errorCode(2) }
                 return
             }
 
@@ -694,9 +713,11 @@ class TypedLibboxBridge : LibboxBridge {
                         ctx.onCancel {
                             activeDnsCancels.remove(cancelEntry)
                             runCatching { signal.cancel() }
-
+                            if (replied.compareAndSet(false, true)) {
+                                runCatching { ctx.errorCode(2) }
+                            }
                             if (cont.isActive) {
-                                cont.resumeWithException(CancellationException())
+                                cont.resume(Unit)
                             }
                         }
 
@@ -759,6 +780,10 @@ class TypedLibboxBridge : LibboxBridge {
             domain: String?
         ) {
             if (ctx == null || domain.isNullOrBlank()) return
+            if (stopRequested.get()) {
+                runCatching { ctx.errorCode(2) }
+                return
+            }
 
             val net = underlyingNetwork ?: findNonVpnNetwork(cm)
 
@@ -792,9 +817,11 @@ class TypedLibboxBridge : LibboxBridge {
                             ctx.onCancel {
                                 activeDnsCancels.remove(cancelEntry)
                                 runCatching { signal.cancel() }
-
+                                if (replied.compareAndSet(false, true)) {
+                                    runCatching { ctx.errorCode(2) }
+                                }
                                 if (cont.isActive) {
-                                    cont.resumeWithException(CancellationException())
+                                    cont.resume(Unit)
                                 }
                             }
 
@@ -861,29 +888,68 @@ class TypedLibboxBridge : LibboxBridge {
                     runCatching { ctx.errorCode(2) }
                 }
             } else {
-                val addrsResult = runCatching {
-                    val all = (
-                        net?.getAllByName(domain)
-                            ?: InetAddress.getAllByName(domain)
-                    ).toList()
+                val replied = AtomicBoolean(false)
+                val resolved = runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(2_000L) {
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            lateinit var cancelEntry: () -> Unit
+                            cancelEntry = {
+                                activeDnsCancels.remove(cancelEntry)
+                                if (replied.compareAndSet(false, true)) {
+                                    runCatching { ctx.errorCode(2) }
+                                }
+                                if (cont.isActive) {
+                                    cont.resume(Unit)
+                                }
+                            }
+                            activeDnsCancels.add(cancelEntry)
+                            ctx.onCancel { cancelEntry() }
+                            Dispatchers.IO.asExecutor().execute {
+                                if (!stopRequested.get() && !replied.get()) {
+                                    val addrsResult = runCatching {
+                                        val all = (
+                                            net?.getAllByName(domain)
+                                                ?: InetAddress.getAllByName(domain)
+                                        ).toList()
 
-                    when (network) {
-                        "ip4" -> all.filterIsInstance<Inet4Address>()
-                        "ip6" -> all.filterIsInstance<Inet6Address>()
-                        else -> all
+                                        when (network) {
+                                            "ip4" -> all.filterIsInstance<Inet4Address>()
+                                            "ip6" -> all.filterIsInstance<Inet6Address>()
+                                            else -> all
+                                        }
+                                    }
+                                    activeDnsCancels.remove(cancelEntry)
+                                    if (replied.compareAndSet(false, true)) {
+                                        addrsResult.onSuccess { addrs ->
+                                            runCatching {
+                                                ctx.success(
+                                                    addrs.mapNotNull { it.hostAddress }
+                                                        .joinToString("\n")
+                                                )
+                                            }
+                                        }.onFailure {
+                                            runCatching { ctx.errorCode(2) }
+                                        }
+                                    }
+                                } else {
+                                    activeDnsCancels.remove(cancelEntry)
+                                }
+                                if (cont.isActive) {
+                                    cont.resume(Unit)
+                                }
+                            }
+                        }
                     }
                 }
-
-                addrsResult.onSuccess { addrs ->
-                    ctx.success(
-                        addrs.mapNotNull { it.hostAddress }
-                            .joinToString("\n")
-                    )
-                }.onFailure {
-                    ctx.errorCode(2)
+                if (resolved == null && replied.compareAndSet(false, true)) {
+                    runCatching { ctx.errorCode(2) }
                 }
             }
         }
+    }
+
+    companion object {
+        private const val LIBBOX_CLOSE_WAIT_MS = 1_800L
     }
 
     private fun InterfaceAddress.toCidr(): String =

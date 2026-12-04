@@ -1,0 +1,809 @@
+==================================================
+NETWORK CHECKER DIAGNOSTIC REPORT
+Generated at: 2026-12-04 22:32:39.047969
+
+OVERVIEW
+Overall Status: Partial Internet (Unrestricted access, but some checks failed)
+IPv4 Connectivity: Available
+IPv6 Connectivity: Available
+HTTPS Connection & TLS: Success
+DNS Resolution: Success
+
+DNS RESOLUTION
+Status: SUCCESS
+Message: DNS resolution is available (2 of 2 endpoints succeeded)
+Latency: 115 ms
+Details:
+Tested Endpoints:
+✓ one.one.one.one - Resolved successfully (115ms)
+IP Address(es): 2001:4188:2:600:10:10:34:35, 10.10.34.35
+✓ dns.google - Resolved successfully (116ms)
+IP Address(es): 2001:4188:2:600:10:10:34:35, 10.10.34.35
+
+IPV4 CONNECTIVITY
+Status: SUCCESS
+Message: IPv4 Internet access is available (3 of 3 endpoints reached)
+Latency: 148 ms
+Details:
+Tested Endpoints:
+✓ Cloudflare DNS (1.1.1.1:53) - Succeeded (152ms)
+Local interface: 1.1.1.1:44146
+✓ Google DNS (8.8.8.8:53) - Succeeded (148ms)
+Local interface: 8.8.8.8:57682
+✓ Quad9 DNS (9.9.9.9:53) - Succeeded (179ms)
+Local interface: 9.9.9.9:59828
+
+IPV6 CONNECTIVITY
+Status: SUCCESS
+Message: IPv6 Internet access is available (3 of 3 endpoints reached)
+Latency: 120 ms
+Details:
+Tested Endpoints:
+✓ Cloudflare IPv6 DNS ([2606:4700:4700::1111]:53) - Succeeded (133ms)
+Local interface: [2606:4700:4700::1111]:51166
+✓ Google IPv6 DNS ([2001:4860:4860::8888]:53) - Succeeded (120ms)
+Local interface: [2001:4860:4860::8888]:56234
+✓ Quad9 IPv6 DNS ([2620:fe::fe]:53) - Succeeded (135ms)
+Local interface: [2620:fe::fe]:36166
+
+HTTPS TRAFFIC
+Status: SUCCESS
+Message: HTTPS traffic is available (2 of 2 endpoints succeeded)
+Latency: 765 ms
+Details:
+Tested Endpoints:
+✓ https://www.cloudflare.com - Succeeded (Status: 200, 1062ms)
+✓ https://www.google.com - Succeeded (Status: 200, 765ms)
+
+DNS PROVIDER ANALYSIS
+Status: SUCCESS
+Successful Providers: 5 / 5
+Average Latency: 660 ms
+Consistency Score: 80.4%
+Tampering Score: 15 / 100
+Findings:
+• Provider responses differ for google.com.
+• Provider responses differ for cloudflare.com.
+• Provider responses differ for github.com.
+Provider Results:
+• ISP DNS (System Resolver): Success Rate: 80.0%, Avg Latency: 743 ms 
+◦ Domain: google.com, Resolved: true, IPs: 2001:4860:4802:32::78, 216.239.38.120, Latency: 81 ms
+◦ Domain: cloudflare.com, Resolved: true, IPs: 104.16.132.229, 104.16.133.229, 2606:4700::6810:84e5, 2606:4700::6810:85e5, Latency: 64 ms
+◦ Domain: github.com, Resolved: true, IPs: 140.82.121.3, Latency: 148 ms
+◦ Domain: wikipedia.org, Resolved: false, IPs: , Latency: 2001 ms (Error: System DNS lookup timed out.)
+◦ Domain: nx-1796410811903858-733405.invalid, Resolved: true, IPs: , Latency: 1423 ms
+• Google DNS (8.8.8.8): Success Rate: 80.0%, Avg Latency: 625 ms 
+◦ Domain: google.com, Resolved: true, IPs: 216.239.38.120, Latency: 79 ms
+◦ Domain: cloudflare.com, Resolved: false, IPs: , Latency: 2001 ms (Error: Timeout after 2s.)
+◦ Domain: github.com, Resolved: true, IPs: 140.82.121.3, Latency: 567 ms
+◦ Domain: wikipedia.org, Resolved: true, IPs: 185.15.59.224, Latency: 150 ms
+◦ Domain: nx-1796410811903858-733405.invalid, Resolved: true, IPs: , Latency: 329 ms
+• Cloudflare DNS (1.1.1.1): Success Rate: 100.0%, Avg Latency: 157 ms 
+◦ Domain: google.com, Resolved: true, IPs: 216.239.38.120, Latency: 77 ms
+◦ Domain: cloudflare.com, Resolved: true, IPs: 104.16.132.229, 104.16.133.229, Latency: 131 ms
+◦ Domain: github.com, Resolved: true, IPs: 4.163.8.144, Latency: 253 ms
+◦ Domain: wikipedia.org, Resolved: true, IPs: 185.15.59.224, Latency: 149 ms
+◦ Domain: nx-1796410811903858-733405.invalid, Resolved: true, IPs: , Latency: 173 ms
+• Quad9 DNS (9.9.9.9): Success Rate: 100.0%, Avg Latency: 156 ms 
+◦ Domain: google.com, Resolved: true, IPs: 216.239.38.120, Latency: 80 ms
+◦ Domain: cloudflare.com, Resolved: true, IPs: 104.16.132.229, 104.16.133.229, Latency: 128 ms
+◦ Domain: github.com, Resolved: true, IPs: 140.82.121.3, Latency: 253 ms
+◦ Domain: wikipedia.org, Resolved: true, IPs: 185.15.59.224, Latency: 145 ms
+◦ Domain: nx-1796410811903858-733405.invalid, Resolved: true, IPs: , Latency: 176 ms
+• OpenDNS (208.67.222.222): Success Rate: 20.0%, Avg Latency: 1617 ms 
+◦ Domain: google.com, Resolved: true, IPs: 216.239.38.120, Latency: 78 ms
+◦ Domain: cloudflare.com, Resolved: false, IPs: , Latency: 2002 ms (Error: Timeout after 2s.)
+◦ Domain: github.com, Resolved: false, IPs: , Latency: 2000 ms (Error: Timeout after 2s.)
+◦ Domain: wikipedia.org, Resolved: false, IPs: , Latency: 2001 ms (Error: Timeout after 2s.)
+◦ Domain: nx-1796410811903858-733405.invalid, Resolved: false, IPs: , Latency: 2002 ms (Error: Timeout after 2s.)
+
+PUBLIC IP & GATEWAY ROUTING ANALYSIS
+Domestic IP query success: true
+Domestic IP message: IP retrieved: 94.24.80.138
+Domestic details:
+API Source: https://chabokan.net/ip/
+Resolved IP: 94.24.80.138
+Geo Location: Iran, Tehran
+ISP/Network: RighTel
+Time taken: 797ms
+International IP query success: true
+International IP message: IP retrieved: 94.24.80.138
+International details:
+API Source: https://ident.me
+Resolved IP: 94.24.80.138
+Geo Location: Iran, Tehran
+ISP/Network: RighTel
+Time taken: 644ms
+Routing Analysis status: Direct Routing (Gateways Match)
+Routing Diagnosis:
+Domestic IP: 94.24.80.138
+International IP: 94.24.80.138
+
+Routing Status: MATCH
+Diagnosis: Both gateways egress from the exact same point. Your network is utilizing clean direct routing. No active transparent proxying, split-tunneling, or traffic manipulation detected.
+
+TLS / HTTPS INTERCEPTION ANALYSIS
+Successful Handshakes: 31 / 35
+Valid Certificates: 31
+Certificate Mismatches: 0
+Cloudflare Trace Mismatches: 3
+Average Handshake Latency: 726 ms
+Average Tampering Score: 14 / 100
+Findings:
+• 3 Cloudflare trace IP checks differ from public IP.
+• 4 targets failed TLS handshake.
+Target Details:
+• chatgpt.com (Expected IP: 188.114.98.0): 
+◦ Handshake Success: true
+◦ Handshake Latency: 224 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=chatgpt.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.18.32.47, 172.64.155.209, 2606:4700:4408::ac40:9bd1, 2a06:98c1:3101::6812:202f
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 104.167.26.249
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: false
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+◦ Findings: Resolved IP differs from expected baseline., Cloudflare trace IP differs from detected public IP.
+• vercel.com (Expected IP: 198.169.1.1): 
+◦ Handshake Success: false
+◦ Handshake Latency: 4105 ms
+◦ TLS Version: Platform negotiated TLS
+◦ Certificate Valid: false
+◦ Certificate Mismatch: false
+◦ Resolved IPs: 64.239.109.1, 64.239.123.65
+◦ Findings: Resolved IP differs from expected baseline., TLS handshake timeout.
+◦ Error: TLS handshake timed out.
+• static.cloudflareinsights.com (Expected IP: 104.16.80.73): 
+◦ Handshake Success: true
+◦ Handshake Latency: 937 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=cloudflareinsights.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.16.79.73, 104.16.80.73, 2606:4700::6810:4f49, 2606:4700::6810:5049
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• sourceforge.net (Expected IP: 104.18.13.149): 
+◦ Handshake Success: true
+◦ Handshake Latency: 380 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=sourceforge.net
+◦ Cert Issuer: /C=US/O=Let's Encrypt/CN=YE2
+◦ Resolved IPs:
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+◦ Findings: DNS lookup failed before TLS handshake.
+• dash.cloudflare.com (Expected IP: 104.17.111.184): 
+◦ Handshake Success: true
+◦ Handshake Latency: 311 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=dash.cloudflare.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.17.110.184, 104.17.111.184, 2606:4700::6811:6eb8, 2606:4700::6811:6fb8
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• a.fsdn.com (Expected IP: 104.18.17.56): 
+◦ Handshake Success: true
+◦ Handshake Latency: 440 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=fsdn.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs:
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 2a03:ef42:8000:abbf:1:0:822f:d8bf
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: false
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+◦ Findings: DNS lookup failed before TLS handshake., Cloudflare trace IP differs from detected public IP.
+• npmjs.com (Expected IP: 104.17.134.117): 
+◦ Handshake Success: true
+◦ Handshake Latency: 328 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=npmjs.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.17.134.117, 104.17.135.117, 2606:4700::6811:8675, 2606:4700::6811:8775
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• e7.c.lencr.org (Expected IP: 104.18.20.213): 
+◦ Handshake Success: true
+◦ Handshake Latency: 305 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=e7.c.lencr.org
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 188.114.98.0, 188.114.99.0, 2a06:98c1:3122::, 2a06:98c1:3123::
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+◦ Findings: Resolved IP differs from expected baseline.
+• cdnjs.com (Expected IP: 104.24.196.20): 
+◦ Handshake Success: true
+◦ Handshake Latency: 350 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=cdnjs.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.24.196.20, 104.24.197.20, 172.67.66.177, 2606:4700:20::6818:c414, 2606:4700:20::6818:c514, 2606:4700:20::ac43:42b1
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• creativecommons.org (Expected IP: 104.20.6.134): 
+◦ Handshake Success: true
+◦ Handshake Latency: 1290 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=creativecommons.org
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.20.5.134, 104.20.6.134, 2606:4700:10::6814:586, 2606:4700:10::6814:686
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• nodejs.org (Expected IP: 104.16.213.131): 
+◦ Handshake Success: true
+◦ Handshake Latency: 349 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=nodejs.org
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.16.212.131, 104.16.213.131, 2606:4700::6810:d483, 2606:4700::6810:d583
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• medium.com (Expected IP: 162.159.152.4): 
+◦ Handshake Success: true
+◦ Handshake Latency: 346 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=medium.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 162.159.152.4, 162.159.153.4, 2606:4700:7::a29f:9804, 2606:4700:7::a29f:9904
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• jsdelivr.com (Expected IP: 188.114.98.0): 
+◦ Handshake Success: true
+◦ Handshake Latency: 342 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=jsdelivr.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.21.8.91, 172.67.130.104, 2a06:98c1:3122::, 2a06:98c1:3123::
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+◦ Findings: Resolved IP differs from expected baseline.
+• phpbb.com (Expected IP: 104.18.19.20): 
+◦ Handshake Success: true
+◦ Handshake Latency: 395 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=phpbb.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs:
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+◦ Findings: DNS lookup failed before TLS handshake.
+• codepen.io (Expected IP: 104.16.147.32): 
+◦ Handshake Success: true
+◦ Handshake Latency: 381 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=codepen.io
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs:
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 2a03:ef42:8000:abbf:1:0:822f:d8bf
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: false
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+◦ Findings: DNS lookup failed before TLS handshake., Cloudflare trace IP differs from detected public IP.
+• google.com (Expected IP: 216.239.38.120): 
+◦ Handshake Success: true
+◦ Handshake Latency: 370 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=*.google.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE2
+◦ Resolved IPs: 2001:4860:4802:32::78, 216.239.38.120
+• translate.google.com (Expected IP: 172.217.168.78): 
+◦ Handshake Success: true
+◦ Handshake Latency: 717 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=*.google.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE2
+◦ Resolved IPs: 142.251.150.119, 142.251.151.119, 142.251.152.119, 142.251.153.119, 142.251.154.119, 142.251.155.119, 142.251.156.119, 142.251.157.119, 2001:4860:4826:7700::, 2001:4860:4827:7700::, 2001:4860:4828:7700::, 2001:4860:4829:7700::, 2001:4860:482a:7700::, 2001:4860:482b:7700::, 2001:4860:482c:7700::, 2001:4860:482d:7700::
+◦ Findings: Resolved IP differs from expected baseline.
+• gmail.com (Expected IP: 142.251.20.18): 
+◦ Handshake Success: true
+◦ Handshake Latency: 788 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=gmail.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE2
+◦ Resolved IPs: 142.251.38.37, 2a00:1450:4018:80b::2005
+◦ Findings: Resolved IP differs from expected baseline.
+• github.com (Expected IP: 140.82.121.3): 
+◦ Handshake Success: true
+◦ Handshake Latency: 348 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=github.com
+◦ Cert Issuer: /C=GB/O=Sectigo Limited/CN=Sectigo Public Server Authentication CA DV E36
+◦ Resolved IPs: 140.82.121.3
+• www.speedtest.net (Expected IP: 104.17.147.22): 
+◦ Handshake Success: true
+◦ Handshake Latency: 330 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=www.speedtest.net
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.17.147.22, 104.17.148.22
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• coingecko.cfd (Expected IP: 8.6.112.0): 
+◦ Handshake Success: false
+◦ Handshake Latency: 17 ms
+◦ TLS Version: Platform negotiated TLS
+◦ Certificate Valid: false
+◦ Certificate Mismatch: false
+◦ Resolved IPs:
+◦ Findings: DNS lookup failed before TLS handshake., TLS connection failed.
+◦ Error: SocketException: Failed host lookup: 'coingecko.cfd' (OS Error: No address associated with hostname, errno = 7)
+• store.steampowered.com (Expected IP: 2.23.168.78): 
+◦ Handshake Success: true
+◦ Handshake Latency: 432 ms
+◦ TLS Version: Platform negotiated TLS / ALPN http/1.1
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=store.steampowered.com
+◦ Cert Issuer: /C=US/O=Let's Encrypt/CN=YR2
+◦ Resolved IPs: 92.122.18.122
+◦ Findings: Resolved IP differs from expected baseline.
+• apple.com (Expected IP: 17.253.144.10): 
+◦ Handshake Success: true
+◦ Handshake Latency: 350 ms
+◦ TLS Version: Platform negotiated TLS / ALPN http/1.1
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /businessCategory=Private Organization/1.3.6.1.4.1.311.60.2.1.3=US/1.3.6.1.4.1.311.60.2.1.2=California/serialNumber=C0806592/C=US/ST=California/L=Cupertino/O=Apple Inc./CN=apple.com
+◦ Cert Issuer: /C=US/O=Apple Inc./CN=Apple Public EV Server ECC CA 1 - G1
+◦ Resolved IPs: 17.253.144.10, 2620:149:af0::10
+• chat.deepseek.com (Expected IP: 3.173.21.63): 
+◦ Handshake Success: true
+◦ Handshake Latency: 298 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=*.deepseek.com
+◦ Cert Issuer: /C=US/O=Amazon/CN=Amazon RSA 2048 S24
+◦ Resolved IPs: 3.173.21.63
+• wikipedia.org (Expected IP: 185.15.59.224): 
+◦ Handshake Success: true
+◦ Handshake Latency: 419 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=*.wikipedia.org
+◦ Cert Issuer: /C=US/O=Let's Encrypt/CN=YE2
+◦ Resolved IPs: 185.15.59.224, 2a02:ec80:300:ed1a::1
+• play.google.com (Expected IP: 142.251.20.138): 
+◦ Handshake Success: true
+◦ Handshake Latency: 359 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=*.google.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE2
+◦ Resolved IPs: 142.251.150.7, 142.251.151.7, 142.251.152.7, 142.251.153.7, 142.251.154.7, 142.251.155.7, 142.251.156.7, 142.251.157.7, 2001:4860:4826:700::, 2001:4860:4827:700::, 2001:4860:4828:700::, 2001:4860:4829:700::, 2001:4860:482a:700::, 2001:4860:482b:700::, 2001:4860:482c:700::, 2001:4860:482d:700::
+◦ Findings: Resolved IP differs from expected baseline.
+• whatsapp.com (Expected IP: 57.144.245.32): 
+◦ Handshake Success: false
+◦ Handshake Latency: 32 ms
+◦ TLS Version: Platform negotiated TLS
+◦ Certificate Valid: false
+◦ Certificate Mismatch: false
+◦ Resolved IPs: 10.10.34.35, 2001:4188:2:600:10:10:34:35
+◦ Findings: Resolved IP differs from expected baseline., TLS connection failed.
+◦ Error: SocketException: Connection refused (OS Error: Connection refused, errno = 111), address = 10.10.34.35, port = 40344
+• playstation.com (Expected IP: 52.8.87.150): 
+◦ Handshake Success: true
+◦ Handshake Latency: 1612 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /C=US/ST=California/L=San Mateo/O=Sony Interactive Entertainment LLC/CN=www.playstation.com
+◦ Cert Issuer: /C=US/O=DigiCert Inc/CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1
+◦ Resolved IPs:
+◦ Findings: DNS lookup failed before TLS handshake.
+• xbox.com (Expected IP: 20.76.201.171): 
+◦ Handshake Success: true
+◦ Handshake Latency: 534 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /C=US/ST=WA/L=Redmond/O=Microsoft Corporation/CN=surface.com
+◦ Cert Issuer: /C=US/O=Microsoft Corporation/CN=Microsoft TLS G2 RSA CA OCSP 10
+◦ Resolved IPs: 20.112.250.133, 20.231.239.246, 20.236.44.162, 20.70.246.20, 20.76.201.171, 2603:1010:3:3::5b, 2603:1020:201:10::10f, 2603:1030:20e:3::23c, 2603:1030:b:3::152, 2603:1030:c02:8::14
+• microsoft.com (Expected IP: 13.107.226.45): 
+◦ Handshake Success: true
+◦ Handshake Latency: 514 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /C=US/ST=WA/L=Redmond/O=Microsoft Corporation/CN=microsoft.com
+◦ Cert Issuer: /C=US/O=Microsoft Corporation/CN=Microsoft TLS G2 RSA CA OCSP 04
+◦ Resolved IPs: 150.171.109.101, 2603:1061:14:64::1
+◦ Findings: Resolved IP differs from expected baseline.
+• fastly.com (Expected IP: 151.101.193.57): 
+◦ Handshake Success: false
+◦ Handshake Latency: 4138 ms
+◦ TLS Version: Platform negotiated TLS
+◦ Certificate Valid: false
+◦ Certificate Mismatch: false
+◦ Resolved IPs: 151.101.1.57, 151.101.129.57, 151.101.193.57, 151.101.65.57, 2a04:4e42:200::313, 2a04:4e42:400::313, 2a04:4e42:600::313, 2a04:4e42::313
+◦ Findings: TLS handshake timeout.
+◦ Error: TLS handshake timed out.
+• www.hcaptcha.com (Expected IP: 104.19.229.21): 
+◦ Handshake Success: true
+◦ Handshake Latency: 448 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=www.hcaptcha.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs: 104.19.229.21, 104.19.230.21
+◦ Cloudflare Trace Available: true 
+▪ Trace IP: 94.24.80.138
+▪ Expected Public IP: 94.24.80.138
+▪ Trace Matches Public IP: true
+▪ Colo: FRA
+▪ HTTP Protocol: http/1.1
+▪ TLS Protocol: TLSv1.3
+• sciencedirect.com (Expected IP: 203.22.241.9): 
+◦ Handshake Success: true
+◦ Handshake Latency: 1553 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=sciencedirect.com
+◦ Cert Issuer: /C=US/O=Google Trust Services/CN=WE1
+◦ Resolved IPs:
+◦ Findings: DNS lookup failed before TLS handshake.
+• code.visualstudio.com (Expected IP: 13.107.253.45): 
+◦ Handshake Success: true
+◦ Handshake Latency: 1322 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /C=US/ST=WA/L=Redmond/O=Microsoft Corporation/CN=code.visualstudio.com
+◦ Cert Issuer: /C=US/O=Microsoft Corporation/CN=Microsoft TLS G2 RSA CA OCSP 02
+◦ Resolved IPs: 150.171.109.164, 2603:1061:14:a4::1
+◦ Findings: Resolved IP differs from expected baseline.
+• crelease-assets.githubusercontent.com (Expected IP: 185.199.110.133): 
+◦ Handshake Success: true
+◦ Handshake Latency: 353 ms
+◦ TLS Version: Platform negotiated TLS / ALPN h2
+◦ Certificate Valid: true
+◦ Certificate Mismatch: false
+◦ Cert Subject: /CN=*.github.io
+◦ Cert Issuer: /C=US/O=Let's Encrypt/CN=YR1
+◦ Resolved IPs:
+◦ Findings: DNS lookup failed before TLS handshake.
+
+WEBSITE REACHABILITY SCAN
+Reachable: 7
+Blocked: 0
+Failed/DNS/TLS/Timeout: 2
+Average Latency: 1024 ms
+Website Details:
+• Google (www.google.com): Status: reachable, Latency: 658 ms, Status Code: 200 (Details: Resolved IP: 2001:4860:4802:32::78
+HTTP Status: 200)
+• YouTube (www.youtube.com): Status: timeout, Latency: 3042 ms (Details: TCP connection timed out after 3 seconds.)
+• GitHub (github.com): Status: reachable, Latency: 590 ms, Status Code: 200 (Details: Resolved IP: 140.82.121.3
+HTTP Status: 200)
+• Wikipedia (wikipedia.org): Status: reachable, Latency: 1098 ms, Status Code: 200 (Details: Resolved IP: 2a02:ec80:300:ed1a::1
+HTTP Status: 200)
+• Reddit (www.reddit.com): Status: timeout, Latency: 3053 ms (Details: TCP connection timed out after 3 seconds.)
+• Stack Overflow (stackoverflow.com): Status: reachable, Latency: 1453 ms, Status Code: 403 (Details: Resolved IP: 198.252.206.1
+HTTP Status: 403
+
+Note: Server returned HTTP status 403 (e.g., client/WAF rejection), but routing and SSL/TLS handshake succeeded. The site is REACHABLE.)
+• ChatGPT (chatgpt.com): Status: reachable, Latency: 1168 ms, Status Code: 200 (Details: Resolved IP: 2a06:98c1:3101::6812:202f
+HTTP Status: 200)
+• Claude (claude.ai): Status: reachable, Latency: 1435 ms, Status Code: 200 (Details: Resolved IP: 2607:6bc0::10
+HTTP Status: 200)
+• Gemini (gemini.google.com): Status: reachable, Latency: 763 ms, Status Code: 403 (Details: Resolved IP: 2001:4860:482c:200::
+HTTP Status: 403
+
+Note: Server returned HTTP status 403 (e.g., client/WAF rejection), but routing and SSL/TLS handshake succeeded. The site is REACHABLE.)
+
+CDN REACHABILITY SCAN
+Reachable: 4
+Blocked: 2
+Failed/DNS/TLS/Timeout: 0
+Average Latency: 186 ms
+CDN Details:
+• Cloudflare (cloudflare.com): Status: reachable, Latency: 156 ms
+(Edge Details: Edge IP Range Scan Results (Tested 50 Random IPs):
+Total tested random IPs: 50
+Reachable edge IPs: 32
+Failed IPs: 18
+CDN Accessibility: 64.0%
+Average Handshake Latency: 156ms
+
+Note: This test scanned 50 randomly selected IPs from the CDN's public ranges to determine edge network accessibility and performance.)
+• Akamai (akamai.com): Status: blocked, Latency: 0 ms
+(Edge Details: Edge IP Range Scan Results (Tested 50 Random IPs):
+Total tested random IPs: 50
+Reachable edge IPs: 0
+Failed IPs: 50
+CDN Accessibility: 0.0%
+Average Handshake Latency: 0ms
+
+Note: This test scanned 50 randomly selected IPs from the CDN's public ranges to determine edge network accessibility and performance.)
+• Fastly (fastly.com): Status: reachable, Latency: 150 ms
+(Edge Details: Edge IP Range Scan Results (Tested 50 Random IPs):
+Total tested random IPs: 19
+Reachable edge IPs: 5
+Failed IPs: 14
+CDN Accessibility: 26.3%
+Average Handshake Latency: 150ms
+
+Note: This test scanned 50 randomly selected IPs from the CDN's public ranges to determine edge network accessibility and performance.)
+• AWS CloudFront (aws.amazon.com): Status: reachable, Latency: 268 ms
+(Edge Details: Edge IP Range Scan Results (Tested 50 Random IPs):
+Total tested random IPs: 50
+Reachable edge IPs: 16
+Failed IPs: 34
+CDN Accessibility: 32.0%
+Average Handshake Latency: 268ms
+
+Note: This test scanned 50 randomly selected IPs from the CDN's public ranges to determine edge network accessibility and performance.)
+• Azure CDN (azure.microsoft.com): Status: blocked, Latency: 0 ms
+(Edge Details: Edge IP Range Scan Results (Tested 50 Random IPs):
+Total tested random IPs: 49
+Reachable edge IPs: 0
+Failed IPs: 49
+CDN Accessibility: 0.0%
+Average Handshake Latency: 0ms
+
+Note: This test scanned 50 randomly selected IPs from the CDN's public ranges to determine edge network accessibility and performance.)
+• Google CDN (cloud.google.com): Status: reachable, Latency: 170 ms
+(Edge Details: Edge IP Range Scan Results (Tested 50 Random IPs):
+Total tested random IPs: 40
+Reachable edge IPs: 1
+Failed IPs: 39
+CDN Accessibility: 2.5%
+Average Handshake Latency: 170ms
+
+Note: This test scanned 50 randomly selected IPs from the CDN's public ranges to determine edge network accessibility and performance.)
+
+SOCIAL MEDIA ACCESSIBILITY SCAN
+Fully Accessible: 0
+Partially Accessible: 0
+Blocked/Censored: 9
+Average Latency: 0 ms
+Platform Details:
+• Telegram: Status: blocked, Latency: 3132 ms 
+◦ Primary (telegram.org): timeout (3132 ms)
+◦ Secondary (api.telegram.org): timeout (3132 ms)
+• WhatsApp: Status: blocked, Latency: 3278 ms 
+◦ Primary (web.whatsapp.com): timeout (3278 ms)
+◦ Secondary (graph.whatsapp.com): timeout (3277 ms)
+• Discord: Status: blocked, Latency: 3065 ms 
+◦ Primary (discord.com): timeout (3066 ms)
+◦ Secondary (gateway.discord.gg): timeout (3064 ms)
+• Instagram: Status: blocked, Latency: 3038 ms 
+◦ Primary (instagram.com): timeout (3038 ms)
+◦ Secondary (scontent.cdninstagram.com): timeout (3038 ms)
+• X (Twitter): Status: blocked, Latency: 3060 ms 
+◦ Primary (x.com): timeout (3054 ms)
+◦ Secondary (api.x.com): timeout (3065 ms)
+• Facebook: Status: blocked, Latency: 3046 ms 
+◦ Primary (facebook.com): timeout (3041 ms)
+◦ Secondary (graph.facebook.com): timeout (3050 ms)
+• TikTok: Status: blocked, Latency: 3084 ms 
+◦ Primary (tiktok.com): timeout (3134 ms)
+◦ Secondary (api.tiktokv.com): timeout (3033 ms)
+• Snapchat: Status: blocked, Latency: 3103 ms 
+◦ Primary (snapchat.com): timeout (3103 ms)
+◦ Secondary (aws.api.snapchat.com): timeout (3102 ms)
+• Signal: Status: blocked, Latency: 3063 ms 
+◦ Primary (signal.org): timeout (3063 ms)
+◦ Secondary (chat.signal.org): timeout (3063 ms)
+
+PROTOCOL ACCESSIBILITY SCAN
+Supported: 3
+Blocked: 4
+Protocol Details:
+• TCP HTTP (Plain HTTP connectivity on TCP port 80): 
+◦ Status: Supported, Avg Latency: 1128 ms
+◦ Domain Results: 
+▪ google.com: Success (1091 ms) [Details: HTTP Status: 200
+Headers: content-security-policy-report-only, set-cookie, cache-control, transfer-encoding, date]
+▪ cloudflare.com: Success (1093 ms) [Details: HTTP Status: 200
+Headers: set-cookie, date, permissions-policy, vary, content-encoding]
+▪ wikipedia.org: Success (1392 ms) [Details: HTTP Status: 200
+Headers: set-cookie, last-modified, cache-control, date, content-encoding]
+▪ github.com: Success (934 ms) [Details: HTTP Status: 200
+Headers: set-cookie, cache-control, date, content-encoding, vary]
+• TCP HTTPS (Secure HTTPS connectivity on TCP port 443): 
+◦ Status: Supported, Avg Latency: 1084 ms
+◦ Domain Results: 
+▪ google.com: Success (1443 ms) [Details: HTTPS Status: 200
+Headers: cache-control, set-cookie, date, transfer-encoding, content-type]
+▪ cloudflare.com: Success (1202 ms) [Details: HTTPS Status: 200
+Headers: set-cookie, date, permissions-policy, vary, content-encoding]
+▪ wikipedia.org: Success (1058 ms) [Details: HTTPS Status: 200
+Headers: set-cookie, last-modified, cache-control, date, content-encoding]
+▪ github.com: Success (632 ms) [Details: HTTPS Status: 200
+Headers: set-cookie, cache-control, date, content-encoding, vary]
+• UDP Connectivity (Generic UDP traffic via NTP and DNS): 
+◦ Status: Blocked, Avg Latency: 0 ms
+◦ Domain Results: 
+▪ dns.google (DNS UDP:53): Failed (4105 ms) [Error: UDP query timed out]
+▪ one.one.one.one (DNS UDP:53): Failed (4105 ms) [Error: UDP query timed out]
+▪ time.google.com (NTP UDP:123): Failed (4107 ms) [Error: UDP query timed out]
+▪ time.windows.com (NTP UDP:123): Failed (4104 ms) [Error: UDP query timed out]
+• HTTP/3 (QUIC) (Forced HTTP/3 over QUIC on UDP port 443): 
+◦ Status: Blocked, Avg Latency: 0 ms
+◦ Domain Results: 
+▪ google.com: Failed (740 ms) [Error: Negotiated HTTP version: HTTPVersion.http2 (Expected HTTP/3)] [Details: Resolved HTTP Version: HTTPVersion.http2
+Status: 301
+Is HTTP/3: false]
+▪ cloudflare.com: Failed (1459 ms) [Error: Negotiated HTTP version: HTTPVersion.http2 (Expected HTTP/3)] [Details: Resolved HTTP Version: HTTPVersion.http2
+Status: 301
+Is HTTP/3: false]
+▪ dash.cloudflare.com: Failed (694 ms) [Error: Negotiated HTTP version: HTTPVersion.http2 (Expected HTTP/3)] [Details: Resolved HTTP Version: HTTPVersion.http2
+Status: 403
+Is HTTP/3: false]
+▪ one.one.one.one: Failed (4042 ms) [Error: libcurl error: Timeout was reached] [Details: Resolved HTTP Version: HTTPVersion.none
+Status: 0
+Is HTTP/3: false]
+▪ facebook.com: Failed (4041 ms) [Error: libcurl error: Timeout was reached] [Details: Resolved HTTP Version: HTTPVersion.none
+Status: 0
+Is HTTP/3: false]
+• DNS-over-HTTPS (DNS queries routed securely inside HTTPS request): 
+◦ Status: Blocked, Avg Latency: 0 ms
+◦ Domain Results: 
+▪ dns.google: Failed (4002 ms) [Error: Request timed out]
+▪ cloudflare-dns.com: Failed (4002 ms) [Error: Request timed out]
+▪ dns.quad9.net: Failed (4002 ms) [Error: Request timed out]
+• DNS-over-TLS (DNS queries secure wrapping in TLS port 853): 
+◦ Status: Blocked, Avg Latency: 0 ms
+◦ Domain Results: 
+▪ dns.google: Failed (4001 ms) [Error: Request timed out]
+▪ one.one.one.one: Failed (4001 ms) [Error: Request timed out]
+▪ dns.quad9.net: Failed (4001 ms) [Error: Request timed out]
+• ICMP Ping (Standard ICMP Echo ping reachability): 
+◦ Status: Supported, Avg Latency: 1304 ms
+◦ Domain Results: 
+▪ google.com: Success (4168 ms) [Details: PING google.com (216.239.38.120) 56(84) bytes of data.
+64 bytes from 216.239.38.120: icmp_seq=1 ttl=113 time=150 ms
+
+--- google.com ping statistics ---
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 150.203/150.203/150.203/0.000 ms]
+- cloudflare.com: Success (318 ms) [Details: PING cloudflare.com (104.16.132.229) 56(84) bytes of data.
+64 bytes from 104.16.132.229: icmp_seq=1 ttl=54 time=134 ms
+
+--- cloudflare.com ping statistics ---
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 134.626/134.626/134.626/0.000 ms]
+- github.com: Success (327 ms) [Details: PING github.com (140.82.121.3) 56(84) bytes of data.
+64 bytes from lb-140-82-121-3-fra.github.com (140.82.121.3): icmp_seq=1 ttl=52 time=114 ms
+
+--- github.com ping statistics ---
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 114.014/114.014/114.014/0.000 ms]
+- wikipedia.org: Success (404 ms) [Details: PING wikipedia.org (185.15.59.224) 56(84) bytes of data.
+64 bytes from text-lb.esams.wikimedia.org (185.15.59.224): icmp_seq=1 ttl=55 time=159 ms
+
+--- wikipedia.org ping statistics ---
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 159.419/159.419/159.419/0.000 ms]
+
+PACKET LOSS ANALYSIS
+Status: SUCCESS
+Target Details:
+• Target: 1.1.1.1: 
+◦ Loss: 0.0% (0/10 lost)
+◦ Consecutive Drops Max: 0
+◦ Latency: 258 ms avg (min: 181 ms, max: 567 ms)
+• Target: 8.8.8.8: 
+◦ Loss: 10.0% (1/10 lost)
+◦ Consecutive Drops Max: 1
+◦ Latency: 221 ms avg (min: 150 ms, max: 437 ms)
+• Target: google.com: 
+◦ Loss: 0.0% (0/10 lost)
+◦ Consecutive Drops Max: 0
+◦ Latency: 1143 ms avg (min: 1084 ms, max: 1287 ms)
+
+Above is the data gathered with a full analysis of my internet. Above is the data gathered with a full analysis of my internet. Generate charts comparing the results between this scan and estimated scans in US, China and Russia, I know data might be inaccurate give your best estimate. Explain the weakpoints of this internet and compare to those countries. From 1-10 how hard is it to use this internet? Be straight to the point.

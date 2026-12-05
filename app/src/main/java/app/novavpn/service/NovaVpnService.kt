@@ -13,6 +13,7 @@ import android.net.TrafficStats
 import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Process
@@ -107,6 +108,9 @@ class NovaVpnService : VpnService() {
     private var isForegroundStarted: Boolean = false
 
     @Volatile
+    private var startCommandPending: Boolean = false
+
+    @Volatile
     private var lastCoreAliveElapsedMs: Long = 0L
 
     @Volatile
@@ -146,6 +150,15 @@ class NovaVpnService : VpnService() {
     private lateinit var pausedNetworkGuard: PausedNetworkMonitorController
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+
+    private val ipcServer: VpnIpcServer by lazy {
+        VpnIpcServer(
+            currentStatus = { ServiceLocator.vpnController.status.value },
+            currentSpeedHistory = { ServiceLocator.vpnController.speedHistory.value },
+            onMarkStopRequested = { markIntentionalStopImmediate() },
+            onClearLogsRequested = { LogRepository.clear() }
+        )
+    }
 
     private val openPendingIntent: PendingIntent by lazy {
         PendingIntent.getActivity(
@@ -188,6 +201,13 @@ class NovaVpnService : VpnService() {
         activeInstance = this
         ServiceLocator.init(applicationContext)
         NovaVpnApplication.createNotificationChannels(this)
+        ServiceLocator.vpnController.attachIpcServer(ipcServer)
+        LogRepository.onNewLogEntry = { entry -> ipcServer.publishLog(entry) }
+        runCatching {
+            sendBroadcast(
+                Intent(VpnIpcProtocol.ACTION_VPN_IPC_READY).setPackage(packageName)
+            )
+        }
         tunManager = TunEngineManager(applicationContext).apply {
             setSingBoxFatalErrorListener { reason ->
                 if (!coordinator.isUserStopping) {
@@ -295,12 +315,20 @@ class NovaVpnService : VpnService() {
         startConsistencyMonitorLoop()
     }
 
+    override fun onBind(intent: Intent?): IBinder? {
+        if (intent?.action == ACTION_BIND_IPC) {
+            return ipcServer.binder
+        }
+        return super.onBind(intent)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 val cmdGen = commandGeneration.incrementAndGet()
                 val enqueueEpoch = coordinator.currentStopEpoch()
                 stopStartedElapsedMs = 0L
+                startCommandPending = true
                 startForegroundCompat(buildNotification(getString(R.string.status_connecting), isPaused = false))
                 lastClassifiedExitReason = null
                 val fresh = intent.getBooleanExtra(EXTRA_FRESH_SCAN, false)
@@ -309,30 +337,37 @@ class NovaVpnService : VpnService() {
                 reconnectJob?.cancel()
                 reconnectJob = null
                 serviceScope.launch {
-                    val settings = ServiceLocator.settingsRepository.getSettings()
-                    if (commandGeneration.get() != cmdGen || coordinator.currentStopEpoch() != enqueueEpoch) {
-                        LogRepository.d("NovaVpnService", "ACTION_START superseded by newer stop/start command")
-                        return@launch
-                    }
-                    when {
-                        coordinator.state == VpnState.CONNECTED ||
-                            coordinator.state == VpnState.RECONNECTING ||
-                            coordinator.state == VpnState.RECOVERING ||
-                            (forceFreshTun && (coordinator.state == VpnState.PAUSED || coordinator.state == VpnState.CONNECTING)) -> {
-                            executeFreshScanReconnect(
-                                useFreshScan = fresh,
-                                keepTunOpen = !forceFreshTun && settings.keepTunOnReconnect,
-                                forceFreshStart = forceFreshTun
-                            )
+                    try {
+                        val settings = ServiceLocator.settingsRepository.getSettings()
+                        if (commandGeneration.get() != cmdGen || coordinator.currentStopEpoch() != enqueueEpoch) {
+                            LogRepository.d("NovaVpnService", "ACTION_START superseded by newer stop/start command")
+                            return@launch
                         }
-                        coordinator.state != VpnState.CONNECTING -> {
-                            tunFailoverTracker.resetSession()
-                            coordinator.start(useFreshScan = fresh, preCapturedEpoch = enqueueEpoch)
+                        when {
+                            coordinator.state == VpnState.CONNECTED ||
+                                coordinator.state == VpnState.RECONNECTING ||
+                                coordinator.state == VpnState.RECOVERING ||
+                                (forceFreshTun && (coordinator.state == VpnState.PAUSED || coordinator.state == VpnState.CONNECTING)) -> {
+                                executeFreshScanReconnect(
+                                    useFreshScan = fresh,
+                                    keepTunOpen = !forceFreshTun && settings.keepTunOnReconnect,
+                                    forceFreshStart = forceFreshTun
+                                )
+                            }
+                            coordinator.state != VpnState.CONNECTING -> {
+                                tunFailoverTracker.resetSession()
+                                coordinator.start(useFreshScan = fresh, preCapturedEpoch = enqueueEpoch)
+                            }
                         }
+                    } finally {
+                        startCommandPending = false
                     }
                 }
             }
             ACTION_RESTART_TUN_ONLY -> {
+                if (!isForegroundStarted) {
+                    startForegroundCompat(buildNotification(getString(R.string.status_connected), isPaused = false))
+                }
                 serviceScope.launch {
                     val settings = ServiceLocator.settingsRepository.getSettings()
                     if (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.RECOVERING) {
@@ -350,6 +385,7 @@ class NovaVpnService : VpnService() {
                 }
             }
             ACTION_STOP -> {
+                startCommandPending = false
                 if (stopStartedElapsedMs == 0L) {
                     stopStartedElapsedMs = SystemClock.elapsedRealtime()
                 }
@@ -369,6 +405,11 @@ class NovaVpnService : VpnService() {
                 initiateIntentionalStop(DropReason.USER_DISCONNECTED)
             }
             ACTION_PAUSE -> {
+                if (!isForegroundStarted) {
+                    startForegroundCompat(
+                        buildNotification(getString(R.string.status_paused_tap_to_resume), isPaused = true)
+                    )
+                }
                 reconnectJob?.cancel()
                 reconnectJob = null
                 telemetryJob?.cancel()
@@ -380,19 +421,28 @@ class NovaVpnService : VpnService() {
                 }
             }
             ACTION_RESUME -> {
+                if (!isForegroundStarted) {
+                    startForegroundCompat(buildNotification(getString(R.string.status_connecting), isPaused = false))
+                }
                 serviceScope.launch {
                     coordinator.resume()
                 }
             }
             null -> {
-                // Service restarted by OS (START_STICKY)
+                // Service restarted by OS (START_STICKY): promote to foreground synchronously first
+                startCommandPending = true
+                startForegroundCompat(buildNotification(getString(R.string.status_connecting), isPaused = false))
                 serviceScope.launch {
-                    val settings = ServiceLocator.settingsRepository.getSettings()
-                    if (settings.wasVpnActiveBeforeKill) {
-                        LogRepository.i("NovaVpnService", "Restoring tunnel after process kill")
-                        coordinator.start(useFreshScan = false)
-                    } else {
-                        stopForegroundAndSelf()
+                    try {
+                        val settings = ServiceLocator.settingsRepository.getSettings()
+                        if (settings.wasVpnActiveBeforeKill) {
+                            LogRepository.i("NovaVpnService", "Restoring tunnel after process kill")
+                            coordinator.start(useFreshScan = false)
+                        } else {
+                            stopForegroundAndSelf()
+                        }
+                    } finally {
+                        startCommandPending = false
                     }
                 }
             }
@@ -434,10 +484,10 @@ class NovaVpnService : VpnService() {
         super.onTaskRemoved(rootIntent)
         val state = if (::coordinator.isInitialized) coordinator.state else VpnState.DISCONNECTED
         val isStopping = ::coordinator.isInitialized && coordinator.isUserStopping
-        if (shouldKeepAliveOnTaskRemoved(state, isStopping)) {
+        if (shouldKeepAliveOnTaskRemoved(state, isStopping) || (startCommandPending && !isStopping)) {
             LogRepository.i(
                 "NovaVpnService",
-                "Task removed while state=${state.name}; keeping VPN tunnel alive in foreground"
+                "Task removed while state=${state.name} (startPending=$startCommandPending); keeping VPN tunnel alive in foreground"
             )
             if (!isForegroundStarted) {
                 val statusText = when (state) {
@@ -463,6 +513,10 @@ class NovaVpnService : VpnService() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        LogRepository.onNewLogEntry = null
+        runCatching { ServiceLocator.vpnController.attachIpcServer(null) }
+        runCatching { ipcServer.destroy() }
+        runCatching { VpnRuntimeSnapshotStore.clear(applicationContext) }
         markIntentionalStopImmediate()
         unregisterNetworkCallback()
         cancelBackgroundJobs()
@@ -520,6 +574,7 @@ class NovaVpnService : VpnService() {
     }
 
     private fun markIntentionalStopImmediate() {
+        startCommandPending = false
         commandGeneration.incrementAndGet()
         if (::coordinator.isInitialized) {
             coordinator.requestStop()
@@ -750,6 +805,7 @@ class NovaVpnService : VpnService() {
                 useFreshScan: Boolean,
                 isUserStopping: () -> Boolean
             ): TunnelLifecycleCoordinator.CoreStepResult {
+                runCatchingCancellable { ServiceLocator.geoResourceRepository.loadInitial() }
                 val settings = settingsRepo.getSettings()
                 val profile = settingsRepo.getActiveProfile()
                 val networkKey = ConnectivityHelper.currentNetworkKey(applicationContext)
@@ -2207,6 +2263,7 @@ class NovaVpnService : VpnService() {
         const val ACTION_STOP = "app.novavpn.ACTION_STOP"
         const val ACTION_PAUSE = "app.novavpn.ACTION_PAUSE"
         const val ACTION_RESUME = "app.novavpn.ACTION_RESUME"
+        const val ACTION_BIND_IPC = "app.novavpn.ACTION_BIND_IPC"
         const val EXTRA_FRESH_SCAN = "extra_fresh_scan"
         const val EXTRA_FORCE_FRESH_TUN = "extra_force_fresh_tun"
         private const val NOTIFICATION_ID = 4201

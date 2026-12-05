@@ -17,6 +17,7 @@ class NovaVpnWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         if (DevicePlatform.isTv(context)) return
         ServiceLocator.init(context.applicationContext)
+        ServiceLocator.vpnController.refreshStatusFromSnapshot()
         val status = ServiceLocator.vpnController.status.value
 
         val statusText = when (status.state) {

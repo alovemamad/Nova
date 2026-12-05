@@ -1,17 +1,26 @@
 package app.novavpn.service
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import android.os.Process
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.ProcessUtils
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
@@ -69,8 +78,10 @@ class VpnController(
     private val settingsRepo: SettingsRepository,
     private val statsRepo: StatsRepository,
     private val diagnostics: DiagnosticsEngine,
-    private val orchestrator: TunnelStartOrchestrator
+    private val orchestrator: TunnelStartOrchestrator,
+    private val isVpnProcess: Boolean = false
 ) {
+    private val useRemoteVpnIpc = !isVpnProcess && !ProcessUtils.isRobolectricRuntime()
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e("VpnController", "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message}")
     }
@@ -93,9 +104,96 @@ class VpnController(
     private val _userNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val userNotices: SharedFlow<String> = _userNotices.asSharedFlow()
 
+    @Volatile
+    private var ipcServer: VpnIpcServer? = null
+
+    @Volatile
+    private var outboundIpcMessenger: Messenger? = null
+
+    @Volatile
+    private var isIpcBound: Boolean = false
+
+    private val ipcIncomingHandler = object : Handler(Looper.getMainLooper()) {
+        override fun handleMessage(msg: Message) {
+            val bundle = msg.data
+            when (msg.what) {
+                VpnIpcProtocol.MSG_STATUS_UPDATE -> {
+                    val raw = bundle.getString(VpnIpcProtocol.KEY_STATUS_JSON) ?: return
+                    val parsed = runCatching {
+                        VpnIpcProtocol.json.decodeFromString<VpnRuntimeStatus>(raw)
+                    }.getOrNull() ?: return
+                    applySyncedRemoteStatus(parsed)
+                }
+                VpnIpcProtocol.MSG_SPEED_HISTORY -> {
+                    val down = bundle.getLongArray(VpnIpcProtocol.KEY_SPEED_DOWN) ?: return
+                    val up = bundle.getLongArray(VpnIpcProtocol.KEY_SPEED_UP) ?: return
+                    val count = minOf(down.size, up.size)
+                    val list = List(count) { idx -> down[idx] to up[idx] }
+                    _speedHistory.value = list
+                }
+                VpnIpcProtocol.MSG_USER_NOTICE -> {
+                    val notice = bundle.getString(VpnIpcProtocol.KEY_NOTICE) ?: return
+                    if (notice.isNotBlank()) {
+                        _userNotices.tryEmit(notice)
+                    }
+                }
+                VpnIpcProtocol.MSG_LOG_BATCH -> {
+                    val raw = bundle.getString(VpnIpcProtocol.KEY_LOGS_JSON) ?: return
+                    val entries = runCatching {
+                        VpnIpcProtocol.json.decodeFromString<List<app.novavpn.domain.model.LogEntry>>(raw)
+                    }.getOrNull() ?: return
+                    LogRepository.mergeRemoteEntries(entries)
+                }
+                VpnIpcProtocol.MSG_LOG_ENTRY -> {
+                    val raw = bundle.getString(VpnIpcProtocol.KEY_LOGS_JSON) ?: return
+                    val entry = runCatching {
+                        VpnIpcProtocol.json.decodeFromString<app.novavpn.domain.model.LogEntry>(raw)
+                    }.getOrNull() ?: return
+                    LogRepository.mergeRemoteEntries(listOf(entry))
+                }
+                else -> super.handleMessage(msg)
+            }
+        }
+    }
+
+    private val clientIpcMessenger by lazy { Messenger(ipcIncomingHandler) }
+
+    private val ipcConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val remote = Messenger(service)
+            outboundIpcMessenger = remote
+            sendIpcCommand(VpnIpcProtocol.MSG_REGISTER_CLIENT, includeReplyTo = true)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            outboundIpcMessenger = null
+            isIpcBound = false
+            handleRemoteDisconnectIfProcessDead()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            outboundIpcMessenger = null
+            isIpcBound = false
+            handleRemoteDisconnectIfProcessDead()
+        }
+    }
+
+    init {
+        if (useRemoteVpnIpc) {
+            refreshStatusFromSnapshot()
+            registerIpcReadyReceiver()
+            ensureIpcBound()
+        }
+    }
+
+    internal fun attachIpcServer(server: VpnIpcServer?) {
+        ipcServer = server
+    }
+
     internal fun emitUserNotice(message: String) {
         if (message.isNotBlank()) {
             _userNotices.tryEmit(message)
+            ipcServer?.publishNotice(message)
         }
     }
 
@@ -168,7 +266,7 @@ class VpnController(
                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
                 ToggleAction.DISCONNECT -> {
                     proxyUserCancelled = true
-                    NovaVpnService.markActiveStopRequested()
+                    requestRemoteOrLocalStopSignal()
                     proxyProcessManager.markIntentionalStop()
                     proxyProcessManager.forceAbort()
                     disconnectInternal(DropReason.USER_DISCONNECTED)
@@ -187,7 +285,7 @@ class VpnController(
 
     fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
         proxyUserCancelled = true
-        NovaVpnService.markActiveStopRequested()
+        requestRemoteOrLocalStopSignal()
         proxyProcessManager.markIntentionalStop()
         proxyProcessManager.forceAbort()
         scope.launch { disconnectInternal(reason) }
@@ -244,7 +342,7 @@ class VpnController(
                 return@launch
             }
             if (previousMode == VpnMode.VPN) {
-                NovaVpnService.markActiveStopRequested()
+                requestRemoteOrLocalStopSignal()
                 sendServiceAction(NovaVpnService.ACTION_STOP)
                 var waitedMs = 0L
                 while (waitedMs < 3_000L) {
@@ -429,7 +527,7 @@ class VpnController(
 
     private suspend fun disconnectInternal(reason: DropReason) = stateMutex.withLock {
         pendingSettingsReconnect = null
-        NovaVpnService.markActiveStopRequested()
+        requestRemoteOrLocalStopSignal()
         val settings = settingsRepo.getSettings()
         if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
             sendServiceAction(NovaVpnService.ACTION_STOP)
@@ -634,6 +732,39 @@ class VpnController(
         val before = _status.value
         val after = transform(before)
         _status.value = after
+        if (!useRemoteVpnIpc) {
+            ipcServer?.publishStatus(after)
+            val shouldPersistSnapshot = after.state != before.state ||
+                after.activeRoute != before.activeRoute ||
+                after.activeTunEngine != before.activeTunEngine ||
+                after.exitIp != before.exitIp ||
+                after.socksPort != before.socksPort ||
+                after.sessionProxyUser != before.sessionProxyUser
+            if (shouldPersistSnapshot && !ProcessUtils.isRobolectricRuntime()) {
+                if (after.state == VpnState.DISCONNECTED) {
+                    VpnRuntimeSnapshotStore.clear(context)
+                } else {
+                    VpnRuntimeSnapshotStore.write(context, after)
+                }
+            }
+        }
+        onStatusUpdated(before, after)
+    }
+
+    private fun applySyncedRemoteStatus(after: VpnRuntimeStatus) {
+        val before = _status.value
+        _status.value = after
+        val user = after.sessionProxyUser
+        val pass = after.sessionProxyPass
+        currentSessionAuth = if (!user.isNullOrBlank() && !pass.isNullOrBlank()) {
+            SessionProxyAuth(user, pass)
+        } else {
+            null
+        }
+        onStatusUpdated(before, after)
+    }
+
+    private fun onStatusUpdated(before: VpnRuntimeStatus, after: VpnRuntimeStatus) {
         if ((after.exitIp != null && after.exitIp != before.exitIp) ||
             (after.pingMs != null && after.pingMs != before.pingMs)
         ) {
@@ -664,12 +795,100 @@ class VpnController(
     }
 
     internal fun updateSmartProbeStatus(label: String?) {
-        _status.update { it.copy(smartProbeStatus = label) }
+        updateRuntimeStatus { it.copy(smartProbeStatus = label) }
     }
 
     internal fun pushSpeedSample(downBps: Long, upBps: Long) {
-        _speedHistory.update { existing ->
-            (existing + (downBps to upBps)).takeLast(30)
+        val updated = (_speedHistory.value + (downBps to upBps)).takeLast(30)
+        _speedHistory.value = updated
+        ipcServer?.publishSpeedHistory(updated)
+    }
+
+    fun refreshStatusFromSnapshot() {
+        if (!useRemoteVpnIpc) return
+        val live = VpnRuntimeSnapshotStore.readLiveStatus(context)
+        if (live != null) {
+            applySyncedRemoteStatus(live)
+        }
+        ensureIpcBound()
+    }
+
+    fun clearLogs() {
+        LogRepository.clear()
+        if (useRemoteVpnIpc) {
+            sendIpcCommand(VpnIpcProtocol.MSG_CLEAR_LOGS, includeReplyTo = false)
+        }
+    }
+
+    private fun requestRemoteOrLocalStopSignal() {
+        NovaVpnService.markActiveStopRequested()
+        if (useRemoteVpnIpc) {
+            sendIpcCommand(VpnIpcProtocol.MSG_MARK_STOP_REQUESTED, includeReplyTo = false)
+        }
+    }
+
+    private fun handleRemoteDisconnectIfProcessDead() {
+        if (!useRemoteVpnIpc) return
+        val live = VpnRuntimeSnapshotStore.readLiveStatus(context)
+        if (live == null && _status.value.state != VpnState.DISCONNECTED) {
+            _status.update {
+                it.copy(
+                    state = VpnState.DISCONNECTED,
+                    activeTunEngine = TunEngineType.NONE,
+                    downSpeedBps = 0L,
+                    upSpeedBps = 0L,
+                    waitingForNetwork = false,
+                    optimizingConnection = false,
+                    applyingChanges = false,
+                    sessionProxyUser = null,
+                    sessionProxyPass = null
+                )
+            }
+            notifySystemSurfaces()
+        }
+    }
+
+    private fun registerIpcReadyReceiver() {
+        val filter = IntentFilter(VpnIpcProtocol.ACTION_VPN_IPC_READY)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                refreshStatusFromSnapshot()
+                ensureIpcBound(forceRebind = true)
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+    }
+
+    private fun ensureIpcBound(forceRebind: Boolean = false) {
+        if (!useRemoteVpnIpc) return
+        if (outboundIpcMessenger != null && !forceRebind) return
+        if (isIpcBound && !forceRebind) return
+        val bindIntent = Intent(context, NovaVpnService::class.java).apply {
+            action = NovaVpnService.ACTION_BIND_IPC
+        }
+        runCatching {
+            val bound = context.bindService(bindIntent, ipcConnection, 0)
+            isIpcBound = bound
+        }
+    }
+
+    private fun sendIpcCommand(what: Int, includeReplyTo: Boolean) {
+        val target = outboundIpcMessenger ?: return
+        val msg = Message.obtain(null, what).apply {
+            if (includeReplyTo) {
+                replyTo = clientIpcMessenger
+            }
+        }
+        runCatching { target.send(msg) }.onFailure {
+            outboundIpcMessenger = null
+            isIpcBound = false
         }
     }
 
@@ -704,6 +923,7 @@ class VpnController(
             }
         } else {
             ContextCompat.startForegroundService(context, intent)
+            ensureIpcBound(forceRebind = true)
         }
     }
 

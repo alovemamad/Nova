@@ -1620,7 +1620,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearLogs() {
-        LogRepository.clear()
+        vpnController.clearLogs()
     }
 
     fun clearUsageStats() {

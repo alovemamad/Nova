@@ -17,6 +17,9 @@ object LogRepository {
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
+    @Volatile
+    var onNewLogEntry: ((LogEntry) -> Unit)? = null
+
     private val timeFormatThreadLocal = ThreadLocal.withInitial {
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     }
@@ -37,12 +40,41 @@ object LogRepository {
             buffer.toList()
         }
         _logs.value = snapshot
+        onNewLogEntry?.let { listener ->
+            runCatching { listener(entry) }
+        }
     }
 
     fun i(tag: String, message: String) = log(LogLevel.INFO, tag, message)
     fun w(tag: String, message: String) = log(LogLevel.WARN, tag, message)
     fun e(tag: String, message: String) = log(LogLevel.ERROR, tag, message)
     fun d(tag: String, message: String) = log(LogLevel.DEBUG, tag, message)
+
+    fun snapshot(): List<LogEntry> = synchronized(lock) {
+        buffer.toList()
+    }
+
+    fun mergeRemoteEntries(entries: List<LogEntry>) {
+        if (entries.isEmpty()) return
+        val snapshot = synchronized(lock) {
+            val seen = HashSet<String>(buffer.size + entries.size)
+            buffer.forEach { seen.add("${it.timestampMs}|${it.level}|${it.tag}|${it.message}") }
+            var added = false
+            for (entry in entries) {
+                val key = "${entry.timestampMs}|${entry.level}|${entry.tag}|${entry.message}"
+                if (seen.add(key)) {
+                    buffer.addLast(entry)
+                    added = true
+                }
+            }
+            if (!added) return
+            val sorted = buffer.sortedBy { it.timestampMs }.takeLast(MAX_ENTRIES)
+            buffer.clear()
+            buffer.addAll(sorted)
+            buffer.toList()
+        }
+        _logs.value = snapshot
+    }
 
     fun clear() {
         synchronized(lock) {

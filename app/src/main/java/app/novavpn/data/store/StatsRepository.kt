@@ -5,7 +5,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import app.novavpn.domain.model.DataUsageDay
 import app.novavpn.domain.model.SessionRecord
 import kotlinx.coroutines.flow.Flow
@@ -16,7 +15,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
 
-private val Context.statsDataStore: DataStore<Preferences> by preferencesDataStore(name = "nova_vpn_stats")
+private fun Context.novaStatsDataStore(): DataStore<Preferences> =
+    MultiProcessPreferencesStore.get(this, "nova_vpn_stats")
 
 class StatsRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -27,12 +27,12 @@ class StatsRepository(private val context: Context) {
         val SESSIONS = stringPreferencesKey("sessions_json")
     }
 
-    val dailyUsageFlow: Flow<List<DataUsageDay>> = context.statsDataStore.data.map { prefs ->
+    val dailyUsageFlow: Flow<List<DataUsageDay>> = context.novaStatsDataStore().data.map { prefs ->
         val raw = prefs[Keys.DAILY_USAGE] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<DataUsageDay>>(raw) }.getOrDefault(emptyList())
     }
 
-    val sessionsFlow: Flow<List<SessionRecord>> = context.statsDataStore.data.map { prefs ->
+    val sessionsFlow: Flow<List<SessionRecord>> = context.novaStatsDataStore().data.map { prefs ->
         val raw = prefs[Keys.SESSIONS] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<SessionRecord>>(raw) }.getOrDefault(emptyList())
     }
@@ -40,7 +40,7 @@ class StatsRepository(private val context: Context) {
     suspend fun recordSession(session: SessionRecord) {
         if (session.downloadBytes <= 0 && session.uploadBytes <= 0 && session.durationSec < 1) return
         mutex.withLock {
-            context.statsDataStore.edit { prefs ->
+            context.novaStatsDataStore().edit { prefs ->
                 val todayEpoch = LocalDate.now().toEpochDay()
                 val days = runCatching {
                     prefs[Keys.DAILY_USAGE]?.let { json.decodeFromString<List<DataUsageDay>>(it) }
@@ -70,7 +70,7 @@ class StatsRepository(private val context: Context) {
 
     suspend fun clearAll() {
         mutex.withLock {
-            context.statsDataStore.edit { it.clear() }
+            context.novaStatsDataStore().edit { it.clear() }
         }
     }
 }

@@ -7,7 +7,6 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AetherProtocol
@@ -33,7 +32,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.security.SecureRandom
 import java.util.UUID
 
-private val Context.novaDataStore: DataStore<Preferences> by preferencesDataStore(name = "nova_vpn_settings")
+private fun Context.novaSettingsDataStore(): DataStore<Preferences> =
+    MultiProcessPreferencesStore.get(this, "nova_vpn_settings")
 
 object SettingsMigrator {
     private val json = Json {
@@ -260,7 +260,7 @@ class SettingsRepository(private val context: Context) {
         val LEGACY_MODE = stringPreferencesKey("vpn_mode")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.novaDataStore.data
+    val settingsFlow: Flow<AppSettings> = context.novaSettingsDataStore().data
         .map { prefs ->
             Triple(
                 prefs[Keys.SETTINGS_JSON],
@@ -277,7 +277,7 @@ class SettingsRepository(private val context: Context) {
             )
         }
 
-    val profilesFlow: Flow<List<VpnProfile>> = context.novaDataStore.data
+    val profilesFlow: Flow<List<VpnProfile>> = context.novaSettingsDataStore().data
         .map { prefs -> prefs[Keys.PROFILES_JSON] }
         .distinctUntilChanged()
         .map { rawJson -> SettingsMigrator.migrateProfilesJson(rawJson) }
@@ -328,7 +328,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         mutex.withLock {
-            context.novaDataStore.edit { prefs ->
+            context.novaSettingsDataStore().edit { prefs ->
                 val current = SettingsMigrator.migrateSettingsJson(
                     rawJson = prefs[Keys.SETTINGS_JSON],
                     legacyVpnMode = prefs[Keys.LEGACY_MODE],
@@ -348,7 +348,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun saveProfile(profile: VpnProfile, setActive: Boolean = false) {
         mutex.withLock {
-            context.novaDataStore.edit { prefs ->
+            context.novaSettingsDataStore().edit { prefs ->
                 val list = SettingsMigrator.migrateProfilesJson(prefs[Keys.PROFILES_JSON]).toMutableList()
                 val idx = list.indexOfFirst { it.id == profile.id }
                 val stamped = profile.copy(updatedAtEpochMs = System.currentTimeMillis())
@@ -381,7 +381,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun deleteProfile(id: String) {
         mutex.withLock {
-            context.novaDataStore.edit { prefs ->
+            context.novaSettingsDataStore().edit { prefs ->
                 val list = SettingsMigrator.migrateProfilesJson(prefs[Keys.PROFILES_JSON]).toMutableList()
                 if (list.size <= 1) return@edit
                 list.removeAll { it.id == id }
@@ -411,7 +411,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun importBackupJson(raw: String): Result<Unit> = runCatching {
         val payload = json.decodeFromString<NovaBackupPayload>(raw)
         mutex.withLock {
-            context.novaDataStore.edit { prefs ->
+            context.novaSettingsDataStore().edit { prefs ->
                 val validProfiles = payload.profiles.ifEmpty { SettingsMigrator.defaultProfiles() }
                 val activeId = if (validProfiles.any { it.id == payload.settings.activeProfileId }) {
                     payload.settings.activeProfileId

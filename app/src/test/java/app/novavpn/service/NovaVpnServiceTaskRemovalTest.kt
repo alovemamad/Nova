@@ -1,6 +1,13 @@
 package app.novavpn.service
 
+import app.novavpn.domain.model.LogEntry
+import app.novavpn.domain.model.LogLevel
+import app.novavpn.domain.model.RouteChain
+import app.novavpn.domain.model.TunEngineType
+import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,11 +54,17 @@ class NovaVpnServiceTaskRemovalTest {
     }
 
     @Test
-    fun `manifest sets stopWithTask false and service does not initiate stop onTaskRemoved`() {
+    fun `manifest isolates NovaVpnService in vpn process and sets stopWithTask false`() {
         val manifest = locateRepoFile("app/src/main/AndroidManifest.xml").readText()
+        val vpnServiceBlock = manifest.substringAfter("app.novavpn.service.NovaVpnService")
+            .substringBefore("</service>")
+        assertTrue(
+            "NovaVpnService must declare android:process=\":vpn\" so closing main UI task cannot kill tunnel",
+            vpnServiceBlock.contains("android:process=\":vpn\"")
+        )
         assertTrue(
             "NovaVpnService must declare android:stopWithTask=\"false\"",
-            manifest.contains("android:stopWithTask=\"false\"")
+            vpnServiceBlock.contains("android:stopWithTask=\"false\"")
         )
 
         val serviceSrc = locateRepoFile("app/src/main/java/app/novavpn/service/NovaVpnService.kt").readText()
@@ -61,5 +74,47 @@ class NovaVpnServiceTaskRemovalTest {
             "onTaskRemoved must NOT tear down active VPN via initiateIntentionalStop",
             taskRemovedSection.contains("initiateIntentionalStop")
         )
+        assertTrue(
+            "onTaskRemoved must honor startCommandPending during initial startup window",
+            taskRemovedSection.contains("startCommandPending")
+        )
+
+        val nullActionSection = serviceSrc.substringAfter("null -> {")
+            .substringBefore("return START_STICKY")
+        val fgIndex = nullActionSection.indexOf("startForegroundCompat(")
+        val launchIndex = nullActionSection.indexOf("serviceScope.launch")
+        assertTrue(
+            "START_STICKY null-intent restart must call startForegroundCompat synchronously before serviceScope.launch",
+            fgIndex in 0 until launchIndex
+        )
+    }
+
+    @Test
+    fun `ipc protocol round trips runtime status and log entries`() {
+        val status = VpnRuntimeStatus(
+            state = VpnState.CONNECTED,
+            activeProfileName = "IR-MCI",
+            activeRoute = RouteChain.AETHER,
+            activeTunEngine = TunEngineType.SING_BOX_LIBBOX,
+            socksPort = 10808,
+            exitIp = "1.2.3.4",
+            pingMs = 84
+        )
+        val decodedStatus = VpnIpcProtocol.json.decodeFromString<VpnRuntimeStatus>(
+            VpnIpcProtocol.json.encodeToString(status)
+        )
+        assertEquals(status, decodedStatus)
+
+        val snapshot = VpnRuntimeSnapshot(vpnPid = 4321, updatedAtMs = 99_000L, status = status)
+        val decodedSnapshot = VpnIpcProtocol.json.decodeFromString<VpnRuntimeSnapshot>(
+            VpnIpcProtocol.json.encodeToString(snapshot)
+        )
+        assertEquals(snapshot, decodedSnapshot)
+
+        val log = LogEntry(timestampMs = 123456L, level = LogLevel.INFO, tag = "VPN", message = "ready")
+        val decodedLog = VpnIpcProtocol.json.decodeFromString<LogEntry>(
+            VpnIpcProtocol.json.encodeToString(log)
+        )
+        assertEquals(log, decodedLog)
     }
 }

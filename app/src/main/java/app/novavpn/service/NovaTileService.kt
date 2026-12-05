@@ -17,6 +17,7 @@ class NovaTileService : TileService() {
         super.onStartListening()
         if (DevicePlatform.isTv(this)) return
         ServiceLocator.init(applicationContext)
+        ServiceLocator.vpnController.refreshStatusFromSnapshot()
         refreshTile()
     }
 
@@ -25,6 +26,7 @@ class NovaTileService : TileService() {
         if (DevicePlatform.isTv(this)) return
         ServiceLocator.init(applicationContext)
         val controller = ServiceLocator.vpnController
+        controller.refreshStatusFromSnapshot()
         val status = controller.status.value
 
         if (status.state == VpnState.DISCONNECTED || status.state == VpnState.ERROR || status.state == VpnState.PAUSED) {

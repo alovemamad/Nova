@@ -121,7 +121,7 @@ class AutoHealWatchdogTest {
 
         assertNull(AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.NORMAL, isScreenOn = true, isPaused = true))
         assertEquals(12_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.AGGRESSIVE, isScreenOn = true, isPaused = false))
-        assertEquals(60_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.BATTERY_SAVER, isScreenOn = false, isPaused = false))
+        assertEquals(120_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.BATTERY_SAVER, isScreenOn = false, isPaused = false))
     }
 
     @Test

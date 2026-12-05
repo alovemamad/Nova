@@ -265,9 +265,9 @@ class AutoHealPolicy(
         ): Long? {
             if (isPaused) return null
             return when (sensitivity) {
-                AutoHealSensitivity.NORMAL -> if (isScreenOn) 20_000L else 48_000L
-                AutoHealSensitivity.AGGRESSIVE -> if (isScreenOn) 12_000L else 35_000L
-                AutoHealSensitivity.BATTERY_SAVER -> if (isScreenOn) 30_000L else 60_000L
+                AutoHealSensitivity.NORMAL -> if (isScreenOn) 20_000L else 90_000L
+                AutoHealSensitivity.AGGRESSIVE -> if (isScreenOn) 12_000L else 60_000L
+                AutoHealSensitivity.BATTERY_SAVER -> if (isScreenOn) 30_000L else 120_000L
             }
         }
     }

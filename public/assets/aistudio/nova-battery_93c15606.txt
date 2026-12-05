@@ -1,0 +1,28 @@
+Task: reduce battery use WITHOUT lowering connection reliability. Make ONLY these 3 small changes. Do not refactor or touch anything else (no manifest, no libbox, no build files, no version).
+
+1) Wi-Fi lock is held for the whole VPN session (real battery drain; Samsung flags it)
+File: app/src/main/java/app/novavpn/service/NovaVpnService.kt
+`acquireConnectingLocks()` takes a PARTIAL_WAKE_LOCK and a WifiLock (WIFI_MODE_FULL_LOW_LATENCY / FULL_HIGH_PERF).
+In the connected callback (the one that currently calls `releaseWakeLockOnly()` right after `pausedNetworkGuard.onResumedOrStopped()`),
+also release the Wi-Fi lock:
+   runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+   wifiLock = null
+Keep both locks during CONNECTING / RECOVERING (they are re-acquired by acquireConnectingLocks() when a recovery or reconnect starts - verify that recovery paths call it; if a recovery path does not, add a call to acquireConnectingLocks() at the start of runRecoveryLadder()).
+Keep existing release in onPaused/onDestroy/stop paths.
+
+2) Fewer health probes while the screen is off
+File: app/src/main/java/app/novavpn/core/reconnect/AutoHealWatchdog.kt, `AutoHealPolicy.probeIntervalMs(...)`.
+Change ONLY the screen-off values: NORMAL 48_000L -> 90_000L, AGGRESSIVE 35_000L -> 60_000L, BATTERY_SAVER 60_000L -> 120_000L.
+Screen-on values stay exactly as they are. Event-driven fast probes (network change / fast signal) stay unchanged.
+Update any unit test that asserts the old screen-off numbers (change only those numbers).
+
+3) Don't do UI work when nobody is looking
+File: NovaVpnService.kt, the 1-second stats loop (`delay(1000)`, `tick++`, ... `controller.pushSpeedSample(...)`, `controller.updateRuntimeStatus {...}`).
+Keep the loop, the tick counter, traffic accounting, stall detection and probe scheduling exactly as they are.
+Only when `isScreenOn == false` AND `tick % 5 != 0`, skip the calls to `controller.pushSpeedSample(...)` and
+`controller.updateRuntimeStatus { ... speed/uptime fields ... }` (compute isScreenOn before them, using the same
+`powerManager?.isInteractive != false` expression). Totals (sessionDownBytes/sessionUpBytes) must still be correct
+on the next update because they are computed from counters, not accumulated from skipped samples - verify this;
+if any value is accumulated from the skipped samples, do not skip for that value.
+
+Make sure it compiles and existing tests pass. Commit message: "perf: cut battery use (release wifi lock after connect, slower screen-off probes)".

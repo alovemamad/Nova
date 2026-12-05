@@ -968,6 +968,8 @@ class NovaVpnService : VpnService() {
                 pauseAutoStopJob = null
                 pausedNetworkGuard.onResumedOrStopped()
                 releaseWakeLockOnly()
+                runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+                wifiLock = null
                 lastCoreAliveElapsedMs = SystemClock.elapsedRealtime()
                 stopStartedElapsedMs = 0L
                 lastClassifiedExitReason = null
@@ -1424,19 +1426,21 @@ class NovaVpnService : VpnService() {
                 }
 
                 val uptime = sessionDurationTracker.currentUptimeSeconds()
+                val isScreenOn = powerManager?.isInteractive != false
 
-                controller.pushSpeedSample(downBps, upBps)
-                controller.updateRuntimeStatus {
-                    it.copy(
-                        uptimeSeconds = uptime,
-                        downSpeedBps = downBps,
-                        upSpeedBps = upBps,
-                        sessionDownBytes = totalDown,
-                        sessionUpBytes = totalUp
-                    )
+                if (isScreenOn || tick % 5 == 0) {
+                    controller.pushSpeedSample(downBps, upBps)
+                    controller.updateRuntimeStatus {
+                        it.copy(
+                            uptimeSeconds = uptime,
+                            downSpeedBps = downBps,
+                            upSpeedBps = upBps,
+                            sessionDownBytes = totalDown,
+                            sessionUpBytes = totalUp
+                        )
+                    }
                 }
 
-                val isScreenOn = powerManager?.isInteractive != false
                 if (tick % 4 == 0 && isScreenOn) {
                     val speedSummary = "↓ ${formatCompactRate(downBps)} · ↑ ${formatCompactRate(upBps)}"
                     updateNotification(speedSummary, isPaused = false)
@@ -1614,6 +1618,7 @@ class NovaVpnService : VpnService() {
         } else {
             if (!coordinator.enterRecovering()) return@withLock
         }
+        acquireConnectingLocks()
 
         suspend fun recordAndPublish(step: String, outcome: String, latencyMs: Int? = null) {
             val list = autoHealPolicy.recordDecision(reason, step, outcome, latencyMs)

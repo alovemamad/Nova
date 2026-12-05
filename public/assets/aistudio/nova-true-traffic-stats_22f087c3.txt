@@ -1,0 +1,22 @@
+Task: fix wrong traffic numbers with the sing-box engine. Change ONLY what is listed. Do not touch the watchdog/auto-heal logic, the manifest, build files, libbox or version.
+
+Problem (measured on device): downloading a 25.5 MB file in Telegram (Telegram itself reports 26 MB down / 137 KB up) shows in Nova's stats 57 MB down / 28 MB up.
+Cause: for the sing-box engine, NovaVpnService's 1-second stats loop uses TrafficStats.getUidRxBytes/getUidTxBytes(Process.myUid()).
+That counts ALL of the app uid's bytes, including loopback hops (127.0.0.1) between sing-box, aether and psiphon, which all run in this uid. So every byte is counted several times.
+
+Fix:
+1. When the engine is SING_BOX_LIBBOX, enable the sing-box Clash API in the generated config (the libbox build already has the with_clash_api tag):
+   "experimental": { "clash_api": { "external_controller": "127.0.0.1:<random free port>", "secret": "<random per session>" } }
+   Merge into any existing "experimental" object. Bind to 127.0.0.1 only. Keep port and secret in memory only.
+2. Add a small reader (new class, e.g. SingBoxTrafficReader) that opens ONE long-lived HTTP GET to http://127.0.0.1:<port>/traffic with header "Authorization: Bearer <secret>".
+   This endpoint streams one JSON object per second: {"up":<bytes in last second>,"down":<bytes in last second>}.
+   Parse each line; keep running totals totalUp += up, totalDown += down (reset at session start) and the latest up/down per second.
+   If the connection fails or drops, retry every 2 s with backoff; if no sample arrived in the last 3 s, report "unavailable".
+   Stop and close it when the tunnel stops/pauses. Use a plain HttpURLConnection or OkHttp if already in the project (no new dependencies), loopback only, read timeout none.
+3. In the 1-second loop of NovaVpnService (and where sessions are saved to history/StatsRepository):
+   - Keep the existing variables used by auto-heal/stall detection EXACTLY as they are (still from uid TrafficStats), do not change them.
+   - For everything the user SEES or that is saved (controller.pushSpeedSample, runtimeStatus downSpeedBps/upSpeedBps/sessionDownBytes/sessionUpBytes, notification speed text, session history totals, daily/7-day stats), use the reader's values when the engine is sing-box and the reader is available; otherwise fall back to the old uid-based values.
+4. Hev engine and proxy-only mode: leave unchanged.
+5. Add one log line when a session ends: "TrafficSummary: app-level down=<..> up=<..>, uid-level down=<..> up=<..>" so we can compare both numbers.
+
+Make sure it compiles and tests pass. Commit message: "fix: count real app traffic via sing-box clash api instead of uid loopback bytes".

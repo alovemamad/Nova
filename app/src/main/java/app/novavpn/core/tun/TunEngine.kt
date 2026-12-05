@@ -37,6 +37,9 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 
 class TunEngineException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -141,12 +144,22 @@ class SingBoxTunEngine(
 
     private val stopRequested = AtomicBoolean(false)
 
+    data class ClashApiConfig(
+        val port: Int,
+        val secret: String
+    )
+
     @Volatile
     private var fatalErrorListener: ((String) -> Unit)? = null
+
+    @Volatile
+    private var activeClashApiConfig: ClashApiConfig? = null
 
     fun setFatalErrorListener(listener: ((String) -> Unit)?) {
         fatalErrorListener = listener
     }
+
+    fun getClashApiConfig(): ClashApiConfig? = if (isRunning()) activeClashApiConfig else null
 
     fun hasActiveBridge(): Boolean = activeBridge.get() != null || stopFuture.get() != null
 
@@ -157,11 +170,13 @@ class SingBoxTunEngine(
     }
 
     fun forceAbort() {
+        activeClashApiConfig = null
         startStopAsync()
     }
 
     private fun startStopAsync(): CompletableDeferred<Unit>? {
         stopRequested.set(true)
+        activeClashApiConfig = null
         val bridge = activeBridge.getAndSet(null) ?: return stopFuture.get()
         val deferred = CompletableDeferred<Unit>()
         if (stopFuture.compareAndSet(null, deferred)) {
@@ -225,7 +240,26 @@ class SingBoxTunEngine(
             effectiveRoute = effectiveRoute
         )
         val combinedRuleSets = (srsRuleSets + localJsonRuleSets).distinctBy { it.tag }
+        val clashPort = runCatching { allocateFreeLoopbackPort() }.getOrNull()
+        val clashSecret = if (clashPort != null) generateClashApiSecret() else null
         val configJson = buildSingBoxConfig(
+            socksHost = socksHost,
+            socksPort = socksPort,
+            auth = auth,
+            profile = profile,
+            extraDirectCidrs = if (localJsonRuleSets.any { !it.isBlock }) emptyList() else extraDirectCidrs,
+            extraDirectDomains = if (localJsonRuleSets.any { !it.isBlock }) emptyList() else extraDirectDomains,
+            extraBlockCidrs = if (localJsonRuleSets.any { it.isBlock }) emptyList() else extraBlockCidrs,
+            extraBlockDomains = if (localJsonRuleSets.any { it.isBlock }) emptyList() else extraBlockDomains,
+            settings = settings,
+            effectiveRoute = effectiveRoute,
+            debugConnections = debugConnections,
+            srsRuleSets = combinedRuleSets,
+            clashApiPort = clashPort,
+            clashApiSecret = clashSecret
+        )
+        // Persist a redacted copy without ephemeral Clash API port/secret so credentials remain in memory only
+        val debugConfigJson = buildSingBoxConfig(
             socksHost = socksHost,
             socksPort = socksPort,
             auth = auth,
@@ -239,7 +273,7 @@ class SingBoxTunEngine(
             debugConnections = debugConnections,
             srsRuleSets = combinedRuleSets
         )
-        File(coreDir, "singbox_tun.json").writeText(configJson)
+        File(coreDir, "singbox_tun.json").writeText(debugConfigJson)
         val libboxBaseDir = File(coreDir, "libbox").apply { mkdirs() }
 
         LogRepository.d("SingBoxTun", "Checking & starting libbox gVisor TUN on fd=$tunFd -> $socksHost:$socksPort ($effectiveRoute, rulesets=${combinedRuleSets.size})")
@@ -287,6 +321,7 @@ class SingBoxTunEngine(
             }
         }.onSuccess {
             if (stopRequested.get()) {
+                activeClashApiConfig = null
                 val removedHere = activeBridge.compareAndSet(bridge, null)
                 withContext(NonCancellable) {
                     if (removedHere) {
@@ -299,8 +334,14 @@ class SingBoxTunEngine(
                 }
                 throw CancellationException("libbox stopped immediately after startup")
             }
+            activeClashApiConfig = if (clashPort != null && clashSecret != null) {
+                ClashApiConfig(port = clashPort, secret = clashSecret)
+            } else {
+                null
+            }
             LogRepository.i("SingBoxTun", "libbox gVisor TUN started successfully")
         }.onFailure { err ->
+            activeClashApiConfig = null
             val removedHere = activeBridge.compareAndSet(bridge, null)
             withContext(NonCancellable) {
                 if (removedHere) {
@@ -544,6 +585,36 @@ class SingBoxTunEngine(
          * - DNS: single server `"remote"` of `type: "tcp"` with `detour: "proxy"` (no ISP `"local"` resolver)
          * - `proxy` SOCKS5 outbound: `network: "tcp"` for TCP-only chains (Psiphon / Tor), full TCP+UDP for Aether/Smart Auto
          */
+        internal fun allocateFreeLoopbackPort(): Int =
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+        internal fun generateClashApiSecret(): String {
+            val bytes = ByteArray(18)
+            SecureRandom().nextBytes(bytes)
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun mergeExperimentalWithClashApi(
+            existingExperimental: JsonObject?,
+            clashApiPort: Int,
+            clashApiSecret: String
+        ): JsonObject {
+            val existingClash = existingExperimental?.get("clash_api") as? JsonObject
+            val mergedClash = buildJsonObject {
+                existingClash?.forEach { (k, v) ->
+                    if (k != "external_controller" && k != "secret") put(k, v)
+                }
+                put("external_controller", "127.0.0.1:$clashApiPort")
+                put("secret", clashApiSecret)
+            }
+            return buildJsonObject {
+                existingExperimental?.forEach { (k, v) ->
+                    if (k != "clash_api") put(k, v)
+                }
+                put("clash_api", mergedClash)
+            }
+        }
+
         fun buildSingBoxConfig(
             socksHost: String,
             socksPort: Int,
@@ -556,7 +627,9 @@ class SingBoxTunEngine(
             settings: AppSettings = AppSettings(),
             effectiveRoute: RouteChain = profile.routeChain,
             debugConnections: Boolean = false,
-            srsRuleSets: List<SingBoxSrsRuleSet> = emptyList()
+            srsRuleSets: List<SingBoxSrsRuleSet> = emptyList(),
+            clashApiPort: Int? = null,
+            clashApiSecret: String? = null
         ): String {
             val isTcpOnlyChain = effectiveRoute in TCP_ONLY_ROUTES
             val remoteDnsServer = buildRemoteDnsServer(profile)
@@ -751,6 +824,16 @@ class SingBoxTunEngine(
                     put("final", "proxy")
                     put("auto_detect_interface", false)
                 })
+                if (clashApiPort != null && clashApiPort in 1..65535 && !clashApiSecret.isNullOrBlank()) {
+                    put(
+                        "experimental",
+                        mergeExperimentalWithClashApi(
+                            existingExperimental = null,
+                            clashApiPort = clashApiPort,
+                            clashApiSecret = clashApiSecret
+                        )
+                    )
+                }
             }
             return json.encodeToString(root)
         }
@@ -1108,6 +1191,9 @@ class TunEngineManager(
     fun setSingBoxFatalErrorListener(listener: ((String) -> Unit)?) {
         (singBox as? SingBoxTunEngine)?.setFatalErrorListener(listener)
     }
+
+    fun getSingBoxClashApiConfig(): SingBoxTunEngine.ClashApiConfig? =
+        (activeEngine as? SingBoxTunEngine)?.getClashApiConfig()
 
     fun getHevStats(): LongArray? = (activeEngine as? HevSocks5TunEngine)?.getStats()
 

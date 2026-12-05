@@ -420,4 +420,36 @@ class SingBoxConfigTest {
             assertFalse("Expected explicit TCP-only to omit udp: 'udp' on $chain", tcpOnlyYaml.contains("udp: 'udp'"))
         }
     }
+
+    @Test
+    fun `sing-box enables loopback clash_api when port and secret provided and merges existing experimental keys`() {
+        val profile = VpnProfile(id = "clash", name = "ClashTest")
+        val raw = SingBoxTunEngine.buildSingBoxConfig(
+            socksHost = "127.0.0.1",
+            socksPort = 24808,
+            auth = null,
+            profile = profile,
+            clashApiPort = 43210,
+            clashApiSecret = "secret_token_123"
+        )
+        val root = Json.parseToJsonElement(raw).jsonObject
+        val experimental = root["experimental"]!!.jsonObject
+        val clashApi = experimental["clash_api"]!!.jsonObject
+        assertEquals("127.0.0.1:43210", clashApi["external_controller"]!!.jsonPrimitive.content)
+        assertEquals("secret_token_123", clashApi["secret"]!!.jsonPrimitive.content)
+
+        val existingExp = Json.parseToJsonElement(
+            """{"cache_file":{"enabled":true},"clash_api":{"default_mode":"rule"}}"""
+        ).jsonObject
+        val merged = SingBoxTunEngine.mergeExperimentalWithClashApi(
+            existingExperimental = existingExp,
+            clashApiPort = 45678,
+            clashApiSecret = "new_secret"
+        )
+        assertEquals("true", merged["cache_file"]!!.jsonObject["enabled"]!!.jsonPrimitive.content)
+        assertEquals("rule", merged["clash_api"]!!.jsonObject["default_mode"]!!.jsonPrimitive.content)
+        assertEquals("127.0.0.1:45678", merged["clash_api"]!!.jsonObject["external_controller"]!!.jsonPrimitive.content)
+        assertEquals("new_secret", merged["clash_api"]!!.jsonObject["secret"]!!.jsonPrimitive.content)
+    }
 }
+

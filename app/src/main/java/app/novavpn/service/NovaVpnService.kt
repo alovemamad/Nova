@@ -35,6 +35,7 @@ import app.novavpn.core.reconnect.TunFailoverTracker
 import app.novavpn.core.reconnect.WatchdogTrigger
 import app.novavpn.core.runCatchingCancellable
 import app.novavpn.core.tun.CoreProbeOutcome
+import app.novavpn.core.tun.SingBoxTrafficReader
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.SingBoxWatchdog
 import app.novavpn.core.tun.SmartAutoCandidate
@@ -146,6 +147,22 @@ class NovaVpnService : VpnService() {
     private lateinit var pausedNetworkGuard: PausedNetworkMonitorController
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private val singBoxTrafficReader = SingBoxTrafficReader(nowMs = { SystemClock.elapsedRealtime() })
+
+    @Volatile
+    private var sessionUidBaselineCaptured: Boolean = false
+
+    @Volatile
+    private var sessionStartUidRxBytes: Long = 0L
+
+    @Volatile
+    private var sessionStartUidTxBytes: Long = 0L
+
+    @Volatile
+    private var lastSessionUidDownBytes: Long = 0L
+
+    @Volatile
+    private var lastSessionUidUpBytes: Long = 0L
 
     private val openPendingIntent: PendingIntent by lazy {
         PendingIntent.getActivity(
@@ -373,6 +390,7 @@ class NovaVpnService : VpnService() {
                 reconnectJob = null
                 telemetryJob?.cancel()
                 telemetryJob = null
+                singBoxTrafficReader.stop()
                 recoveryJob?.cancel()
                 recoveryJob = null
                 serviceScope.launch {
@@ -672,6 +690,7 @@ class NovaVpnService : VpnService() {
         pauseAutoStopJob = null
         telemetryJob?.cancel()
         telemetryJob = null
+        singBoxTrafficReader.stop()
         reconnectJob?.cancel()
         reconnectJob = null
         networkDebounceJob?.cancel()
@@ -693,6 +712,15 @@ class NovaVpnService : VpnService() {
                 pauseAutoStopJob = null
                 telemetryJob?.cancel()
                 telemetryJob = null
+                singBoxTrafficReader.stop()
+                if (!sessionDurationTracker.isActive) {
+                    singBoxTrafficReader.resetSession()
+                    sessionStartUidRxBytes = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
+                    sessionStartUidTxBytes = TrafficStats.getUidTxBytes(Process.myUid()).coerceAtLeast(0L)
+                    lastSessionUidDownBytes = 0L
+                    lastSessionUidUpBytes = 0L
+                    sessionUidBaselineCaptured = true
+                }
                 connectStartedElapsedMs = SystemClock.elapsedRealtime()
                 latestProbeReady = null
                 acquireConnectingLocks()
@@ -881,6 +909,7 @@ class NovaVpnService : VpnService() {
 
             override suspend fun stopTunOnly(closeTunFd: Boolean) {
                 singBoxWatchdog.cancel()
+                singBoxTrafficReader.stop()
                 val stoppedInTime = runCatchingCancellable {
                     withTimeoutOrNull(2_400L) {
                         tunManager.stopTun()
@@ -897,6 +926,7 @@ class NovaVpnService : VpnService() {
 
             override suspend fun stopAllCoreAndTun() {
                 singBoxWatchdog.cancel()
+                singBoxTrafficReader.stop()
                 recoveryJob?.cancel()
                 recoveryJob = null
                 stopCleanupMutex.withLock {
@@ -1127,6 +1157,7 @@ class NovaVpnService : VpnService() {
 
             override suspend fun onPaused() {
                 singBoxWatchdog.cancel()
+                singBoxTrafficReader.stop()
                 sessionDurationTracker.onPaused()
                 releaseLocks()
                 controller.updateRuntimeStatus {
@@ -1225,6 +1256,17 @@ class NovaVpnService : VpnService() {
         resolvedRoute: RouteChain
     ) {
         telemetryJob?.cancel()
+        singBoxTrafficReader.stop()
+        if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
+            tunManager.getSingBoxClashApiConfig()?.let { clashCfg ->
+                singBoxTrafficReader.start(
+                    scope = serviceScope,
+                    port = clashCfg.port,
+                    secret = clashCfg.secret,
+                    resetTotals = false
+                )
+            }
+        }
         val controller = ServiceLocator.vpnController
         val diagnostics = ServiceLocator.diagnosticsEngine
         val isSlowRoute = resolvedRoute in setOf(
@@ -1312,6 +1354,14 @@ class NovaVpnService : VpnService() {
                     lastUidTx = nowTx
                     totalDown = (nowRx - startUidRx).coerceAtLeast(0L)
                     totalUp = (nowTx - startUidTx).coerceAtLeast(0L)
+                    lastSessionUidDownBytes = maxOf(
+                        lastSessionUidDownBytes,
+                        if (sessionUidBaselineCaptured) (nowRx - sessionStartUidRxBytes).coerceAtLeast(0L) else totalDown
+                    )
+                    lastSessionUidUpBytes = maxOf(
+                        lastSessionUidUpBytes,
+                        if (sessionUidBaselineCaptured) (nowTx - sessionStartUidTxBytes).coerceAtLeast(0L) else totalUp
+                    )
                 }
                 latestDownBps = downBps
 
@@ -1425,24 +1475,34 @@ class NovaVpnService : VpnService() {
                     }
                 }
 
+                val readerSnap = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
+                    singBoxTrafficReader.snapshotIfAvailable()
+                } else {
+                    null
+                }
+                val displayDownBps = readerSnap?.downBps ?: downBps
+                val displayUpBps = readerSnap?.upBps ?: upBps
+                val displayTotalDown = readerSnap?.totalDown ?: totalDown
+                val displayTotalUp = readerSnap?.totalUp ?: totalUp
+
                 val uptime = sessionDurationTracker.currentUptimeSeconds()
                 val isScreenOn = powerManager?.isInteractive != false
 
                 if (isScreenOn || tick % 5 == 0) {
-                    controller.pushSpeedSample(downBps, upBps)
+                    controller.pushSpeedSample(displayDownBps, displayUpBps)
                     controller.updateRuntimeStatus {
                         it.copy(
                             uptimeSeconds = uptime,
-                            downSpeedBps = downBps,
-                            upSpeedBps = upBps,
-                            sessionDownBytes = totalDown,
-                            sessionUpBytes = totalUp
+                            downSpeedBps = displayDownBps,
+                            upSpeedBps = displayUpBps,
+                            sessionDownBytes = displayTotalDown,
+                            sessionUpBytes = displayTotalUp
                         )
                     }
                 }
 
                 if (tick % 4 == 0 && isScreenOn) {
-                    val speedSummary = "↓ ${formatCompactRate(downBps)} · ↑ ${formatCompactRate(upBps)}"
+                    val speedSummary = "↓ ${formatCompactRate(displayDownBps)} · ↑ ${formatCompactRate(displayUpBps)}"
                     updateNotification(speedSummary, isPaused = false)
                 }
 
@@ -1758,12 +1818,38 @@ class NovaVpnService : VpnService() {
     }
 
     private suspend fun recordActiveSessionIfNeeded(reason: DropReason) {
-        val finished = sessionDurationTracker.finishAndReset() ?: return
+        val finished = sessionDurationTracker.finishAndReset() ?: run {
+            sessionUidBaselineCaptured = false
+            return
+        }
         val prev = ServiceLocator.vpnController.status.value
         val engine = prev.activeTunEngine.takeIf { it != TunEngineType.NONE }
             ?: finished.tunEngine.takeIf { it != TunEngineType.NONE }
             ?: currentConnectedTunEngine
         val route = currentConnectedRoute ?: finished.routeChain
+
+        val uidNowRx = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
+        val uidNowTx = TrafficStats.getUidTxBytes(Process.myUid()).coerceAtLeast(0L)
+        val uidDown = maxOf(
+            lastSessionUidDownBytes,
+            if (sessionUidBaselineCaptured) (uidNowRx - sessionStartUidRxBytes).coerceAtLeast(0L) else 0L
+        )
+        val uidUp = maxOf(
+            lastSessionUidUpBytes,
+            if (sessionUidBaselineCaptured) (uidNowTx - sessionStartUidTxBytes).coerceAtLeast(0L) else 0L
+        )
+        sessionUidBaselineCaptured = false
+
+        val (readerDown, readerUp) = singBoxTrafficReader.sessionTotals()
+        val useSingBoxAppTotals = engine == TunEngineType.SING_BOX_LIBBOX && singBoxTrafficReader.hasSamples()
+        val appDown = if (useSingBoxAppTotals) readerDown else prev.sessionDownBytes
+        val appUp = if (useSingBoxAppTotals) readerUp else prev.sessionUpBytes
+
+        LogRepository.i(
+            "NovaVpnService",
+            "TrafficSummary: app-level down=$appDown up=$appUp, uid-level down=$uidDown up=$uidUp"
+        )
+
         ServiceLocator.statsRepository.recordSession(
             SessionRecord(
                 id = UUID.randomUUID().toString(),
@@ -1772,8 +1858,8 @@ class NovaVpnService : VpnService() {
                 tunEngine = engine,
                 startedAtMs = finished.startedAtWallMs,
                 durationSec = finished.durationSec,
-                downloadBytes = prev.sessionDownBytes,
-                uploadBytes = prev.sessionUpBytes,
+                downloadBytes = appDown,
+                uploadBytes = appUp,
                 exitCountryCode = prev.exitCountryCode,
                 dropReason = reason
             )

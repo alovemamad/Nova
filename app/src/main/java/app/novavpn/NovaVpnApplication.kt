@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import android.util.Log
-import app.novavpn.core.ProcessUtils
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
@@ -38,14 +37,11 @@ class NovaVpnApplication : Application() {
             Log.e("NovaVpnApp", "createNotificationChannels failed", t)
             runCatching { LogRepository.e("NovaVpnApp", "Notification channel setup failed: ${t.message}") }
         }
-        val isVpnProcess = ProcessUtils.isVpnServiceProcess(this)
         try {
             ServiceLocator.init(this)
             appScope.launch {
                 try {
-                    if (isVpnProcess || ProcessUtils.isRobolectricRuntime()) {
-                        cleanupLeftoverRaceDirs()
-                    }
+                    cleanupLeftoverRaceDirs()
                     ServiceLocator.settingsRepository.ensurePerInstallRandomPorts()
                     val singBoxAvailable = app.novavpn.core.tun.SingBoxTunEngine.isAvailable()
                     if (singBoxAvailable) {
@@ -145,20 +141,12 @@ object ServiceLocator {
         synchronized(this) {
             if (initialized) return
             val appCtx = context.applicationContext
-            val isVpnProc = ProcessUtils.isVpnServiceProcess(appCtx)
             settingsRepository = SettingsRepository(appCtx)
             statsRepository = StatsRepository(appCtx)
             geoResourceRepository = GeoResourceRepository(appCtx)
             diagnosticsEngine = DiagnosticsEngine()
             tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository)
-            vpnController = VpnController(
-                context = appCtx,
-                settingsRepo = settingsRepository,
-                statsRepo = statsRepository,
-                diagnostics = diagnosticsEngine,
-                orchestrator = tunnelOrchestrator,
-                isVpnProcess = isVpnProc
-            )
+            vpnController = VpnController(appCtx, settingsRepository, statsRepository, diagnosticsEngine, tunnelOrchestrator)
             initError = null
             initialized = true
         }

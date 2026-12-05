@@ -20,7 +20,6 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_WIDGET_TOGGLE) return
         ServiceLocator.init(context.applicationContext)
         val controller = ServiceLocator.vpnController
-        controller.refreshStatusFromSnapshot()
         val state = controller.status.value.state
 
         if (state == VpnState.DISCONNECTED || state == VpnState.ERROR || state == VpnState.PAUSED) {

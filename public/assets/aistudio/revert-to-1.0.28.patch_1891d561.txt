@@ -1,0 +1,2317 @@
+diff --git a/.github/workflows/android-ci.yml b/.github/workflows/android-ci.yml
+index 2c92fe1..abaa09d 100644
+--- a/.github/workflows/android-ci.yml
++++ b/.github/workflows/android-ci.yml
+@@ -22,10 +22,10 @@ jobs:
+     runs-on: ubuntu-latest
+     continue-on-error: true
+     env:
+-      SING_BOX_REF: v1.14.0
+-      GOMOBILE_REF: v0.1.13
++      SING_BOX_REF: v1.12.25
++      GOMOBILE_REF: v0.1.8
+       NDK_VERSION: 28.0.13004108
+-      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0
++      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack
+     steps:
+       - name: Checkout repository
+         uses: actions/checkout@v5
+@@ -36,10 +36,10 @@ jobs:
+           distribution: temurin
+           java-version: '17'
+ 
+-      - name: Set up Go 1.25.5
++      - name: Set up Go 1.23.1
+         uses: actions/setup-go@v6
+         with:
+-          go-version: '1.25.5'
++          go-version: '1.23.1'
+           cache: false
+ 
+       - name: Install Android NDK (${{ env.NDK_VERSION }})
+@@ -82,11 +82,11 @@ jobs:
+             echo "ERROR: $SO_PATH was NOT built with with_clash_api"
+             exit 1
+           fi
+-          if ! javap -cp "$TMP_DIR/classes.jar" io.nekohasekai.libbox.Libbox io.nekohasekai.libbox.CommandServer >/dev/null 2>&1; then
+-            echo "ERROR: io.nekohasekai.libbox.Libbox/CommandServer missing from $AAR/classes.jar"
++          if ! javap -cp "$TMP_DIR/classes.jar" io.nekohasekai.libbox.Libbox >/dev/null 2>&1; then
++            echo "ERROR: io.nekohasekai.libbox.Libbox missing from $AAR/classes.jar"
+             exit 1
+           fi
+-          echo "Verified with_clash_api in $SO_PATH and v1.14.0 Libbox/CommandServer in classes.jar"
++          echo "Verified with_clash_api in $SO_PATH and io.nekohasekai.libbox.Libbox in classes.jar"
+ 
+       - name: Upload libbox.aar artifact
+         if: steps.build.outcome == 'success'
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeOptions.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeOptions.java
+deleted file mode 100644
+index f1baeb2..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeOptions.java
++++ /dev/null
+@@ -1,19 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class BridgeOptions {
+-  public BridgeOptions() {}
+-  public String getBridgeName() { return null; }
+-  public void setBridgeName(String v) {}
+-  public int getMTU() { return 0; }
+-  public void setMTU(int v) {}
+-  public String getInet4Port() { return null; }
+-  public void setInet4Port(String v) {}
+-  public String getInet6Port() { return null; }
+-  public void setInet6Port(String v) {}
+-  public String getInterface() { return null; }
+-  public void setInterface(String v) {}
+-  public int getRuleIndex() { return 0; }
+-  public void setRuleIndex(int v) {}
+-  public int getRouteTable() { return 0; }
+-  public void setRouteTable(int v) {}
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeSession.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeSession.java
+deleted file mode 100644
+index 001b959..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeSession.java
++++ /dev/null
+@@ -1,9 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public interface BridgeSession {
+-  int fileDescriptor();
+-  String name();
+-  boolean inet6Active();
+-  void setEgress(String interfaceName) throws Exception;
+-  void close() throws Exception;
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServer.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServer.java
+deleted file mode 100644
+index 6af5a5d..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServer.java
++++ /dev/null
+@@ -1,16 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class CommandServer {
+-  public void start() throws Exception {}
+-  public void close() {}
+-  public void startOrReloadService(String configContent, OverrideOptions options) throws Exception {}
+-  public void closeService() throws Exception {}
+-  public void writeMessage(int level, String message) {}
+-  public void setError(String message) {}
+-  public boolean needWIFIState() { return false; }
+-  public boolean needFindProcess() { return false; }
+-  public void pause() {}
+-  public void wake() {}
+-  public void resetNetwork() {}
+-  public void updateWIFIState() {}
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServerHandler.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServerHandler.java
+deleted file mode 100644
+index 4bd57a1..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServerHandler.java
++++ /dev/null
+@@ -1,11 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public interface CommandServerHandler {
+-  void serviceStop() throws Exception;
+-  void serviceReload() throws Exception;
+-  SystemProxyStatus getSystemProxyStatus() throws Exception;
+-  void setSystemProxyEnabled(boolean enabled) throws Exception;
+-  void triggerNativeCrash() throws Exception;
+-  void writeDebugMessage(String message);
+-  int connectSSHAgent() throws Exception;
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/ConnectionOwner.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/ConnectionOwner.java
+deleted file mode 100644
+index a5d5237..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/ConnectionOwner.java
++++ /dev/null
+@@ -1,13 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class ConnectionOwner {
+-  public ConnectionOwner() {}
+-  public int getUserId() { return 0; }
+-  public void setUserId(int v) {}
+-  public String getUserName() { return null; }
+-  public void setUserName(String v) {}
+-  public String getProcessPath() { return null; }
+-  public void setProcessPath(String v) {}
+-  public void setAndroidPackageNames(StringIterator names) {}
+-  public StringIterator androidPackageNames() { return null; }
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/Int32Iterator.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/Int32Iterator.java
+deleted file mode 100644
+index f8ec34f..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/Int32Iterator.java
++++ /dev/null
+@@ -1,7 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public interface Int32Iterator {
+-  int len();
+-  boolean hasNext();
+-  int next();
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/Libbox.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/Libbox.java
+index 5ce923c..fc58403 100644
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/Libbox.java
++++ b/app/src/libbox-stub/java/io/nekohasekai/libbox/Libbox.java
+@@ -1,29 +1,9 @@
+ package io.nekohasekai.libbox;
+-
+ public final class Libbox {
+   private Libbox() {}
+-
+-  public static final int InterfaceTypeWIFI = 0;
+-  public static final int InterfaceTypeCellular = 1;
+-  public static final int InterfaceTypeEthernet = 2;
+-  public static final int InterfaceTypeOther = 3;
+-
+-  public static void setup(SetupOptions options) throws Exception {
+-    throw new UnsupportedOperationException("stub");
+-  }
+-
+-  public static void checkConfig(String configContent) throws Exception {
+-    throw new UnsupportedOperationException("stub");
+-  }
+-
+-  public static CommandServer newCommandServer(
+-      CommandServerHandler handler,
+-      PlatformInterface platformInterface
+-  ) throws Exception {
+-    throw new UnsupportedOperationException("stub");
+-  }
+-
+-  public static String version() {
+-    throw new UnsupportedOperationException("stub");
+-  }
++  public static final int InterfaceTypeWIFI = 0, InterfaceTypeCellular = 1, InterfaceTypeEthernet = 2, InterfaceTypeOther = 3;
++  public static void setup(SetupOptions o) throws Exception { throw new UnsupportedOperationException("stub"); }
++  public static void checkConfig(String c) throws Exception { throw new UnsupportedOperationException("stub"); }
++  public static BoxService newService(String c, PlatformInterface p) throws Exception { throw new UnsupportedOperationException("stub"); }
++  public static String version() { throw new UnsupportedOperationException("stub"); }
+ }
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntry.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntry.java
+deleted file mode 100644
+index 32e14dc..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntry.java
++++ /dev/null
+@@ -1,11 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class NeighborEntry {
+-  public NeighborEntry() {}
+-  public String getAddress() { return null; }
+-  public void setAddress(String v) {}
+-  public String getMacAddress() { return null; }
+-  public void setMacAddress(String v) {}
+-  public String getHostname() { return null; }
+-  public void setHostname(String v) {}
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntryIterator.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntryIterator.java
+deleted file mode 100644
+index 042c67a..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntryIterator.java
++++ /dev/null
+@@ -1,6 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public interface NeighborEntryIterator {
+-  NeighborEntry next();
+-  boolean hasNext();
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborUpdateListener.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborUpdateListener.java
+deleted file mode 100644
+index 1524750..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborUpdateListener.java
++++ /dev/null
+@@ -1,5 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public interface NeighborUpdateListener {
+-  void updateNeighborTable(NeighborEntryIterator entries);
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/NetworkInterface.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/NetworkInterface.java
+index b0807ee..1d8183f 100644
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/NetworkInterface.java
++++ b/app/src/libbox-stub/java/io/nekohasekai/libbox/NetworkInterface.java
+@@ -1,23 +1,12 @@
+ package io.nekohasekai.libbox;
+-
+ public class NetworkInterface {
+   public NetworkInterface() {}
+-  public int getIndex() { return 0; }
+-  public void setIndex(int v) {}
+-  public int getMTU() { return 0; }
+-  public void setMTU(int v) {}
+-  public String getName() { return null; }
+-  public void setName(String v) {}
+-  public StringIterator getAddresses() { return null; }
+-  public void setAddresses(StringIterator v) {}
+-  public int getFlags() { return 0; }
+-  public void setFlags(int v) {}
+-  public int getType() { return 0; }
+-  public void setType(int v) {}
+-  public StringIterator getDNSServer() { return null; }
+-  public void setDNSServer(StringIterator v) {}
+-  public StringIterator getGateway() { return null; }
+-  public void setGateway(StringIterator v) {}
+-  public boolean getMetered() { return false; }
+-  public void setMetered(boolean v) {}
++  public int getIndex() { return 0; } public void setIndex(int v) {}
++  public int getMTU() { return 0; } public void setMTU(int v) {}
++  public String getName() { return null; } public void setName(String v) {}
++  public StringIterator getAddresses() { return null; } public void setAddresses(StringIterator v) {}
++  public int getFlags() { return 0; } public void setFlags(int v) {}
++  public int getType() { return 0; } public void setType(int v) {}
++  public StringIterator getDNSServer() { return null; } public void setDNSServer(StringIterator v) {}
++  public boolean getMetered() { return false; } public void setMetered(boolean v) {}
+ }
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/OverrideOptions.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/OverrideOptions.java
+deleted file mode 100644
+index 7750582..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/OverrideOptions.java
++++ /dev/null
+@@ -1,11 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class OverrideOptions {
+-  public OverrideOptions() {}
+-  public boolean getAutoRedirect() { return false; }
+-  public void setAutoRedirect(boolean v) {}
+-  public StringIterator getIncludePackage() { return null; }
+-  public void setIncludePackage(StringIterator v) {}
+-  public StringIterator getExcludePackage() { return null; }
+-  public void setExcludePackage(StringIterator v) {}
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformInterface.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformInterface.java
+index 112068e..bc2d36b 100644
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformInterface.java
++++ b/app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformInterface.java
+@@ -1,44 +1,21 @@
+ package io.nekohasekai.libbox;
+-
+ public interface PlatformInterface {
+   LocalDNSTransport localDNSTransport();
+   boolean usePlatformAutoDetectInterfaceControl();
+   void autoDetectInterfaceControl(int fd) throws Exception;
+   int openTun(TunOptions options) throws Exception;
++  void writeLog(String message);
+   boolean useProcFS();
+-  ConnectionOwner findConnectionOwner(
+-      int ipProtocol,
+-      String sourceAddress,
+-      int sourcePort,
+-      String destinationAddress,
+-      int destinationPort
+-  ) throws Exception;
++  int findConnectionOwner(int ipProtocol, String sourceAddress, int sourcePort, String destinationAddress, int destinationPort) throws Exception;
++  String packageNameByUid(int uid) throws Exception;
++  int uidByPackageName(String packageName) throws Exception;
+   void startDefaultInterfaceMonitor(InterfaceUpdateListener listener) throws Exception;
+   void closeDefaultInterfaceMonitor(InterfaceUpdateListener listener) throws Exception;
+   NetworkInterfaceIterator getInterfaces() throws Exception;
+   boolean underNetworkExtension();
+   boolean includeAllNetworks();
+   WIFIState readWIFIState();
++  StringIterator systemCertificates();
+   void clearDNSCache();
+   void sendNotification(Notification notification) throws Exception;
+-  void cancelNotification(String identifier, int typeID) throws Exception;
+-  void startNeighborMonitor(NeighborUpdateListener listener) throws Exception;
+-  void closeNeighborMonitor(NeighborUpdateListener listener) throws Exception;
+-  void registerMyInterface(String name);
+-  boolean usePlatformShell();
+-  void checkPlatformShell() throws Exception;
+-  ShellSession openShellSession(
+-      PlatformUser user,
+-      String command,
+-      StringIterator environ,
+-      String term,
+-      int rows,
+-      int cols
+-  ) throws Exception;
+-  PlatformUser lookupUser(String username) throws Exception;
+-  String lookupSFTPServer() throws Exception;
+-  String readSystemSSHHostKey() throws Exception;
+-  String tailscaleHostname();
+-  boolean usePlatformBridge();
+-  BridgeSession createBridge(BridgeOptions options) throws Exception;
+ }
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformUser.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformUser.java
+deleted file mode 100644
+index 8fb47ec..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformUser.java
++++ /dev/null
+@@ -1,17 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class PlatformUser {
+-  public PlatformUser() {}
+-  public String getUsername() { return null; }
+-  public void setUsername(String v) {}
+-  public int getUid() { return 0; }
+-  public void setUid(int v) {}
+-  public int getGid() { return 0; }
+-  public void setGid(int v) {}
+-  public String getHomeDir() { return null; }
+-  public void setHomeDir(String v) {}
+-  public String getShell() { return null; }
+-  public void setShell(String v) {}
+-  public void setGroups(Int32Iterator groups) {}
+-  public Int32Iterator groups() { return null; }
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/SetupOptions.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/SetupOptions.java
+index e066e92..d16fdd5 100644
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/SetupOptions.java
++++ b/app/src/libbox-stub/java/io/nekohasekai/libbox/SetupOptions.java
+@@ -1,35 +1,10 @@
+ package io.nekohasekai.libbox;
+-
+ public class SetupOptions {
+   public SetupOptions() {}
+-  public String getBasePath() { return null; }
+-  public void setBasePath(String v) {}
+-  public String getWorkingPath() { return null; }
+-  public void setWorkingPath(String v) {}
+-  public String getTempPath() { return null; }
+-  public void setTempPath(String v) {}
+-  public boolean getFixAndroidStack() { return false; }
+-  public void setFixAndroidStack(boolean v) {}
+-  public int getCommandServerListenPort() { return 0; }
+-  public void setCommandServerListenPort(int v) {}
+-  public String getCommandServerSecret() { return null; }
+-  public void setCommandServerSecret(String v) {}
+-  public long getLogMaxLines() { return 0L; }
+-  public void setLogMaxLines(long v) {}
+-  public boolean getDebug() { return false; }
+-  public void setDebug(boolean v) {}
+-  public String getCrashReportSource() { return null; }
+-  public void setCrashReportSource(String v) {}
+-  public String getAppVersion() { return null; }
+-  public void setAppVersion(String v) {}
+-  public String getAppMarketingVersion() { return null; }
+-  public void setAppMarketingVersion(String v) {}
+-  public boolean getOomKillerEnabled() { return false; }
+-  public void setOomKillerEnabled(boolean v) {}
+-  public boolean getOomKillerDisabled() { return false; }
+-  public void setOomKillerDisabled(boolean v) {}
+-  public long getOomMemoryLimit() { return 0L; }
+-  public void setOomMemoryLimit(long v) {}
+-  public boolean getPowerReportEnabled() { return false; }
+-  public void setPowerReportEnabled(boolean v) {}
++  public String getBasePath() { return null; } public void setBasePath(String v) {}
++  public String getWorkingPath() { return null; } public void setWorkingPath(String v) {}
++  public String getTempPath() { return null; } public void setTempPath(String v) {}
++  public String getUsername() { return null; } public void setUsername(String v) {}
++  public boolean getIsTVOS() { return false; } public void setIsTVOS(boolean v) {}
++  public boolean getFixAndroidStack() { return false; } public void setFixAndroidStack(boolean v) {}
+ }
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/ShellSession.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/ShellSession.java
+deleted file mode 100644
+index 4b14baa..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/ShellSession.java
++++ /dev/null
+@@ -1,9 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public interface ShellSession {
+-  int masterFD();
+-  void resize(int rows, int cols) throws Exception;
+-  void signal(int signal) throws Exception;
+-  int waitExit() throws Exception;
+-  void close() throws Exception;
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/StringBox.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/StringBox.java
+deleted file mode 100644
+index 9ebbdf0..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/StringBox.java
++++ /dev/null
+@@ -1,7 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class StringBox {
+-  public StringBox() {}
+-  public String getValue() { return null; }
+-  public void setValue(String v) {}
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/SystemProxyStatus.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/SystemProxyStatus.java
+deleted file mode 100644
+index 8dc9bb2..0000000
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/SystemProxyStatus.java
++++ /dev/null
+@@ -1,9 +0,0 @@
+-package io.nekohasekai.libbox;
+-
+-public class SystemProxyStatus {
+-  public SystemProxyStatus() {}
+-  public boolean getAvailable() { return false; }
+-  public void setAvailable(boolean v) {}
+-  public boolean getEnabled() { return false; }
+-  public void setEnabled(boolean v) {}
+-}
+diff --git a/app/src/libbox-stub/java/io/nekohasekai/libbox/TunOptions.java b/app/src/libbox-stub/java/io/nekohasekai/libbox/TunOptions.java
+index 7a80755..d488317 100644
+--- a/app/src/libbox-stub/java/io/nekohasekai/libbox/TunOptions.java
++++ b/app/src/libbox-stub/java/io/nekohasekai/libbox/TunOptions.java
+@@ -1,9 +1,2 @@
+ package io.nekohasekai.libbox;
+-
+-public interface TunOptions {
+-  StringBox getDNSMode();
+-  StringIterator getDNSServerAddress() throws Exception;
+-  int getMTU();
+-  boolean getAutoRoute();
+-  boolean getStrictRoute();
+-}
++public interface TunOptions { int getMTU(); boolean getAutoRoute(); boolean getStrictRoute(); }
+diff --git a/app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt b/app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt
+index bc056f5..f2eee0b 100644
+--- a/app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt
++++ b/app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt
+@@ -16,25 +16,16 @@ import android.system.ErrnoException
+ import androidx.annotation.RequiresApi
+ import app.novavpn.data.log.LogRepository
+ import app.novavpn.domain.validation.InputValidators
+-import io.nekohasekai.libbox.BridgeOptions
+-import io.nekohasekai.libbox.BridgeSession
+-import io.nekohasekai.libbox.CommandServer
+-import io.nekohasekai.libbox.CommandServerHandler
+-import io.nekohasekai.libbox.ConnectionOwner
++import io.nekohasekai.libbox.BoxService
+ import io.nekohasekai.libbox.ExchangeContext
+ import io.nekohasekai.libbox.InterfaceUpdateListener
+ import io.nekohasekai.libbox.Libbox
+ import io.nekohasekai.libbox.LocalDNSTransport
+ import io.nekohasekai.libbox.NetworkInterfaceIterator
+-import io.nekohasekai.libbox.NeighborUpdateListener
+ import io.nekohasekai.libbox.Notification
+-import io.nekohasekai.libbox.OverrideOptions
+ import io.nekohasekai.libbox.PlatformInterface
+-import io.nekohasekai.libbox.PlatformUser
+ import io.nekohasekai.libbox.SetupOptions
+-import io.nekohasekai.libbox.ShellSession
+ import io.nekohasekai.libbox.StringIterator
+-import io.nekohasekai.libbox.SystemProxyStatus
+ import io.nekohasekai.libbox.TunOptions
+ import io.nekohasekai.libbox.WIFIState
+ import kotlinx.coroutines.Dispatchers
+@@ -49,6 +40,9 @@ import java.net.InetAddress
+ import java.net.InetSocketAddress
+ import java.net.InterfaceAddress
+ import java.net.NetworkInterface
++import java.security.KeyStore
++import java.security.cert.X509Certificate
++import java.util.Base64
+ import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.CountDownLatch
+ import java.util.concurrent.TimeUnit
+@@ -59,12 +53,12 @@ import kotlin.coroutines.resume
+ import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
+ 
+ /**
+- * Typed adapter for io.nekohasekai.libbox (sing-box v1.14.0+ CommandServer API).
+- * SetupOptions and PlatformInterface signatures mirror SagerNet/sing-box v1.14.0.
++ * Typed adapter for io.nekohasekai.libbox.
++ * SetupOptions properties are kept compatible with the available AAR API.
+  */
+ class TypedLibboxBridge : LibboxBridge {
+ 
+-    private val serverRef = AtomicReference<CommandServer?>(null)
++    private val serviceRef = AtomicReference<BoxService?>(null)
+ 
+     @Volatile
+     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+@@ -95,9 +89,6 @@ class TypedLibboxBridge : LibboxBridge {
+                 workingPath = working.absolutePath
+                 tempPath = temp.absolutePath
+                 fixAndroidStack = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+-                debug = true
+-                logMaxLines = 200L
+-                crashReportSource = "NovaVPN"
+             }
+ 
+             try {
+@@ -183,6 +174,24 @@ class TypedLibboxBridge : LibboxBridge {
+                 return dupFd
+             }
+ 
++            override fun writeLog(message: String?) {
++                val clean = InputValidators
++                    .redactSensitiveForLog(message.orEmpty().trim())
++
++                if (clean.isEmpty()) return
++
++                LogRepository.d("Libbox", clean)
++
++                val isExpectedStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
++                if (!isExpectedStopCancel && (
++                        clean.contains("FATAL", ignoreCase = true) ||
++                        clean.contains("panic:", ignoreCase = true)
++                    )
++                ) {
++                    onFatalError(clean)
++                }
++            }
++
+             override fun useProcFS(): Boolean =
+                 Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+ 
+@@ -192,7 +201,7 @@ class TypedLibboxBridge : LibboxBridge {
+                 sourcePort: Int,
+                 destinationAddress: String?,
+                 destinationPort: Int
+-            ): ConnectionOwner {
++            ): Int {
+                 if (
+                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                     cm != null &&
+@@ -206,21 +215,26 @@ class TypedLibboxBridge : LibboxBridge {
+                     )
+ 
+                     if (uid != Process.INVALID_UID) {
+-                        val pkgs = runCatching {
+-                            pm.getPackagesForUid(uid)?.toList()
+-                        }.getOrNull().orEmpty()
+-                        return ConnectionOwner().apply {
+-                            userId = uid
+-                            if (pkgs.isNotEmpty()) {
+-                                setAndroidPackageNames(StringArray(pkgs))
+-                            }
+-                        }
++                        return uid
+                     }
+                 }
+ 
+                 throw IllegalStateException("Connection owner not found")
+             }
+ 
++            override fun packageNameByUid(uid: Int): String =
++                runCatching {
++                    pm.getPackagesForUid(uid)?.firstOrNull()
++                }.getOrNull() ?: ""
++
++            override fun uidByPackageName(packageName: String?): Int {
++                if (packageName.isNullOrBlank()) return -1
++
++                return runCatching {
++                    pm.getPackageUid(packageName, 0)
++                }.getOrDefault(-1)
++            }
++
+             override fun startDefaultInterfaceMonitor(
+                 listener: InterfaceUpdateListener?
+             ) {
+@@ -371,13 +385,6 @@ class TypedLibboxBridge : LibboxBridge {
+                             }
+                         )
+ 
+-                        gateway = StringArray(
+-                            lp.routes
+-                                .filter { it.isDefaultRoute }
+-                                .mapNotNull { it.gateway?.hostAddress }
+-                                .distinct()
+-                        )
+-
+                         metered = !caps.hasCapability(
+                             NetworkCapabilities.NET_CAPABILITY_NOT_METERED
+                         )
+@@ -395,149 +402,79 @@ class TypedLibboxBridge : LibboxBridge {
+ 
+             override fun readWIFIState(): WIFIState? = null
+ 
+-            override fun clearDNSCache() = Unit
+-
+-            override fun sendNotification(notification: Notification?) {
+-                val title = notification?.title.orEmpty()
+-                val body = notification?.body.orEmpty()
+-
+-                if (title.isNotBlank() || body.isNotBlank()) {
+-                    LogRepository.i(
+-                        "LibboxNotify",
+-                        "$title: $body"
+-                    )
+-                }
+-            }
+-
+-            override fun cancelNotification(identifier: String?, typeID: Int) = Unit
+-
+-            override fun startNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+-
+-            override fun closeNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+-
+-            override fun registerMyInterface(name: String?) {
+-                if (!name.isNullOrBlank()) {
+-                    LogRepository.d("LibboxTun", "registerMyInterface name=$name")
+-                }
+-            }
+-
+-            override fun usePlatformShell(): Boolean = false
+-
+-            override fun checkPlatformShell() {
+-                throw UnsupportedOperationException("Platform shell is not enabled on Android")
+-            }
+-
+-            override fun openShellSession(
+-                user: PlatformUser?,
+-                command: String?,
+-                environ: StringIterator?,
+-                term: String?,
+-                rows: Int,
+-                cols: Int
+-            ): ShellSession {
+-                throw UnsupportedOperationException("Platform shell is not enabled on Android")
+-            }
+-
+-            override fun lookupUser(username: String?): PlatformUser {
+-                throw UnsupportedOperationException("Platform user lookup is not enabled on Android")
+-            }
+-
+-            override fun lookupSFTPServer(): String {
+-                throw UnsupportedOperationException("Platform SFTP server is not enabled on Android")
+-            }
+-
+-            override fun readSystemSSHHostKey(): String {
+-                throw UnsupportedOperationException("Platform SSH host key is not enabled on Android")
+-            }
+-
+-            override fun tailscaleHostname(): String = ""
+-
+-            override fun usePlatformBridge(): Boolean = false
++            override fun systemCertificates(): StringIterator {
++                val pems = runCatching {
++                    val ks = KeyStore.getInstance("AndroidCAStore").apply {
++                        load(null, null)
++                    }
+ 
+-            override fun createBridge(options: BridgeOptions?): BridgeSession {
+-                throw UnsupportedOperationException("Platform bridge is not enabled on Android")
+-            }
+-        }
++                    val list = mutableListOf<String>()
++                    val aliases = ks.aliases()
+ 
+-        val handler = object : CommandServerHandler {
+-            override fun serviceStop() {
+-                LogRepository.d("Libbox", "CommandServer requested serviceStop")
+-            }
++                    while (aliases.hasMoreElements()) {
++                        val cert = ks.getCertificate(
++                            aliases.nextElement()
++                        ) as? X509Certificate ?: continue
+ 
+-            override fun serviceReload() = Unit
++                        val b64 = Base64.getEncoder()
++                            .encodeToString(cert.encoded)
+ 
+-            override fun getSystemProxyStatus(): SystemProxyStatus =
+-                SystemProxyStatus().apply {
+-                    available = false
+-                    enabled = false
+-                }
++                        list.add(
++                            "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
++                        )
++                    }
+ 
+-            override fun setSystemProxyEnabled(enabled: Boolean) = Unit
++                    list
++                }.getOrDefault(emptyList())
+ 
+-            override fun triggerNativeCrash() {
+-                throw UnsupportedOperationException("Native crash trigger is disabled")
++                return StringArray(pems)
+             }
+ 
+-            override fun writeDebugMessage(message: String?) {
+-                val clean = InputValidators
+-                    .redactSensitiveForLog(message.orEmpty().trim())
+-
+-                if (clean.isEmpty()) return
++            override fun clearDNSCache() = Unit
+ 
+-                LogRepository.d("Libbox", clean)
++            override fun sendNotification(notification: Notification?) {
++                val title = notification?.title.orEmpty()
++                val body = notification?.body.orEmpty()
+ 
+-                val isExpectedStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
+-                if (!isExpectedStopCancel && (
+-                        clean.contains("FATAL", ignoreCase = true) ||
+-                        clean.contains("panic:", ignoreCase = true)
++                if (title.isNotBlank() || body.isNotBlank()) {
++                    LogRepository.i(
++                        "LibboxNotify",
++                        "$title: $body"
+                     )
+-                ) {
+-                    onFatalError(clean)
+                 }
+             }
+-
+-            override fun connectSSHAgent(): Int {
+-                throw UnsupportedOperationException("SSH agent is not supported on Android")
+-            }
+         }
+ 
+         if (stopRequested.get()) {
+-            throw TunEngineException("libbox start aborted before command server creation")
++            throw TunEngineException("libbox start aborted before service creation")
+         }
+ 
+-        val commandServer = Libbox.newCommandServer(handler, platform)
+-            ?: throw TunEngineException("Libbox.newCommandServer returned null")
++        val boxService = Libbox.newService(configJson, platform)
++            ?: throw TunEngineException("Libbox.newService returned null")
+ 
+-        serverRef.set(commandServer)
++        serviceRef.set(boxService)
+         try {
+-            if (stopRequested.get()) {
+-                throw TunEngineException("libbox start aborted before command server start")
+-            }
+-            commandServer.start()
+             if (stopRequested.get()) {
+                 throw TunEngineException("libbox start aborted before service start")
+             }
+-            val overrideOptions = OverrideOptions().apply {
+-                autoRedirect = false
+-            }
+-            commandServer.startOrReloadService(configJson, overrideOptions)
++            boxService.start()
+             if (stopRequested.get()) {
+                 throw TunEngineException("libbox stopped during service startup")
+             }
+         } catch (t: Throwable) {
+-            serverRef.compareAndSet(commandServer, null)
+-            closeServiceAndCleanup(commandServer)
++            serviceRef.compareAndSet(boxService, null)
++            closeServiceAndCleanup(boxService)
+             throw t
+         }
+     }
+ 
+     override fun stop() {
+         stopRequested.set(true)
+-        val instance = serverRef.getAndSet(null)
++        val instance = serviceRef.getAndSet(null)
+         closeServiceAndCleanup(instance)
+     }
+ 
+-    private fun closeServiceAndCleanup(instance: CommandServer?) {
++    private fun closeServiceAndCleanup(instance: BoxService?) {
+         unregisterMonitor()
+         activeInterfaceListener = null
+         cancelActiveDnsQueries()
+@@ -555,15 +492,10 @@ class TypedLibboxBridge : LibboxBridge {
+         val closeError = AtomicReference<Throwable?>(null)
+         val closerThread = Thread({
+             try {
+-                runCatching { instance.closeService() }
+-                    .onFailure { closeError.set(it) }
++                instance.close()
++            } catch (t: Throwable) {
++                closeError.set(t)
+             } finally {
+-                runCatching { instance.close() }
+-                    .onFailure { err ->
+-                        if (closeError.get() == null) {
+-                            closeError.set(err)
+-                        }
+-                    }
+                 inFlightCloseLatch.compareAndSet(doneLatch, null)
+                 doneLatch.countDown()
+             }
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index f30e7a5..415b3a7 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -61,9 +61,7 @@
+             android:name="app.novavpn.service.NovaVpnService"
+             android:exported="false"
+             android:foregroundServiceType="specialUse"
+-            android:permission="android.permission.BIND_VPN_SERVICE"
+-            android:process=":vpn"
+-            android:stopWithTask="false">
++            android:permission="android.permission.BIND_VPN_SERVICE">
+             <property
+                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                 android:value="vpn_tunnel" />
+diff --git a/app/src/main/java/app/novavpn/NovaVpnApplication.kt b/app/src/main/java/app/novavpn/NovaVpnApplication.kt
+index dc9aa89..653dc6f 100644
+--- a/app/src/main/java/app/novavpn/NovaVpnApplication.kt
++++ b/app/src/main/java/app/novavpn/NovaVpnApplication.kt
+@@ -6,7 +6,6 @@ import android.app.NotificationManager
+ import android.content.Context
+ import android.os.Build
+ import android.util.Log
+-import app.novavpn.core.ProcessUtils
+ import app.novavpn.core.net.DiagnosticsEngine
+ import app.novavpn.core.tun.TunnelStartOrchestrator
+ import app.novavpn.data.log.LogRepository
+@@ -38,14 +37,11 @@ class NovaVpnApplication : Application() {
+             Log.e("NovaVpnApp", "createNotificationChannels failed", t)
+             runCatching { LogRepository.e("NovaVpnApp", "Notification channel setup failed: ${t.message}") }
+         }
+-        val isVpnProcess = ProcessUtils.isVpnServiceProcess(this)
+         try {
+             ServiceLocator.init(this)
+             appScope.launch {
+                 try {
+-                    if (isVpnProcess || ProcessUtils.isRobolectricRuntime()) {
+-                        cleanupLeftoverRaceDirs()
+-                    }
++                    cleanupLeftoverRaceDirs()
+                     ServiceLocator.settingsRepository.ensurePerInstallRandomPorts()
+                     val singBoxAvailable = app.novavpn.core.tun.SingBoxTunEngine.isAvailable()
+                     if (singBoxAvailable) {
+@@ -145,20 +141,12 @@ object ServiceLocator {
+         synchronized(this) {
+             if (initialized) return
+             val appCtx = context.applicationContext
+-            val isVpnProc = ProcessUtils.isVpnServiceProcess(appCtx)
+             settingsRepository = SettingsRepository(appCtx)
+             statsRepository = StatsRepository(appCtx)
+             geoResourceRepository = GeoResourceRepository(appCtx)
+             diagnosticsEngine = DiagnosticsEngine()
+             tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository)
+-            vpnController = VpnController(
+-                context = appCtx,
+-                settingsRepo = settingsRepository,
+-                statsRepo = statsRepository,
+-                diagnostics = diagnosticsEngine,
+-                orchestrator = tunnelOrchestrator,
+-                isVpnProcess = isVpnProc
+-            )
++            vpnController = VpnController(appCtx, settingsRepository, statsRepository, diagnosticsEngine, tunnelOrchestrator)
+             initError = null
+             initialized = true
+         }
+diff --git a/app/src/main/java/app/novavpn/core/ProcessUtils.kt b/app/src/main/java/app/novavpn/core/ProcessUtils.kt
+deleted file mode 100644
+index 54de1d0..0000000
+--- a/app/src/main/java/app/novavpn/core/ProcessUtils.kt
++++ /dev/null
+@@ -1,36 +0,0 @@
+-package app.novavpn.core
+-
+-import android.app.Application
+-import android.content.Context
+-import android.os.Build
+-import java.io.File
+-
+-internal object ProcessUtils {
+-    fun currentProcessName(context: Context): String {
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+-            val name = runCatching { Application.getProcessName() }.getOrNull()
+-            if (!name.isNullOrBlank()) return name
+-        }
+-        val cmdline = runCatching {
+-            File("/proc/self/cmdline").readText().trimEnd('\u0000').trim()
+-        }.getOrNull()
+-        if (!cmdline.isNullOrBlank()) return cmdline
+-        return context.packageName
+-    }
+-
+-    fun isVpnServiceProcess(context: Context): Boolean =
+-        currentProcessName(context).endsWith(":vpn")
+-
+-    fun isRobolectricRuntime(): Boolean =
+-        Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+-
+-    fun isRemoteVpnProcessAlive(pid: Int): Boolean {
+-        if (pid <= 0) return false
+-        val procDir = File("/proc/$pid")
+-        if (!procDir.exists()) return false
+-        val cmdline = runCatching {
+-            File(procDir, "cmdline").readText().trimEnd('\u0000').trim()
+-        }.getOrNull()
+-        return cmdline == null || cmdline.endsWith(":vpn")
+-    }
+-}
+diff --git a/app/src/main/java/app/novavpn/core/tun/TunEngine.kt b/app/src/main/java/app/novavpn/core/tun/TunEngine.kt
+index b4a73b7..fbbbb61 100644
+--- a/app/src/main/java/app/novavpn/core/tun/TunEngine.kt
++++ b/app/src/main/java/app/novavpn/core/tun/TunEngine.kt
+@@ -538,7 +538,7 @@ class SingBoxTunEngine(
+         }
+ 
+         /**
+-         * Builds a sing-box 1.14.0 JSON configuration aligned with 8VPN's proven TUN setup:
++         * Builds a sing-box 1.12.x JSON configuration aligned with 8VPN's proven TUN setup:
+          * - TUN inbound: `198.18.0.1/32` (+ `fc00::1/128` only when IPv6 captured), `gvisor`, `auto_route: true`
+          * - Route rules in order: `sniff` -> `hijack-dns` -> QUIC (`udp/443`) reject -> full UDP reject on TCP-only chains -> IPv6 leak policy -> block/direct rules (+ local `.srs` rule_set)
+          * - DNS: single server `"remote"` of `type: "tcp"` with `detour: "proxy"` (no ISP `"local"` resolver)
+diff --git a/app/src/main/java/app/novavpn/data/log/LogRepository.kt b/app/src/main/java/app/novavpn/data/log/LogRepository.kt
+index d8b7e04..56406d5 100644
+--- a/app/src/main/java/app/novavpn/data/log/LogRepository.kt
++++ b/app/src/main/java/app/novavpn/data/log/LogRepository.kt
+@@ -17,9 +17,6 @@ object LogRepository {
+     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
+     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
+ 
+-    @Volatile
+-    var onNewLogEntry: ((LogEntry) -> Unit)? = null
+-
+     private val timeFormatThreadLocal = ThreadLocal.withInitial {
+         SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+     }
+@@ -40,9 +37,6 @@ object LogRepository {
+             buffer.toList()
+         }
+         _logs.value = snapshot
+-        onNewLogEntry?.let { listener ->
+-            runCatching { listener(entry) }
+-        }
+     }
+ 
+     fun i(tag: String, message: String) = log(LogLevel.INFO, tag, message)
+@@ -50,32 +44,6 @@ object LogRepository {
+     fun e(tag: String, message: String) = log(LogLevel.ERROR, tag, message)
+     fun d(tag: String, message: String) = log(LogLevel.DEBUG, tag, message)
+ 
+-    fun snapshot(): List<LogEntry> = synchronized(lock) {
+-        buffer.toList()
+-    }
+-
+-    fun mergeRemoteEntries(entries: List<LogEntry>) {
+-        if (entries.isEmpty()) return
+-        val snapshot = synchronized(lock) {
+-            val seen = HashSet<String>(buffer.size + entries.size)
+-            buffer.forEach { seen.add("${it.timestampMs}|${it.level}|${it.tag}|${it.message}") }
+-            var added = false
+-            for (entry in entries) {
+-                val key = "${entry.timestampMs}|${entry.level}|${entry.tag}|${entry.message}"
+-                if (seen.add(key)) {
+-                    buffer.addLast(entry)
+-                    added = true
+-                }
+-            }
+-            if (!added) return
+-            val sorted = buffer.sortedBy { it.timestampMs }.takeLast(MAX_ENTRIES)
+-            buffer.clear()
+-            buffer.addAll(sorted)
+-            buffer.toList()
+-        }
+-        _logs.value = snapshot
+-    }
+-
+     fun clear() {
+         synchronized(lock) {
+             buffer.clear()
+diff --git a/app/src/main/java/app/novavpn/data/store/MultiProcessPreferencesStore.kt b/app/src/main/java/app/novavpn/data/store/MultiProcessPreferencesStore.kt
+deleted file mode 100644
+index 689a98a..0000000
+--- a/app/src/main/java/app/novavpn/data/store/MultiProcessPreferencesStore.kt
++++ /dev/null
+@@ -1,60 +0,0 @@
+-package app.novavpn.data.store
+-
+-import android.content.Context
+-import androidx.datastore.core.DataStore
+-import androidx.datastore.core.MultiProcessDataStoreFactory
+-import androidx.datastore.core.Serializer
+-import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+-import androidx.datastore.preferences.core.Preferences
+-import androidx.datastore.preferences.core.PreferencesSerializer
+-import androidx.datastore.preferences.core.emptyPreferences
+-import androidx.datastore.preferences.preferencesDataStoreFile
+-import app.novavpn.core.ProcessUtils
+-import okio.buffer
+-import okio.sink
+-import okio.source
+-import java.io.File
+-import java.io.InputStream
+-import java.io.OutputStream
+-import java.util.concurrent.ConcurrentHashMap
+-
+-private object MultiProcessPreferencesSerializer : Serializer<Preferences> {
+-    override val defaultValue: Preferences
+-        get() = PreferencesSerializer.defaultValue
+-
+-    override suspend fun readFrom(input: InputStream): Preferences {
+-        return PreferencesSerializer.readFrom(input.source().buffer())
+-    }
+-
+-    override suspend fun writeTo(t: Preferences, output: OutputStream) {
+-        val bufferedSink = output.sink().buffer()
+-        PreferencesSerializer.writeTo(t, bufferedSink)
+-        bufferedSink.flush()
+-    }
+-}
+-
+-internal object MultiProcessPreferencesStore {
+-    private val instances = ConcurrentHashMap<String, DataStore<Preferences>>()
+-
+-    fun get(context: Context, name: String): DataStore<Preferences> {
+-        val appCtx = context.applicationContext ?: context
+-        val file: File = appCtx.preferencesDataStoreFile(name)
+-        val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+-        return instances.computeIfAbsent(key) {
+-            val corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+-            if (ProcessUtils.isRobolectricRuntime()) {
+-                PreferenceDataStoreFactory.create(
+-                    corruptionHandler = corruptionHandler,
+-                    produceFile = { file }
+-                )
+-            } else {
+-                MultiProcessDataStoreFactory.create(
+-                    serializer = MultiProcessPreferencesSerializer,
+-                    corruptionHandler = corruptionHandler,
+-                    produceFile = { file }
+-                )
+-            }
+-        }
+-    }
+-}
+diff --git a/app/src/main/java/app/novavpn/data/store/SettingsDataStore.kt b/app/src/main/java/app/novavpn/data/store/SettingsDataStore.kt
+index 08e499d..b5564cd 100644
+--- a/app/src/main/java/app/novavpn/data/store/SettingsDataStore.kt
++++ b/app/src/main/java/app/novavpn/data/store/SettingsDataStore.kt
+@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
+ import androidx.datastore.preferences.core.edit
+ import androidx.datastore.preferences.core.intPreferencesKey
+ import androidx.datastore.preferences.core.stringPreferencesKey
++import androidx.datastore.preferences.preferencesDataStore
+ import app.novavpn.core.tun.SingBoxTunEngine
+ import app.novavpn.data.log.LogRepository
+ import app.novavpn.domain.model.AetherProtocol
+@@ -32,8 +33,7 @@ import kotlinx.serialization.json.jsonPrimitive
+ import java.security.SecureRandom
+ import java.util.UUID
+ 
+-private fun Context.novaSettingsDataStore(): DataStore<Preferences> =
+-    MultiProcessPreferencesStore.get(this, "nova_vpn_settings")
++private val Context.novaDataStore: DataStore<Preferences> by preferencesDataStore(name = "nova_vpn_settings")
+ 
+ object SettingsMigrator {
+     private val json = Json {
+@@ -260,7 +260,7 @@ class SettingsRepository(private val context: Context) {
+         val LEGACY_MODE = stringPreferencesKey("vpn_mode")
+     }
+ 
+-    val settingsFlow: Flow<AppSettings> = context.novaSettingsDataStore().data
++    val settingsFlow: Flow<AppSettings> = context.novaDataStore.data
+         .map { prefs ->
+             Triple(
+                 prefs[Keys.SETTINGS_JSON],
+@@ -277,7 +277,7 @@ class SettingsRepository(private val context: Context) {
+             )
+         }
+ 
+-    val profilesFlow: Flow<List<VpnProfile>> = context.novaSettingsDataStore().data
++    val profilesFlow: Flow<List<VpnProfile>> = context.novaDataStore.data
+         .map { prefs -> prefs[Keys.PROFILES_JSON] }
+         .distinctUntilChanged()
+         .map { rawJson -> SettingsMigrator.migrateProfilesJson(rawJson) }
+@@ -328,7 +328,7 @@ class SettingsRepository(private val context: Context) {
+ 
+     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
+         mutex.withLock {
+-            context.novaSettingsDataStore().edit { prefs ->
++            context.novaDataStore.edit { prefs ->
+                 val current = SettingsMigrator.migrateSettingsJson(
+                     rawJson = prefs[Keys.SETTINGS_JSON],
+                     legacyVpnMode = prefs[Keys.LEGACY_MODE],
+@@ -348,7 +348,7 @@ class SettingsRepository(private val context: Context) {
+ 
+     suspend fun saveProfile(profile: VpnProfile, setActive: Boolean = false) {
+         mutex.withLock {
+-            context.novaSettingsDataStore().edit { prefs ->
++            context.novaDataStore.edit { prefs ->
+                 val list = SettingsMigrator.migrateProfilesJson(prefs[Keys.PROFILES_JSON]).toMutableList()
+                 val idx = list.indexOfFirst { it.id == profile.id }
+                 val stamped = profile.copy(updatedAtEpochMs = System.currentTimeMillis())
+@@ -381,7 +381,7 @@ class SettingsRepository(private val context: Context) {
+ 
+     suspend fun deleteProfile(id: String) {
+         mutex.withLock {
+-            context.novaSettingsDataStore().edit { prefs ->
++            context.novaDataStore.edit { prefs ->
+                 val list = SettingsMigrator.migrateProfilesJson(prefs[Keys.PROFILES_JSON]).toMutableList()
+                 if (list.size <= 1) return@edit
+                 list.removeAll { it.id == id }
+@@ -411,7 +411,7 @@ class SettingsRepository(private val context: Context) {
+     suspend fun importBackupJson(raw: String): Result<Unit> = runCatching {
+         val payload = json.decodeFromString<NovaBackupPayload>(raw)
+         mutex.withLock {
+-            context.novaSettingsDataStore().edit { prefs ->
++            context.novaDataStore.edit { prefs ->
+                 val validProfiles = payload.profiles.ifEmpty { SettingsMigrator.defaultProfiles() }
+                 val activeId = if (validProfiles.any { it.id == payload.settings.activeProfileId }) {
+                     payload.settings.activeProfileId
+diff --git a/app/src/main/java/app/novavpn/data/store/StatsRepository.kt b/app/src/main/java/app/novavpn/data/store/StatsRepository.kt
+index 952006a..76ce9e0 100644
+--- a/app/src/main/java/app/novavpn/data/store/StatsRepository.kt
++++ b/app/src/main/java/app/novavpn/data/store/StatsRepository.kt
+@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
+ import androidx.datastore.preferences.core.Preferences
+ import androidx.datastore.preferences.core.edit
+ import androidx.datastore.preferences.core.stringPreferencesKey
++import androidx.datastore.preferences.preferencesDataStore
+ import app.novavpn.domain.model.DataUsageDay
+ import app.novavpn.domain.model.SessionRecord
+ import kotlinx.coroutines.flow.Flow
+@@ -15,8 +16,7 @@ import kotlinx.serialization.encodeToString
+ import kotlinx.serialization.json.Json
+ import java.time.LocalDate
+ 
+-private fun Context.novaStatsDataStore(): DataStore<Preferences> =
+-    MultiProcessPreferencesStore.get(this, "nova_vpn_stats")
++private val Context.statsDataStore: DataStore<Preferences> by preferencesDataStore(name = "nova_vpn_stats")
+ 
+ class StatsRepository(private val context: Context) {
+     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+@@ -27,12 +27,12 @@ class StatsRepository(private val context: Context) {
+         val SESSIONS = stringPreferencesKey("sessions_json")
+     }
+ 
+-    val dailyUsageFlow: Flow<List<DataUsageDay>> = context.novaStatsDataStore().data.map { prefs ->
++    val dailyUsageFlow: Flow<List<DataUsageDay>> = context.statsDataStore.data.map { prefs ->
+         val raw = prefs[Keys.DAILY_USAGE] ?: return@map emptyList()
+         runCatching { json.decodeFromString<List<DataUsageDay>>(raw) }.getOrDefault(emptyList())
+     }
+ 
+-    val sessionsFlow: Flow<List<SessionRecord>> = context.novaStatsDataStore().data.map { prefs ->
++    val sessionsFlow: Flow<List<SessionRecord>> = context.statsDataStore.data.map { prefs ->
+         val raw = prefs[Keys.SESSIONS] ?: return@map emptyList()
+         runCatching { json.decodeFromString<List<SessionRecord>>(raw) }.getOrDefault(emptyList())
+     }
+@@ -40,7 +40,7 @@ class StatsRepository(private val context: Context) {
+     suspend fun recordSession(session: SessionRecord) {
+         if (session.downloadBytes <= 0 && session.uploadBytes <= 0 && session.durationSec < 1) return
+         mutex.withLock {
+-            context.novaStatsDataStore().edit { prefs ->
++            context.statsDataStore.edit { prefs ->
+                 val todayEpoch = LocalDate.now().toEpochDay()
+                 val days = runCatching {
+                     prefs[Keys.DAILY_USAGE]?.let { json.decodeFromString<List<DataUsageDay>>(it) }
+@@ -70,7 +70,7 @@ class StatsRepository(private val context: Context) {
+ 
+     suspend fun clearAll() {
+         mutex.withLock {
+-            context.novaStatsDataStore().edit { it.clear() }
++            context.statsDataStore.edit { it.clear() }
+         }
+     }
+ }
+diff --git a/app/src/main/java/app/novavpn/domain/model/VpnModels.kt b/app/src/main/java/app/novavpn/domain/model/VpnModels.kt
+index 07fdb1b..7e2cbb2 100644
+--- a/app/src/main/java/app/novavpn/domain/model/VpnModels.kt
++++ b/app/src/main/java/app/novavpn/domain/model/VpnModels.kt
+@@ -342,7 +342,6 @@ data class SmartAutoRouteScore(
+     val sampleCount: Int = 0
+ )
+ 
+-@Serializable
+ data class VpnRuntimeStatus(
+     val state: VpnState = VpnState.DISCONNECTED,
+     val activeProfileName: String = "Nova Smart",
+@@ -547,7 +546,6 @@ data class InstalledAppInfo(
+     val isSystem: Boolean
+ )
+ 
+-@Serializable
+ data class LogEntry(
+     val timestampMs: Long,
+     val level: LogLevel,
+@@ -555,7 +553,6 @@ data class LogEntry(
+     val message: String
+ )
+ 
+-@Serializable
+ enum class LogLevel {
+     DEBUG, INFO, WARN, ERROR
+ }
+diff --git a/app/src/main/java/app/novavpn/service/NovaTileService.kt b/app/src/main/java/app/novavpn/service/NovaTileService.kt
+index 84ad752..a3f5739 100644
+--- a/app/src/main/java/app/novavpn/service/NovaTileService.kt
++++ b/app/src/main/java/app/novavpn/service/NovaTileService.kt
+@@ -17,7 +17,6 @@ class NovaTileService : TileService() {
+         super.onStartListening()
+         if (DevicePlatform.isTv(this)) return
+         ServiceLocator.init(applicationContext)
+-        ServiceLocator.vpnController.refreshStatusFromSnapshot()
+         refreshTile()
+     }
+ 
+@@ -26,7 +25,6 @@ class NovaTileService : TileService() {
+         if (DevicePlatform.isTv(this)) return
+         ServiceLocator.init(applicationContext)
+         val controller = ServiceLocator.vpnController
+-        controller.refreshStatusFromSnapshot()
+         val status = controller.status.value
+ 
+         if (status.state == VpnState.DISCONNECTED || status.state == VpnState.ERROR || status.state == VpnState.PAUSED) {
+diff --git a/app/src/main/java/app/novavpn/service/NovaVpnService.kt b/app/src/main/java/app/novavpn/service/NovaVpnService.kt
+index 4e4a5e4..4ed3557 100644
+--- a/app/src/main/java/app/novavpn/service/NovaVpnService.kt
++++ b/app/src/main/java/app/novavpn/service/NovaVpnService.kt
+@@ -13,7 +13,6 @@ import android.net.TrafficStats
+ import android.net.VpnService
+ import android.net.wifi.WifiManager
+ import android.os.Build
+-import android.os.IBinder
+ import android.os.ParcelFileDescriptor
+ import android.os.PowerManager
+ import android.os.Process
+@@ -107,9 +106,6 @@ class NovaVpnService : VpnService() {
+     @Volatile
+     private var isForegroundStarted: Boolean = false
+ 
+-    @Volatile
+-    private var startCommandPending: Boolean = false
+-
+     @Volatile
+     private var lastCoreAliveElapsedMs: Long = 0L
+ 
+@@ -151,15 +147,6 @@ class NovaVpnService : VpnService() {
+     private var wakeLock: PowerManager.WakeLock? = null
+     private var wifiLock: WifiManager.WifiLock? = null
+ 
+-    private val ipcServer: VpnIpcServer by lazy {
+-        VpnIpcServer(
+-            currentStatus = { ServiceLocator.vpnController.status.value },
+-            currentSpeedHistory = { ServiceLocator.vpnController.speedHistory.value },
+-            onMarkStopRequested = { markIntentionalStopImmediate() },
+-            onClearLogsRequested = { LogRepository.clear() }
+-        )
+-    }
+-
+     private val openPendingIntent: PendingIntent by lazy {
+         PendingIntent.getActivity(
+             this,
+@@ -201,13 +188,6 @@ class NovaVpnService : VpnService() {
+         activeInstance = this
+         ServiceLocator.init(applicationContext)
+         NovaVpnApplication.createNotificationChannels(this)
+-        ServiceLocator.vpnController.attachIpcServer(ipcServer)
+-        LogRepository.onNewLogEntry = { entry -> ipcServer.publishLog(entry) }
+-        runCatching {
+-            sendBroadcast(
+-                Intent(VpnIpcProtocol.ACTION_VPN_IPC_READY).setPackage(packageName)
+-            )
+-        }
+         tunManager = TunEngineManager(applicationContext).apply {
+             setSingBoxFatalErrorListener { reason ->
+                 if (!coordinator.isUserStopping) {
+@@ -315,20 +295,12 @@ class NovaVpnService : VpnService() {
+         startConsistencyMonitorLoop()
+     }
+ 
+-    override fun onBind(intent: Intent?): IBinder? {
+-        if (intent?.action == ACTION_BIND_IPC) {
+-            return ipcServer.binder
+-        }
+-        return super.onBind(intent)
+-    }
+-
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+         when (intent?.action) {
+             ACTION_START -> {
+                 val cmdGen = commandGeneration.incrementAndGet()
+                 val enqueueEpoch = coordinator.currentStopEpoch()
+                 stopStartedElapsedMs = 0L
+-                startCommandPending = true
+                 startForegroundCompat(buildNotification(getString(R.string.status_connecting), isPaused = false))
+                 lastClassifiedExitReason = null
+                 val fresh = intent.getBooleanExtra(EXTRA_FRESH_SCAN, false)
+@@ -337,37 +309,30 @@ class NovaVpnService : VpnService() {
+                 reconnectJob?.cancel()
+                 reconnectJob = null
+                 serviceScope.launch {
+-                    try {
+-                        val settings = ServiceLocator.settingsRepository.getSettings()
+-                        if (commandGeneration.get() != cmdGen || coordinator.currentStopEpoch() != enqueueEpoch) {
+-                            LogRepository.d("NovaVpnService", "ACTION_START superseded by newer stop/start command")
+-                            return@launch
++                    val settings = ServiceLocator.settingsRepository.getSettings()
++                    if (commandGeneration.get() != cmdGen || coordinator.currentStopEpoch() != enqueueEpoch) {
++                        LogRepository.d("NovaVpnService", "ACTION_START superseded by newer stop/start command")
++                        return@launch
++                    }
++                    when {
++                        coordinator.state == VpnState.CONNECTED ||
++                            coordinator.state == VpnState.RECONNECTING ||
++                            coordinator.state == VpnState.RECOVERING ||
++                            (forceFreshTun && (coordinator.state == VpnState.PAUSED || coordinator.state == VpnState.CONNECTING)) -> {
++                            executeFreshScanReconnect(
++                                useFreshScan = fresh,
++                                keepTunOpen = !forceFreshTun && settings.keepTunOnReconnect,
++                                forceFreshStart = forceFreshTun
++                            )
+                         }
+-                        when {
+-                            coordinator.state == VpnState.CONNECTED ||
+-                                coordinator.state == VpnState.RECONNECTING ||
+-                                coordinator.state == VpnState.RECOVERING ||
+-                                (forceFreshTun && (coordinator.state == VpnState.PAUSED || coordinator.state == VpnState.CONNECTING)) -> {
+-                                executeFreshScanReconnect(
+-                                    useFreshScan = fresh,
+-                                    keepTunOpen = !forceFreshTun && settings.keepTunOnReconnect,
+-                                    forceFreshStart = forceFreshTun
+-                                )
+-                            }
+-                            coordinator.state != VpnState.CONNECTING -> {
+-                                tunFailoverTracker.resetSession()
+-                                coordinator.start(useFreshScan = fresh, preCapturedEpoch = enqueueEpoch)
+-                            }
++                        coordinator.state != VpnState.CONNECTING -> {
++                            tunFailoverTracker.resetSession()
++                            coordinator.start(useFreshScan = fresh, preCapturedEpoch = enqueueEpoch)
+                         }
+-                    } finally {
+-                        startCommandPending = false
+                     }
+                 }
+             }
+             ACTION_RESTART_TUN_ONLY -> {
+-                if (!isForegroundStarted) {
+-                    startForegroundCompat(buildNotification(getString(R.string.status_connected), isPaused = false))
+-                }
+                 serviceScope.launch {
+                     val settings = ServiceLocator.settingsRepository.getSettings()
+                     if (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.RECOVERING) {
+@@ -385,7 +350,6 @@ class NovaVpnService : VpnService() {
+                 }
+             }
+             ACTION_STOP -> {
+-                startCommandPending = false
+                 if (stopStartedElapsedMs == 0L) {
+                     stopStartedElapsedMs = SystemClock.elapsedRealtime()
+                 }
+@@ -405,11 +369,6 @@ class NovaVpnService : VpnService() {
+                 initiateIntentionalStop(DropReason.USER_DISCONNECTED)
+             }
+             ACTION_PAUSE -> {
+-                if (!isForegroundStarted) {
+-                    startForegroundCompat(
+-                        buildNotification(getString(R.string.status_paused_tap_to_resume), isPaused = true)
+-                    )
+-                }
+                 reconnectJob?.cancel()
+                 reconnectJob = null
+                 telemetryJob?.cancel()
+@@ -421,28 +380,19 @@ class NovaVpnService : VpnService() {
+                 }
+             }
+             ACTION_RESUME -> {
+-                if (!isForegroundStarted) {
+-                    startForegroundCompat(buildNotification(getString(R.string.status_connecting), isPaused = false))
+-                }
+                 serviceScope.launch {
+                     coordinator.resume()
+                 }
+             }
+             null -> {
+-                // Service restarted by OS (START_STICKY): promote to foreground synchronously first
+-                startCommandPending = true
+-                startForegroundCompat(buildNotification(getString(R.string.status_connecting), isPaused = false))
++                // Service restarted by OS (START_STICKY)
+                 serviceScope.launch {
+-                    try {
+-                        val settings = ServiceLocator.settingsRepository.getSettings()
+-                        if (settings.wasVpnActiveBeforeKill) {
+-                            LogRepository.i("NovaVpnService", "Restoring tunnel after process kill")
+-                            coordinator.start(useFreshScan = false)
+-                        } else {
+-                            stopForegroundAndSelf()
+-                        }
+-                    } finally {
+-                        startCommandPending = false
++                    val settings = ServiceLocator.settingsRepository.getSettings()
++                    if (settings.wasVpnActiveBeforeKill) {
++                        LogRepository.i("NovaVpnService", "Restoring tunnel after process kill")
++                        coordinator.start(useFreshScan = false)
++                    } else {
++                        stopForegroundAndSelf()
+                     }
+                 }
+             }
+@@ -483,40 +433,21 @@ class NovaVpnService : VpnService() {
+     override fun onTaskRemoved(rootIntent: Intent?) {
+         super.onTaskRemoved(rootIntent)
+         val state = if (::coordinator.isInitialized) coordinator.state else VpnState.DISCONNECTED
+-        val isStopping = ::coordinator.isInitialized && coordinator.isUserStopping
+-        if (shouldKeepAliveOnTaskRemoved(state, isStopping) || (startCommandPending && !isStopping)) {
+-            LogRepository.i(
+-                "NovaVpnService",
+-                "Task removed while state=${state.name} (startPending=$startCommandPending); keeping VPN tunnel alive in foreground"
+-            )
+-            if (!isForegroundStarted) {
+-                val statusText = when (state) {
+-                    VpnState.PAUSED -> getString(R.string.status_paused_tap_to_resume)
+-                    VpnState.CONNECTING -> getString(R.string.status_connecting)
+-                    VpnState.RECONNECTING -> getString(R.string.status_reconnecting)
+-                    VpnState.RECOVERING -> getString(R.string.status_recovering)
+-                    else -> getString(R.string.status_connected)
+-                }
+-                startForegroundCompat(buildNotification(statusText, isPaused = state == VpnState.PAUSED))
++        LogRepository.i("NovaVpnService", "Task removed while state=${state.name}; running idempotent teardown")
++        if (state != VpnState.DISCONNECTED && state != VpnState.ERROR) {
++            if (stopStartedElapsedMs == 0L) {
++                stopStartedElapsedMs = SystemClock.elapsedRealtime()
+             }
+-            return
+-        }
+-        if (isStopping) {
+-            LogRepository.i("NovaVpnService", "Task removed while stop is already in progress; letting teardown finish")
+-            return
++            initiateIntentionalStop(DropReason.USER_DISCONNECTED)
++        } else {
++            removeForegroundNotificationAndCancel()
+         }
+-        LogRepository.i("NovaVpnService", "Task removed while idle (state=${state.name}); stopping idle service")
+-        stopForegroundAndSelf()
+     }
+ 
+     override fun onDestroy() {
+         if (activeInstance === this) {
+             activeInstance = null
+         }
+-        LogRepository.onNewLogEntry = null
+-        runCatching { ServiceLocator.vpnController.attachIpcServer(null) }
+-        runCatching { ipcServer.destroy() }
+-        runCatching { VpnRuntimeSnapshotStore.clear(applicationContext) }
+         markIntentionalStopImmediate()
+         unregisterNetworkCallback()
+         cancelBackgroundJobs()
+@@ -574,7 +505,6 @@ class NovaVpnService : VpnService() {
+     }
+ 
+     private fun markIntentionalStopImmediate() {
+-        startCommandPending = false
+         commandGeneration.incrementAndGet()
+         if (::coordinator.isInitialized) {
+             coordinator.requestStop()
+@@ -805,7 +735,6 @@ class NovaVpnService : VpnService() {
+                 useFreshScan: Boolean,
+                 isUserStopping: () -> Boolean
+             ): TunnelLifecycleCoordinator.CoreStepResult {
+-                runCatchingCancellable { ServiceLocator.geoResourceRepository.loadInitial() }
+                 val settings = settingsRepo.getSettings()
+                 val profile = settingsRepo.getActiveProfile()
+                 val networkKey = ConnectivityHelper.currentNetworkKey(applicationContext)
+@@ -2263,7 +2192,6 @@ class NovaVpnService : VpnService() {
+         const val ACTION_STOP = "app.novavpn.ACTION_STOP"
+         const val ACTION_PAUSE = "app.novavpn.ACTION_PAUSE"
+         const val ACTION_RESUME = "app.novavpn.ACTION_RESUME"
+-        const val ACTION_BIND_IPC = "app.novavpn.ACTION_BIND_IPC"
+         const val EXTRA_FRESH_SCAN = "extra_fresh_scan"
+         const val EXTRA_FORCE_FRESH_TUN = "extra_force_fresh_tun"
+         private const val NOTIFICATION_ID = 4201
+@@ -2275,13 +2203,5 @@ class NovaVpnService : VpnService() {
+         fun markActiveStopRequested() {
+             activeInstance?.markIntentionalStopImmediate()
+         }
+-
+-        internal fun shouldKeepAliveOnTaskRemoved(
+-            state: VpnState,
+-            isUserStopping: Boolean
+-        ): Boolean {
+-            if (isUserStopping) return false
+-            return state != VpnState.DISCONNECTED && state != VpnState.ERROR
+-        }
+     }
+ }
+diff --git a/app/src/main/java/app/novavpn/service/NovaVpnWidgetProvider.kt b/app/src/main/java/app/novavpn/service/NovaVpnWidgetProvider.kt
+index 84dbf0c..99ede91 100644
+--- a/app/src/main/java/app/novavpn/service/NovaVpnWidgetProvider.kt
++++ b/app/src/main/java/app/novavpn/service/NovaVpnWidgetProvider.kt
+@@ -17,7 +17,6 @@ class NovaVpnWidgetProvider : AppWidgetProvider() {
+     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+         if (DevicePlatform.isTv(context)) return
+         ServiceLocator.init(context.applicationContext)
+-        ServiceLocator.vpnController.refreshStatusFromSnapshot()
+         val status = ServiceLocator.vpnController.status.value
+ 
+         val statusText = when (status.state) {
+diff --git a/app/src/main/java/app/novavpn/service/NovaWidgetActionReceiver.kt b/app/src/main/java/app/novavpn/service/NovaWidgetActionReceiver.kt
+index fc975b3..2832d4d 100644
+--- a/app/src/main/java/app/novavpn/service/NovaWidgetActionReceiver.kt
++++ b/app/src/main/java/app/novavpn/service/NovaWidgetActionReceiver.kt
+@@ -20,7 +20,6 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
+         if (intent.action != ACTION_WIDGET_TOGGLE) return
+         ServiceLocator.init(context.applicationContext)
+         val controller = ServiceLocator.vpnController
+-        controller.refreshStatusFromSnapshot()
+         val state = controller.status.value.state
+ 
+         if (state == VpnState.DISCONNECTED || state == VpnState.ERROR || state == VpnState.PAUSED) {
+diff --git a/app/src/main/java/app/novavpn/service/VpnController.kt b/app/src/main/java/app/novavpn/service/VpnController.kt
+index e982d7b..9884391 100644
+--- a/app/src/main/java/app/novavpn/service/VpnController.kt
++++ b/app/src/main/java/app/novavpn/service/VpnController.kt
+@@ -1,26 +1,17 @@
+ package app.novavpn.service
+ 
+ import android.appwidget.AppWidgetManager
+-import android.content.BroadcastReceiver
+ import android.content.ComponentName
+ import android.content.Context
+ import android.content.Intent
+-import android.content.IntentFilter
+-import android.content.ServiceConnection
+ import android.net.TrafficStats
+ import android.net.VpnService
+ import android.os.Build
+-import android.os.Handler
+-import android.os.IBinder
+-import android.os.Looper
+-import android.os.Message
+-import android.os.Messenger
+ import android.os.Process
+ import android.os.SystemClock
+ import android.service.quicksettings.TileService
+ import androidx.core.content.ContextCompat
+ import app.novavpn.core.DevicePlatform
+-import app.novavpn.core.ProcessUtils
+ import app.novavpn.core.SessionProxyAuth
+ import app.novavpn.core.net.ConnectivityHelper
+ import app.novavpn.core.net.DiagnosticsEngine
+@@ -78,10 +69,8 @@ class VpnController(
+     private val settingsRepo: SettingsRepository,
+     private val statsRepo: StatsRepository,
+     private val diagnostics: DiagnosticsEngine,
+-    private val orchestrator: TunnelStartOrchestrator,
+-    private val isVpnProcess: Boolean = false
++    private val orchestrator: TunnelStartOrchestrator
+ ) {
+-    private val useRemoteVpnIpc = !isVpnProcess && !ProcessUtils.isRobolectricRuntime()
+     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+         LogRepository.e("VpnController", "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message}")
+     }
+@@ -104,96 +93,9 @@ class VpnController(
+     private val _userNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)
+     val userNotices: SharedFlow<String> = _userNotices.asSharedFlow()
+ 
+-    @Volatile
+-    private var ipcServer: VpnIpcServer? = null
+-
+-    @Volatile
+-    private var outboundIpcMessenger: Messenger? = null
+-
+-    @Volatile
+-    private var isIpcBound: Boolean = false
+-
+-    private val ipcIncomingHandler = object : Handler(Looper.getMainLooper()) {
+-        override fun handleMessage(msg: Message) {
+-            val bundle = msg.data
+-            when (msg.what) {
+-                VpnIpcProtocol.MSG_STATUS_UPDATE -> {
+-                    val raw = bundle.getString(VpnIpcProtocol.KEY_STATUS_JSON) ?: return
+-                    val parsed = runCatching {
+-                        VpnIpcProtocol.json.decodeFromString<VpnRuntimeStatus>(raw)
+-                    }.getOrNull() ?: return
+-                    applySyncedRemoteStatus(parsed)
+-                }
+-                VpnIpcProtocol.MSG_SPEED_HISTORY -> {
+-                    val down = bundle.getLongArray(VpnIpcProtocol.KEY_SPEED_DOWN) ?: return
+-                    val up = bundle.getLongArray(VpnIpcProtocol.KEY_SPEED_UP) ?: return
+-                    val count = minOf(down.size, up.size)
+-                    val list = List(count) { idx -> down[idx] to up[idx] }
+-                    _speedHistory.value = list
+-                }
+-                VpnIpcProtocol.MSG_USER_NOTICE -> {
+-                    val notice = bundle.getString(VpnIpcProtocol.KEY_NOTICE) ?: return
+-                    if (notice.isNotBlank()) {
+-                        _userNotices.tryEmit(notice)
+-                    }
+-                }
+-                VpnIpcProtocol.MSG_LOG_BATCH -> {
+-                    val raw = bundle.getString(VpnIpcProtocol.KEY_LOGS_JSON) ?: return
+-                    val entries = runCatching {
+-                        VpnIpcProtocol.json.decodeFromString<List<app.novavpn.domain.model.LogEntry>>(raw)
+-                    }.getOrNull() ?: return
+-                    LogRepository.mergeRemoteEntries(entries)
+-                }
+-                VpnIpcProtocol.MSG_LOG_ENTRY -> {
+-                    val raw = bundle.getString(VpnIpcProtocol.KEY_LOGS_JSON) ?: return
+-                    val entry = runCatching {
+-                        VpnIpcProtocol.json.decodeFromString<app.novavpn.domain.model.LogEntry>(raw)
+-                    }.getOrNull() ?: return
+-                    LogRepository.mergeRemoteEntries(listOf(entry))
+-                }
+-                else -> super.handleMessage(msg)
+-            }
+-        }
+-    }
+-
+-    private val clientIpcMessenger by lazy { Messenger(ipcIncomingHandler) }
+-
+-    private val ipcConnection = object : ServiceConnection {
+-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+-            val remote = Messenger(service)
+-            outboundIpcMessenger = remote
+-            sendIpcCommand(VpnIpcProtocol.MSG_REGISTER_CLIENT, includeReplyTo = true)
+-        }
+-
+-        override fun onServiceDisconnected(name: ComponentName?) {
+-            outboundIpcMessenger = null
+-            isIpcBound = false
+-            handleRemoteDisconnectIfProcessDead()
+-        }
+-
+-        override fun onBindingDied(name: ComponentName?) {
+-            outboundIpcMessenger = null
+-            isIpcBound = false
+-            handleRemoteDisconnectIfProcessDead()
+-        }
+-    }
+-
+-    init {
+-        if (useRemoteVpnIpc) {
+-            refreshStatusFromSnapshot()
+-            registerIpcReadyReceiver()
+-            ensureIpcBound()
+-        }
+-    }
+-
+-    internal fun attachIpcServer(server: VpnIpcServer?) {
+-        ipcServer = server
+-    }
+-
+     internal fun emitUserNotice(message: String) {
+         if (message.isNotBlank()) {
+             _userNotices.tryEmit(message)
+-            ipcServer?.publishNotice(message)
+         }
+     }
+ 
+@@ -266,7 +168,7 @@ class VpnController(
+                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
+                 ToggleAction.DISCONNECT -> {
+                     proxyUserCancelled = true
+-                    requestRemoteOrLocalStopSignal()
++                    NovaVpnService.markActiveStopRequested()
+                     proxyProcessManager.markIntentionalStop()
+                     proxyProcessManager.forceAbort()
+                     disconnectInternal(DropReason.USER_DISCONNECTED)
+@@ -285,7 +187,7 @@ class VpnController(
+ 
+     fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
+         proxyUserCancelled = true
+-        requestRemoteOrLocalStopSignal()
++        NovaVpnService.markActiveStopRequested()
+         proxyProcessManager.markIntentionalStop()
+         proxyProcessManager.forceAbort()
+         scope.launch { disconnectInternal(reason) }
+@@ -342,7 +244,7 @@ class VpnController(
+                 return@launch
+             }
+             if (previousMode == VpnMode.VPN) {
+-                requestRemoteOrLocalStopSignal()
++                NovaVpnService.markActiveStopRequested()
+                 sendServiceAction(NovaVpnService.ACTION_STOP)
+                 var waitedMs = 0L
+                 while (waitedMs < 3_000L) {
+@@ -527,7 +429,7 @@ class VpnController(
+ 
+     private suspend fun disconnectInternal(reason: DropReason) = stateMutex.withLock {
+         pendingSettingsReconnect = null
+-        requestRemoteOrLocalStopSignal()
++        NovaVpnService.markActiveStopRequested()
+         val settings = settingsRepo.getSettings()
+         if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
+             sendServiceAction(NovaVpnService.ACTION_STOP)
+@@ -732,39 +634,6 @@ class VpnController(
+         val before = _status.value
+         val after = transform(before)
+         _status.value = after
+-        if (!useRemoteVpnIpc) {
+-            ipcServer?.publishStatus(after)
+-            val shouldPersistSnapshot = after.state != before.state ||
+-                after.activeRoute != before.activeRoute ||
+-                after.activeTunEngine != before.activeTunEngine ||
+-                after.exitIp != before.exitIp ||
+-                after.socksPort != before.socksPort ||
+-                after.sessionProxyUser != before.sessionProxyUser
+-            if (shouldPersistSnapshot && !ProcessUtils.isRobolectricRuntime()) {
+-                if (after.state == VpnState.DISCONNECTED) {
+-                    VpnRuntimeSnapshotStore.clear(context)
+-                } else {
+-                    VpnRuntimeSnapshotStore.write(context, after)
+-                }
+-            }
+-        }
+-        onStatusUpdated(before, after)
+-    }
+-
+-    private fun applySyncedRemoteStatus(after: VpnRuntimeStatus) {
+-        val before = _status.value
+-        _status.value = after
+-        val user = after.sessionProxyUser
+-        val pass = after.sessionProxyPass
+-        currentSessionAuth = if (!user.isNullOrBlank() && !pass.isNullOrBlank()) {
+-            SessionProxyAuth(user, pass)
+-        } else {
+-            null
+-        }
+-        onStatusUpdated(before, after)
+-    }
+-
+-    private fun onStatusUpdated(before: VpnRuntimeStatus, after: VpnRuntimeStatus) {
+         if ((after.exitIp != null && after.exitIp != before.exitIp) ||
+             (after.pingMs != null && after.pingMs != before.pingMs)
+         ) {
+@@ -795,100 +664,12 @@ class VpnController(
+     }
+ 
+     internal fun updateSmartProbeStatus(label: String?) {
+-        updateRuntimeStatus { it.copy(smartProbeStatus = label) }
++        _status.update { it.copy(smartProbeStatus = label) }
+     }
+ 
+     internal fun pushSpeedSample(downBps: Long, upBps: Long) {
+-        val updated = (_speedHistory.value + (downBps to upBps)).takeLast(30)
+-        _speedHistory.value = updated
+-        ipcServer?.publishSpeedHistory(updated)
+-    }
+-
+-    fun refreshStatusFromSnapshot() {
+-        if (!useRemoteVpnIpc) return
+-        val live = VpnRuntimeSnapshotStore.readLiveStatus(context)
+-        if (live != null) {
+-            applySyncedRemoteStatus(live)
+-        }
+-        ensureIpcBound()
+-    }
+-
+-    fun clearLogs() {
+-        LogRepository.clear()
+-        if (useRemoteVpnIpc) {
+-            sendIpcCommand(VpnIpcProtocol.MSG_CLEAR_LOGS, includeReplyTo = false)
+-        }
+-    }
+-
+-    private fun requestRemoteOrLocalStopSignal() {
+-        NovaVpnService.markActiveStopRequested()
+-        if (useRemoteVpnIpc) {
+-            sendIpcCommand(VpnIpcProtocol.MSG_MARK_STOP_REQUESTED, includeReplyTo = false)
+-        }
+-    }
+-
+-    private fun handleRemoteDisconnectIfProcessDead() {
+-        if (!useRemoteVpnIpc) return
+-        val live = VpnRuntimeSnapshotStore.readLiveStatus(context)
+-        if (live == null && _status.value.state != VpnState.DISCONNECTED) {
+-            _status.update {
+-                it.copy(
+-                    state = VpnState.DISCONNECTED,
+-                    activeTunEngine = TunEngineType.NONE,
+-                    downSpeedBps = 0L,
+-                    upSpeedBps = 0L,
+-                    waitingForNetwork = false,
+-                    optimizingConnection = false,
+-                    applyingChanges = false,
+-                    sessionProxyUser = null,
+-                    sessionProxyPass = null
+-                )
+-            }
+-            notifySystemSurfaces()
+-        }
+-    }
+-
+-    private fun registerIpcReadyReceiver() {
+-        val filter = IntentFilter(VpnIpcProtocol.ACTION_VPN_IPC_READY)
+-        val receiver = object : BroadcastReceiver() {
+-            override fun onReceive(ctx: Context?, intent: Intent?) {
+-                refreshStatusFromSnapshot()
+-                ensureIpcBound(forceRebind = true)
+-            }
+-        }
+-        runCatching {
+-            ContextCompat.registerReceiver(
+-                context,
+-                receiver,
+-                filter,
+-                ContextCompat.RECEIVER_NOT_EXPORTED
+-            )
+-        }
+-    }
+-
+-    private fun ensureIpcBound(forceRebind: Boolean = false) {
+-        if (!useRemoteVpnIpc) return
+-        if (outboundIpcMessenger != null && !forceRebind) return
+-        if (isIpcBound && !forceRebind) return
+-        val bindIntent = Intent(context, NovaVpnService::class.java).apply {
+-            action = NovaVpnService.ACTION_BIND_IPC
+-        }
+-        runCatching {
+-            val bound = context.bindService(bindIntent, ipcConnection, 0)
+-            isIpcBound = bound
+-        }
+-    }
+-
+-    private fun sendIpcCommand(what: Int, includeReplyTo: Boolean) {
+-        val target = outboundIpcMessenger ?: return
+-        val msg = Message.obtain(null, what).apply {
+-            if (includeReplyTo) {
+-                replyTo = clientIpcMessenger
+-            }
+-        }
+-        runCatching { target.send(msg) }.onFailure {
+-            outboundIpcMessenger = null
+-            isIpcBound = false
++        _speedHistory.update { existing ->
++            (existing + (downBps to upBps)).takeLast(30)
+         }
+     }
+ 
+@@ -923,7 +704,6 @@ class VpnController(
+             }
+         } else {
+             ContextCompat.startForegroundService(context, intent)
+-            ensureIpcBound(forceRebind = true)
+         }
+     }
+ 
+diff --git a/app/src/main/java/app/novavpn/service/VpnIpcBridge.kt b/app/src/main/java/app/novavpn/service/VpnIpcBridge.kt
+deleted file mode 100644
+index 05550c1..0000000
+--- a/app/src/main/java/app/novavpn/service/VpnIpcBridge.kt
++++ /dev/null
+@@ -1,239 +0,0 @@
+-package app.novavpn.service
+-
+-import android.content.Context
+-import android.os.Bundle
+-import android.os.Handler
+-import android.os.IBinder
+-import android.os.Looper
+-import android.os.Message
+-import android.os.Messenger
+-import android.os.Process
+-import android.os.RemoteException
+-import app.novavpn.core.ProcessUtils
+-import app.novavpn.data.log.LogRepository
+-import app.novavpn.domain.model.LogEntry
+-import app.novavpn.domain.model.VpnRuntimeStatus
+-import app.novavpn.domain.model.VpnState
+-import kotlinx.serialization.Serializable
+-import kotlinx.serialization.encodeToString
+-import kotlinx.serialization.json.Json
+-import java.io.File
+-import java.util.concurrent.CopyOnWriteArraySet
+-
+-@Serializable
+-data class VpnRuntimeSnapshot(
+-    val vpnPid: Int,
+-    val updatedAtMs: Long,
+-    val status: VpnRuntimeStatus
+-)
+-
+-object VpnIpcProtocol {
+-    const val ACTION_VPN_IPC_READY = "app.novavpn.internal.ACTION_VPN_IPC_READY"
+-
+-    const val MSG_REGISTER_CLIENT = 1
+-    const val MSG_UNREGISTER_CLIENT = 2
+-    const val MSG_MARK_STOP_REQUESTED = 3
+-    const val MSG_CLEAR_LOGS = 4
+-
+-    const val MSG_STATUS_UPDATE = 101
+-    const val MSG_SPEED_HISTORY = 102
+-    const val MSG_USER_NOTICE = 103
+-    const val MSG_LOG_BATCH = 104
+-    const val MSG_LOG_ENTRY = 105
+-
+-    const val KEY_STATUS_JSON = "status_json"
+-    const val KEY_SPEED_DOWN = "speed_down"
+-    const val KEY_SPEED_UP = "speed_up"
+-    const val KEY_NOTICE = "notice"
+-    const val KEY_LOGS_JSON = "logs_json"
+-
+-    val json: Json = Json {
+-        ignoreUnknownKeys = true
+-        encodeDefaults = true
+-        coerceInputValues = true
+-    }
+-}
+-
+-object VpnRuntimeSnapshotStore {
+-    private const val FILE_NAME = "vpn_runtime_snapshot.json"
+-    private val fileLock = Any()
+-
+-    fun write(context: Context, status: VpnRuntimeStatus) {
+-        val file = File(context.filesDir, FILE_NAME)
+-        val tmp = File(context.filesDir, "$FILE_NAME.tmp")
+-        val payload = VpnRuntimeSnapshot(
+-            vpnPid = Process.myPid(),
+-            updatedAtMs = System.currentTimeMillis(),
+-            status = status
+-        )
+-        val encoded = VpnIpcProtocol.json.encodeToString(payload)
+-        synchronized(fileLock) {
+-            runCatching {
+-                tmp.writeText(encoded)
+-                if (!tmp.renameTo(file)) {
+-                    file.writeText(encoded)
+-                    tmp.delete()
+-                }
+-            }
+-        }
+-    }
+-
+-    fun clear(context: Context) {
+-        synchronized(fileLock) {
+-            runCatching { File(context.filesDir, FILE_NAME).delete() }
+-            runCatching { File(context.filesDir, "$FILE_NAME.tmp").delete() }
+-        }
+-    }
+-
+-    fun readLiveStatus(context: Context): VpnRuntimeStatus? {
+-        val file = File(context.filesDir, FILE_NAME)
+-        if (!file.isFile) return null
+-        val raw = synchronized(fileLock) {
+-            runCatching { file.readText() }.getOrNull()
+-        } ?: return null
+-        val snapshot = runCatching {
+-            VpnIpcProtocol.json.decodeFromString<VpnRuntimeSnapshot>(raw)
+-        }.getOrNull() ?: return null
+-        if (!ProcessUtils.isRemoteVpnProcessAlive(snapshot.vpnPid)) {
+-            clear(context)
+-            return null
+-        }
+-        return if (snapshot.status.state == VpnState.DISCONNECTED) null else snapshot.status
+-    }
+-}
+-
+-class VpnIpcServer(
+-    private val currentStatus: () -> VpnRuntimeStatus,
+-    private val currentSpeedHistory: () -> List<Pair<Long, Long>>,
+-    private val onMarkStopRequested: () -> Unit,
+-    private val onClearLogsRequested: () -> Unit
+-) {
+-    private val clients = CopyOnWriteArraySet<Messenger>()
+-
+-    private val incomingHandler = object : Handler(Looper.getMainLooper()) {
+-        override fun handleMessage(msg: Message) {
+-            when (msg.what) {
+-                VpnIpcProtocol.MSG_REGISTER_CLIENT -> {
+-                    val replyTo = msg.replyTo ?: return
+-                    clients.add(replyTo)
+-                    sendStatusTo(replyTo, currentStatus())
+-                    sendSpeedHistoryTo(replyTo, currentSpeedHistory())
+-                    val logs = LogRepository.snapshot().takeLast(400)
+-                    if (logs.isNotEmpty()) {
+-                        sendMessageTo(replyTo, buildLogBatchMessage(logs))
+-                    }
+-                }
+-                VpnIpcProtocol.MSG_UNREGISTER_CLIENT -> {
+-                    msg.replyTo?.let { clients.remove(it) }
+-                }
+-                VpnIpcProtocol.MSG_MARK_STOP_REQUESTED -> {
+-                    onMarkStopRequested()
+-                }
+-                VpnIpcProtocol.MSG_CLEAR_LOGS -> {
+-                    onClearLogsRequested()
+-                }
+-                else -> super.handleMessage(msg)
+-            }
+-        }
+-    }
+-
+-    private val serverMessenger = Messenger(incomingHandler)
+-
+-    val binder: IBinder
+-        get() = serverMessenger.binder
+-
+-    fun publishStatus(status: VpnRuntimeStatus) {
+-        if (clients.isEmpty()) return
+-        val encoded = runCatching { VpnIpcProtocol.json.encodeToString(status) }.getOrNull() ?: return
+-        broadcast {
+-            Message.obtain(null, VpnIpcProtocol.MSG_STATUS_UPDATE).apply {
+-                data = Bundle().apply { putString(VpnIpcProtocol.KEY_STATUS_JSON, encoded) }
+-            }
+-        }
+-    }
+-
+-    fun publishSpeedHistory(history: List<Pair<Long, Long>>) {
+-        if (clients.isEmpty()) return
+-        val down = LongArray(history.size) { idx -> history[idx].first }
+-        val up = LongArray(history.size) { idx -> history[idx].second }
+-        broadcast {
+-            Message.obtain(null, VpnIpcProtocol.MSG_SPEED_HISTORY).apply {
+-                data = Bundle().apply {
+-                    putLongArray(VpnIpcProtocol.KEY_SPEED_DOWN, down)
+-                    putLongArray(VpnIpcProtocol.KEY_SPEED_UP, up)
+-                }
+-            }
+-        }
+-    }
+-
+-    fun publishNotice(message: String) {
+-        if (clients.isEmpty() || message.isBlank()) return
+-        broadcast {
+-            Message.obtain(null, VpnIpcProtocol.MSG_USER_NOTICE).apply {
+-                data = Bundle().apply { putString(VpnIpcProtocol.KEY_NOTICE, message) }
+-            }
+-        }
+-    }
+-
+-    fun publishLog(entry: LogEntry) {
+-        if (clients.isEmpty()) return
+-        val encoded = runCatching { VpnIpcProtocol.json.encodeToString(entry) }.getOrNull() ?: return
+-        broadcast {
+-            Message.obtain(null, VpnIpcProtocol.MSG_LOG_ENTRY).apply {
+-                data = Bundle().apply { putString(VpnIpcProtocol.KEY_LOGS_JSON, encoded) }
+-            }
+-        }
+-    }
+-
+-    fun destroy() {
+-        clients.clear()
+-        incomingHandler.removeCallbacksAndMessages(null)
+-    }
+-
+-    private fun sendStatusTo(target: Messenger, status: VpnRuntimeStatus) {
+-        val encoded = runCatching { VpnIpcProtocol.json.encodeToString(status) }.getOrNull() ?: return
+-        sendMessageTo(
+-            target,
+-            Message.obtain(null, VpnIpcProtocol.MSG_STATUS_UPDATE).apply {
+-                data = Bundle().apply { putString(VpnIpcProtocol.KEY_STATUS_JSON, encoded) }
+-            }
+-        )
+-    }
+-
+-    private fun sendSpeedHistoryTo(target: Messenger, history: List<Pair<Long, Long>>) {
+-        val down = LongArray(history.size) { idx -> history[idx].first }
+-        val up = LongArray(history.size) { idx -> history[idx].second }
+-        sendMessageTo(
+-            target,
+-            Message.obtain(null, VpnIpcProtocol.MSG_SPEED_HISTORY).apply {
+-                data = Bundle().apply {
+-                    putLongArray(VpnIpcProtocol.KEY_SPEED_DOWN, down)
+-                    putLongArray(VpnIpcProtocol.KEY_SPEED_UP, up)
+-                }
+-            }
+-        )
+-    }
+-
+-    private fun buildLogBatchMessage(entries: List<LogEntry>): Message {
+-        val encoded = runCatching { VpnIpcProtocol.json.encodeToString(entries) }.getOrNull() ?: "[]"
+-        return Message.obtain(null, VpnIpcProtocol.MSG_LOG_BATCH).apply {
+-            data = Bundle().apply { putString(VpnIpcProtocol.KEY_LOGS_JSON, encoded) }
+-        }
+-    }
+-
+-    private inline fun broadcast(createMsg: () -> Message) {
+-        for (client in clients) {
+-            sendMessageTo(client, createMsg())
+-        }
+-    }
+-
+-    private fun sendMessageTo(client: Messenger, msg: Message) {
+-        try {
+-            client.send(msg)
+-        } catch (_: RemoteException) {
+-            clients.remove(client)
+-        } catch (_: Throwable) {
+-            clients.remove(client)
+-        }
+-    }
+-}
+diff --git a/app/src/main/java/app/novavpn/ui/NovaVpnViewModel.kt b/app/src/main/java/app/novavpn/ui/NovaVpnViewModel.kt
+index 0e0b951..dabfb82 100644
+--- a/app/src/main/java/app/novavpn/ui/NovaVpnViewModel.kt
++++ b/app/src/main/java/app/novavpn/ui/NovaVpnViewModel.kt
+@@ -1620,7 +1620,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
+     }
+ 
+     fun clearLogs() {
+-        vpnController.clearLogs()
++        LogRepository.clear()
+     }
+ 
+     fun clearUsageStats() {
+diff --git a/app/src/test/java/app/novavpn/service/NovaVpnServiceTaskRemovalTest.kt b/app/src/test/java/app/novavpn/service/NovaVpnServiceTaskRemovalTest.kt
+deleted file mode 100644
+index 8f56310..0000000
+--- a/app/src/test/java/app/novavpn/service/NovaVpnServiceTaskRemovalTest.kt
++++ /dev/null
+@@ -1,120 +0,0 @@
+-package app.novavpn.service
+-
+-import app.novavpn.domain.model.LogEntry
+-import app.novavpn.domain.model.LogLevel
+-import app.novavpn.domain.model.RouteChain
+-import app.novavpn.domain.model.TunEngineType
+-import app.novavpn.domain.model.VpnRuntimeStatus
+-import app.novavpn.domain.model.VpnState
+-import kotlinx.serialization.encodeToString
+-import org.junit.Assert.assertEquals
+-import org.junit.Assert.assertFalse
+-import org.junit.Assert.assertTrue
+-import org.junit.Test
+-import java.io.File
+-
+-class NovaVpnServiceTaskRemovalTest {
+-
+-    private fun locateRepoFile(relativePath: String): File {
+-        val candidates = listOf(
+-            File(relativePath),
+-            File("..", relativePath),
+-            File("../..", relativePath)
+-        )
+-        return candidates.firstOrNull { it.isFile }
+-            ?: error("Could not locate $relativePath from working dir ${File(".").absolutePath}")
+-    }
+-
+-    @Test
+-    fun `keeps VPN alive when task is removed in any active or paused state`() {
+-        val activeStates = listOf(
+-            VpnState.CONNECTING,
+-            VpnState.CONNECTED,
+-            VpnState.RECONNECTING,
+-            VpnState.RECOVERING,
+-            VpnState.PAUSED
+-        )
+-        for (state in activeStates) {
+-            assertTrue(
+-                "Expected VPN to stay alive on task removal when state=$state",
+-                NovaVpnService.shouldKeepAliveOnTaskRemoved(state, isUserStopping = false)
+-            )
+-            assertFalse(
+-                "Expected VPN not to stay alive when user is stopping even if state=$state",
+-                NovaVpnService.shouldKeepAliveOnTaskRemoved(state, isUserStopping = true)
+-            )
+-        }
+-
+-        assertFalse(
+-            NovaVpnService.shouldKeepAliveOnTaskRemoved(VpnState.DISCONNECTED, isUserStopping = false)
+-        )
+-        assertFalse(
+-            NovaVpnService.shouldKeepAliveOnTaskRemoved(VpnState.ERROR, isUserStopping = false)
+-        )
+-    }
+-
+-    @Test
+-    fun `manifest isolates NovaVpnService in vpn process and sets stopWithTask false`() {
+-        val manifest = locateRepoFile("app/src/main/AndroidManifest.xml").readText()
+-        val vpnServiceBlock = manifest.substringAfter("app.novavpn.service.NovaVpnService")
+-            .substringBefore("</service>")
+-        assertTrue(
+-            "NovaVpnService must declare android:process=\":vpn\" so closing main UI task cannot kill tunnel",
+-            vpnServiceBlock.contains("android:process=\":vpn\"")
+-        )
+-        assertTrue(
+-            "NovaVpnService must declare android:stopWithTask=\"false\"",
+-            vpnServiceBlock.contains("android:stopWithTask=\"false\"")
+-        )
+-
+-        val serviceSrc = locateRepoFile("app/src/main/java/app/novavpn/service/NovaVpnService.kt").readText()
+-        val taskRemovedSection = serviceSrc.substringAfter("override fun onTaskRemoved(")
+-            .substringBefore("override fun onDestroy(")
+-        assertFalse(
+-            "onTaskRemoved must NOT tear down active VPN via initiateIntentionalStop",
+-            taskRemovedSection.contains("initiateIntentionalStop")
+-        )
+-        assertTrue(
+-            "onTaskRemoved must honor startCommandPending during initial startup window",
+-            taskRemovedSection.contains("startCommandPending")
+-        )
+-
+-        val nullActionSection = serviceSrc.substringAfter("null -> {")
+-            .substringBefore("return START_STICKY")
+-        val fgIndex = nullActionSection.indexOf("startForegroundCompat(")
+-        val launchIndex = nullActionSection.indexOf("serviceScope.launch")
+-        assertTrue(
+-            "START_STICKY null-intent restart must call startForegroundCompat synchronously before serviceScope.launch",
+-            fgIndex in 0 until launchIndex
+-        )
+-    }
+-
+-    @Test
+-    fun `ipc protocol round trips runtime status and log entries`() {
+-        val status = VpnRuntimeStatus(
+-            state = VpnState.CONNECTED,
+-            activeProfileName = "IR-MCI",
+-            activeRoute = RouteChain.AETHER,
+-            activeTunEngine = TunEngineType.SING_BOX_LIBBOX,
+-            socksPort = 10808,
+-            exitIp = "1.2.3.4",
+-            pingMs = 84
+-        )
+-        val decodedStatus = VpnIpcProtocol.json.decodeFromString<VpnRuntimeStatus>(
+-            VpnIpcProtocol.json.encodeToString(status)
+-        )
+-        assertEquals(status, decodedStatus)
+-
+-        val snapshot = VpnRuntimeSnapshot(vpnPid = 4321, updatedAtMs = 99_000L, status = status)
+-        val decodedSnapshot = VpnIpcProtocol.json.decodeFromString<VpnRuntimeSnapshot>(
+-            VpnIpcProtocol.json.encodeToString(snapshot)
+-        )
+-        assertEquals(snapshot, decodedSnapshot)
+-
+-        val log = LogEntry(timestampMs = 123456L, level = LogLevel.INFO, tag = "VPN", message = "ready")
+-        val decodedLog = VpnIpcProtocol.json.decodeFromString<LogEntry>(
+-            VpnIpcProtocol.json.encodeToString(log)
+-        )
+-        assertEquals(log, decodedLog)
+-    }
+-}
+diff --git a/docs/SINGBOX.md b/docs/SINGBOX.md
+index 50f4dc5..ba7ad2f 100644
+--- a/docs/SINGBOX.md
++++ b/docs/SINGBOX.md
+@@ -17,4 +17,4 @@
+    - `SingBoxTunEngine.isAvailable()` checks that `io.nekohasekai.libbox.Libbox` loads **and** `io.nekohasekai.libbox.StubMarker` fails to load. If `StubMarker` is present, `isAvailable()` returns `false` with reason `"libbox is only the compile stub (libbox.aar not bundled)"` and Nova cleanly falls back to `hev-socks5-tunnel`.
+ 
+ 4. **CI Build (`build-libbox`)**
+-   - `.github/workflows/android-ci.yml` runs the `build-libbox` job using `scripts/build-libbox.sh` (Go `1.25.5`, Android NDK `28.0.13004108`, `gomobile@v0.1.13`, build tags including `with_clash_api` for `sing-box v1.14.0`) to produce `app/libs/libbox.aar` before building release/debug APKs.
++   - `.github/workflows/android-ci.yml` runs the `build-libbox` job using `scripts/build-libbox.sh` (Go `1.23.1`, Android NDK `28.0.13004108`, `gomobile@v0.1.8`, build tags including `with_clash_api`) to produce `app/libs/libbox.aar` before building release/debug APKs.
+diff --git a/scripts/build-libbox.sh b/scripts/build-libbox.sh
+index 95f9541..e6173ab 100644
+--- a/scripts/build-libbox.sh
++++ b/scripts/build-libbox.sh
+@@ -5,16 +5,16 @@ set -euo pipefail
+ # Output: app/libs/libbox.aar (gitignored; bundled optionally by CI or local builds).
+ #
+ # Verified upstream toolchain for SagerNet/sing-box v1.14.0:
+-#   - Go 1.25.5+ (go.mod specifies `go 1.25.5`)
+-#   - SagerNet/gomobile v0.1.13 (Makefile `lib_install` pins @v0.1.13)
++#   - Go 1.23.1+ (go.mod specifies `go 1.23.1`)
++#   - SagerNet/gomobile v0.1.8 (Makefile `lib_install` pins @v0.1.8)
+ #   - Android SDK + NDK 28.0.13004108 (via ANDROID_NDK_HOME or ANDROID_HOME/ndk/28.0.13004108)
+ #   - Java 17+ (`openjdk 17`)
+ 
+ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ OUT_AAR="${ROOT_DIR}/app/libs/libbox.aar"
+ SING_BOX_REF="${SING_BOX_REF:-v1.14.0}"
+-GOMOBILE_REF="${GOMOBILE_REF:-v0.1.13}"
+-BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0}"
++GOMOBILE_REF="${GOMOBILE_REF:-v0.1.8}"
++BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack}"
+ 
+ if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD:-false}" != "true" ]]; then
+   echo "==> ${OUT_AAR} already exists (set FORCE_REBUILD=true to overwrite)."
+@@ -24,7 +24,7 @@ if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD:-false}" != "true" ]]; then
+ fi
+ 
+ if ! command -v go >/dev/null 2>&1; then
+-  echo "ERROR: Go toolchain not found. Install Go 1.25.5+ first." >&2
++  echo "ERROR: Go toolchain not found. Install Go 1.23.1+ first." >&2
+   exit 1
+ fi
+ 
+@@ -63,7 +63,6 @@ mkdir -p "$(dirname "${OUT_AAR}")"
+ (
+   cd "${WORK_DIR}/sing-box"
+   echo "==> Compiling libbox.aar (arm64-v8a, armeabi-v7a, x86_64)..."
+-  SING_BOX_VERSION="${SING_BOX_REF#v}"
+   gomobile bind -v \
+     -target "android/arm64,android/arm,android/amd64" \
+     -androidapi 26 \
+@@ -71,7 +70,7 @@ mkdir -p "$(dirname "${OUT_AAR}")"
+     -libname=box \
+     -trimpath \
+     -buildvcs=false \
+-    -ldflags "-X github.com/sagernet/sing-box/constant.Version=${SING_BOX_VERSION} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,tlsunsafeekm=1 -s -w -buildid= -checklinkname=0" \
++    -ldflags "-X github.com/sagernet/sing-box/constant.Version=${SING_BOX_REF} -s -w -buildid= -checklinkname=0" \
+     -tags "${BUILD_TAGS}" \
+     -o "${OUT_AAR}" \
+     ./experimental/libbox

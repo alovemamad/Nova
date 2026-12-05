@@ -1,0 +1,31 @@
+Task in 2 steps. Do EXACTLY what is written. No refactoring, no improvements, no extra files.
+
+STEP 1 - Roll the project back to the stable v1.0.28 code.
+I attached "revert-to-1.0.28.patch.txt": a unified diff that turns the current code (v1.0.30) back into
+v1.0.28 (it was verified to apply cleanly on the current main and gives exactly v1.0.28).
+Apply it completely, file by file:
+- Lines starting with "-" are removed, "+" are added, context lines stay.
+- Files marked "new file mode" are created; files marked "deleted file mode" must be DELETED
+  (this includes VpnIpcBridge.kt, MultiProcessPreferencesStore.kt, ProcessUtils.kt, NovaVpnServiceTaskRemovalTest.kt
+  and the extra libbox-stub java files).
+- This also puts sing-box back to v1.12.25 / gomobile v0.1.8 / Go 1.23.1 in CI and scripts/build-libbox.sh,
+  removes android:process=":vpn" and android:stopWithTask from the manifest, and restores the old
+  TypedLibboxBridge and libbox stubs. This is intended. Do not "fix" or modernize any of it.
+- Leave app/version.properties and README.md untouched.
+- Do not skip any hunk, even if it looks like a downgrade.
+
+STEP 2 - After step 1, make this ONE fix.
+Problem: when the user swipes the app away from recent apps, the VPN turns off.
+Cause: in app/src/main/java/app/novavpn/service/NovaVpnService.kt, `onTaskRemoved(rootIntent: Intent?)`
+calls `initiateIntentionalStop(DropReason.USER_DISCONNECTED)` when state != DISCONNECTED/ERROR.
+Change only that function:
+- Keep `super.onTaskRemoved(rootIntent)`.
+- If state is not DISCONNECTED/ERROR: do NOT stop or tear down anything; only log
+  LogRepository.i("NovaVpnService", "Task removed while state=${state.name}; keeping VPN alive")
+- If state is DISCONNECTED or ERROR: keep calling removeForegroundNotificationAndCancel().
+- Also check MainActivity and NovaVpnViewModel for any onDestroy/onCleared that disconnects the VPN;
+  if one exists, remove only that call.
+- Do not add android:process or android:stopWithTask.
+
+Finally make sure everything compiles and unit tests pass (if a test asserts the old onTaskRemoved behavior,
+change only that assertion). Commit message: "revert to v1.0.28 + fix: keep VPN alive when app is swiped from recents".

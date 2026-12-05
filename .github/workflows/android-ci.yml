@@ -22,10 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     env:
-      SING_BOX_REF: v1.14.0
-      GOMOBILE_REF: v0.1.13
+      SING_BOX_REF: v1.12.25
+      GOMOBILE_REF: v0.1.8
       NDK_VERSION: 28.0.13004108
-      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0
+      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -36,10 +36,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Go 1.25.5
+      - name: Set up Go 1.23.1
         uses: actions/setup-go@v6
         with:
-          go-version: '1.25.5'
+          go-version: '1.23.1'
           cache: false
 
       - name: Install Android NDK (${{ env.NDK_VERSION }})
@@ -82,11 +82,11 @@ jobs:
             echo "ERROR: $SO_PATH was NOT built with with_clash_api"
             exit 1
           fi
-          if ! javap -cp "$TMP_DIR/classes.jar" io.nekohasekai.libbox.Libbox io.nekohasekai.libbox.CommandServer >/dev/null 2>&1; then
-            echo "ERROR: io.nekohasekai.libbox.Libbox/CommandServer missing from $AAR/classes.jar"
+          if ! javap -cp "$TMP_DIR/classes.jar" io.nekohasekai.libbox.Libbox >/dev/null 2>&1; then
+            echo "ERROR: io.nekohasekai.libbox.Libbox missing from $AAR/classes.jar"
             exit 1
           fi
-          echo "Verified with_clash_api in $SO_PATH and v1.14.0 Libbox/CommandServer in classes.jar"
+          echo "Verified with_clash_api in $SO_PATH and io.nekohasekai.libbox.Libbox in classes.jar"
 
       - name: Upload libbox.aar artifact
         if: steps.build.outcome == 'success'

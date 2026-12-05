@@ -5,16 +5,16 @@ set -euo pipefail
 # Output: app/libs/libbox.aar (gitignored; bundled optionally by CI or local builds).
 #
 # Verified upstream toolchain for SagerNet/sing-box v1.14.0:
-#   - Go 1.25.5+ (go.mod specifies `go 1.25.5`)
-#   - SagerNet/gomobile v0.1.13 (Makefile `lib_install` pins @v0.1.13)
+#   - Go 1.23.1+ (go.mod specifies `go 1.23.1`)
+#   - SagerNet/gomobile v0.1.8 (Makefile `lib_install` pins @v0.1.8)
 #   - Android SDK + NDK 28.0.13004108 (via ANDROID_NDK_HOME or ANDROID_HOME/ndk/28.0.13004108)
 #   - Java 17+ (`openjdk 17`)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_AAR="${ROOT_DIR}/app/libs/libbox.aar"
 SING_BOX_REF="${SING_BOX_REF:-v1.14.0}"
-GOMOBILE_REF="${GOMOBILE_REF:-v0.1.13}"
-BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0}"
+GOMOBILE_REF="${GOMOBILE_REF:-v0.1.8}"
+BUILD_TAGS="${BUILD_TAGS:-with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack}"
 
 if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD:-false}" != "true" ]]; then
   echo "==> ${OUT_AAR} already exists (set FORCE_REBUILD=true to overwrite)."
@@ -24,7 +24,7 @@ if [[ -f "${OUT_AAR}" && "${FORCE_REBUILD:-false}" != "true" ]]; then
 fi
 
 if ! command -v go >/dev/null 2>&1; then
-  echo "ERROR: Go toolchain not found. Install Go 1.25.5+ first." >&2
+  echo "ERROR: Go toolchain not found. Install Go 1.23.1+ first." >&2
   exit 1
 fi
 
@@ -63,7 +63,6 @@ mkdir -p "$(dirname "${OUT_AAR}")"
 (
   cd "${WORK_DIR}/sing-box"
   echo "==> Compiling libbox.aar (arm64-v8a, armeabi-v7a, x86_64)..."
-  SING_BOX_VERSION="${SING_BOX_REF#v}"
   gomobile bind -v \
     -target "android/arm64,android/arm,android/amd64" \
     -androidapi 26 \
@@ -71,7 +70,7 @@ mkdir -p "$(dirname "${OUT_AAR}")"
     -libname=box \
     -trimpath \
     -buildvcs=false \
-    -ldflags "-X github.com/sagernet/sing-box/constant.Version=${SING_BOX_VERSION} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,tlsunsafeekm=1 -s -w -buildid= -checklinkname=0" \
+    -ldflags "-X github.com/sagernet/sing-box/constant.Version=${SING_BOX_REF} -s -w -buildid= -checklinkname=0" \
     -tags "${BUILD_TAGS}" \
     -o "${OUT_AAR}" \
     ./experimental/libbox

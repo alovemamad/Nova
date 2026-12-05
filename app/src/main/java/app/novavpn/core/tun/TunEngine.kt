@@ -538,7 +538,7 @@ class SingBoxTunEngine(
         }
 
         /**
-         * Builds a sing-box 1.14.0 JSON configuration aligned with 8VPN's proven TUN setup:
+         * Builds a sing-box 1.12.x JSON configuration aligned with 8VPN's proven TUN setup:
          * - TUN inbound: `198.18.0.1/32` (+ `fc00::1/128` only when IPv6 captured), `gvisor`, `auto_route: true`
          * - Route rules in order: `sniff` -> `hijack-dns` -> QUIC (`udp/443`) reject -> full UDP reject on TCP-only chains -> IPv6 leak policy -> block/direct rules (+ local `.srs` rule_set)
          * - DNS: single server `"remote"` of `type: "tcp"` with `detour: "proxy"` (no ISP `"local"` resolver)

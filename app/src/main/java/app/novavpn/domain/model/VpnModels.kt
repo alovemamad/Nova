@@ -342,7 +342,6 @@ data class SmartAutoRouteScore(
     val sampleCount: Int = 0
 )
 
-@Serializable
 data class VpnRuntimeStatus(
     val state: VpnState = VpnState.DISCONNECTED,
     val activeProfileName: String = "Nova Smart",
@@ -547,7 +546,6 @@ data class InstalledAppInfo(
     val isSystem: Boolean
 )
 
-@Serializable
 data class LogEntry(
     val timestampMs: Long,
     val level: LogLevel,
@@ -555,7 +553,6 @@ data class LogEntry(
     val message: String
 )
 
-@Serializable
 enum class LogLevel {
     DEBUG, INFO, WARN, ERROR
 }

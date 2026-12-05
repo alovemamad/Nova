@@ -1,0 +1,27 @@
+The build still fails because VpnIpcBridge.kt (a leftover from the multi-process change) is still in the project.
+You cannot delete files, so OVERWRITE these 4 files so that each contains ONLY the package line and a comment.
+Do not touch anything else (not the libbox stub files, not NovaVpnService.kt, not VpnModels.kt).
+
+1) app/src/main/java/app/novavpn/service/VpnIpcBridge.kt  -> full content:
+package app.novavpn.service
+
+// Intentionally empty: multi-process IPC bridge was removed (reverted to v1.0.28).
+
+2) app/src/main/java/app/novavpn/core/ProcessUtils.kt  -> full content:
+package app.novavpn.core
+
+// Intentionally empty: removed with the multi-process revert.
+
+3) app/src/main/java/app/novavpn/data/store/MultiProcessPreferencesStore.kt  -> full content:
+package app.novavpn.data.store
+
+// Intentionally empty: removed with the multi-process revert.
+
+4) app/src/test/java/app/novavpn/service/NovaVpnServiceTaskRemovalTest.kt  -> full content:
+package app.novavpn.service
+
+// Intentionally empty: old test of the removed multi-process behavior.
+
+Then search the project: no remaining code may reference VpnIpcBridge, ProcessUtils or MultiProcessPreferencesStore
+(if any non-empty file still does, remove only that reference). Make sure it compiles.
+Commit message: "chore: neutralize leftover multi-process files"

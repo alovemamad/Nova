@@ -22,7 +22,7 @@ Device Apps ──▶ Android VpnService TUN (tun0)
 ```
 
 ### TUN Engines (`TunEnginePreference`)
-- **`Auto` (default)**: Uses **`sing-box` (`libbox.aar`, SagerNet/sing-box `v1.12.25`)** when bundled and automatically falls back to **`hev-socks5-tunnel` (`2.20.0`)** if absent or if startup fails.
+- **`Auto` (default)**: Uses **`sing-box` (`libbox.aar`, SagerNet/sing-box `v1.14.0`)** when bundled and automatically falls back to **`hev-socks5-tunnel` (`2.20.0`)** if absent or if startup fails.
   - **What `sing-box` adds**: **TLS SNI / HTTP host sniffing** (domain routing rules still match apps with DoH/Private DNS), **DNS over TCP via proxy** (no ISP resolver fallback), **instant QUIC (`UDP/443`) fallback** so HTTP/3 traffic fails over to TCP cleanly, and direct UDP relay on Aether/Smart Auto routes.
   - Adds ~15–20 MB per split ABI APK (`libbox.so`) and slightly higher memory/CPU vs `hev-socks5-tunnel`.
   - If `sing-box` fails to start or hits a fatal error within ~8 s, Nova falls back once to `hev-socks5-tunnel` without tearing down the upstream Aether/Psiphon/Tor session (`"sing-box failed, switched to hev"`).
@@ -86,7 +86,7 @@ chmod +x scripts/build-native.sh
 ./scripts/build-native.sh
 ```
 
-*(Optional)* Build `app/libs/libbox.aar` (`SagerNet/sing-box` `v1.12.25`, `gomobile@v0.1.8`) with Go `1.23.1+`, Android NDK `28.0.13004108`, and Java 17+:
+*(Optional)* Build `app/libs/libbox.aar` (`SagerNet/sing-box` `v1.14.0`, `gomobile@v0.1.13`) with Go `1.25.5+`, Android NDK `28.0.13004108`, and Java 17+:
 ```bash
 chmod +x scripts/build-libbox.sh
 ./scripts/build-libbox.sh
@@ -115,7 +115,7 @@ chmod +x scripts/build-libbox.sh
 ```
 
 ### 3. GitHub Actions CI
-`.github/workflows/android-ci.yml` includes a cached **`build-libbox`** job (Go `1.23.1`, NDK `28.0.13004108`, Java `17`) that compiles `app/libs/libbox.aar` and passes it to debug and release builds (`continue-on-error: true` so releases still succeed with `hev-socks5-tunnel` and note *"sing-box not included"* if `libbox` build fails). It runs Phone + TV unit tests, builds split Phone & TV APKs, generates `SHA256SUMS.txt`, and publishes GitHub Releases. Signing uses repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to `debug.keystore` if absent).
+`.github/workflows/android-ci.yml` includes a cached **`build-libbox`** job (Go `1.25.5`, NDK `28.0.13004108`, Java `17`) that compiles `app/libs/libbox.aar` and passes it to debug and release builds (`continue-on-error: true` so releases still succeed with `hev-socks5-tunnel` and note *"sing-box not included"* if `libbox` build fails). It runs Phone + TV unit tests, builds split Phone & TV APKs, generates `SHA256SUMS.txt`, and publishes GitHub Releases. Signing uses repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to `debug.keystore` if absent).
 
 ---
 
@@ -147,7 +147,7 @@ chmod +x scripts/build-libbox.sh
 > **حداقل نسخه اندروید:** اندروید ۸.۰ (API 26) · [مشاهده تاریخچه تغییرات](CHANGELOG.md)
 
 ### معماری و موتورهای TUN
-- موتور پیش‌فرض در حالت **خودکار (Auto)**: در صورت وجود `libbox.aar` (`SagerNet/sing-box v1.12.25`) از **`sing-box`** استفاده کرده و در نبود یا بروز خطا، به‌صورت خودکار روی **`hev-socks5-tunnel` (`2.20.0`)** برمی‌گردد.
+- موتور پیش‌فرض در حالت **خودکار (Auto)**: در صورت وجود `libbox.aar` (`SagerNet/sing-box v1.14.0`) از **`sing-box`** استفاده کرده و در نبود یا بروز خطا، به‌صورت خودکار روی **`hev-socks5-tunnel` (`2.20.0`)** برمی‌گردد.
 - قابلیت‌های `sing-box`: **تشخیص دامنه TLS SNI / HTTP Host**، **ارسال DNS از طریق TCP روی پروکسی** (بدون استفاده از DNS ارائه‌دهنده اینترنت)، و **جایگزینی سریع QUIC (`UDP/443`) با TCP**. وجود `libbox.so` حجم APK هر معماری را حدود ۱۵ تا ۲۰ مگابایت افزایش می‌دهد.
 - گزینه‌های صریح موتور TUN در تنظیمات: **خودکار (`sing-box + hev`)**، **`sing-box`**، **`hev-socks5-tunnel`** و **`hev-socks5-tunnel (فقط TCP)`**. کاربرانی که قبلاً `hev` را انتخاب کرده باشند روی `hev` باقی می‌مانند.
 - **مکث، ادامه سریع و قطع کامل مطمئن**: دکمه مکث فقط رابط TUN را می‌بندد، اما دکمه خاموش/قطع حتی در هسته `sing-box` طی حداکثر ۳ ثانیه هسته، فایل‌دیسکریپتور و سرویس VPN را کامل می‌بندد. پایشگر ۱۰ ثانیه‌ای نیز از باقی‌ماندن اعلان شبح جلوگیری کرده و دلیل خروج هسته (`ExitReasonClassifier`) را نمایش می‌دهد.

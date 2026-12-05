@@ -433,15 +433,30 @@ class NovaVpnService : VpnService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         val state = if (::coordinator.isInitialized) coordinator.state else VpnState.DISCONNECTED
-        LogRepository.i("NovaVpnService", "Task removed while state=${state.name}; running idempotent teardown")
-        if (state != VpnState.DISCONNECTED && state != VpnState.ERROR) {
-            if (stopStartedElapsedMs == 0L) {
-                stopStartedElapsedMs = SystemClock.elapsedRealtime()
+        val isStopping = ::coordinator.isInitialized && coordinator.isUserStopping
+        if (shouldKeepAliveOnTaskRemoved(state, isStopping)) {
+            LogRepository.i(
+                "NovaVpnService",
+                "Task removed while state=${state.name}; keeping VPN tunnel alive in foreground"
+            )
+            if (!isForegroundStarted) {
+                val statusText = when (state) {
+                    VpnState.PAUSED -> getString(R.string.status_paused_tap_to_resume)
+                    VpnState.CONNECTING -> getString(R.string.status_connecting)
+                    VpnState.RECONNECTING -> getString(R.string.status_reconnecting)
+                    VpnState.RECOVERING -> getString(R.string.status_recovering)
+                    else -> getString(R.string.status_connected)
+                }
+                startForegroundCompat(buildNotification(statusText, isPaused = state == VpnState.PAUSED))
             }
-            initiateIntentionalStop(DropReason.USER_DISCONNECTED)
-        } else {
-            removeForegroundNotificationAndCancel()
+            return
         }
+        if (isStopping) {
+            LogRepository.i("NovaVpnService", "Task removed while stop is already in progress; letting teardown finish")
+            return
+        }
+        LogRepository.i("NovaVpnService", "Task removed while idle (state=${state.name}); stopping idle service")
+        stopForegroundAndSelf()
     }
 
     override fun onDestroy() {
@@ -2202,6 +2217,14 @@ class NovaVpnService : VpnService() {
 
         fun markActiveStopRequested() {
             activeInstance?.markIntentionalStopImmediate()
+        }
+
+        internal fun shouldKeepAliveOnTaskRemoved(
+            state: VpnState,
+            isUserStopping: Boolean
+        ): Boolean {
+            if (isUserStopping) return false
+            return state != VpnState.DISCONNECTED && state != VpnState.ERROR
         }
     }
 }

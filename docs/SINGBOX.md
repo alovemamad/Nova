@@ -17,4 +17,4 @@
    - `SingBoxTunEngine.isAvailable()` checks that `io.nekohasekai.libbox.Libbox` loads **and** `io.nekohasekai.libbox.StubMarker` fails to load. If `StubMarker` is present, `isAvailable()` returns `false` with reason `"libbox is only the compile stub (libbox.aar not bundled)"` and Nova cleanly falls back to `hev-socks5-tunnel`.
 
 4. **CI Build (`build-libbox`)**
-   - `.github/workflows/android-ci.yml` runs the `build-libbox` job using `scripts/build-libbox.sh` (Go `1.23.1`, Android NDK `28.0.13004108`, `gomobile@v0.1.8`, build tags including `with_clash_api`) to produce `app/libs/libbox.aar` before building release/debug APKs.
+   - `.github/workflows/android-ci.yml` runs the `build-libbox` job using `scripts/build-libbox.sh` (Go `1.25.5`, Android NDK `28.0.13004108`, `gomobile@v0.1.13`, build tags including `with_clash_api` for `sing-box v1.14.0`) to produce `app/libs/libbox.aar` before building release/debug APKs.

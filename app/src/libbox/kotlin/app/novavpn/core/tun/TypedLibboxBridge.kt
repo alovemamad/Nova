@@ -16,16 +16,25 @@ import android.system.ErrnoException
 import androidx.annotation.RequiresApi
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.validation.InputValidators
-import io.nekohasekai.libbox.BoxService
+import io.nekohasekai.libbox.BridgeOptions
+import io.nekohasekai.libbox.BridgeSession
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +49,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.InterfaceAddress
 import java.net.NetworkInterface
-import java.security.KeyStore
-import java.security.cert.X509Certificate
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -53,12 +59,12 @@ import kotlin.coroutines.resume
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 
 /**
- * Typed adapter for io.nekohasekai.libbox.
- * SetupOptions properties are kept compatible with the available AAR API.
+ * Typed adapter for io.nekohasekai.libbox (sing-box v1.14.0+ CommandServer API).
+ * SetupOptions and PlatformInterface signatures mirror SagerNet/sing-box v1.14.0.
  */
 class TypedLibboxBridge : LibboxBridge {
 
-    private val serviceRef = AtomicReference<BoxService?>(null)
+    private val serverRef = AtomicReference<CommandServer?>(null)
 
     @Volatile
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -89,6 +95,9 @@ class TypedLibboxBridge : LibboxBridge {
                 workingPath = working.absolutePath
                 tempPath = temp.absolutePath
                 fixAndroidStack = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                debug = true
+                logMaxLines = 200L
+                crashReportSource = "NovaVPN"
             }
 
             try {
@@ -174,24 +183,6 @@ class TypedLibboxBridge : LibboxBridge {
                 return dupFd
             }
 
-            override fun writeLog(message: String?) {
-                val clean = InputValidators
-                    .redactSensitiveForLog(message.orEmpty().trim())
-
-                if (clean.isEmpty()) return
-
-                LogRepository.d("Libbox", clean)
-
-                val isExpectedStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
-                if (!isExpectedStopCancel && (
-                        clean.contains("FATAL", ignoreCase = true) ||
-                        clean.contains("panic:", ignoreCase = true)
-                    )
-                ) {
-                    onFatalError(clean)
-                }
-            }
-
             override fun useProcFS(): Boolean =
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
@@ -201,7 +192,7 @@ class TypedLibboxBridge : LibboxBridge {
                 sourcePort: Int,
                 destinationAddress: String?,
                 destinationPort: Int
-            ): Int {
+            ): ConnectionOwner {
                 if (
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                     cm != null &&
@@ -215,24 +206,19 @@ class TypedLibboxBridge : LibboxBridge {
                     )
 
                     if (uid != Process.INVALID_UID) {
-                        return uid
+                        val pkgs = runCatching {
+                            pm.getPackagesForUid(uid)?.toList()
+                        }.getOrNull().orEmpty()
+                        return ConnectionOwner().apply {
+                            userId = uid
+                            if (pkgs.isNotEmpty()) {
+                                setAndroidPackageNames(StringArray(pkgs))
+                            }
+                        }
                     }
                 }
 
                 throw IllegalStateException("Connection owner not found")
-            }
-
-            override fun packageNameByUid(uid: Int): String =
-                runCatching {
-                    pm.getPackagesForUid(uid)?.firstOrNull()
-                }.getOrNull() ?: ""
-
-            override fun uidByPackageName(packageName: String?): Int {
-                if (packageName.isNullOrBlank()) return -1
-
-                return runCatching {
-                    pm.getPackageUid(packageName, 0)
-                }.getOrDefault(-1)
             }
 
             override fun startDefaultInterfaceMonitor(
@@ -385,6 +371,13 @@ class TypedLibboxBridge : LibboxBridge {
                             }
                         )
 
+                        gateway = StringArray(
+                            lp.routes
+                                .filter { it.isDefaultRoute }
+                                .mapNotNull { it.gateway?.hostAddress }
+                                .distinct()
+                        )
+
                         metered = !caps.hasCapability(
                             NetworkCapabilities.NET_CAPABILITY_NOT_METERED
                         )
@@ -402,34 +395,6 @@ class TypedLibboxBridge : LibboxBridge {
 
             override fun readWIFIState(): WIFIState? = null
 
-            override fun systemCertificates(): StringIterator {
-                val pems = runCatching {
-                    val ks = KeyStore.getInstance("AndroidCAStore").apply {
-                        load(null, null)
-                    }
-
-                    val list = mutableListOf<String>()
-                    val aliases = ks.aliases()
-
-                    while (aliases.hasMoreElements()) {
-                        val cert = ks.getCertificate(
-                            aliases.nextElement()
-                        ) as? X509Certificate ?: continue
-
-                        val b64 = Base64.getEncoder()
-                            .encodeToString(cert.encoded)
-
-                        list.add(
-                            "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
-                        )
-                    }
-
-                    list
-                }.getOrDefault(emptyList())
-
-                return StringArray(pems)
-            }
-
             override fun clearDNSCache() = Unit
 
             override fun sendNotification(notification: Notification?) {
@@ -443,38 +408,136 @@ class TypedLibboxBridge : LibboxBridge {
                     )
                 }
             }
+
+            override fun cancelNotification(identifier: String?, typeID: Int) = Unit
+
+            override fun startNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+
+            override fun closeNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+
+            override fun registerMyInterface(name: String?) {
+                if (!name.isNullOrBlank()) {
+                    LogRepository.d("LibboxTun", "registerMyInterface name=$name")
+                }
+            }
+
+            override fun usePlatformShell(): Boolean = false
+
+            override fun checkPlatformShell() {
+                throw UnsupportedOperationException("Platform shell is not enabled on Android")
+            }
+
+            override fun openShellSession(
+                user: PlatformUser?,
+                command: String?,
+                environ: StringIterator?,
+                term: String?,
+                rows: Int,
+                cols: Int
+            ): ShellSession {
+                throw UnsupportedOperationException("Platform shell is not enabled on Android")
+            }
+
+            override fun lookupUser(username: String?): PlatformUser {
+                throw UnsupportedOperationException("Platform user lookup is not enabled on Android")
+            }
+
+            override fun lookupSFTPServer(): String {
+                throw UnsupportedOperationException("Platform SFTP server is not enabled on Android")
+            }
+
+            override fun readSystemSSHHostKey(): String {
+                throw UnsupportedOperationException("Platform SSH host key is not enabled on Android")
+            }
+
+            override fun tailscaleHostname(): String = ""
+
+            override fun usePlatformBridge(): Boolean = false
+
+            override fun createBridge(options: BridgeOptions?): BridgeSession {
+                throw UnsupportedOperationException("Platform bridge is not enabled on Android")
+            }
+        }
+
+        val handler = object : CommandServerHandler {
+            override fun serviceStop() {
+                LogRepository.d("Libbox", "CommandServer requested serviceStop")
+            }
+
+            override fun serviceReload() = Unit
+
+            override fun getSystemProxyStatus(): SystemProxyStatus =
+                SystemProxyStatus().apply {
+                    available = false
+                    enabled = false
+                }
+
+            override fun setSystemProxyEnabled(enabled: Boolean) = Unit
+
+            override fun triggerNativeCrash() {
+                throw UnsupportedOperationException("Native crash trigger is disabled")
+            }
+
+            override fun writeDebugMessage(message: String?) {
+                val clean = InputValidators
+                    .redactSensitiveForLog(message.orEmpty().trim())
+
+                if (clean.isEmpty()) return
+
+                LogRepository.d("Libbox", clean)
+
+                val isExpectedStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
+                if (!isExpectedStopCancel && (
+                        clean.contains("FATAL", ignoreCase = true) ||
+                        clean.contains("panic:", ignoreCase = true)
+                    )
+                ) {
+                    onFatalError(clean)
+                }
+            }
+
+            override fun connectSSHAgent(): Int {
+                throw UnsupportedOperationException("SSH agent is not supported on Android")
+            }
         }
 
         if (stopRequested.get()) {
-            throw TunEngineException("libbox start aborted before service creation")
+            throw TunEngineException("libbox start aborted before command server creation")
         }
 
-        val boxService = Libbox.newService(configJson, platform)
-            ?: throw TunEngineException("Libbox.newService returned null")
+        val commandServer = Libbox.newCommandServer(handler, platform)
+            ?: throw TunEngineException("Libbox.newCommandServer returned null")
 
-        serviceRef.set(boxService)
+        serverRef.set(commandServer)
         try {
+            if (stopRequested.get()) {
+                throw TunEngineException("libbox start aborted before command server start")
+            }
+            commandServer.start()
             if (stopRequested.get()) {
                 throw TunEngineException("libbox start aborted before service start")
             }
-            boxService.start()
+            val overrideOptions = OverrideOptions().apply {
+                autoRedirect = false
+            }
+            commandServer.startOrReloadService(configJson, overrideOptions)
             if (stopRequested.get()) {
                 throw TunEngineException("libbox stopped during service startup")
             }
         } catch (t: Throwable) {
-            serviceRef.compareAndSet(boxService, null)
-            closeServiceAndCleanup(boxService)
+            serverRef.compareAndSet(commandServer, null)
+            closeServiceAndCleanup(commandServer)
             throw t
         }
     }
 
     override fun stop() {
         stopRequested.set(true)
-        val instance = serviceRef.getAndSet(null)
+        val instance = serverRef.getAndSet(null)
         closeServiceAndCleanup(instance)
     }
 
-    private fun closeServiceAndCleanup(instance: BoxService?) {
+    private fun closeServiceAndCleanup(instance: CommandServer?) {
         unregisterMonitor()
         activeInterfaceListener = null
         cancelActiveDnsQueries()
@@ -492,10 +555,15 @@ class TypedLibboxBridge : LibboxBridge {
         val closeError = AtomicReference<Throwable?>(null)
         val closerThread = Thread({
             try {
-                instance.close()
-            } catch (t: Throwable) {
-                closeError.set(t)
+                runCatching { instance.closeService() }
+                    .onFailure { closeError.set(it) }
             } finally {
+                runCatching { instance.close() }
+                    .onFailure { err ->
+                        if (closeError.get() == null) {
+                            closeError.set(err)
+                        }
+                    }
                 inFlightCloseLatch.compareAndSet(doneLatch, null)
                 doneLatch.countDown()
             }

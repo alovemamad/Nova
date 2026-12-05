@@ -1,0 +1,38 @@
+The previous revert was only partly applied, so the build fails with:
+"Serializer was not found for type 'VpnRuntimeStatus'". Finish the revert. Do ONLY the following, nothing else.
+
+1. DELETE these files completely (they did not exist in v1.0.28 and were left behind):
+   app/src/main/java/app/novavpn/service/VpnIpcBridge.kt
+   app/src/main/java/app/novavpn/core/ProcessUtils.kt
+   app/src/main/java/app/novavpn/data/store/MultiProcessPreferencesStore.kt
+   app/src/test/java/app/novavpn/service/NovaVpnServiceTaskRemovalTest.kt
+   public/assets/aistudio/nova-revert-and-fix-prompt_2e8b3f03.txt
+   public/assets/aistudio/revert-to-1.0.28.patch_1891d561.txt
+   app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeOptions.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/BridgeSession.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServer.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/CommandServerHandler.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/ConnectionOwner.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/Int32Iterator.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntry.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborEntryIterator.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/NeighborUpdateListener.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/OverrideOptions.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformUser.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/ShellSession.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/StringBox.java
+   app/src/libbox-stub/java/io/nekohasekai/libbox/SystemProxyStatus.java
+
+2. Replace the whole content of app/src/libbox-stub/java/io/nekohasekai/libbox/BoxService.java with exactly:
+package io.nekohasekai.libbox;
+public class BoxService {
+  public void start() throws Exception {}
+  public void close() throws Exception {}
+  public boolean needWIFIState() { return false; }
+}
+
+3. Keep the NovaVpnService.onTaskRemoved fix as it is now (it is correct). Do not touch any other file,
+   do not re-add @Serializable to VpnRuntimeStatus, do not add android:process.
+4. After deleting, search the project for any remaining reference to VpnIpcBridge, ProcessUtils,
+   MultiProcessPreferencesStore; there must be none. Make sure it compiles.
+Commit message: "chore: remove leftovers of multi-process change, restore v1.0.28 stubs"

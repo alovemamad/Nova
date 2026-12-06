@@ -1,0 +1,23 @@
+Task: make the Auto country speed test (app/src/main/java/app/novavpn/core/tun/AutoCountryTester.kt) MORE ACCURATE. Change only this test; keep its public API/StateFlows/UI working; do not touch the manifest, build files, libbox, CI or version.
+
+Problems found in the code and in the device log (CountryTest lines):
+A) RTT is always broken: every result shows rtt=9999ms. The RTT request is GET https://speed.cloudflare.com/meta WITHOUT the browser User-Agent, so it is rejected (same 403 problem as the in-app speed test) and falls back to the 9999 sentinel. So latency never influenced the score.
+B) Throughput is a single 512 KB download read with `body.bytes()`: that mostly measures TCP slow start and is very noisy at 1-3 Mbps (DE 2.4, CH 1.4, SE 1.3 ...).
+C) Countries are tested 2 at a time (chunked(2)) and both download at the same moment on the same phone connection, so they disturb each other, and the first country (DE, always first) is favored by order.
+D) Each country starts its own MASQUE tunnel with endpointOverride=null and scanLevel=1, so the result mixes "country quality" with "which Cloudflare gateway that run happened to get".
+E) Many countries silently produce no result: in one run only DE, CH, SE were logged out of 8 (NL, US, FR, FI, GB produced no CountryTest line), and the winner was picked among just 2-3. Failures are not logged and not retried.
+F) timeToReady is logged as ~11400 ms for different countries (suspiciously constant) and has little meaning; it must not decide the winner.
+
+Fix all of it:
+1. Latency: after the core is Ready, with ONE OkHttp client (keep-alive) send 1 warm-up request (discard), then 5 sequential tiny requests (GET https://speed.cloudflare.com/__down?bytes=0, header User-Agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", fallback hosts exactly like the in-app speed test if 403/failure) and use the MEDIAN of the last 4 as rttMs. Only if all fail use null/"unknown" (not 9999) and exclude latency from that country's score.
+2. Throughput: stream the body (read in 16 KB chunks, no bytes()). Download https://speed.cloudflare.com/__down?bytes=4000000 with a 6 s time budget per run. Compute Mbps from the bytes received AFTER the first 500 ms until the end of the run (ignore slow start). Do 2 runs and use the average of the two valid runs. If a run gets less than 100 KB treat it as failed.
+3. Fairness: start/connect up to 2 countries in parallel (to save time) but serialize the MEASUREMENT phase (latency + throughput) with a Mutex so only one country is measured at a time while nothing else downloads. Shuffle the candidate order for every test (seeded by time), except nothing else is special.
+4. Same gateway for everyone: if a last-known-good MASQUE gateway/endpoint exists for the current profile/network (the one the app saves as "savedEndpoint"), pass it as endpointOverride to every test core so that only the exit country differs. If none exists, keep current behavior.
+5. Failures: log every failure with its reason ("CountryTest: NL FAILED reason=timeout/start failed/...") and retry each failed country ONCE at the end (sequentially, after the first pass), unless the test was cancelled/skipped. Count a country as done only after its final result.
+6. Finalists rematch: after all countries are measured, if the top two successful countries are within 20% of each other's score, measure both again, one at a time, with another throughput run each (reuse a fresh test core for each, same gateway) and average with the first result before deciding. Log "CountryTest: rematch DE vs NL ...".
+7. Score: score = throughputMbps * 1000 - (rttMs ?: 0) * 2 - timeToReadyMs * 0.02. Throughput is the main factor, latency second, time-to-ready only a minor tie-breaker. Keep pickWinner but use the new score. If the best score is below 300 (about 0.3 Mbps), treat the test as inconclusive and keep AUTO.
+8. Cache: unchanged (6 h per network type). Update the ETA estimator for the longer per-country time (2 parallel starts + serialized ~10-12 s measurement each); the whole test should stay under about 90 seconds; stop early and use the best so far when a hard overall limit of 100 s is reached.
+9. Logging: one line per country with all numbers: "CountryTest: DE rtt=210ms down=8.7Mbps(r1=8.1,r2=9.3) ready=4200ms score=8490" and the final line with winner and runner-up.
+10. Unit tests (pure functions only): median-of-latencies, throughput calculation ignoring the first 500 ms, computeScore, pickWinner with ties, inconclusive threshold, rematch trigger (within 20%).
+
+Make sure everything compiles and tests pass. Commit message: "fix: more accurate country test (real RTT, steady-state throughput, serialized measurement, retries, rematch)".

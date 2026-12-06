@@ -76,6 +76,7 @@ class TunnelStartOrchestrator(
     private val settingsRepo: SettingsRepository,
     private val diagnostics: DiagnosticsEngine,
     private val geoRepo: GeoResourceRepository? = null,
+    private val autoCountryTester: AutoCountryTester? = null,
     private val nowMsProvider: () -> Long = System::currentTimeMillis,
     private val elapsedMsProvider: () -> Long = { SystemClock.elapsedRealtime() },
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -826,10 +827,39 @@ class TunnelStartOrchestrator(
         excludedRoutesOnFailover: Set<RouteChain> = emptySet()
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
+
+        val tester = autoCountryTester
+        val resolvedProfile = if (tester != null &&
+            (profile.routeChain == RouteChain.AETHER_PSIPHON || profile.routeChain == RouteChain.PSIPHON_ONLY || profile.routeChain == RouteChain.SMART_AUTO) &&
+            profile.psiphonRegion.uppercase() == "AUTO"
+        ) {
+            val cached = tester.getCachedWinner(networkKey, profile.id)
+            val bestCode = if (cached != null) {
+                cached.winnerCode
+            } else {
+                onProbeProgress("Testing exit countries for best speed...")
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        tester.testCountries(
+                            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO),
+                            profile = profile,
+                            networkKey = networkKey,
+                            onProgress = { done, total, _ ->
+                                onProbeProgress("Testing country speed ($done/$total)...")
+                            }
+                        )
+                    }
+                }.getOrNull() ?: "DE"
+            }
+            profile.copy(psiphonRegion = bestCode)
+        } else {
+            profile
+        }
+
         val compiledGeo = geoRepo?.compileRulesForProfile(
-            profile = profile,
+            profile = resolvedProfile,
             settings = settings,
-            effectiveRoute = profile.routeChain,
+            effectiveRoute = resolvedProfile.routeChain,
             connectInProgress = true
         ) ?: GeoDatParser.CompiledProfileGeoRules()
         if (compiledGeo.directRules.isNotEmpty() || compiledGeo.blockRules.isNotEmpty()) {
@@ -839,7 +869,7 @@ class TunnelStartOrchestrator(
             )
         }
 
-        if (profile.routeChain == RouteChain.SMART_AUTO) {
+        if (resolvedProfile.routeChain == RouteChain.SMART_AUTO) {
             val backend = createRealSmartAutoBackend(
                 coreManager = coreManager,
                 settings = settings,
@@ -852,7 +882,7 @@ class TunnelStartOrchestrator(
             return executeSmartAuto(
                 backend = backend,
                 settings = settings,
-                profile = profile,
+                profile = resolvedProfile,
                 networkKey = networkKey,
                 useFreshScan = useFreshScan,
                 compiledGeo = compiledGeo,
@@ -867,7 +897,7 @@ class TunnelStartOrchestrator(
         return executeSequentialSingleRoute(
             coreManager = coreManager,
             settings = settings,
-            profile = profile,
+            profile = resolvedProfile,
             networkKey = networkKey,
             useFreshScan = useFreshScan,
             compiledGeo = compiledGeo,

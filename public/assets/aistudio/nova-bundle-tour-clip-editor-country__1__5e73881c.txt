@@ -1,0 +1,50 @@
+Do the 4 tasks below, in order. Only these changes; do not touch the manifest, build files, libbox, CI or version. Keep the app compiling after each task and keep existing tests passing (update only tests that assert removed UI).
+Attached to this message: a ~2 second video clip (call it the "disconnect clip").
+
+=== TASK 1: Remove the in-app tutorial (tour) ===
+- Remove the first-run tour completely: stop showing `TourOverlay` in NovaVpnRoot.kt (the block that checks settings.onboardingCompleted && !settings.tourCompleted), delete TourOverlay.kt (or leave it unused and unreferenced if deleting is not possible), delete all `tour_*` strings and `settings_replay_tour*` strings in values/ and values-fa/, and remove the "Replay tour" row from Settings plus the ViewModel functions that only served it (markTourCompleted / reset tour). Keep the settings field `tourCompleted` in the data class if removing it would break stored settings.
+- Do NOT remove the normal onboarding screen (OnboardingScreen) - only the tour overlay.
+
+=== TASK 2: Disconnect clip above the disconnect text ===
+Current behavior: when the VPN goes from an active state (CONNECTED/CONNECTING/RECONNECTING/PAUSED) to DISCONNECTED, NovaVpnRoot.kt (around line 193-210) shows a Toast with string `msg_disconnect_exit_taunt`. A Toast cannot contain video.
+New behavior:
+- Copy the attached clip into the project as app/src/main/res/raw/disconnect_clip.mp4 (rename it to exactly that, lowercase). If you cannot add the attached file, stop and tell me instead of inventing a video.
+- Replace that Toast (only in NovaVpnRoot.kt) with a small floating card that behaves like a toast: it appears (fade-in + slight scale, ~250 ms) near the top of the Home screen when the state changes from active to DISCONNECTED, stays visible for about 3.5 seconds, then fades out (~400 ms) and is removed from composition. It must NOT stay on screen afterwards. The card has the video on top and the existing string `msg_disconnect_exit_taunt` as text under it. Show it again on every later active->DISCONNECTED transition. Do not block touches (the card is not clickable and must not intercept taps on the screen below; use a non-interactive overlay). If another disconnect happens while it is showing, restart the timer instead of stacking cards.
+- The video: small (about 160dp wide, keep the clip's aspect ratio), rounded corners (16dp, NOT sharp), looping forever, muted, no audio focus, no controls. Do not add new dependencies: use android.media.MediaPlayer with a TextureView inside AndroidView (a TextureView clips correctly with Modifier.clip(RoundedCornerShape(16.dp)); do not use VideoView/SurfaceView because it will not respect rounded corners). Release the MediaPlayer when the card leaves composition or the app goes to background; start again when it returns.
+- Keep the Toast in MainActivity.finish() (app exit) unchanged.
+- Follow the current glass style, RTL-safe.
+
+=== TASK 3: Profile editor Save/Cancel buttons are not visible on some phones ===
+File: app/src/main/java/app/novavpn/ui/profiles/ProfileEditorDialog.kt. Currently the form is in a Column with `.heightIn(max = 520.dp).verticalScroll(...)` and the Cancel/Save Row sits BELOW it inside GlassSheet, so on small screens, large font/display scaling, landscape or when the keyboard is open the buttons are pushed off screen.
+Fix: make the Cancel and Save buttons always visible - pin them at the bottom of the sheet outside the scrolling area, and let ONLY the form area scroll using the remaining height (e.g. Column { Column(Modifier.weight(1f, fill = false).verticalScroll(...)) {form}; Divider/space; Row(buttons) }), with the sheet's max height limited to the available window height (use WindowInsets/ BoxWithConstraints and imePadding/navigationBarsPadding so the buttons are never under the keyboard or the navigation bar). Remove the fixed 520.dp/295.dp cap if it conflicts. Keep the testTag("save_profile_button"). Check GlassSheet itself does not clip its content height; if it does, fix it there. Apply the same fix to any other GlassSheet form with buttons below a scrolling area.
+
+=== TASK 4: Auto exit country picks the fastest ===
+Current behavior (verified in code): region "AUTO" (PsiphonRegions "AUTO") only means "do not pass --psiphon-region" (CoreAdapter ~line 287), so Psiphon picks the country itself (users always end up in Germany). Nothing is measured.
+This applies only to routes that use Psiphon (profile.requiresCountry == true / route AETHER_PSIPHON). Do not touch WARP/WireGuard/other routes.
+
+Behavior to build:
+1. Country speed test
+   - When the active profile's region is AUTO and the route uses Psiphon, and the user taps Connect, first run a "country test" unless a fresh cached result exists (see 4).
+   - Candidates (default, in this order): DE, NL, GB, FR, CH, SE, FI, US. Only use codes present in PsiphonRegions.
+   - For each candidate: start the same core/Psiphon path Nova already uses with `--psiphon-region <CODE>` (use the existing slot/hedge mechanism with separate psiphon state dirs and ports so tests never touch the user's main session), wait until Psiphon is ready, then measure:
+       a) time-to-ready in ms (hard timeout 12 s per country; on timeout mark FAILED and continue),
+       b) RTT to cloudflare (aether already logs "ms to cloudflare" in the exitloc line; otherwise do a small HEAD/GET through the SOCKS port),
+       c) throughput: download ~512 KB through the country's SOCKS port from speed.cloudflare.com/__down?bytes=524288 with the same browser User-Agent and host fallback list used by the in-app speed test (Mbps).
+     Score = throughput (Mbps) primarily; break ties with lower RTT, then lower time-to-ready. Failed countries are skipped.
+   - Run at most 2 countries in parallel (protect battery/network). Always stop and clean up every test process/state dir when done or cancelled. No test may leave a VPN, notification, or orphan process behind.
+   - When finished, store the winner and connect normally with `--psiphon-region <WINNER>` (do not change the saved profile region; it stays AUTO). If every country fails, fall back to the old behavior (no --psiphon-region) and show a short notice.
+2. Progress UI (Home screen, shown instead of the normal connecting state while testing; Compose, follow the app's current glass style, RTL-safe, Persian strings from resources + English)
+   - Title "در حال انتخاب سریع‌ترین کشور… / Finding the fastest country…"
+   - Overall progress bar or ring: completed/total (e.g. 3 / 8) and an estimated time remaining in seconds (average per-country time × remaining; update each second).
+   - A list of the candidate countries with flag emoji + name; each row shows its state: waiting, testing (small spinner), result (Mbps and ms), or failed. Highlight the current best with a small "fastest so far" badge.
+   - A "Skip test" button (connects with Psiphon's own choice) and a Cancel button (stops everything, returns to disconnected).
+   - At the end show the winner for ~1.5 s ("Fastest: Netherlands 18.4 Mbps"), then continue to connecting.
+3. Region picker (the existing dialog in HomeScreen.kt, region AUTO row): add a small "Re-test now" action that forces a fresh test, and show under the AUTO label the last winner and when it was measured (e.g. "Last best: Netherlands · 2 h ago").
+4. Cache: remember the winner + all results in settings storage keyed by network type (wifi / cellular), valid for 6 hours. If a valid cache exists for the current network type, skip the test and connect straight to the cached winner (still show a tiny toast "Using fastest: <name>"). Invalidate when the user taps Re-test or when the cached country fails to connect (then run a fresh test once).
+5. Do not run the test during auto-reconnect/auto-heal recoveries (use cached winner or Psiphon default there); the test only runs on a manual Connect (and Re-test).
+6. Add log lines for each country result and the final choice, e.g. "CountryTest: NL ready=3400ms rtt=210ms down=18.4Mbps score=..." and "CountryTest: winner=NL".
+
+Make sure it compiles and tests pass. Add small unit tests only for the pure scoring/ordering and cache-expiry logic.
+Commit message: "feat: auto exit country picks fastest via parallel test with progress UI".
+
+Final: make sure the whole project compiles and tests pass. One commit, message: "feat: remove tour, disconnect clip card, pinned profile buttons, fastest auto country".

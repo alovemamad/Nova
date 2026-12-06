@@ -92,7 +92,6 @@ import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.extensions.ExtensionsScreen
 import app.novavpn.ui.home.HomeScreen
 import app.novavpn.ui.onboarding.OnboardingScreen
-import app.novavpn.ui.onboarding.TourOverlay
 import app.novavpn.ui.profiles.ProfilesScreen
 import app.novavpn.ui.settings.LogsViewerDialog
 import app.novavpn.ui.settings.SettingsScreen
@@ -190,7 +189,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             }
         }
 
-        // Show non-blocking disconnect message when transitioning cleanly from active tunnel to DISCONNECTED
+        var showDisconnectClip by remember { mutableStateOf(false) }
         var previousVpnState by remember { mutableStateOf(status.state) }
         LaunchedEffect(status.state) {
             val prev = previousVpnState
@@ -202,11 +201,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                     prev == VpnState.RECONNECTING ||
                     prev == VpnState.PAUSED
                 if (wasActive && curr == VpnState.DISCONNECTED) {
-                    Toast.makeText(
-                        context.applicationContext,
-                        context.getString(R.string.msg_disconnect_exit_taunt),
-                        Toast.LENGTH_LONG
-                    ).show()
+                    showDisconnectClip = true
                 }
             }
         }
@@ -358,6 +353,11 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 GlassWallpaperLayer(backdrop = chrome.wall)
+
+                app.novavpn.ui.home.DisconnectClipOverlay(
+                    visible = showDisconnectClip,
+                    onDismiss = { showDisconnectClip = false }
+                )
 
                 AnimatedContent(
                     targetState = settings.onboardingCompleted,
@@ -620,7 +620,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSetApplyOnChainedRoutes = { enabled -> viewModel.setApplyGeoDirectOnChainedRoutes(enabled) },
                                                         onSetDebugConnections = { enabled -> viewModel.setDebugConnections(enabled) },
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
-                                                        onReplayTour = { viewModel.replayTour() },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
@@ -672,14 +671,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                             )
                         }
 
-                        if (settings.onboardingCompleted &&
-                            !settings.tourCompleted &&
-                            !showLogsDialog &&
-                            pendingDeepLinkProfile == null &&
-                            !(updateInfo.isAutoPrompt && updateInfo.updateAvailable)
-                        ) {
-                            TourOverlay(onDismiss = { viewModel.markTourCompleted() })
-                        }
+
 
                         pendingDeepLinkProfile?.let { incoming ->
                             val confirmFocus = remember { FocusRequester() }

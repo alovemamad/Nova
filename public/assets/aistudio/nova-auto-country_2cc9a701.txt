@@ -1,0 +1,29 @@
+Task: make the exit country "Auto (Best)" really pick the FASTEST country, with a visible progress UI. Only add this feature; do not change other behavior, manifest, build files, libbox or version.
+
+Current behavior (verified in code): region "AUTO" (PsiphonRegions "AUTO") only means "do not pass --psiphon-region" (CoreAdapter ~line 287), so Psiphon picks the country itself (users always end up in Germany). Nothing is measured.
+This applies only to routes that use Psiphon (profile.requiresCountry == true / route AETHER_PSIPHON). Do not touch WARP/WireGuard/other routes.
+
+Behavior to build:
+1. Country speed test
+   - When the active profile's region is AUTO and the route uses Psiphon, and the user taps Connect, first run a "country test" unless a fresh cached result exists (see 4).
+   - Candidates (default, in this order): DE, NL, GB, FR, CH, SE, FI, US. Only use codes present in PsiphonRegions.
+   - For each candidate: start the same core/Psiphon path Nova already uses with `--psiphon-region <CODE>` (use the existing slot/hedge mechanism with separate psiphon state dirs and ports so tests never touch the user's main session), wait until Psiphon is ready, then measure:
+       a) time-to-ready in ms (hard timeout 12 s per country; on timeout mark FAILED and continue),
+       b) RTT to cloudflare (aether already logs "ms to cloudflare" in the exitloc line; otherwise do a small HEAD/GET through the SOCKS port),
+       c) throughput: download ~512 KB through the country's SOCKS port from speed.cloudflare.com/__down?bytes=524288 with the same browser User-Agent and host fallback list used by the in-app speed test (Mbps).
+     Score = throughput (Mbps) primarily; break ties with lower RTT, then lower time-to-ready. Failed countries are skipped.
+   - Run at most 2 countries in parallel (protect battery/network). Always stop and clean up every test process/state dir when done or cancelled. No test may leave a VPN, notification, or orphan process behind.
+   - When finished, store the winner and connect normally with `--psiphon-region <WINNER>` (do not change the saved profile region; it stays AUTO). If every country fails, fall back to the old behavior (no --psiphon-region) and show a short notice.
+2. Progress UI (Home screen, shown instead of the normal connecting state while testing; Compose, follow the app's current glass style, RTL-safe, Persian strings from resources + English)
+   - Title "در حال انتخاب سریع‌ترین کشور… / Finding the fastest country…"
+   - Overall progress bar or ring: completed/total (e.g. 3 / 8) and an estimated time remaining in seconds (average per-country time × remaining; update each second).
+   - A list of the candidate countries with flag emoji + name; each row shows its state: waiting, testing (small spinner), result (Mbps and ms), or failed. Highlight the current best with a small "fastest so far" badge.
+   - A "Skip test" button (connects with Psiphon's own choice) and a Cancel button (stops everything, returns to disconnected).
+   - At the end show the winner for ~1.5 s ("Fastest: Netherlands 18.4 Mbps"), then continue to connecting.
+3. Region picker (the existing dialog in HomeScreen.kt, region AUTO row): add a small "Re-test now" action that forces a fresh test, and show under the AUTO label the last winner and when it was measured (e.g. "Last best: Netherlands · 2 h ago").
+4. Cache: remember the winner + all results in settings storage keyed by network type (wifi / cellular), valid for 6 hours. If a valid cache exists for the current network type, skip the test and connect straight to the cached winner (still show a tiny toast "Using fastest: <name>"). Invalidate when the user taps Re-test or when the cached country fails to connect (then run a fresh test once).
+5. Do not run the test during auto-reconnect/auto-heal recoveries (use cached winner or Psiphon default there); the test only runs on a manual Connect (and Re-test).
+6. Add log lines for each country result and the final choice, e.g. "CountryTest: NL ready=3400ms rtt=210ms down=18.4Mbps score=..." and "CountryTest: winner=NL".
+
+Make sure it compiles and tests pass. Add small unit tests only for the pure scoring/ordering and cache-expiry logic.
+Commit message: "feat: auto exit country picks fastest via parallel test with progress UI".

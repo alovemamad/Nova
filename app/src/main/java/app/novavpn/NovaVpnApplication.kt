@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.tun.AutoCountryTester
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.GeoResourceRepository
@@ -127,6 +128,8 @@ object ServiceLocator {
         private set
     lateinit var diagnosticsEngine: DiagnosticsEngine
         private set
+    lateinit var autoCountryTester: AutoCountryTester
+        private set
     lateinit var tunnelOrchestrator: TunnelStartOrchestrator
         private set
     lateinit var vpnController: VpnController
@@ -145,7 +148,8 @@ object ServiceLocator {
             statsRepository = StatsRepository(appCtx)
             geoResourceRepository = GeoResourceRepository(appCtx)
             diagnosticsEngine = DiagnosticsEngine()
-            tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository)
+            autoCountryTester = AutoCountryTester(appCtx)
+            tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository, autoCountryTester)
             vpnController = VpnController(appCtx, settingsRepository, statsRepository, diagnosticsEngine, tunnelOrchestrator)
             initError = null
             initialized = true

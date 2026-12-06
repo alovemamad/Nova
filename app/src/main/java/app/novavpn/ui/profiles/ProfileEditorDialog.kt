@@ -214,7 +214,7 @@ fun ProfileEditorDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = if (isTv) 295.dp else 520.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -691,6 +691,8 @@ fun ProfileEditorDialog(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+        GlassDivider()
+        Spacer(modifier = Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End

@@ -17,11 +17,14 @@ import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.SessionDurationTracker
+import app.novavpn.core.tun.AutoCountryTester
 import app.novavpn.core.tun.CoreProbeOutcome
+import app.novavpn.core.tun.CountryTestResult
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.SettingsRepository
 import app.novavpn.data.store.StatsRepository
+import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.SessionRecord
@@ -31,6 +34,8 @@ import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
+import com.example.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,12 +51,15 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.UUID
 
 enum class ToggleAction {
@@ -69,7 +77,8 @@ class VpnController(
     private val settingsRepo: SettingsRepository,
     private val statsRepo: StatsRepository,
     private val diagnostics: DiagnosticsEngine,
-    private val orchestrator: TunnelStartOrchestrator
+    private val orchestrator: TunnelStartOrchestrator,
+    private val autoCountryTester: AutoCountryTester? = null
 ) {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e("VpnController", "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message}")
@@ -139,6 +148,7 @@ class VpnController(
     )
 
     private var proxyMonitorJob: Job? = null
+    private var proxyConnectJob: Job? = null
     private val proxySessionTracker = SessionDurationTracker(
         elapsedMs = { SystemClock.elapsedRealtime() },
         wallMs = { System.currentTimeMillis() }
@@ -168,9 +178,11 @@ class VpnController(
                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
                 ToggleAction.DISCONNECT -> {
                     proxyUserCancelled = true
+                    autoCountryTester?.cancelTest()
                     NovaVpnService.markActiveStopRequested()
                     proxyProcessManager.markIntentionalStop()
                     proxyProcessManager.forceAbort()
+                    proxyConnectJob?.cancel()
                     disconnectInternal(DropReason.USER_DISCONNECTED)
                 }
             }
@@ -187,10 +199,38 @@ class VpnController(
 
     fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
         proxyUserCancelled = true
+        autoCountryTester?.cancelTest()
         NovaVpnService.markActiveStopRequested()
         proxyProcessManager.markIntentionalStop()
         proxyProcessManager.forceAbort()
+        proxyConnectJob?.cancel()
         scope.launch { disconnectInternal(reason) }
+    }
+
+    suspend fun cancelInFlightConnectAndWait(timeoutMs: Long = 3_500L) {
+        autoCountryTester?.cancelTest()
+        pendingSettingsReconnect = null
+        val curState = _status.value.state
+        if (curState == VpnState.DISCONNECTED || curState == VpnState.ERROR) {
+            proxyProcessManager.markIntentionalStop()
+            proxyProcessManager.forceAbort()
+            return
+        }
+        proxyUserCancelled = true
+        NovaVpnService.markActiveStopRequested()
+        proxyProcessManager.markIntentionalStop()
+        proxyProcessManager.forceAbort()
+        proxyConnectJob?.cancel()
+
+        val settings = settingsRepo.getSettings()
+        if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
+            sendServiceAction(NovaVpnService.ACTION_STOP)
+        } else {
+            scope.launch { disconnectInternal(DropReason.USER_DISCONNECTED) }
+        }
+        withTimeoutOrNull(timeoutMs) {
+            _status.first { it.state == VpnState.DISCONNECTED || it.state == VpnState.ERROR }
+        }
     }
 
     fun pause() {
@@ -423,7 +463,14 @@ class VpnController(
         if (settings.vpnMode == VpnMode.VPN) {
             sendServiceAction(NovaVpnService.ACTION_START, useFreshScan)
         } else {
-            startProxyOnlyLocked(settings, profile, useFreshScan)
+            val job = scope.launch {
+                stateMutex.withLock {
+                    if (!proxyUserCancelled) {
+                        startProxyOnlyLocked(settings, profile, useFreshScan)
+                    }
+                }
+            }
+            proxyConnectJob = job
         }
     }
 
@@ -449,16 +496,23 @@ class VpnController(
     private suspend fun startProxyOnlyLocked(settings: AppSettings, profile: VpnProfile, useFreshScan: Boolean) {
         val connectStartMs = SystemClock.elapsedRealtime()
         val networkKey = ConnectivityHelper.currentNetworkKey(context)
-        val outcome = orchestrator.startCoreAndProbe(
-            coreManager = proxyProcessManager,
-            settings = settings,
-            profile = profile,
-            networkKey = networkKey,
-            useFreshScan = useFreshScan,
-            isCancelled = { proxyUserCancelled },
-            onProbeProgress = { label -> updateSmartProbeStatus(label) },
-            verifyHttpsAfterCoreStart = true
-        )
+        val outcome = try {
+            orchestrator.startCoreAndProbe(
+                coreManager = proxyProcessManager,
+                settings = settings,
+                profile = profile,
+                networkKey = networkKey,
+                useFreshScan = useFreshScan,
+                isCancelled = { proxyUserCancelled },
+                onProbeProgress = { label -> updateSmartProbeStatus(label) },
+                verifyHttpsAfterCoreStart = true
+            )
+        } catch (ce: CancellationException) {
+            withContext(NonCancellable) {
+                handleProxyStopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE)
+            }
+            throw ce
+        }
 
         when (outcome) {
             is CoreProbeOutcome.Ready -> {
@@ -504,9 +558,18 @@ class VpnController(
                         httpPort = outcome.httpPort,
                         lanShareActive = settings.shareProxyOnLan,
                         sessionProxyUser = outcome.auth?.username,
-                        sessionProxyPass = outcome.auth?.password
+                        sessionProxyPass = outcome.auth?.password,
+                        activeSessionPsiphonRegion = outcome.resolvedPsiphonRegion
                     )
                 }
+                persistAutoCountryWinnerIfNeeded(
+                    context = context,
+                    settingsRepo = settingsRepo,
+                    settings = settings,
+                    profile = profile,
+                    winner = outcome.autoCountryWinner,
+                    emitNotice = ::emitUserNotice
+                )
                 notifySystemSurfaces()
                 startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, profile)
             }
@@ -624,7 +687,8 @@ class VpnController(
                 errorMessage = errorMsg,
                 suggestedFix = suggestedFix,
                 sessionProxyUser = null,
-                sessionProxyPass = null
+                sessionProxyPass = null,
+                activeSessionPsiphonRegion = null
             )
         }
         notifySystemSurfaces()
@@ -739,6 +803,44 @@ class VpnController(
             VpnState.CONNECTING,
             VpnState.RECONNECTING,
             VpnState.RECOVERING -> ToggleAction.DISCONNECT
+        }
+
+        suspend fun persistAutoCountryWinnerIfNeeded(
+            context: Context,
+            settingsRepo: SettingsRepository,
+            settings: AppSettings,
+            profile: VpnProfile,
+            winner: CountryTestResult?,
+            emitNotice: (String) -> Unit
+        ) {
+            if (winner == null) return
+            val wasRegion = profile.psiphonRegion.trim().uppercase()
+            if (wasRegion != "AUTO") return
+            val winnerCode = winner.code.trim().uppercase()
+            if (winnerCode.isBlank() || winnerCode == "AUTO") return
+
+            settingsRepo.saveProfile(profile.copy(psiphonRegion = winnerCode), setActive = true)
+            LogRepository.i("CountryTest", "CountryTest: persisted region=$winnerCode (was AUTO)")
+
+            val isFa = when (settings.language) {
+                AppLanguage.FA -> true
+                AppLanguage.EN -> false
+                AppLanguage.SYSTEM -> Locale.getDefault().language.startsWith("fa", ignoreCase = true)
+            }
+            val countryName = if (isFa) winner.nameFa else winner.nameEn
+            val speedStr = String.format(Locale.US, "%.1f", winner.throughputMbps.coerceAtLeast(0f))
+            val localizedCtx = runCatching {
+                val cfg = android.content.res.Configuration(context.resources.configuration).apply {
+                    setLocale(Locale.forLanguageTag(if (isFa) "fa" else "en"))
+                }
+                context.createConfigurationContext(cfg)
+            }.getOrDefault(context)
+            val msg = runCatching {
+                localizedCtx.getString(R.string.country_test_winner_selected, countryName, speedStr)
+            }.getOrElse {
+                "Fastest: $countryName $speedStr Mbps - selected"
+            }
+            emitNotice(msg)
         }
     }
 }

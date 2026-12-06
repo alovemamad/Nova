@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -166,6 +167,9 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
         val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
         val undoDiagnosticProfile by viewModel.undoDiagnosticProfile.collectAsStateWithLifecycle()
+        val autoCountryTestState by viewModel.autoCountryTestState.collectAsStateWithLifecycle()
+        val lastAutoCountryWinner by viewModel.lastAutoCountryWinner.collectAsStateWithLifecycle()
+        val suppressDisconnectClip by viewModel.suppressDisconnectClip.collectAsStateWithLifecycle()
 
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -200,7 +204,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                     prev == VpnState.CONNECTING ||
                     prev == VpnState.RECONNECTING ||
                     prev == VpnState.PAUSED
-                if (wasActive && curr == VpnState.DISCONNECTED) {
+                if (wasActive && curr == VpnState.DISCONNECTED && !suppressDisconnectClip) {
                     showDisconnectClip = true
                 }
             }
@@ -354,11 +358,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 GlassWallpaperLayer(backdrop = chrome.wall)
 
-                app.novavpn.ui.home.DisconnectClipOverlay(
-                    visible = showDisconnectClip,
-                    onDismiss = { showDisconnectClip = false }
-                )
-
                 AnimatedContent(
                     targetState = settings.onboardingCompleted,
                     transitionSpec = {
@@ -493,6 +492,11 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onDisconnectCompletely = { viewModel.disconnectCompletely() },
                                                         onSelectProfileClick = { navigateTo(NovaDestination.Profiles) },
                                                         onSelectCountryAndConnect = handleSelectCountryAndConnect,
+                                                        autoCountryTestState = autoCountryTestState,
+                                                        lastAutoCountryWinner = lastAutoCountryWinner,
+                                                        onSkipAutoCountryTest = { viewModel.skipAutoCountryTest() },
+                                                        onCancelAutoCountryTest = { viewModel.cancelAutoCountryTest() },
+                                                        onRetestAutoCountry = { viewModel.retestAutoCountry() },
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {
                                                                 SuggestedFixAction.GRANT_VPN_PERMISSION -> handleConnectOrFix()
@@ -857,6 +861,12 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         }
                     }
                 }
+
+                app.novavpn.ui.home.DisconnectClipOverlay(
+                    visible = showDisconnectClip,
+                    modifier = Modifier.zIndex(100f),
+                    onDismiss = { showDisconnectClip = false }
+                )
             }
         }
     }

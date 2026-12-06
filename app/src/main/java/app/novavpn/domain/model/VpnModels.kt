@@ -372,7 +372,8 @@ data class VpnRuntimeStatus(
     val optimizingConnection: Boolean = false,
     val applyingChanges: Boolean = false,
     val autoHealDecisions: List<AutoHealDecision> = emptyList(),
-    val lastClassifiedExitReason: String? = null
+    val lastClassifiedExitReason: String? = null,
+    val activeSessionPsiphonRegion: String? = null
 )
 
 @Serializable

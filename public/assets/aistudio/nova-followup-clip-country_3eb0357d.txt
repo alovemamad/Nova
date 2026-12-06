@@ -1,0 +1,27 @@
+Three fixes. Only these; do not touch the manifest, build files, libbox, CI or version. Keep it compiling and tests passing.
+
+=== FIX 1: Disconnect clip must draw ON TOP of the screen, not under it ===
+In app/src/main/java/app/novavpn/ui/NovaVpnRoot.kt the root Box currently has `GlassWallpaperLayer`, then `DisconnectClipOverlay(...)`, then the `AnimatedContent` with the real screens - so the real UI is drawn above the card and hides it.
+- Move the `DisconnectClipOverlay(...)` call to be the LAST child of that root Box (after the AnimatedContent and after every dialog/overlay composable that is a sibling), and give it `Modifier.zIndex(100f)`.
+- Also make it visible above open sheets/dialogs: render the card inside `androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter, properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false, clippingEnabled = false))` (a separate window, so it is above Dialog/GlassSheet windows), with a top offset below the status bar (about 72.dp, windowInsets aware). It must not take focus and must not block touches outside the card's own bounds. Keep the existing timing (visible ~3.5 s, fade out, removed) and the video settings.
+
+=== FIX 2: Picking a country manually while the Auto country test is running must stop the test and go to that country ===
+Current code (verified): TunnelStartOrchestrator.startCoreAndProbe runs the test inside `kotlinx.coroutines.runBlocking { tester.testCountries(...) }`, which is NOT cancellable, so reconnecting/cancelling cannot stop it.
+- Remove that `runBlocking`: make the test run as a normal cancellable suspend call inside the connect coroutine (e.g. `withContext(Dispatchers.IO) { tester.testCountries(...) }`), so cancelling the connect job cancels the test.
+- In AutoCountryTester.testCountries: on CancellationException stop every test core/process and delete every temporary psiphon state dir (do the cleanup in `finally { withContext(NonCancellable) { ... } }`), and do NOT write any cache entry or winner for a cancelled test.
+- Add `val isTesting: StateFlow<Boolean>` (and the live progress results already exposed) to AutoCountryTester so the UI knows a test is running.
+- In NovaVpnViewModel.selectCountryAndConnect(regionCode): when regionCode != "AUTO" and a test is running (or the VPN state is CONNECTING), first cancel the in-flight connect attempt (and thus the test), wait until it has stopped, then save the chosen region and connect with it (`vpnController.reconnectFreshScan()`/`connect(...)`). Make sure no test starts for this attempt because the region is no longer AUTO. Do the same when the user saves a profile whose region was changed from AUTO to a fixed country while a test is running.
+- Pressing Disconnect or Cancel during the test must also stop it cleanly (verify).
+
+=== FIX 3: After the test finishes, the selected country becomes the winner (no longer "Auto") ===
+Current code only does `profile.copy(psiphonRegion = bestCode)` locally and the profile stays "AUTO".
+- When a test completes with a real winner (not cancelled, not skipped, not all-failed), persist the winner as the profile's selected region: `settingsRepo.saveProfile(profile.copy(psiphonRegion = winnerCode), setActive = true)`, so the Home screen / region picker now shows the winner's flag and name instead of "Auto". Also show a short message like "Fastest: Netherlands 18.4 Mbps - selected".
+- DANGER (verified): AutoHealWatchdog.kt `SettingsReconnectPolicy.requiresReconnect` treats a changed `psiphonRegion` as RESTART_CORE, which would restart the tunnel right after it connected (loop). Prevent it: persist the winner only through a path that does not trigger a reconnect (for example write it after the tunnel reached CONNECTED with that same region, and in requiresReconnect treat a psiphonRegion change as NONE when the new region equals the region of the currently running session or when old was "AUTO" and the session already uses the new region).
+- If the user later selects "Auto" again: use the cached winner for the same network type if it is younger than 6 hours (no new test, select that country again as above), otherwise run a new test. The existing "Re-test now" action forces a fresh test.
+- If the test is cancelled, skipped or every country fails, keep the region as "AUTO" (old behavior, no persistence).
+- Add one log line: "CountryTest: persisted region=<CODE> (was AUTO)".
+
+=== CHECK ===
+The code I saw only reports test progress as the text "Testing country speed (n/total)..." through onProbeProgress. The graphical progress UI from the earlier spec (overall progress + ETA, per-country rows with flag, state and result, Skip test and Cancel buttons) is NOT in the code. Implement it now if it is really missing: show it on the Home screen while the test runs, reading AutoCountryTester's progress results, and a manual country pick (FIX 2) must also be possible from it (tap a country row = stop the test and connect to that country).
+
+Make sure everything compiles and tests pass. One commit: "fix: clip on top, cancel country test on manual pick, persist fastest country".

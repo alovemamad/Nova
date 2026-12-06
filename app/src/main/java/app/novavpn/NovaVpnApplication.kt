@@ -150,7 +150,7 @@ object ServiceLocator {
             diagnosticsEngine = DiagnosticsEngine()
             autoCountryTester = AutoCountryTester(appCtx)
             tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository, autoCountryTester)
-            vpnController = VpnController(appCtx, settingsRepository, statsRepository, diagnosticsEngine, tunnelOrchestrator)
+            vpnController = VpnController(appCtx, settingsRepository, statsRepository, diagnosticsEngine, tunnelOrchestrator, autoCountryTester)
             initError = null
             initialized = true
         }

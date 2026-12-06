@@ -647,4 +647,18 @@
     <string name="speed_test_tested_via_tunnel">تست از طریق تونل</string>
     <string name="speed_test_tested_direct">تست مستقیم (بدون تونل)</string>
     <string name="speed_test_host_used">سرور: %1$s</string>
+
+    <!-- Auto Country Speed Test -->
+    <string name="country_test_card_title">یافتن سریع‌ترین کشور خروجی</string>
+    <string name="country_test_progress_eta">%1$d از %2$d · حدود %3$d ثانیه باقی‌مانده</string>
+    <string name="country_test_tap_hint">برای توقف تست و اتصال فوری به هر کشور، روی آن ضربه بزنید.</string>
+    <string name="country_test_state_pending">در انتظار</string>
+    <string name="country_test_state_testing">در حال تست…</string>
+    <string name="country_test_state_failed">ناموفق</string>
+    <string name="country_test_result_metrics">%1$s مگابیت · %2$d میلی‌ثانیه</string>
+    <string name="country_test_skip">رد کردن تست</string>
+    <string name="country_test_cancel">لغو</string>
+    <string name="country_test_retest_now">تست مجدد الان</string>
+    <string name="country_test_cached_best">بهترین اخیر: %1$s (%2$s مگابیت · %3$d میلی‌ثانیه)</string>
+    <string name="country_test_winner_selected">سریع‌ترین: %1$s %2$s مگابیت - انتخاب شد</string>
 </resources>

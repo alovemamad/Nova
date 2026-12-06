@@ -520,6 +520,7 @@ class NovaVpnService : VpnService() {
 
     private fun markIntentionalStopImmediate() {
         commandGeneration.incrementAndGet()
+        runCatching { ServiceLocator.autoCountryTester.cancelTest() }
         if (::coordinator.isInitialized) {
             coordinator.requestStop()
         }
@@ -1075,7 +1076,18 @@ class NovaVpnService : VpnService() {
                         applyingChanges = false,
                         autoHealDecisions = autoHealPolicy.recentDecisions(),
                         errorMessage = null,
-                        suggestedFix = SuggestedFixAction.NONE
+                        suggestedFix = SuggestedFixAction.NONE,
+                        activeSessionPsiphonRegion = probeMeta?.resolvedPsiphonRegion ?: it.activeSessionPsiphonRegion
+                    )
+                }
+                if (!resumed) {
+                    VpnController.persistAutoCountryWinnerIfNeeded(
+                        context = applicationContext,
+                        settingsRepo = settingsRepo,
+                        settings = settings,
+                        profile = profile,
+                        winner = probeMeta?.autoCountryWinner,
+                        emitNotice = controller::emitUserNotice
                     )
                 }
                 val isSlowRoute = route in setOf(
@@ -1238,7 +1250,8 @@ class NovaVpnService : VpnService() {
                         errorMessage = errorMessage,
                         suggestedFix = suggestedFix,
                         sessionProxyUser = null,
-                        sessionProxyPass = null
+                        sessionProxyPass = null,
+                        activeSessionPsiphonRegion = null
                     )
                 }
                 if (stopService) {

@@ -647,4 +647,18 @@
     <string name="speed_test_tested_via_tunnel">Tested via tunnel</string>
     <string name="speed_test_tested_direct">Tested direct</string>
     <string name="speed_test_host_used">Server: %1$s</string>
+
+    <!-- Auto Country Speed Test -->
+    <string name="country_test_card_title">Finding Fastest Exit Country</string>
+    <string name="country_test_progress_eta">%1$d of %2$d · ~%3$ds left</string>
+    <string name="country_test_tap_hint">Tap any country to stop testing and connect to it immediately.</string>
+    <string name="country_test_state_pending">Waiting</string>
+    <string name="country_test_state_testing">Testing…</string>
+    <string name="country_test_state_failed">Failed</string>
+    <string name="country_test_result_metrics">%1$s Mbps · %2$dms</string>
+    <string name="country_test_skip">Skip test</string>
+    <string name="country_test_cancel">Cancel</string>
+    <string name="country_test_retest_now">Re-test now</string>
+    <string name="country_test_cached_best">Last best: %1$s (%2$s Mbps · %3$dms)</string>
+    <string name="country_test_winner_selected">Fastest: %1$s %2$s Mbps - selected</string>
 </resources>

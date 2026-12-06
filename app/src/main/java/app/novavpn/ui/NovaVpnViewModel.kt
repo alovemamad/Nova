@@ -20,6 +20,8 @@ import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.net.SharedHttpClient
+import app.novavpn.core.tun.AutoCountryTestUiState
+import app.novavpn.core.tun.CachedCountryWinner
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.GeoDiagnosticsState
 import app.novavpn.data.store.GeoResourceRepository
@@ -104,6 +106,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val statsRepo = ServiceLocator.statsRepository
     private val geoResourceRepo = ServiceLocator.geoResourceRepository
     private val diagnosticsEngine = ServiceLocator.diagnosticsEngine
+    private val autoCountryTester = ServiceLocator.autoCountryTester
     private val vpnController = ServiceLocator.vpnController
 
     val loadedSettings: StateFlow<AppSettings?> = settingsRepo.settingsFlow
@@ -128,6 +131,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     val speedHistory: StateFlow<List<Pair<Long, Long>>> = vpnController.speedHistory
     val testingTelemetry: StateFlow<Boolean> = vpnController.testingTelemetry
     val telemetryUpdatedAtMs: StateFlow<Long> = vpnController.telemetryUpdatedAtMs
+    val autoCountryTestState: StateFlow<AutoCountryTestUiState> = autoCountryTester.uiState
+    val lastAutoCountryWinner: StateFlow<CachedCountryWinner?> = autoCountryTester.lastCachedWinner
+
+    private val _suppressDisconnectClip = MutableStateFlow(false)
+    val suppressDisconnectClip: StateFlow<Boolean> = _suppressDisconnectClip.asStateFlow()
     val dailyUsage: StateFlow<List<DataUsageDay>> = statsRepo.dailyUsageFlow
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val sessionHistory: StateFlow<List<SessionRecord>> = statsRepo.sessionsFlow
@@ -445,9 +453,72 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun skipAutoCountryTest() {
+        autoCountryTester.requestSkip()
+    }
+
+    fun cancelAutoCountryTest() {
+        vpnController.disconnect(DropReason.USER_DISCONNECTED)
+    }
+
+    fun retestAutoCountry() {
+        viewModelScope.launch {
+            autoCountryTester.invalidateAllCaches()
+            val current = settingsRepo.getActiveProfile()
+            val target = if (current.isCountryIndependent) {
+                val existingPsiphon = settingsRepo.getProfiles().firstOrNull {
+                    !it.isCountryIndependent &&
+                        (it.routeChain == RouteChain.AETHER_PSIPHON || it.routeChain == RouteChain.PSIPHON_ONLY)
+                }
+                (existingPsiphon ?: VpnProfile(
+                    id = "preset-aether-psiphon",
+                    name = "Aether → Psiphon",
+                    routeChain = RouteChain.AETHER_PSIPHON,
+                    aetherProtocol = AetherProtocol.WARP_IN_MASQUE,
+                    masqueOverH2 = true,
+                    requiresCountry = true,
+                    mtu = current.mtu
+                )).copy(psiphonRegion = "AUTO", requiresCountry = true)
+            } else {
+                val needsPsiphonSwitch = current.routeChain != RouteChain.AETHER_PSIPHON &&
+                    current.routeChain != RouteChain.PSIPHON_ONLY
+                current.copy(
+                    psiphonRegion = "AUTO",
+                    routeChain = if (needsPsiphonSwitch) RouteChain.AETHER_PSIPHON else current.routeChain
+                )
+            }
+            if (autoCountryTester.isTesting.value || runtimeStatus.value.state == VpnState.CONNECTING) {
+                _suppressDisconnectClip.value = true
+                try {
+                    vpnController.cancelInFlightConnectAndWait()
+                } finally {
+                    _suppressDisconnectClip.value = false
+                }
+            }
+            settingsRepo.saveProfile(target, setActive = true)
+            when (runtimeStatus.value.state) {
+                VpnState.CONNECTED, VpnState.RECONNECTING, VpnState.PAUSED ->
+                    vpnController.reconnectFreshScan()
+                else -> vpnController.connect(useFreshScan = true)
+            }
+        }
+    }
+
     fun selectCountryAndConnect(regionCode: String) {
         viewModelScope.launch {
             val normalized = regionCode.trim().uppercase().ifBlank { "AUTO" }
+            val wasTestingOrConnecting = autoCountryTester.isTesting.value ||
+                runtimeStatus.value.state == VpnState.CONNECTING ||
+                runtimeStatus.value.state == VpnState.RECONNECTING
+            if (normalized != "AUTO" && wasTestingOrConnecting) {
+                _suppressDisconnectClip.value = true
+                try {
+                    vpnController.cancelInFlightConnectAndWait()
+                } finally {
+                    _suppressDisconnectClip.value = false
+                }
+            }
+
             val current = settingsRepo.getActiveProfile()
             if (current.isCountryIndependent) {
                 if (normalized == "AUTO") {
@@ -503,15 +574,37 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             val currentActiveId = settings.value.activeProfileId
             val previousActive = profiles.value.firstOrNull { it.id == currentActiveId }
+            val isActiveTarget = setActive || normalized.id == currentActiveId
+            val switchingFromAutoToFixed = isActiveTarget &&
+                previousActive?.psiphonRegion?.trim()?.uppercase() == "AUTO" &&
+                normalized.psiphonRegion.trim().uppercase().let { it.isNotBlank() && it != "AUTO" }
+            val wasTestingOrConnecting = autoCountryTester.isTesting.value ||
+                runtimeStatus.value.state == VpnState.CONNECTING ||
+                runtimeStatus.value.state == VpnState.RECONNECTING
+
+            if (switchingFromAutoToFixed && wasTestingOrConnecting) {
+                _suppressDisconnectClip.value = true
+                try {
+                    vpnController.cancelInFlightConnectAndWait()
+                } finally {
+                    _suppressDisconnectClip.value = false
+                }
+                settingsRepo.saveProfile(normalized, setActive)
+                _uiMessage.value = "Saved profile: ${normalized.name}"
+                vpnController.connect(useFreshScan = true)
+                return@launch
+            }
+
             settingsRepo.saveProfile(normalized, setActive)
             _uiMessage.value = "Saved profile: ${normalized.name}"
-            if ((setActive || normalized.id == currentActiveId) && normalized != previousActive) {
+            if (isActiveTarget && normalized != previousActive) {
                 val req = if (previousActive != null && normalized.id == previousActive.id) {
                     SettingsReconnectPolicy.requiresReconnect(
                         oldSettings = settings.value,
                         newSettings = settings.value,
                         oldProfile = previousActive,
-                        newProfile = normalized
+                        newProfile = normalized,
+                        activeSessionPsiphonRegion = runtimeStatus.value.activeSessionPsiphonRegion
                     )
                 } else {
                     ReconnectRequirement.RESTART_CORE

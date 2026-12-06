@@ -85,6 +85,7 @@ object SettingsMigrator {
                     useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
                     autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
+                    autoApplyNetworkProfile = if (version < 11) true else decoded.autoApplyNetworkProfile,
                     glass = if (version < 10) {
                         decoded.glass.copy(connectControl = GlassConnectControl.ZED_GLASS)
                     } else {

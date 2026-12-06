@@ -66,10 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.novavpn.core.net.LanShareHelper
-import app.novavpn.core.tun.AutoCountryTestUiState
-import app.novavpn.core.tun.CachedCountryWinner
-import app.novavpn.core.tun.CountryTestItemStatus
-import app.novavpn.core.tun.CountryTestProgressItem
+import app.novavpn.core.net.NetworkFingerprint
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
@@ -103,6 +100,7 @@ import app.novavpn.ui.glass.glassPress
 import app.novavpn.ui.glass.liquidGlass
 import app.novavpn.ui.glass.tvFocusVisual
 import app.novavpn.ui.glass.tvFocusable
+import app.novavpn.ui.stats.NewNetworkHintBanner
 import app.novavpn.ui.theme.JetBrainsMonoFamily
 import app.novavpn.ui.theme.countryCodeToFlag
 import app.novavpn.ui.theme.fmtDigits
@@ -122,6 +120,9 @@ fun HomeScreen(
     lanAddresses: List<LanShareHelper.Addr> = emptyList(),
     testingTelemetry: Boolean = false,
     telemetryUpdatedAtMs: Long = 0L,
+    unseenNetworkHint: NetworkFingerprint? = null,
+    onScanNewNetworkClick: () -> Unit = {},
+    onDismissNewNetworkHint: () -> Unit = {},
     onToggleConnect: () -> Unit,
     onFreshScanReconnect: () -> Unit,
     onRefreshTelemetry: () -> Unit = {},
@@ -132,11 +133,6 @@ fun HomeScreen(
     onDisconnectCompletely: () -> Unit = onToggleConnect,
     onSelectProfileClick: () -> Unit,
     onSelectCountryAndConnect: (String) -> Unit,
-    autoCountryTestState: AutoCountryTestUiState = AutoCountryTestUiState(),
-    lastAutoCountryWinner: CachedCountryWinner? = null,
-    onSkipAutoCountryTest: () -> Unit = {},
-    onCancelAutoCountryTest: () -> Unit = {},
-    onRetestAutoCountry: () -> Unit = {},
     onSuggestedFixClick: (SuggestedFixAction) -> Unit,
     onDismissError: () -> Unit,
     onPostMessage: (String) -> Unit,
@@ -265,6 +261,19 @@ fun HomeScreen(
                         modifier = Modifier.testTag("home_refresh_telemetry_button")
                     )
                 }
+            }
+        }
+
+        if (unseenNetworkHint != null) {
+            item(key = "home_new_network_hint") {
+                NewNetworkHintBanner(
+                    fingerprint = unseenNetworkHint,
+                    onScanNow = onScanNewNetworkClick,
+                    onDismiss = onDismissNewNetworkHint,
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                )
             }
         }
 
@@ -417,22 +426,6 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
-        }
-
-        // Auto Country Speed Test live progress card
-        if (autoCountryTestState.isTesting) {
-            item {
-                AutoCountryTestProgressCard(
-                    state = autoCountryTestState,
-                    faUi = faUi,
-                    onPickCountry = onSelectCountryAndConnect,
-                    onSkipTest = onSkipAutoCountryTest,
-                    onCancelTest = onCancelAutoCountryTest,
-                    modifier = Modifier
-                        .widthIn(max = contentMaxWidth)
-                        .fillMaxWidth()
-                )
             }
         }
 
@@ -920,47 +913,15 @@ fun HomeScreen(
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (!isIndependent && lastAutoCountryWinner != null) {
-                                    val cachedRes = lastAutoCountryWinner.winnerResult
-                                    val bestName = if (faUi) cachedRes.nameFa else cachedRes.nameEn
-                                    val speedTxt = String.format(java.util.Locale.US, "%.1f", cachedRes.throughputMbps)
-                                    Text(
-                                        text = fmtDigits(
-                                            stringResource(
-                                                R.string.country_test_cached_best,
-                                                bestName,
-                                                speedTxt,
-                                                cachedRes.rttMs.toInt()
-                                            )
-                                        ),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = look.accent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            GlassCapsuleButton(
-                                text = stringResource(R.string.home_country_all),
-                                icon = GlassIcons.Flag,
-                                onClick = { showCountrySheet = true },
-                                modifier = Modifier.testTag("home_country_all_button")
-                            )
-                            if (!autoCountryTestState.isTesting) {
-                                GlassCapsuleButton(
-                                    text = stringResource(R.string.country_test_retest_now),
-                                    icon = GlassIcons.Refresh,
-                                    onClick = onRetestAutoCountry,
-                                    modifier = Modifier.testTag("home_country_retest_button")
-                                )
-                            }
-                        }
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.home_country_all),
+                            icon = GlassIcons.Flag,
+                            onClick = { showCountrySheet = true },
+                            modifier = Modifier.testTag("home_country_all_button")
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -992,241 +953,12 @@ fun HomeScreen(
         CountryPickerSheet(
             selectedCode = currentCode,
             faUi = faUi,
-            isRetesting = autoCountryTestState.isTesting,
-            onRetestNow = {
-                showCountrySheet = false
-                onRetestAutoCountry()
-            },
             onSelectCountry = { code ->
                 showCountrySheet = false
                 onSelectCountryAndConnect(code)
             },
             onDismiss = { showCountrySheet = false }
         )
-    }
-}
-
-@Composable
-private fun AutoCountryTestProgressCard(
-    state: AutoCountryTestUiState,
-    faUi: Boolean,
-    onPickCountry: (String) -> Unit,
-    onSkipTest: () -> Unit,
-    onCancelTest: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val look = LocalGlassLook.current
-    val progressFraction = if (state.totalCount > 0) {
-        (state.completedCount.toFloat() / state.totalCount.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
-    GlassCard(
-        modifier = modifier.testTag("home_country_test_card"),
-        tintOverride = look.secondaryAccent.copy(alpha = 0.12f)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = GlassIcons.Speed,
-                        contentDescription = null,
-                        tint = look.secondaryAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.country_test_card_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = look.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = fmtDigits(
-                        stringResource(
-                            R.string.country_test_progress_eta,
-                            state.completedCount,
-                            state.totalCount,
-                            state.etaSeconds
-                        )
-                    ),
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = look.secondaryAccent
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = look.secondaryAccent,
-                trackColor = look.fill2
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = stringResource(R.string.country_test_tap_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = look.textSecondary
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                state.items.forEach { item ->
-                    AutoCountryTestItemRow(
-                        item = item,
-                        faUi = faUi,
-                        onClick = { onPickCountry(item.code) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlassCapsuleButton(
-                    text = stringResource(R.string.country_test_skip),
-                    onClick = onSkipTest,
-                    modifier = Modifier.testTag("country_test_skip_button")
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                GlassCapsuleButton(
-                    text = stringResource(R.string.country_test_cancel),
-                    onClick = onCancelTest,
-                    tint = look.danger,
-                    modifier = Modifier.testTag("country_test_cancel_button")
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AutoCountryTestItemRow(
-    item: CountryTestProgressItem,
-    faUi: Boolean,
-    onClick: () -> Unit
-) {
-    val look = LocalGlassLook.current
-    val haptic = LocalHapticFeedback.current
-    val source = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(14.dp)
-    val bg = when (item.status) {
-        CountryTestItemStatus.TESTING -> look.secondaryAccent.copy(alpha = 0.14f)
-        CountryTestItemStatus.DONE -> look.success.copy(alpha = 0.10f)
-        CountryTestItemStatus.FAILED -> look.danger.copy(alpha = 0.08f)
-        CountryTestItemStatus.PENDING -> look.fill2
-    }
-    val borderColor = when (item.status) {
-        CountryTestItemStatus.TESTING -> look.secondaryAccent.copy(alpha = 0.55f)
-        CountryTestItemStatus.DONE -> look.success.copy(alpha = 0.35f)
-        else -> look.separator
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .glassPress(source, scale = 0.98f)
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, borderColor, shape)
-            .tvFocusable(
-                shape = shape,
-                scaleOnFocus = 1.02f,
-                interactionSource = source,
-                indication = ripple(color = look.accent),
-                role = Role.Button,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
-            )
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .testTag("country_test_row_${item.code}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-        ) {
-            Text(text = countryCodeToFlag(item.code), fontSize = 20.sp)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Text(
-                    text = if (faUi) item.nameFa else item.nameEn,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = look.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = item.code,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = look.textMuted
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        when (item.status) {
-            CountryTestItemStatus.PENDING -> {
-                Text(
-                    text = stringResource(R.string.country_test_state_pending),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = look.textMuted
-                )
-            }
-            CountryTestItemStatus.TESTING -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = look.secondaryAccent
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.country_test_state_testing),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = look.secondaryAccent
-                    )
-                }
-            }
-            CountryTestItemStatus.DONE -> {
-                val res = item.result
-                val speedTxt = String.format(java.util.Locale.US, "%.1f", res?.throughputMbps ?: 0f)
-                val rtt = (res?.rttMs ?: 0L).toInt()
-                Text(
-                    text = fmtDigits(stringResource(R.string.country_test_result_metrics, speedTxt, rtt)),
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = look.success
-                )
-            }
-            CountryTestItemStatus.FAILED -> {
-                Text(
-                    text = stringResource(R.string.country_test_state_failed),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = look.danger
-                )
-            }
-        }
     }
 }
 
@@ -1345,8 +1077,6 @@ private fun CountryFlagPill(
 private fun CountryPickerSheet(
     selectedCode: String,
     faUi: Boolean,
-    isRetesting: Boolean = false,
-    onRetestNow: () -> Unit = {},
     onSelectCountry: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1370,27 +1100,11 @@ private fun CountryPickerSheet(
         icon = GlassIcons.Globe,
         initialFocusRequester = searchFocus
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.home_country_picker_sub),
-                style = MaterialTheme.typography.bodySmall,
-                color = look.textSecondary,
-                modifier = Modifier.weight(1f)
-            )
-            if (!isRetesting) {
-                Spacer(modifier = Modifier.width(8.dp))
-                GlassCapsuleButton(
-                    text = stringResource(R.string.country_test_retest_now),
-                    icon = GlassIcons.Refresh,
-                    onClick = onRetestNow,
-                    modifier = Modifier.testTag("sheet_country_retest_button")
-                )
-            }
-        }
+        Text(
+            text = stringResource(R.string.home_country_picker_sub),
+            style = MaterialTheme.typography.bodySmall,
+            color = look.textSecondary
+        )
         Spacer(modifier = Modifier.height(10.dp))
         OutlinedTextField(
             value = query,

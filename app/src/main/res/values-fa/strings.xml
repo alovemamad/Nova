@@ -648,17 +648,42 @@
     <string name="speed_test_tested_direct">تست مستقیم (بدون تونل)</string>
     <string name="speed_test_host_used">سرور: %1$s</string>
 
-    <!-- Auto Country Speed Test -->
-    <string name="country_test_card_title">یافتن سریع‌ترین کشور خروجی</string>
-    <string name="country_test_progress_eta">%1$d از %2$d · حدود %3$d ثانیه باقی‌مانده</string>
-    <string name="country_test_tap_hint">برای توقف تست و اتصال فوری به هر کشور، روی آن ضربه بزنید.</string>
-    <string name="country_test_state_pending">در انتظار</string>
-    <string name="country_test_state_testing">در حال تست…</string>
-    <string name="country_test_state_failed">ناموفق</string>
-    <string name="country_test_result_metrics">%1$s مگابیت · %2$d میلی‌ثانیه</string>
-    <string name="country_test_skip">رد کردن تست</string>
-    <string name="country_test_cancel">لغو</string>
-    <string name="country_test_retest_now">تست مجدد الان</string>
-    <string name="country_test_cached_best">بهترین اخیر: %1$s (%2$s مگابیت · %3$d میلی‌ثانیه)</string>
-    <string name="country_test_winner_selected">سریع‌ترین: %1$s %2$s مگابیت - انتخاب شد</string>
+    <!-- Per-Network Scan & Auto-Tuned Profiles -->
+    <string name="netscan_card_title">اسکن شبکه</string>
+    <string name="netscan_card_subtitle">شبکه فعلی را می‌سنجد و پروفایل بهینه مخصوص آن را ذخیره می‌کند</string>
+    <string name="netscan_detected_network">شبکه شناسایی‌شده</string>
+    <string name="netscan_transport_cellular">اینترنت همراه</string>
+    <string name="netscan_transport_wifi">وای‌فای</string>
+    <string name="netscan_transport_other">اترنت / سایر</string>
+    <string name="netscan_transport_unknown">آفلاین / نامشخص</string>
+    <string name="netscan_start">شروع اسکن</string>
+    <string name="netscan_rescan">اسکن مجدد</string>
+    <string name="netscan_cancel">لغو</string>
+    <string name="netscan_skip_trials">رد کردن ترایال‌ها</string>
+    <string name="netscan_last_scan">آخرین اسکن: %1$s</string>
+    <string name="netscan_stale_prompt">بیش از ۱۴ روز از آخرین اسکن گذشته است — برای به‌روزرسانی، اسکن مجدد را بزنید.</string>
+    <string name="netscan_not_measured">اندازه‌گیری نشد</string>
+    <string name="netscan_offline_notice">دستگاه آفلاین است یا شبکه در دسترس نیست؛ هیچ پروفایلی تغییر نکرد.</string>
+    <string name="netscan_steps_title">آزمایش‌های زنده و ترایال‌ها</string>
+    <string name="netscan_findings_title">یافته‌ها</string>
+    <string name="netscan_auto_applied_badge">اعمال خودکار: %1$s</string>
+    <string name="netscan_settings_applied_title">تنظیمات اعمال‌شده</string>
+    <string name="netscan_settings_col_setting">تنظیم</string>
+    <string name="netscan_settings_col_before">قبلی</string>
+    <string name="netscan_settings_col_after">بعدی</string>
+    <string name="netscan_settings_no_changes">تنظیمات پروفایل فعلی با بهترین مقادیر اندازه‌گیری‌شده مطابقت دارد.</string>
+    <string name="netscan_activate_profile">فعال‌سازی این پروفایل</string>
+    <string name="netscan_profile_active_badge">فعال برای این شبکه</string>
+    <string name="netscan_switched_profile">پروفایل شبکه فعال شد: %1$s</string>
+    <string name="netscan_completed_saved">پروفایل شبکه ذخیره شد: %1$s</string>
+    <string name="netscan_new_network_title">شبکه جدید — اسکن شود؟</string>
+    <string name="netscan_new_network_sub">شبکه %1$s شناسایی شد. یک بار اسکن کنید تا بهترین تنظیمات ذخیره شود.</string>
+    <string name="netscan_new_network_scan_cta">اسکن</string>
+    <string name="netscan_overwrite_title">بازنویسی ویرایش دستی؟</string>
+    <string name="netscan_overwrite_body">پروفایل %1$s پس از آخرین اسکن به صورت دستی ویرایش شده است. با نتایج اسکن جدید جایگزین شود؟</string>
+    <string name="netscan_overwrite_confirm">اسکن و بازنویسی</string>
+    <string name="netscan_system_checks_title">دستگاه و سیستم</string>
+    <string name="settings_auto_apply_network_profile">اعمال خودکار پروفایل‌های شبکه</string>
+    <string name="settings_auto_apply_network_profile_desc">پیش از اتصال یا هنگام تغییر شبکه، خودکار به پروفایل بهینه همان شبکه سوئیچ می‌کند</string>
+    <string name="profile_auto_tuned_badge">تنظیم‌شده برای %1$s</string>
 </resources>

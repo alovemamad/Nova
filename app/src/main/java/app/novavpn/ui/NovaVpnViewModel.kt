@@ -6,6 +6,9 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.PowerManager
@@ -16,12 +19,14 @@ import app.novavpn.ServiceLocator
 import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
+import app.novavpn.core.net.NetworkFingerprint
+import app.novavpn.core.net.NetworkScanCoordinator
+import app.novavpn.core.net.NetworkScanUiState
 import app.novavpn.core.net.SharedHttpClient
-import app.novavpn.core.tun.AutoCountryTestUiState
-import app.novavpn.core.tun.CachedCountryWinner
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.GeoDiagnosticsState
 import app.novavpn.data.store.GeoResourceRepository
@@ -106,7 +111,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val statsRepo = ServiceLocator.statsRepository
     private val geoResourceRepo = ServiceLocator.geoResourceRepository
     private val diagnosticsEngine = ServiceLocator.diagnosticsEngine
-    private val autoCountryTester = ServiceLocator.autoCountryTester
+    private val autoApplyCoordinator = ServiceLocator.networkAutoApplyCoordinator
     private val vpnController = ServiceLocator.vpnController
 
     val loadedSettings: StateFlow<AppSettings?> = settingsRepo.settingsFlow
@@ -131,11 +136,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     val speedHistory: StateFlow<List<Pair<Long, Long>>> = vpnController.speedHistory
     val testingTelemetry: StateFlow<Boolean> = vpnController.testingTelemetry
     val telemetryUpdatedAtMs: StateFlow<Long> = vpnController.telemetryUpdatedAtMs
-    val autoCountryTestState: StateFlow<AutoCountryTestUiState> = autoCountryTester.uiState
-    val lastAutoCountryWinner: StateFlow<CachedCountryWinner?> = autoCountryTester.lastCachedWinner
-
-    private val _suppressDisconnectClip = MutableStateFlow(false)
-    val suppressDisconnectClip: StateFlow<Boolean> = _suppressDisconnectClip.asStateFlow()
     val dailyUsage: StateFlow<List<DataUsageDay>> = statsRepo.dailyUsageFlow
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val sessionHistory: StateFlow<List<SessionRecord>> = statsRepo.sessionsFlow
@@ -235,6 +235,24 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private var speedTestJob: Job? = null
     private var domainTestJob: Job? = null
     private var settingsReconnectDebounceJob: Job? = null
+    private var vmNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val networkScanCoordinator = NetworkScanCoordinator(
+        context = appCtx,
+        scope = viewModelScope,
+        settingsRepo = settingsRepo,
+        diagnosticsEngine = diagnosticsEngine,
+        autoApplyCoordinator = autoApplyCoordinator,
+        isFaLanguage = { activeLanguageCode().startsWith("fa") },
+        onProfileActivated = { _, _ ->
+            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = true)
+        },
+        onPostMessage = { msg -> _uiMessage.value = msg }
+    )
+
+    val networkScanState: StateFlow<NetworkScanUiState> = networkScanCoordinator.state
+    val unseenNetworkHint: StateFlow<NetworkFingerprint?> = autoApplyCoordinator.unseenNetworkHint
+    val staleNetworkHint = autoApplyCoordinator.staleRecordHint
 
     private val startupExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e(
@@ -251,12 +269,51 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 LogRepository.e("NovaVpnViewModel", "checkAutoConnectRules failed: ${t.message}")
             }
             refreshBatteryOptimizationState()
+            runCatching { networkScanCoordinator.syncCurrentNetworkState() }
         }
         viewModelScope.launch(startupExceptionHandler) {
             vpnController.userNotices.collect { notice ->
                 _uiMessage.value = notice
             }
         }
+        registerVmNetworkObserver()
+    }
+
+    private fun registerVmNetworkObserver() {
+        val cm = appCtx.getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (ConnectivityHelper.isVpnNetwork(cm, network)) return
+                viewModelScope.launch(startupExceptionHandler) {
+                    networkScanCoordinator.syncCurrentNetworkState()
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                viewModelScope.launch(startupExceptionHandler) {
+                    networkScanCoordinator.syncCurrentNetworkState()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (ConnectivityHelper.isVpnNetwork(cm, network)) return
+                viewModelScope.launch(startupExceptionHandler) {
+                    networkScanCoordinator.syncCurrentNetworkState()
+                }
+            }
+        }
+        vmNetworkCallback = cb
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        vmNetworkCallback?.let { cb ->
+            runCatching { appCtx.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        vmNetworkCallback = null
+        networkScanCoordinator.cancelScan()
     }
 
     fun consumeMessage() {
@@ -442,6 +499,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectProfile(id: String) {
         viewModelScope.launch {
+            autoApplyCoordinator.recordManualProfilePick(id)
             var changed = false
             settingsRepo.updateSettings { current ->
                 if (current.activeProfileId != id) changed = true
@@ -453,76 +511,66 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun skipAutoCountryTest() {
-        autoCountryTester.requestSkip()
+    fun startNetworkScan(allowOverwriteEdited: Boolean = false, includeStageB: Boolean = true) {
+        networkScanCoordinator.startScan(allowOverwriteEdited = allowOverwriteEdited, includeStageB = includeStageB)
     }
 
-    fun cancelAutoCountryTest() {
-        vpnController.disconnect(DropReason.USER_DISCONNECTED)
+    fun skipNetworkScanStageB() {
+        networkScanCoordinator.skipStageB()
     }
 
-    fun retestAutoCountry() {
+    fun cancelNetworkScan() {
+        networkScanCoordinator.cancelScan()
+    }
+
+    fun confirmOverwriteNetworkProfile() {
+        networkScanCoordinator.confirmOverwriteAndScan()
+    }
+
+    fun dismissOverwriteNetworkProfile() {
+        networkScanCoordinator.dismissOverwritePrompt()
+    }
+
+    fun activateNetworkProfile(profileId: String) {
         viewModelScope.launch {
-            autoCountryTester.invalidateAllCaches()
-            val current = settingsRepo.getActiveProfile()
-            val target = if (current.isCountryIndependent) {
-                val existingPsiphon = settingsRepo.getProfiles().firstOrNull {
-                    !it.isCountryIndependent &&
-                        (it.routeChain == RouteChain.AETHER_PSIPHON || it.routeChain == RouteChain.PSIPHON_ONLY)
+            val target = profiles.value.firstOrNull { it.id == profileId }
+            if (target != null) {
+                autoApplyCoordinator.recordManualProfilePick(profileId)
+                var changed = false
+                settingsRepo.updateSettings { cur ->
+                    if (cur.activeProfileId != profileId) changed = true
+                    cur.copy(activeProfileId = profileId)
                 }
-                (existingPsiphon ?: VpnProfile(
-                    id = "preset-aether-psiphon",
-                    name = "Aether → Psiphon",
-                    routeChain = RouteChain.AETHER_PSIPHON,
-                    aetherProtocol = AetherProtocol.WARP_IN_MASQUE,
-                    masqueOverH2 = true,
-                    requiresCountry = true,
-                    mtu = current.mtu
-                )).copy(psiphonRegion = "AUTO", requiresCountry = true)
-            } else {
-                val needsPsiphonSwitch = current.routeChain != RouteChain.AETHER_PSIPHON &&
-                    current.routeChain != RouteChain.PSIPHON_ONLY
-                current.copy(
-                    psiphonRegion = "AUTO",
-                    routeChain = if (needsPsiphonSwitch) RouteChain.AETHER_PSIPHON else current.routeChain
-                )
-            }
-            if (autoCountryTester.isTesting.value || runtimeStatus.value.state == VpnState.CONNECTING) {
-                _suppressDisconnectClip.value = true
-                try {
-                    vpnController.cancelInFlightConnectAndWait()
-                } finally {
-                    _suppressDisconnectClip.value = false
+                _uiMessage.value = appCtx.getString(R.string.netscan_switched_profile, target.name)
+                if (changed) {
+                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
                 }
-            }
-            settingsRepo.saveProfile(target, setActive = true)
-            when (runtimeStatus.value.state) {
-                VpnState.CONNECTED, VpnState.RECONNECTING, VpnState.PAUSED ->
-                    vpnController.reconnectFreshScan()
-                else -> vpnController.connect(useFreshScan = true)
             }
         }
+    }
+
+    fun dismissNewNetworkHint() {
+        viewModelScope.launch {
+            autoApplyCoordinator.dismissNewNetworkHint()
+        }
+    }
+
+    fun setAutoApplyNetworkProfile(enabled: Boolean) {
+        updateSettings { it.copy(autoApplyNetworkProfile = enabled) }
     }
 
     fun selectCountryAndConnect(regionCode: String) {
         viewModelScope.launch {
             val normalized = regionCode.trim().uppercase().ifBlank { "AUTO" }
-            val wasTestingOrConnecting = autoCountryTester.isTesting.value ||
-                runtimeStatus.value.state == VpnState.CONNECTING ||
+            val wasConnecting = runtimeStatus.value.state == VpnState.CONNECTING ||
                 runtimeStatus.value.state == VpnState.RECONNECTING
-            if (normalized != "AUTO" && wasTestingOrConnecting) {
-                _suppressDisconnectClip.value = true
-                try {
-                    vpnController.cancelInFlightConnectAndWait()
-                } finally {
-                    _suppressDisconnectClip.value = false
-                }
+            if (wasConnecting) {
+                vpnController.cancelInFlightConnectAndWait()
             }
 
             val current = settingsRepo.getActiveProfile()
             if (current.isCountryIndependent) {
                 if (normalized == "AUTO") {
-                    // Independent Aether connects directly with no country selection required
                     when (runtimeStatus.value.state) {
                         VpnState.CONNECTED, VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.PAUSED ->
                             vpnController.reconnectFreshScan()
@@ -530,7 +578,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     }
                     return@launch
                 }
-                // Preserve independent Aether unmodified; route explicit country selection to Psiphon preset
                 val existingPsiphon = settingsRepo.getProfiles().firstOrNull {
                     !it.isCountryIndependent &&
                         (it.routeChain == RouteChain.AETHER_PSIPHON || it.routeChain == RouteChain.PSIPHON_ONLY)
@@ -575,25 +622,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             val currentActiveId = settings.value.activeProfileId
             val previousActive = profiles.value.firstOrNull { it.id == currentActiveId }
             val isActiveTarget = setActive || normalized.id == currentActiveId
-            val switchingFromAutoToFixed = isActiveTarget &&
-                previousActive?.psiphonRegion?.trim()?.uppercase() == "AUTO" &&
-                normalized.psiphonRegion.trim().uppercase().let { it.isNotBlank() && it != "AUTO" }
-            val wasTestingOrConnecting = autoCountryTester.isTesting.value ||
-                runtimeStatus.value.state == VpnState.CONNECTING ||
-                runtimeStatus.value.state == VpnState.RECONNECTING
-
-            if (switchingFromAutoToFixed && wasTestingOrConnecting) {
-                _suppressDisconnectClip.value = true
-                try {
-                    vpnController.cancelInFlightConnectAndWait()
-                } finally {
-                    _suppressDisconnectClip.value = false
-                }
-                settingsRepo.saveProfile(normalized, setActive)
-                _uiMessage.value = "Saved profile: ${normalized.name}"
-                vpnController.connect(useFreshScan = true)
-                return@launch
-            }
 
             settingsRepo.saveProfile(normalized, setActive)
             _uiMessage.value = "Saved profile: ${normalized.name}"
@@ -603,8 +631,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         oldSettings = settings.value,
                         newSettings = settings.value,
                         oldProfile = previousActive,
-                        newProfile = normalized,
-                        activeSessionPsiphonRegion = runtimeStatus.value.activeSessionPsiphonRegion
+                        newProfile = normalized
                     )
                 } else {
                     ReconnectRequirement.RESTART_CORE
@@ -1311,6 +1338,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshBatteryOptimizationCheckIfPresent() {
         refreshBatteryOptimizationState()
+        viewModelScope.launch {
+            networkScanCoordinator.refreshSystemChecks()
+        }
         if (_diagnosticReport.value.checks.any { it.id == DiagnosticCheckId.DEVICE_BATTERY }) {
             viewModelScope.launch {
                 rerunSingleDiagnosticCheckLocked(DiagnosticCheckId.DEVICE_BATTERY, markFixedIfOk = true)
@@ -1319,6 +1349,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshNotificationsCheckIfPresent() {
+        viewModelScope.launch {
+            networkScanCoordinator.refreshSystemChecks()
+        }
         if (_diagnosticReport.value.checks.any { it.id == DiagnosticCheckId.DEVICE_NOTIFICATIONS }) {
             viewModelScope.launch {
                 rerunSingleDiagnosticCheckLocked(DiagnosticCheckId.DEVICE_NOTIFICATIONS, markFixedIfOk = true)

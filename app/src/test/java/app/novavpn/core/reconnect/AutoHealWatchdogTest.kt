@@ -241,47 +241,13 @@ class AutoHealWatchdogTest {
                 baseProfile
             )
         )
-    }
-
-    @Test
-    fun `SettingsReconnectPolicy avoids reconnect loop when persisting AUTO winner matching active session region`() {
-        val settings = AppSettings()
-        val autoProfile = VpnProfile(id = "p1", name = "Aether+Psiphon", psiphonRegion = "AUTO")
-        val winnerProfile = autoProfile.copy(psiphonRegion = "NL")
-
-        // When active session is already using NL, saving AUTO -> NL requires NO reconnect
-        assertEquals(
-            ReconnectRequirement.NONE,
-            SettingsReconnectPolicy.requiresReconnect(
-                oldSettings = settings,
-                newSettings = settings,
-                oldProfile = autoProfile,
-                newProfile = winnerProfile,
-                activeSessionPsiphonRegion = "NL"
-            )
-        )
-
-        // When user explicitly picks a different region (DE) while session is on NL -> RESTART_CORE
         assertEquals(
             ReconnectRequirement.RESTART_CORE,
             SettingsReconnectPolicy.requiresReconnect(
-                oldSettings = settings,
-                newSettings = settings,
-                oldProfile = autoProfile,
-                newProfile = autoProfile.copy(psiphonRegion = "DE"),
-                activeSessionPsiphonRegion = "NL"
-            )
-        )
-
-        // When no active session region is recorded -> RESTART_CORE
-        assertEquals(
-            ReconnectRequirement.RESTART_CORE,
-            SettingsReconnectPolicy.requiresReconnect(
-                oldSettings = settings,
-                newSettings = settings,
-                oldProfile = autoProfile,
-                newProfile = winnerProfile,
-                activeSessionPsiphonRegion = null
+                baseSettings,
+                baseSettings,
+                baseProfile.copy(psiphonRegion = "AUTO"),
+                baseProfile.copy(psiphonRegion = "NL")
             )
         )
     }

@@ -1227,6 +1227,17 @@ class DiagnosticsEngine {
         )
     }
 
+    fun collectDeviceSystemChecks(
+        context: Context?,
+        appSettings: AppSettings,
+        isFa: Boolean
+    ): List<DiagnosticCheckRow> = listOf(
+        runVpnPermissionCheck(context, appSettings, isFa),
+        runNotificationsCheck(context, isFa),
+        runBatteryOptimizationCheck(context, isFa),
+        runAlwaysOnCheck(context, isFa)
+    )
+
     private fun runAlwaysOnCheck(context: Context?, isFa: Boolean): DiagnosticCheckRow {
         val t0 = System.currentTimeMillis()
         val (status, summary, suggestion) = if (context == null) {

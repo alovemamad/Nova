@@ -177,6 +177,8 @@ object AetherCoreAdapter : CoreAdapter {
             ObfuscationProfile.QUIC_TLS_CAMO -> "light"
             ObfuscationProfile.WIREGUARD_NOISE -> "balanced"
             ObfuscationProfile.AGGRESSIVE_DPI -> "gfw"
+            ObfuscationProfile.FIREWALL -> "firewall"
+            ObfuscationProfile.AGGRESSIVE -> "aggressive"
         }
         args.addAll(listOf("--noize", noizeFlag))
 

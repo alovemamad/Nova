@@ -437,8 +437,17 @@ fun ProfileEditorDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ObfuscationProfile.entries.forEach { o ->
+                            val shortLabel = when (o) {
+                                ObfuscationProfile.AUTO -> tr("Balanced", "متعادل")
+                                ObfuscationProfile.NONE -> tr("Off", "خاموش")
+                                ObfuscationProfile.QUIC_TLS_CAMO -> tr("Light", "سبک")
+                                ObfuscationProfile.WIREGUARD_NOISE -> tr("WG Noise", "نویز WG")
+                                ObfuscationProfile.AGGRESSIVE_DPI -> "GFW"
+                                ObfuscationProfile.FIREWALL -> tr("Firewall", "فایروال")
+                                ObfuscationProfile.AGGRESSIVE -> tr("Aggressive", "تهاجمی")
+                            }
                             GlassOptionPill(
-                                label = o.name.replace("_", " "),
+                                label = shortLabel,
                                 selected = obfuscation == o,
                                 onClick = { obfuscation = o }
                             )

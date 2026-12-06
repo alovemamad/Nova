@@ -648,17 +648,42 @@
     <string name="speed_test_tested_direct">Tested direct</string>
     <string name="speed_test_host_used">Server: %1$s</string>
 
-    <!-- Auto Country Speed Test -->
-    <string name="country_test_card_title">Finding Fastest Exit Country</string>
-    <string name="country_test_progress_eta">%1$d of %2$d · ~%3$ds left</string>
-    <string name="country_test_tap_hint">Tap any country to stop testing and connect to it immediately.</string>
-    <string name="country_test_state_pending">Waiting</string>
-    <string name="country_test_state_testing">Testing…</string>
-    <string name="country_test_state_failed">Failed</string>
-    <string name="country_test_result_metrics">%1$s Mbps · %2$dms</string>
-    <string name="country_test_skip">Skip test</string>
-    <string name="country_test_cancel">Cancel</string>
-    <string name="country_test_retest_now">Re-test now</string>
-    <string name="country_test_cached_best">Last best: %1$s (%2$s Mbps · %3$dms)</string>
-    <string name="country_test_winner_selected">Fastest: %1$s %2$s Mbps - selected</string>
+    <!-- Per-Network Scan & Auto-Tuned Profiles -->
+    <string name="netscan_card_title">Network scan</string>
+    <string name="netscan_card_subtitle">Measures the current network and saves an auto-tuned profile for it</string>
+    <string name="netscan_detected_network">Detected network</string>
+    <string name="netscan_transport_cellular">Cellular</string>
+    <string name="netscan_transport_wifi">Wi-Fi</string>
+    <string name="netscan_transport_other">Ethernet / Other</string>
+    <string name="netscan_transport_unknown">Offline / Unknown</string>
+    <string name="netscan_start">Start scan</string>
+    <string name="netscan_rescan">Re-scan</string>
+    <string name="netscan_cancel">Cancel</string>
+    <string name="netscan_skip_trials">Skip trials</string>
+    <string name="netscan_last_scan">Last scan: %1$s</string>
+    <string name="netscan_stale_prompt">Scan is older than 14 days — tap Re-scan to refresh settings for this network.</string>
+    <string name="netscan_not_measured">not measured</string>
+    <string name="netscan_offline_notice">Device is offline or underlying network is unavailable; no profile was changed.</string>
+    <string name="netscan_steps_title">Live probes &amp; trials</string>
+    <string name="netscan_findings_title">Findings</string>
+    <string name="netscan_auto_applied_badge">Auto-applied: %1$s</string>
+    <string name="netscan_settings_applied_title">Settings applied</string>
+    <string name="netscan_settings_col_setting">Setting</string>
+    <string name="netscan_settings_col_before">Before</string>
+    <string name="netscan_settings_col_after">After</string>
+    <string name="netscan_settings_no_changes">Profile settings already match the best measured values.</string>
+    <string name="netscan_activate_profile">Activate this profile</string>
+    <string name="netscan_profile_active_badge">Active for this network</string>
+    <string name="netscan_switched_profile">Switched to the network profile: %1$s</string>
+    <string name="netscan_completed_saved">Saved network profile: %1$s</string>
+    <string name="netscan_new_network_title">New network - scan it?</string>
+    <string name="netscan_new_network_sub">Detected %1$s. Scan once to save optimal settings for this network.</string>
+    <string name="netscan_new_network_scan_cta">Scan</string>
+    <string name="netscan_overwrite_title">Overwrite manual edits?</string>
+    <string name="netscan_overwrite_body">You edited %1$s manually after the last scan. Replace its tuned settings with a fresh scan?</string>
+    <string name="netscan_overwrite_confirm">Re-scan &amp; overwrite</string>
+    <string name="netscan_system_checks_title">Device &amp; System</string>
+    <string name="settings_auto_apply_network_profile">Apply network profiles automatically</string>
+    <string name="settings_auto_apply_network_profile_desc">Switches to a scanned network profile before connecting or when moving between networks</string>
+    <string name="profile_auto_tuned_badge">Auto-tuned for %1$s</string>
 </resources>

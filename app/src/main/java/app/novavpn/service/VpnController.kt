@@ -15,16 +15,14 @@ import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.NetworkAutoApplyCoordinator
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.SessionDurationTracker
-import app.novavpn.core.tun.AutoCountryTester
 import app.novavpn.core.tun.CoreProbeOutcome
-import app.novavpn.core.tun.CountryTestResult
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.SettingsRepository
 import app.novavpn.data.store.StatsRepository
-import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.SessionRecord
@@ -34,7 +32,6 @@ import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
-import com.example.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -78,7 +75,7 @@ class VpnController(
     private val statsRepo: StatsRepository,
     private val diagnostics: DiagnosticsEngine,
     private val orchestrator: TunnelStartOrchestrator,
-    private val autoCountryTester: AutoCountryTester? = null
+    private val autoApplyCoordinator: NetworkAutoApplyCoordinator? = null
 ) {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e("VpnController", "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message}")
@@ -178,7 +175,6 @@ class VpnController(
                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
                 ToggleAction.DISCONNECT -> {
                     proxyUserCancelled = true
-                    autoCountryTester?.cancelTest()
                     NovaVpnService.markActiveStopRequested()
                     proxyProcessManager.markIntentionalStop()
                     proxyProcessManager.forceAbort()
@@ -199,7 +195,6 @@ class VpnController(
 
     fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
         proxyUserCancelled = true
-        autoCountryTester?.cancelTest()
         NovaVpnService.markActiveStopRequested()
         proxyProcessManager.markIntentionalStop()
         proxyProcessManager.forceAbort()
@@ -208,7 +203,6 @@ class VpnController(
     }
 
     suspend fun cancelInFlightConnectAndWait(timeoutMs: Long = 3_500L) {
-        autoCountryTester?.cancelTest()
         pendingSettingsReconnect = null
         val curState = _status.value.state
         if (curState == VpnState.DISCONNECTED || curState == VpnState.ERROR) {
@@ -420,6 +414,9 @@ class VpnController(
         if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
 
         proxyUserCancelled = false
+        runCatching {
+            autoApplyCoordinator?.applyBeforeConnectIfNeeded { notice -> emitUserNotice(notice) }
+        }
         val settings = settingsRepo.getSettings()
         val profile = settingsRepo.getActiveProfile()
 
@@ -558,18 +555,9 @@ class VpnController(
                         httpPort = outcome.httpPort,
                         lanShareActive = settings.shareProxyOnLan,
                         sessionProxyUser = outcome.auth?.username,
-                        sessionProxyPass = outcome.auth?.password,
-                        activeSessionPsiphonRegion = outcome.resolvedPsiphonRegion
+                        sessionProxyPass = outcome.auth?.password
                     )
                 }
-                persistAutoCountryWinnerIfNeeded(
-                    context = context,
-                    settingsRepo = settingsRepo,
-                    settings = settings,
-                    profile = profile,
-                    winner = outcome.autoCountryWinner,
-                    emitNotice = ::emitUserNotice
-                )
                 notifySystemSurfaces()
                 startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, profile)
             }
@@ -687,8 +675,7 @@ class VpnController(
                 errorMessage = errorMsg,
                 suggestedFix = suggestedFix,
                 sessionProxyUser = null,
-                sessionProxyPass = null,
-                activeSessionPsiphonRegion = null
+                sessionProxyPass = null
             )
         }
         notifySystemSurfaces()
@@ -803,44 +790,6 @@ class VpnController(
             VpnState.CONNECTING,
             VpnState.RECONNECTING,
             VpnState.RECOVERING -> ToggleAction.DISCONNECT
-        }
-
-        suspend fun persistAutoCountryWinnerIfNeeded(
-            context: Context,
-            settingsRepo: SettingsRepository,
-            settings: AppSettings,
-            profile: VpnProfile,
-            winner: CountryTestResult?,
-            emitNotice: (String) -> Unit
-        ) {
-            if (winner == null) return
-            val wasRegion = profile.psiphonRegion.trim().uppercase()
-            if (wasRegion != "AUTO") return
-            val winnerCode = winner.code.trim().uppercase()
-            if (winnerCode.isBlank() || winnerCode == "AUTO") return
-
-            settingsRepo.saveProfile(profile.copy(psiphonRegion = winnerCode), setActive = true)
-            LogRepository.i("CountryTest", "CountryTest: persisted region=$winnerCode (was AUTO)")
-
-            val isFa = when (settings.language) {
-                AppLanguage.FA -> true
-                AppLanguage.EN -> false
-                AppLanguage.SYSTEM -> Locale.getDefault().language.startsWith("fa", ignoreCase = true)
-            }
-            val countryName = if (isFa) winner.nameFa else winner.nameEn
-            val speedStr = String.format(Locale.US, "%.1f", winner.throughputMbps.coerceAtLeast(0f))
-            val localizedCtx = runCatching {
-                val cfg = android.content.res.Configuration(context.resources.configuration).apply {
-                    setLocale(Locale.forLanguageTag(if (isFa) "fa" else "en"))
-                }
-                context.createConfigurationContext(cfg)
-            }.getOrDefault(context)
-            val msg = runCatching {
-                localizedCtx.getString(R.string.country_test_winner_selected, countryName, speedStr)
-            }.getOrElse {
-                "Fastest: $countryName $speedStr Mbps - selected"
-            }
-            emitNotice(msg)
         }
     }
 }

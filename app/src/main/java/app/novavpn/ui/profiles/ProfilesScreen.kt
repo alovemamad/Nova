@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.novavpn.domain.model.AetherProtocol
+import app.novavpn.domain.model.NetworkScanRecord
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.ui.glass.GlassBadge
@@ -80,6 +81,7 @@ import kotlinx.coroutines.launch
 fun ProfilesScreen(
     profiles: List<VpnProfile>,
     activeProfileId: String,
+    networkProfiles: Map<String, NetworkScanRecord> = emptyMap(),
     onSelectProfile: (String) -> Unit,
     onSaveProfile: (VpnProfile, Boolean) -> Unit,
     onDuplicateProfile: (String) -> Unit,
@@ -304,6 +306,13 @@ fun ProfilesScreen(
                                     text = fmtDigits("MTU ${profile.mtu}"),
                                     tint = look.textMuted
                                 )
+                                val tunedFor = networkProfiles.values.firstOrNull { it.profileId == profile.id }
+                                if (tunedFor != null) {
+                                    ProfileMetaChip(
+                                        text = fmtDigits(stringResource(R.string.profile_auto_tuned_badge, tunedFor.label)),
+                                        tint = look.accent
+                                    )
+                                }
                             }
                         }
                     }

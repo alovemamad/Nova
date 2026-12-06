@@ -43,6 +43,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -167,9 +168,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
         val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
         val undoDiagnosticProfile by viewModel.undoDiagnosticProfile.collectAsStateWithLifecycle()
-        val autoCountryTestState by viewModel.autoCountryTestState.collectAsStateWithLifecycle()
-        val lastAutoCountryWinner by viewModel.lastAutoCountryWinner.collectAsStateWithLifecycle()
-        val suppressDisconnectClip by viewModel.suppressDisconnectClip.collectAsStateWithLifecycle()
+        val networkScanState by viewModel.networkScanState.collectAsStateWithLifecycle()
+        val unseenNetworkHint by viewModel.unseenNetworkHint.collectAsStateWithLifecycle()
 
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -193,7 +193,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             }
         }
 
-        var showDisconnectClip by remember { mutableStateOf(false) }
         var previousVpnState by remember { mutableStateOf(status.state) }
         LaunchedEffect(status.state) {
             val prev = previousVpnState
@@ -204,8 +203,12 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                     prev == VpnState.CONNECTING ||
                     prev == VpnState.RECONNECTING ||
                     prev == VpnState.PAUSED
-                if (wasActive && curr == VpnState.DISCONNECTED && !suppressDisconnectClip) {
-                    showDisconnectClip = true
+                if (wasActive && curr == VpnState.DISCONNECTED) {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.msg_disconnect_exit_taunt),
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }
@@ -391,6 +394,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         }
 
                         var tabBarShrunk by remember { mutableStateOf(false) }
+                        var openDiagnosticsTabNonce by remember { mutableIntStateOf(0) }
                         LaunchedEffect(currentDest, settings.glass.shrinkTabBar) {
                             tabBarShrunk = false
                         }
@@ -480,6 +484,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         lanAddresses = lanAddresses,
                                                         testingTelemetry = testingTelemetry,
                                                         telemetryUpdatedAtMs = telemetryUpdatedAtMs,
+                                                        unseenNetworkHint = unseenNetworkHint,
+                                                        onScanNewNetworkClick = {
+                                                            openDiagnosticsTabNonce++
+                                                            viewModel.startNetworkScan()
+                                                            navigateTo(NovaDestination.Stats)
+                                                        },
+                                                        onDismissNewNetworkHint = { viewModel.dismissNewNetworkHint() },
                                                         onToggleConnect = handleConnectOrFix,
                                                         onFreshScanReconnect = { viewModel.connectWithFreshScan() },
                                                         onRefreshTelemetry = { viewModel.refreshTelemetry() },
@@ -492,17 +503,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onDisconnectCompletely = { viewModel.disconnectCompletely() },
                                                         onSelectProfileClick = { navigateTo(NovaDestination.Profiles) },
                                                         onSelectCountryAndConnect = handleSelectCountryAndConnect,
-                                                        autoCountryTestState = autoCountryTestState,
-                                                        lastAutoCountryWinner = lastAutoCountryWinner,
-                                                        onSkipAutoCountryTest = { viewModel.skipAutoCountryTest() },
-                                                        onCancelAutoCountryTest = { viewModel.cancelAutoCountryTest() },
-                                                        onRetestAutoCountry = { viewModel.retestAutoCountry() },
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {
                                                                 SuggestedFixAction.GRANT_VPN_PERMISSION -> handleConnectOrFix()
                                                                 SuggestedFixAction.OPEN_BATTERY_SETTINGS -> handleRequestBatteryExemption()
                                                                 SuggestedFixAction.OPEN_VPN_SETTINGS -> viewModel.openVpnSystemSettings()
                                                                 SuggestedFixAction.RUN_DIAGNOSTICS -> {
+                                                                    openDiagnosticsTabNonce++
                                                                     viewModel.runDiagnostics()
                                                                     navigateTo(NovaDestination.Stats)
                                                                 }
@@ -522,6 +529,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                     ProfilesScreen(
                                                         profiles = profiles,
                                                         activeProfileId = settings.activeProfileId,
+                                                        networkProfiles = settings.networkProfiles,
                                                         onSelectProfile = { id -> viewModel.selectProfile(id) },
                                                         onSaveProfile = { prof, setActive -> viewModel.saveProfile(prof, setActive) },
                                                         onDuplicateProfile = { id -> viewModel.duplicateProfile(id) },
@@ -546,6 +554,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         dailyUsage = dailyUsage,
                                                         sessions = sessions,
                                                         diagnosticReport = diagReport,
+                                                        networkScanState = networkScanState,
+                                                        activeProfileId = settings.activeProfileId,
+                                                        unseenNetworkHint = unseenNetworkHint,
+                                                        openDiagnosticsTabNonce = openDiagnosticsTabNonce,
                                                         domainTestResult = domainTestResult,
                                                         domainTestRunning = domainTestRunning,
                                                         activeTunEngine = status.activeTunEngine,
@@ -555,6 +567,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         aetherAppliedRuleCount = aetherCsvStats.applied,
                                                         aetherRuleLimitExceeded = aetherCsvStats.clipped,
                                                         undoAvailable = undoDiagnosticProfile != null,
+                                                        onStartNetworkScan = { viewModel.startNetworkScan() },
+                                                        onSkipNetworkScanTrials = { viewModel.skipNetworkScanStageB() },
+                                                        onCancelNetworkScan = { viewModel.cancelNetworkScan() },
+                                                        onConfirmOverwriteNetworkProfile = { viewModel.confirmOverwriteNetworkProfile() },
+                                                        onDismissOverwriteNetworkProfile = { viewModel.dismissOverwriteNetworkProfile() },
+                                                        onActivateNetworkProfile = { id -> viewModel.activateNetworkProfile(id) },
+                                                        onDismissNewNetworkHint = { viewModel.dismissNewNetworkHint() },
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
                                                         onRerunFailedDiagnostics = { viewModel.rerunFailedDiagnostics() },
                                                         onCancelDiagnostics = { viewModel.cancelDiagnostics() },
@@ -861,12 +880,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         }
                     }
                 }
-
-                app.novavpn.ui.home.DisconnectClipOverlay(
-                    visible = showDisconnectClip,
-                    modifier = Modifier.zIndex(100f),
-                    onDismiss = { showDisconnectClip = false }
-                )
             }
         }
     }

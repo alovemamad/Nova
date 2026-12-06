@@ -326,6 +326,11 @@ class NovaVpnService : VpnService() {
                 reconnectJob?.cancel()
                 reconnectJob = null
                 serviceScope.launch {
+                    runCatching {
+                        ServiceLocator.networkAutoApplyCoordinator.applyBeforeConnectIfNeeded { msg ->
+                            ServiceLocator.vpnController.emitUserNotice(msg)
+                        }
+                    }
                     val settings = ServiceLocator.settingsRepository.getSettings()
                     if (commandGeneration.get() != cmdGen || coordinator.currentStopEpoch() != enqueueEpoch) {
                         LogRepository.d("NovaVpnService", "ACTION_START superseded by newer stop/start command")
@@ -520,7 +525,6 @@ class NovaVpnService : VpnService() {
 
     private fun markIntentionalStopImmediate() {
         commandGeneration.incrementAndGet()
-        runCatching { ServiceLocator.autoCountryTester.cancelTest() }
         if (::coordinator.isInitialized) {
             coordinator.requestStop()
         }
@@ -1076,18 +1080,7 @@ class NovaVpnService : VpnService() {
                         applyingChanges = false,
                         autoHealDecisions = autoHealPolicy.recentDecisions(),
                         errorMessage = null,
-                        suggestedFix = SuggestedFixAction.NONE,
-                        activeSessionPsiphonRegion = probeMeta?.resolvedPsiphonRegion ?: it.activeSessionPsiphonRegion
-                    )
-                }
-                if (!resumed) {
-                    VpnController.persistAutoCountryWinnerIfNeeded(
-                        context = applicationContext,
-                        settingsRepo = settingsRepo,
-                        settings = settings,
-                        profile = profile,
-                        winner = probeMeta?.autoCountryWinner,
-                        emitNotice = controller::emitUserNotice
+                        suggestedFix = SuggestedFixAction.NONE
                     )
                 }
                 val isSlowRoute = route in setOf(
@@ -1250,8 +1243,7 @@ class NovaVpnService : VpnService() {
                         errorMessage = errorMessage,
                         suggestedFix = suggestedFix,
                         sessionProxyUser = null,
-                        sessionProxyPass = null,
-                        activeSessionPsiphonRegion = null
+                        sessionProxyPass = null
                     )
                 }
                 if (stopService) {
@@ -2188,11 +2180,16 @@ class NovaVpnService : VpnService() {
                             LogRepository.i("NovaVpnService", "Confirmed network transition (${confirmed.reason}); reconnecting")
                             refreshUnderlyingNetworks()
                             ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
+                            val profileSwitched = runCatching {
+                                ServiceLocator.networkAutoApplyCoordinator.onPhysicalNetworkSwitched { msg ->
+                                    ServiceLocator.vpnController.emitUserNotice(msg)
+                                }
+                            }.getOrDefault(false)
                             val settings = ServiceLocator.settingsRepository.getSettings()
                             executeFreshScanReconnect(
                                 useFreshScan = false,
-                                keepTunOpen = settings.keepTunOnReconnect,
-                                forceFreshStart = false
+                                keepTunOpen = !profileSwitched && settings.keepTunOnReconnect,
+                                forceFreshStart = profileSwitched
                             )
                         }
                         else -> Unit
@@ -2206,11 +2203,16 @@ class NovaVpnService : VpnService() {
                     LogRepository.i("NovaVpnService", "Validated network returned (${immediate.reason}); reconnecting")
                     refreshUnderlyingNetworks(network)
                     ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
+                    val profileSwitched = runCatching {
+                        ServiceLocator.networkAutoApplyCoordinator.onPhysicalNetworkSwitched { msg ->
+                            ServiceLocator.vpnController.emitUserNotice(msg)
+                        }
+                    }.getOrDefault(false)
                     val settings = ServiceLocator.settingsRepository.getSettings()
                     executeFreshScanReconnect(
                         useFreshScan = false,
-                        keepTunOpen = settings.keepTunOnReconnect,
-                        forceFreshStart = false
+                        keepTunOpen = !profileSwitched && settings.keepTunOnReconnect,
+                        forceFreshStart = profileSwitched
                     )
                 }
             }

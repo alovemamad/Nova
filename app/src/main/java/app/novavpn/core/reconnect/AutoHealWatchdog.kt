@@ -386,8 +386,7 @@ object SettingsReconnectPolicy {
         oldSettings: AppSettings,
         newSettings: AppSettings,
         oldProfile: VpnProfile? = null,
-        newProfile: VpnProfile? = null,
-        activeSessionPsiphonRegion: String? = null
+        newProfile: VpnProfile? = null
     ): ReconnectRequirement {
         if (oldSettings.vpnMode != newSettings.vpnMode ||
             oldSettings.activeProfileId != newSettings.activeProfileId ||
@@ -404,12 +403,6 @@ object SettingsReconnectPolicy {
         }
 
         if (oldProfile != null && newProfile != null && oldProfile != newProfile) {
-            val oldReg = oldProfile.psiphonRegion.trim().uppercase()
-            val newReg = newProfile.psiphonRegion.trim().uppercase()
-            val activeReg = activeSessionPsiphonRegion?.trim()?.uppercase()
-            val psiphonRegionChangedForCore = oldReg != newReg &&
-                (activeReg.isNullOrEmpty() || newReg != activeReg)
-
             val coreChanged =
                 oldProfile.routeChain != newProfile.routeChain ||
                     oldProfile.aetherProtocol != newProfile.aetherProtocol ||
@@ -418,7 +411,7 @@ object SettingsReconnectPolicy {
                     oldProfile.tlsFragment != newProfile.tlsFragment ||
                     oldProfile.customEndpoint != newProfile.customEndpoint ||
                     oldProfile.upstreamProxyUri != newProfile.upstreamProxyUri ||
-                    psiphonRegionChangedForCore ||
+                    oldProfile.psiphonRegion != newProfile.psiphonRegion ||
                     oldProfile.torUseBridges != newProfile.torUseBridges ||
                     oldProfile.torBridges != newProfile.torBridges ||
                     oldProfile.scanLevel != newProfile.scanLevel ||

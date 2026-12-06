@@ -475,6 +475,15 @@ fun SettingsScreen(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(preferLastGoodGateway = checked) } }
                 )
                 GlassDivider()
+                GlassSwitchRow(
+                    title = stringResource(R.string.settings_auto_apply_network_profile),
+                    subtitle = stringResource(R.string.settings_auto_apply_network_profile_desc),
+                    icon = GlassIcons.Globe,
+                    checked = settings.autoApplyNetworkProfile,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(autoApplyNetworkProfile = checked) } },
+                    modifier = Modifier.testTag("settings_auto_apply_network_profile_switch")
+                )
+                GlassDivider()
                 GlassRow(
                     title = stringResource(R.string.settings_local_ports),
                     subtitle = fmtDigits("SOCKS5 :${settings.localSocksPort} · HTTP :${settings.localHttpPort}"),

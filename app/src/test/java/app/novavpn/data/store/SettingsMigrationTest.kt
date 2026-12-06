@@ -258,4 +258,41 @@ class SettingsMigrationTest {
         assertFalse(preserved.applyGeoDirectOnChainedRoutes)
         assertEquals(10, preserved.pauseAutoStopMinutes)
     }
+
+    @Test
+    fun `migrates older schema to v11 defaulting autoApplyNetworkProfile=true and preserves explicit v11 choices`() {
+        val v10Json = """
+            {
+              "schemaVersion": 10,
+              "activeProfileId": "default-smart-auto",
+              "autoApplyNetworkProfile": false
+            }
+        """.trimIndent()
+        val migratedFrom10 = SettingsMigrator.migrateSettingsJson(v10Json, null, false)
+        assertEquals(11, AppSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, migratedFrom10.schemaVersion)
+        assertTrue(migratedFrom10.autoApplyNetworkProfile)
+        assertTrue(migratedFrom10.networkProfiles.isEmpty())
+
+        val v11Json = """
+            {
+              "schemaVersion": 11,
+              "autoApplyNetworkProfile": false,
+              "networkProfiles": {
+                "cell:43211": {
+                  "fingerprintKey": "cell:43211",
+                  "label": "Hamrah-e Aval",
+                  "transport": "MOBILE",
+                  "scannedAtEpochMs": 1700000000000,
+                  "profileId": "netprofile-12345678"
+                }
+              }
+            }
+        """.trimIndent()
+        val preserved11 = SettingsMigrator.migrateSettingsJson(v11Json, null, false)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, preserved11.schemaVersion)
+        assertFalse(preserved11.autoApplyNetworkProfile)
+        assertEquals(1, preserved11.networkProfiles.size)
+        assertEquals("Hamrah-e Aval", preserved11.networkProfiles.getValue("cell:43211").label)
+    }
 }

@@ -58,9 +58,7 @@ sealed class CoreProbeOutcome {
         val hedgeStatus: String = "no",
         val scanMs: Long = 0L,
         val validationMs: Long = 0L,
-        val winnerLabel: String = winningCandidate,
-        val resolvedPsiphonRegion: String? = null,
-        val autoCountryWinner: CountryTestResult? = null
+        val winnerLabel: String = winningCandidate
     ) : CoreProbeOutcome()
 
     data class Failure(
@@ -78,7 +76,6 @@ class TunnelStartOrchestrator(
     private val settingsRepo: SettingsRepository,
     private val diagnostics: DiagnosticsEngine,
     private val geoRepo: GeoResourceRepository? = null,
-    private val autoCountryTester: AutoCountryTester? = null,
     private val nowMsProvider: () -> Long = System::currentTimeMillis,
     private val elapsedMsProvider: () -> Long = { SystemClock.elapsedRealtime() },
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -183,9 +180,7 @@ class TunnelStartOrchestrator(
             val connectElapsedMs: Long,
             val pingMs: Int?,
             val usedSavedEndpoint: Boolean,
-            val usedQuickCache: Boolean,
-            val resolvedPsiphonRegion: String? = null,
-            val autoCountryWinner: CountryTestResult? = null
+            val usedQuickCache: Boolean
         ) : SmartCandidateResult()
 
         data class MissingBinary(val binaryName: String, val expectedPath: String) : SmartCandidateResult()
@@ -818,66 +813,6 @@ class TunnelStartOrchestrator(
         return out
     }
 
-    private sealed class PsiphonRegionResolution {
-        data class Fixed(
-            val profile: VpnProfile,
-            val winner: CountryTestResult? = null
-        ) : PsiphonRegionResolution()
-
-        data object Cancelled : PsiphonRegionResolution()
-    }
-
-    private suspend fun resolvePsiphonAutoRegionIfNeeded(
-        route: RouteChain,
-        profile: VpnProfile,
-        networkKey: String,
-        isCancelled: () -> Boolean,
-        onProbeProgress: (String) -> Unit
-    ): PsiphonRegionResolution {
-        val tester = autoCountryTester ?: return PsiphonRegionResolution.Fixed(profile)
-        val usesPsiphon = route == RouteChain.AETHER_PSIPHON || route == RouteChain.PSIPHON_ONLY
-        if (!usesPsiphon || !profile.psiphonRegion.trim().equals("AUTO", ignoreCase = true)) {
-            return PsiphonRegionResolution.Fixed(profile)
-        }
-        if (isCancelled()) return PsiphonRegionResolution.Cancelled
-
-        val cached = tester.getCachedWinner(networkKey, profile.id)
-        if (cached != null) {
-            LogRepository.i("CountryTest", "Reusing cached country winner=${cached.winnerCode} (<6h)")
-            return PsiphonRegionResolution.Fixed(
-                profile = profile.copy(psiphonRegion = cached.winnerCode),
-                winner = cached.winnerResult
-            )
-        }
-
-        onProbeProgress("Testing exit countries for best speed...")
-        return when (
-            val outcome = tester.testCountries(
-                profile = profile,
-                networkKey = networkKey,
-                isExternalCancelled = isCancelled,
-                onProgress = { done, total, _ ->
-                    onProbeProgress("Testing country speed ($done/$total)...")
-                }
-            )
-        ) {
-            is AutoCountryTestOutcome.Winner -> {
-                PsiphonRegionResolution.Fixed(
-                    profile = profile.copy(psiphonRegion = outcome.result.code),
-                    winner = outcome.result
-                )
-            }
-            AutoCountryTestOutcome.Skipped,
-            AutoCountryTestOutcome.AllFailed -> {
-                PsiphonRegionResolution.Fixed(
-                    profile = profile.copy(psiphonRegion = "AUTO"),
-                    winner = null
-                )
-            }
-            AutoCountryTestOutcome.Cancelled -> PsiphonRegionResolution.Cancelled
-        }
-    }
-
     suspend fun startCoreAndProbe(
         coreManager: CoreProcessManager,
         settings: AppSettings,
@@ -892,28 +827,10 @@ class TunnelStartOrchestrator(
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
 
-        val resolution = resolvePsiphonAutoRegionIfNeeded(
-            route = profile.routeChain,
-            profile = profile,
-            networkKey = networkKey,
-            isCancelled = isCancelled,
-            onProbeProgress = onProbeProgress
-        )
-        if (resolution is PsiphonRegionResolution.Cancelled) {
-            return CoreProbeOutcome.Failure(
-                dropReason = DropReason.USER_DISCONNECTED,
-                errorMessage = "Connection cancelled",
-                suggestedFix = SuggestedFixAction.NONE
-            )
-        }
-        val fixedResolution = resolution as PsiphonRegionResolution.Fixed
-        val resolvedProfile = fixedResolution.profile
-        val upfrontWinner = fixedResolution.winner
-
         val compiledGeo = geoRepo?.compileRulesForProfile(
-            profile = resolvedProfile,
+            profile = profile,
             settings = settings,
-            effectiveRoute = resolvedProfile.routeChain,
+            effectiveRoute = profile.routeChain,
             connectInProgress = true
         ) ?: GeoDatParser.CompiledProfileGeoRules()
         if (compiledGeo.directRules.isNotEmpty() || compiledGeo.blockRules.isNotEmpty()) {
@@ -923,7 +840,7 @@ class TunnelStartOrchestrator(
             )
         }
 
-        if (resolvedProfile.routeChain == RouteChain.SMART_AUTO) {
+        if (profile.routeChain == RouteChain.SMART_AUTO) {
             val backend = createRealSmartAutoBackend(
                 coreManager = coreManager,
                 settings = settings,
@@ -936,7 +853,7 @@ class TunnelStartOrchestrator(
             return executeSmartAuto(
                 backend = backend,
                 settings = settings,
-                profile = resolvedProfile,
+                profile = profile,
                 networkKey = networkKey,
                 useFreshScan = useFreshScan,
                 compiledGeo = compiledGeo,
@@ -951,7 +868,7 @@ class TunnelStartOrchestrator(
         return executeSequentialSingleRoute(
             coreManager = coreManager,
             settings = settings,
-            profile = resolvedProfile,
+            profile = profile,
             networkKey = networkKey,
             useFreshScan = useFreshScan,
             compiledGeo = compiledGeo,
@@ -960,8 +877,7 @@ class TunnelStartOrchestrator(
             onProbeProgress = onProbeProgress,
             verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart,
             allowCrossRouteFallback = allowCrossRouteFallback,
-            excludedRoutesOnFailover = excludedRoutesOnFailover,
-            upfrontAutoWinner = upfrontWinner
+            excludedRoutesOnFailover = excludedRoutesOnFailover
         )
     }
 
@@ -1005,40 +921,12 @@ class TunnelStartOrchestrator(
                     candidate.route == RouteChain.AETHER_TOR
                 if (!usesAether) return null
 
-                val regionRes = resolvePsiphonAutoRegionIfNeeded(
-                    route = candidate.route,
-                    profile = profile,
-                    networkKey = networkKey,
-                    isCancelled = isCancelled,
-                    onProbeProgress = onProbeProgress
-                )
-                if (regionRes is PsiphonRegionResolution.Cancelled) {
-                    return HedgedRaceSummary(
-                        outcome = RaceAttemptResult.Failed(
-                            reason = "Connection cancelled",
-                            dropReason = DropReason.USER_DISCONNECTED,
-                            suggestedFix = SuggestedFixAction.NONE,
-                            atMs = elapsedMsProvider(),
-                            scanMs = 0L,
-                            validationMs = 0L
-                        ),
-                        cachedStatus = skipReasonTag,
-                        hedgeStatus = "no",
-                        cachedFailed = false,
-                        validationTimedOut = false,
-                        scanMs = 0L,
-                        validationMs = 0L,
-                        winnerSource = "cancelled"
-                    )
-                }
-                val fixedRegion = regionRes as PsiphonRegionResolution.Fixed
-                val effectiveProfile = fixedRegion.profile
-                val candidateProfile = effectiveProfile.copy(
+                val candidateProfile = profile.copy(
                     aetherProtocol = candidate.protocol,
                     masqueOverH2 = candidate.masqueOverH2,
                     tlsFragment = candidate.tlsFragment
                 )
-                val candidateGeo = if (candidate.route == effectiveProfile.routeChain) {
+                val candidateGeo = if (candidate.route == profile.routeChain) {
                     compiledGeo
                 } else {
                     geoRepo?.compileRulesForProfile(
@@ -1052,13 +940,13 @@ class TunnelStartOrchestrator(
                     coreManager = coreManager,
                     settings = settings,
                     candidate = candidate,
-                    profile = effectiveProfile,
+                    profile = profile,
                     compiledGeo = candidateGeo,
                     endpointOverride = savedEndpoint,
                     verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart,
                     isCancelled = isCancelled
                 )
-                val summary = executeHedgedAetherRace(
+                return executeHedgedAetherRace(
                     driver = driver,
                     canTryCached = canTryCached,
                     skipReasonTag = skipReasonTag,
@@ -1066,19 +954,6 @@ class TunnelStartOrchestrator(
                     isCancelled = isCancelled,
                     onProbeProgress = onProbeProgress
                 )
-                val out = summary.outcome
-                return if (out is RaceAttemptResult.Ready && (fixedRegion.winner != null || candidate.route == RouteChain.AETHER_PSIPHON)) {
-                    summary.copy(
-                        outcome = out.copy(
-                            success = out.success.copy(
-                                resolvedPsiphonRegion = effectiveProfile.psiphonRegion.takeIf { it.isNotBlank() },
-                                autoCountryWinner = fixedRegion.winner
-                            )
-                        )
-                    )
-                } else {
-                    summary
-                }
             }
 
             override suspend fun runCandidate(
@@ -1094,26 +969,13 @@ class TunnelStartOrchestrator(
                     return SmartCandidateResult.Failed(candidate, "Connection cancelled", DropReason.USER_DISCONNECTED)
                 }
 
-                val regionRes = resolvePsiphonAutoRegionIfNeeded(
-                    route = candidate.route,
-                    profile = profile,
-                    networkKey = networkKey,
-                    isCancelled = isCancelled,
-                    onProbeProgress = onProbeProgress
-                )
-                if (regionRes is PsiphonRegionResolution.Cancelled) {
-                    return SmartCandidateResult.Failed(candidate, "Connection cancelled", DropReason.USER_DISCONNECTED)
-                }
-                val fixedRegion = regionRes as PsiphonRegionResolution.Fixed
-                val effectiveProfile = fixedRegion.profile
-
-                val candidateProfile = effectiveProfile.copy(
+                val candidateProfile = profile.copy(
                     aetherProtocol = candidate.protocol,
                     masqueOverH2 = candidate.masqueOverH2,
                     tlsFragment = candidate.tlsFragment
                 )
 
-                val candidateGeo = if (candidate.route == effectiveProfile.routeChain) {
+                val candidateGeo = if (candidate.route == profile.routeChain) {
                     compiledGeo
                 } else {
                     geoRepo?.compileRulesForProfile(
@@ -1194,9 +1056,7 @@ class TunnelStartOrchestrator(
                             connectElapsedMs = coreElapsed,
                             pingMs = pingMs,
                             usedSavedEndpoint = endpointOverride != null,
-                            usedQuickCache = useQuickCache,
-                            resolvedPsiphonRegion = effectiveProfile.psiphonRegion.takeIf { it.isNotBlank() },
-                            autoCountryWinner = fixedRegion.winner
+                            usedQuickCache = useQuickCache
                         )
                     }
                     is CoreStartResult.FailFast -> {
@@ -1679,9 +1539,7 @@ class TunnelStartOrchestrator(
             hedgeStatus = hedgeStatus,
             scanMs = scanMs,
             validationMs = validationMs,
-            winnerLabel = "${result.route.name}/$carrierDesc/$winnerSource",
-            resolvedPsiphonRegion = result.resolvedPsiphonRegion ?: profile.psiphonRegion.takeIf { it.isNotBlank() },
-            autoCountryWinner = result.autoCountryWinner
+            winnerLabel = "${result.route.name}/$carrierDesc/$winnerSource"
         )
     }
 
@@ -1697,8 +1555,7 @@ class TunnelStartOrchestrator(
         onProbeProgress: (String) -> Unit,
         verifyHttpsAfterCoreStart: Boolean,
         allowCrossRouteFallback: Boolean = false,
-        excludedRoutesOnFailover: Set<RouteChain> = emptySet(),
-        upfrontAutoWinner: CountryTestResult? = null
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
     ): CoreProbeOutcome {
         val routes = resolveCandidateRoutes(
             profile = profile,
@@ -1845,9 +1702,7 @@ class TunnelStartOrchestrator(
                         hedgeStatus = raceSummary.hedgeStatus,
                         scanMs = raceSummary.scanMs,
                         validationMs = raceSummary.validationMs,
-                        winnerLabel = "${primaryRoute.name}/$carrierDesc/${raceSummary.winnerSource}",
-                        resolvedPsiphonRegion = preferredProfile.psiphonRegion.takeIf { it.isNotBlank() },
-                        autoCountryWinner = upfrontAutoWinner
+                        winnerLabel = "${primaryRoute.name}/$carrierDesc/${raceSummary.winnerSource}"
                     )
                 }
                 is RaceAttemptResult.MissingBinary -> {
@@ -2033,9 +1888,7 @@ class TunnelStartOrchestrator(
                         hedgeStatus = primaryHedgeStatus,
                         scanMs = coreElapsed,
                         validationMs = 0L,
-                        winnerLabel = "${route.name}/$carrierDesc/fallback",
-                        resolvedPsiphonRegion = candidate.profileOverride.psiphonRegion.takeIf { it.isNotBlank() },
-                        autoCountryWinner = upfrontAutoWinner
+                        winnerLabel = "${route.name}/$carrierDesc/fallback"
                     )
                 }
                 is CoreStartResult.FailFast -> {

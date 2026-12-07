@@ -188,16 +188,21 @@ class TunnelStartOrchestratorTest {
                 candidate: SmartAutoCandidate,
                 profile: VpnProfile,
                 useQuickCache: Boolean,
-                endpointOverride: String?,
-                scanLevelOverride: Int?,
-                readinessTimeoutOverrideMs: Long?,
-                verifyHttpsAfterCoreStart: Boolean
+                readinessTimeoutOverrideMs: Long?
             ): TunnelStartOrchestrator.SmartCandidateResult {
                 runCount++
                 return TunnelStartOrchestrator.SmartCandidateResult.Success(
                     candidate = candidate,
                     route = candidate.route,
-                    plan = app.novavpn.core.process.BuiltLaunchPlan(candidate.route, emptyList(), 24808, null, null, emptyList()),
+                    plan = app.novavpn.core.process.BuiltLaunchPlan(
+                        effectiveRoute = candidate.route,
+                        stages = emptyList(),
+                        finalSocksPort = 24808,
+                        finalHttpPort = null,
+                        internalChainPort = null,
+                        sessionAuth = null,
+                        generatedConfigFiles = emptyList()
+                    ),
                     socksPort = 24808,
                     httpPort = null,
                     auth = null,
@@ -219,8 +224,7 @@ class TunnelStartOrchestratorTest {
             compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
             startOverallMs = 1_000L,
             isCancelled = { false },
-            onProbeProgress = {},
-            verifyHttpsAfterCoreStart = true
+            onProbeProgress = {}
         )
 
         assertTrue(outcome is CoreProbeOutcome.Ready)
@@ -253,6 +257,7 @@ class TunnelStartOrchestratorTest {
         )
 
         val attempts = mutableListOf<RouteChain>()
+        val timeouts = mutableListOf<Long?>()
         val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
         var maxConcurrent = 0
         var stopAllCount = 0
@@ -267,20 +272,26 @@ class TunnelStartOrchestratorTest {
                 candidate: SmartAutoCandidate,
                 profile: VpnProfile,
                 useQuickCache: Boolean,
-                endpointOverride: String?,
-                scanLevelOverride: Int?,
-                readinessTimeoutOverrideMs: Long?,
-                verifyHttpsAfterCoreStart: Boolean
+                readinessTimeoutOverrideMs: Long?
             ): TunnelStartOrchestrator.SmartCandidateResult {
                 val active = inFlight.incrementAndGet()
                 if (active > maxConcurrent) maxConcurrent = active
                 try {
                     attempts += candidate.route
-                    if (candidate.route == RouteChain.AETHER_TOR || candidate.route == RouteChain.TOR_ONLY) {
+                    timeouts += readinessTimeoutOverrideMs
+                    if (candidate.route == RouteChain.TOR_ONLY || candidate.route == RouteChain.AETHER_TOR) {
                         return TunnelStartOrchestrator.SmartCandidateResult.Success(
                             candidate = candidate,
                             route = candidate.route,
-                            plan = app.novavpn.core.process.BuiltLaunchPlan(candidate.route, emptyList(), 24808, null, null, emptyList()),
+                            plan = app.novavpn.core.process.BuiltLaunchPlan(
+                                effectiveRoute = candidate.route,
+                                stages = emptyList(),
+                                finalSocksPort = 24808,
+                                finalHttpPort = null,
+                                internalChainPort = null,
+                                sessionAuth = null,
+                                generatedConfigFiles = emptyList()
+                            ),
                             socksPort = 24808,
                             httpPort = null,
                             auth = null,
@@ -307,20 +318,20 @@ class TunnelStartOrchestratorTest {
             compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
             startOverallMs = 2_000L,
             isCancelled = { false },
-            onProbeProgress = {},
-            verifyHttpsAfterCoreStart = true
+            onProbeProgress = {}
         )
 
         assertTrue(outcome is CoreProbeOutcome.Ready)
         val ready = outcome as CoreProbeOutcome.Ready
         assertEquals(1, maxConcurrent)
         assertTrue(stopAllCount >= 4)
-        assertTrue(ready.route == RouteChain.AETHER_TOR || ready.route == RouteChain.TOR_ONLY)
+        assertTrue(timeouts.all { it == TunnelStartOrchestrator.SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS })
+        assertTrue(ready.route == RouteChain.TOR_ONLY || ready.route == RouteChain.AETHER_TOR)
         assertTrue(attempts.dropLast(1).none { it == RouteChain.TOR_ONLY || it == RouteChain.AETHER_TOR })
     }
 
     @Test
-    fun `executeSmartAuto retries Aether with profile scanLevel after turbo scan 1 fails`() = kotlinx.coroutines.runBlocking {
+    fun `executeSmartAuto caps each sequential candidate at 90s and remembers winner`() = kotlinx.coroutines.runBlocking {
         val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
         val diag = app.novavpn.core.net.DiagnosticsEngine()
         val nowMs = 1_750_000_000_000L
@@ -337,31 +348,37 @@ class TunnelStartOrchestratorTest {
             name = "SA",
             routeChain = RouteChain.SMART_AUTO,
             aetherProtocol = AetherProtocol.MASQUE,
-            scanLevel = 3
+            scanLevel = 1
         )
 
-        val scanAttempts = mutableListOf<Pair<RouteChain, Int?>>()
+        val tried = mutableListOf<String>()
         val backend = object : TunnelStartOrchestrator.SmartAutoBackend {
             override val nativeDir = tempFolder.root
             override val workDir = tempFolder.root
-            override fun hasPsiphonBinary() = false
+            override fun hasPsiphonBinary() = true
             override fun hasTorBinary() = false
             override suspend fun stopAll(killOrphans: Boolean) {}
             override suspend fun runCandidate(
                 candidate: SmartAutoCandidate,
                 profile: VpnProfile,
                 useQuickCache: Boolean,
-                endpointOverride: String?,
-                scanLevelOverride: Int?,
-                readinessTimeoutOverrideMs: Long?,
-                verifyHttpsAfterCoreStart: Boolean
+                readinessTimeoutOverrideMs: Long?
             ): TunnelStartOrchestrator.SmartCandidateResult {
-                scanAttempts += candidate.route to scanLevelOverride
-                return if (scanLevelOverride == 3) {
+                assertEquals(90_000L, readinessTimeoutOverrideMs)
+                tried += candidate.label
+                return if (candidate.route == RouteChain.AETHER_PSIPHON) {
                     TunnelStartOrchestrator.SmartCandidateResult.Success(
                         candidate = candidate,
                         route = candidate.route,
-                        plan = app.novavpn.core.process.BuiltLaunchPlan(candidate.route, emptyList(), 24808, null, null, emptyList()),
+                        plan = app.novavpn.core.process.BuiltLaunchPlan(
+                            effectiveRoute = candidate.route,
+                            stages = emptyList(),
+                            finalSocksPort = 24808,
+                            finalHttpPort = null,
+                            internalChainPort = null,
+                            sessionAuth = null,
+                            generatedConfigFiles = emptyList()
+                        ),
                         socksPort = 24808,
                         httpPort = null,
                         auth = null,
@@ -372,7 +389,7 @@ class TunnelStartOrchestratorTest {
                         usedQuickCache = false
                     )
                 } else {
-                    TunnelStartOrchestrator.SmartCandidateResult.Failed(candidate, "Turbo scan missed endpoint")
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(candidate, "Blocked")
                 }
             }
         }
@@ -386,11 +403,14 @@ class TunnelStartOrchestratorTest {
             compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
             startOverallMs = 3_000L,
             isCancelled = { false },
-            onProbeProgress = {},
-            verifyHttpsAfterCoreStart = true
+            onProbeProgress = {}
         )
 
         assertTrue(outcome is CoreProbeOutcome.Ready)
-        assertEquals(listOf(RouteChain.AETHER to 1, RouteChain.AETHER to 3), scanAttempts)
+        assertEquals(RouteChain.AETHER_PSIPHON, (outcome as CoreProbeOutcome.Ready).route)
+        assertEquals(
+            listOf("AETHER/MASQUE/H2", "AETHER/MASQUE/H3", "AETHER/WIREGUARD/WG", "AETHER_PSIPHON"),
+            tried
+        )
     }
 }

@@ -53,7 +53,7 @@ class ReconnectStateMachineTest {
         val sm = ReconnectStateMachine(ReconnectMachineState(currentNetworkKey = "wifi:Home", maxAttempts = 2))
         val handoff = sm.onNetworkAvailable("mobile")
         assertEquals(ReconnectActionType.RECONNECT_WITH_DELAY, handoff.action)
-        assertTrue(handoff.useFreshScan)
+        assertFalse(handoff.useFreshScan)
         assertEquals(DropReason.NETWORK_SWITCHED, handoff.dropReason)
 
         sm.onCoreDied()

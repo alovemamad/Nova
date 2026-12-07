@@ -88,12 +88,12 @@ fun ProfileEditorDialog(
     var tlsFragment by remember { mutableStateOf(initial?.tlsFragment ?: false) }
     var obfuscation by remember { mutableStateOf(initial?.obfuscation ?: ObfuscationProfile.AUTO) }
     var endpoint by remember { mutableStateOf(initial?.customEndpoint ?: "") }
-    var scanLevel by remember { mutableIntStateOf(initial?.scanLevel ?: 2) }
+    var scanLevel by remember { mutableIntStateOf(initial?.scanLevel ?: 1) }
     var ipv4 by remember { mutableStateOf(initial?.ipv4Enabled ?: true) }
     var ipv6 by remember { mutableStateOf(initial?.ipv6Enabled ?: false) }
-    var mtuText by remember { mutableStateOf((initial?.mtu ?: 1280).toString()) }
-    var tcpBufText by remember { mutableStateOf((initial?.tcpBufferKb ?: 64).toString()) }
-    var pingSecText by remember { mutableStateOf((initial?.pingIntervalSec ?: 15).toString()) }
+    var mtuText by remember { mutableStateOf((initial?.mtu ?: 1500).toString()) }
+    var tcpBufText by remember { mutableStateOf((initial?.tcpBufferKb ?: 256).toString()) }
+    var pingSecText by remember { mutableStateOf((initial?.pingIntervalSec ?: 5).toString()) }
     var pingLimitText by remember { mutableStateOf((initial?.pingFailureLimit ?: 3).toString()) }
     var extraArgs by remember { mutableStateOf(initial?.extraCoreArgs ?: "") }
     var psiphonRegion by remember { mutableStateOf(initial?.psiphonRegion ?: "AUTO") }
@@ -101,7 +101,12 @@ fun ProfileEditorDialog(
     var requiresCountry by remember {
         mutableStateOf(
             if (isPresetAether) false
-            else initial?.requiresCountry ?: (routeChain == RouteChain.AETHER_PSIPHON || routeChain == RouteChain.PSIPHON_ONLY || routeChain == RouteChain.SMART_AUTO)
+            else initial?.requiresCountry ?: (
+                routeChain == RouteChain.AETHER_PSIPHON ||
+                    routeChain == RouteChain.PSIPHON_ONLY ||
+                    routeChain == RouteChain.PSIPHON_REVERSE ||
+                    routeChain == RouteChain.SMART_AUTO
+                )
         )
     }
     var torUseBridges by remember { mutableStateOf(initial?.torUseBridges ?: false) }
@@ -132,8 +137,8 @@ fun ProfileEditorDialog(
             validationError = mtuCheck.reason
             return@save
         }
-        val tcpBuf = (tcpBufText.toIntOrNull() ?: 64).coerceIn(16, 512)
-        val pingSec = (pingSecText.toIntOrNull() ?: 15).coerceIn(5, 120)
+        val tcpBuf = (tcpBufText.toIntOrNull() ?: 256).coerceIn(16, 512)
+        val pingSec = (pingSecText.toIntOrNull() ?: 5).coerceIn(5, 120)
         val pingLimit = (pingLimitText.toIntOrNull() ?: 3).coerceIn(1, 20)
         val dnsCheck = InputValidators.validateDnsServer(dnsPrimary)
         if (dnsCheck is ValidationResult.Invalid) {
@@ -173,13 +178,14 @@ fun ProfileEditorDialog(
             return@save
         }
 
+        val isReverseRoute = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
         onSave(
             VpnProfile(
                 id = initial?.id ?: UUID.randomUUID().toString(),
                 name = cleanName,
                 routeChain = routeChain,
-                aetherProtocol = protocol,
-                masqueOverH2 = masqueOverH2,
+                aetherProtocol = if (isReverseRoute) AetherProtocol.MASQUE else protocol,
+                masqueOverH2 = if (isReverseRoute) true else masqueOverH2,
                 tlsFragment = tlsFragment,
                 customEndpoint = endpoint.trim(),
                 scanLevel = scanLevel,
@@ -252,15 +258,24 @@ fun ProfileEditorDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         RouteChain.entries.forEach { r ->
+                            val routeLabel = when (r) {
+                                RouteChain.PSIPHON_REVERSE -> tr("Psiphon → Aether", "سایفون → اتر")
+                                RouteChain.TOR_REVERSE -> tr("Tor → Aether", "تور → اتر")
+                                else -> r.name.replace("_", " ")
+                            }
                             GlassOptionPill(
-                                label = r.name.replace("_", " "),
+                                label = routeLabel,
                                 selected = routeChain == r,
                                 onClick = {
                                     routeChain = r
+                                    if (r == RouteChain.PSIPHON_REVERSE || r == RouteChain.TOR_REVERSE) {
+                                        protocol = AetherProtocol.MASQUE
+                                        masqueOverH2 = true
+                                    }
                                     if (!isPresetAether) {
                                         requiresCountry = when (r) {
-                                            RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY -> true
-                                            RouteChain.AETHER, RouteChain.AETHER_TOR, RouteChain.TOR_ONLY -> false
+                                            RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY, RouteChain.PSIPHON_REVERSE -> true
+                                            RouteChain.AETHER, RouteChain.AETHER_TOR, RouteChain.TOR_ONLY, RouteChain.TOR_REVERSE -> false
                                             RouteChain.SMART_AUTO -> requiresCountry
                                         }
                                     }
@@ -316,7 +331,10 @@ fun ProfileEditorDialog(
                     }
 
                     val showPsiphonRegionPicker = !isPresetAether && requiresCountry &&
-                        (routeChain == RouteChain.AETHER_PSIPHON || routeChain == RouteChain.PSIPHON_ONLY || routeChain == RouteChain.SMART_AUTO)
+                        (routeChain == RouteChain.AETHER_PSIPHON ||
+                            routeChain == RouteChain.PSIPHON_ONLY ||
+                            routeChain == RouteChain.PSIPHON_REVERSE ||
+                            routeChain == RouteChain.SMART_AUTO)
                     AnimatedVisibility(visible = showPsiphonRegionPicker) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
@@ -346,47 +364,59 @@ fun ProfileEditorDialog(
             // Section 2: Transport & Carrier
             GlassSectionHeader(title = stringResource(R.string.profiles_section_transport))
             GlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
+                val isReverseRouteSelected = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        tr("Aether Protocol", "پروتکل اتر"),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = look.textSecondary
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AetherProtocol.entries.forEach { p ->
-                            GlassOptionPill(
-                                label = p.name.replace("_", "-"),
-                                selected = protocol == p,
-                                onClick = { protocol = p }
-                            )
+                    if (!isReverseRouteSelected) {
+                        Text(
+                            tr("Aether Protocol", "پروتکل اتر"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AetherProtocol.entries.forEach { p ->
+                                GlassOptionPill(
+                                    label = p.name.replace("_", "-"),
+                                    selected = protocol == p,
+                                    onClick = { protocol = p }
+                                )
+                            }
                         }
-                    }
 
-                    val supportsMasqueCarrier = protocol == AetherProtocol.MASQUE ||
-                        protocol == AetherProtocol.WARP_IN_MASQUE ||
-                        protocol == AetherProtocol.MASQUE_IN_MASQUE
-                    AnimatedVisibility(visible = supportsMasqueCarrier) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                stringResource(R.string.profile_masque_carrier),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = look.textSecondary
-                            )
-                            GlassSegmented(
-                                options = listOf(
-                                    true to stringResource(R.string.profile_masque_h2),
-                                    false to stringResource(R.string.profile_masque_h3)
-                                ),
-                                selected = masqueOverH2,
-                                onSelect = { masqueOverH2 = it }
-                            )
+                        val supportsMasqueCarrier = protocol == AetherProtocol.MASQUE ||
+                            protocol == AetherProtocol.WARP_IN_MASQUE ||
+                            protocol == AetherProtocol.MASQUE_IN_MASQUE
+                        AnimatedVisibility(visible = supportsMasqueCarrier) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    stringResource(R.string.profile_masque_carrier),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = look.textSecondary
+                                )
+                                GlassSegmented(
+                                    options = listOf(
+                                        true to stringResource(R.string.profile_masque_h2),
+                                        false to stringResource(R.string.profile_masque_h3)
+                                    ),
+                                    selected = masqueOverH2,
+                                    onSelect = { masqueOverH2 = it }
+                                )
+                            }
                         }
+                    } else {
+                        Text(
+                            tr(
+                                "Reverse tunnel routes through MASQUE over HTTP/2.",
+                                "مسیر معکوس از پروتکل MASQUE روی HTTP/2 استفاده می‌کند."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textSecondary
+                        )
                     }
 
                     Row(
@@ -438,7 +468,7 @@ fun ProfileEditorDialog(
                     ) {
                         ObfuscationProfile.entries.forEach { o ->
                             val shortLabel = when (o) {
-                                ObfuscationProfile.AUTO -> tr("Balanced", "متعادل")
+                                ObfuscationProfile.AUTO -> tr("Auto", "خودکار")
                                 ObfuscationProfile.NONE -> tr("Off", "خاموش")
                                 ObfuscationProfile.QUIC_TLS_CAMO -> tr("Light", "سبک")
                                 ObfuscationProfile.WIREGUARD_NOISE -> tr("WG Noise", "نویز WG")

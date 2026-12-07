@@ -163,8 +163,10 @@ object GeoRulePolicy {
     fun isChainedBypassUnsafeRoute(routeChain: RouteChain): Boolean = when (routeChain) {
         RouteChain.PSIPHON_ONLY,
         RouteChain.AETHER_PSIPHON,
+        RouteChain.PSIPHON_REVERSE,
         RouteChain.TOR_ONLY,
-        RouteChain.AETHER_TOR -> true
+        RouteChain.AETHER_TOR,
+        RouteChain.TOR_REVERSE -> true
         RouteChain.AETHER,
         RouteChain.SMART_AUTO -> false
     }

@@ -54,7 +54,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.novavpn.domain.model.AetherProtocol
-import app.novavpn.domain.model.NetworkScanRecord
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.ui.glass.GlassBadge
@@ -81,7 +80,6 @@ import kotlinx.coroutines.launch
 fun ProfilesScreen(
     profiles: List<VpnProfile>,
     activeProfileId: String,
-    networkProfiles: Map<String, NetworkScanRecord> = emptyMap(),
     onSelectProfile: (String) -> Unit,
     onSaveProfile: (VpnProfile, Boolean) -> Unit,
     onDuplicateProfile: (String) -> Unit,
@@ -202,8 +200,8 @@ fun ProfilesScreen(
             val routeTint = when (profile.routeChain) {
                 RouteChain.SMART_AUTO -> look.accent
                 RouteChain.AETHER -> look.secondaryAccent
-                RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY -> Color(0xFF0A84FF)
-                RouteChain.AETHER_TOR, RouteChain.TOR_ONLY -> Color(0xFFBF5AF2)
+                RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY, RouteChain.PSIPHON_REVERSE -> Color(0xFF0A84FF)
+                RouteChain.AETHER_TOR, RouteChain.TOR_ONLY, RouteChain.TOR_REVERSE -> Color(0xFFBF5AF2)
             }
             val iconShape = RoundedCornerShape(13.dp)
             val iconBrush = remember(routeTint) {
@@ -296,7 +294,11 @@ fun ProfilesScreen(
                                         text = stringResource(R.string.profile_independent_badge),
                                         tint = look.success
                                     )
-                                } else if (profile.routeChain == RouteChain.AETHER_PSIPHON || profile.routeChain == RouteChain.PSIPHON_ONLY) {
+                                } else if (
+                                    profile.routeChain == RouteChain.AETHER_PSIPHON ||
+                                    profile.routeChain == RouteChain.PSIPHON_ONLY ||
+                                    profile.routeChain == RouteChain.PSIPHON_REVERSE
+                                ) {
                                     ProfileMetaChip(
                                         text = "${countryCodeToFlag(profile.psiphonRegion)} ${profile.psiphonRegion}",
                                         tint = look.secondaryAccent
@@ -306,13 +308,6 @@ fun ProfilesScreen(
                                     text = fmtDigits("MTU ${profile.mtu}"),
                                     tint = look.textMuted
                                 )
-                                val tunedFor = networkProfiles.values.firstOrNull { it.profileId == profile.id }
-                                if (tunedFor != null) {
-                                    ProfileMetaChip(
-                                        text = fmtDigits(stringResource(R.string.profile_auto_tuned_badge, tunedFor.label)),
-                                        tint = look.accent
-                                    )
-                                }
                             }
                         }
                     }

@@ -260,44 +260,69 @@ class SettingsMigrationTest {
     }
 
     @Test
-    fun `migrates older schema to v12 defaulting autoApplyNetworkProfile=true and preserves explicit v12 choices`() {
-        val v10Json = """
+    fun `migrates v12 network-scan artifacts cleanly to v13 and preserves v13 freshAfterDrop choice`() {
+        val v12Json = """
             {
-              "schemaVersion": 10,
-              "activeProfileId": "default-smart-auto",
-              "autoApplyNetworkProfile": false
-            }
-        """.trimIndent()
-        val migratedFrom10 = SettingsMigrator.migrateSettingsJson(v10Json, null, false)
-        assertEquals(12, AppSettings.CURRENT_SCHEMA_VERSION)
-        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, migratedFrom10.schemaVersion)
-        assertTrue(migratedFrom10.autoApplyNetworkProfile)
-        assertFalse(migratedFrom10.autoQuickScanNewNetworks)
-        assertEquals(migratedFrom10.activeProfileId, migratedFrom10.baseProfileId)
-        assertTrue(migratedFrom10.networkProfiles.isEmpty())
-
-        val v11Json = """
-            {
-              "schemaVersion": 11,
-              "activeProfileId": "custom-profile-1",
-              "autoApplyNetworkProfile": false,
+              "schemaVersion": 12,
+              "activeProfileId": "netprofile-12345678",
+              "baseProfileId": "custom-profile-1",
+              "autoApplyNetworkProfile": true,
               "networkProfiles": {
                 "cell:43211": {
                   "fingerprintKey": "cell:43211",
                   "label": "Hamrah-e Aval",
-                  "transport": "MOBILE",
-                  "scannedAtEpochMs": 1700000000000,
-                  "profileId": "netprofile-12345678"
+                  "profileId": "netprofile-12345678",
+                  "chosenSettings": { "obfuscation": "NONE" }
                 }
               }
             }
         """.trimIndent()
-        val preserved11 = SettingsMigrator.migrateSettingsJson(v11Json, null, false)
-        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, preserved11.schemaVersion)
-        assertFalse(preserved11.autoApplyNetworkProfile)
-        assertFalse(preserved11.autoQuickScanNewNetworks)
-        assertEquals("custom-profile-1", preserved11.baseProfileId)
-        assertEquals(1, preserved11.networkProfiles.size)
-        assertEquals("Hamrah-e Aval", preserved11.networkProfiles.getValue("cell:43211").label)
+        val v12ProfilesJson = """
+            [
+              {
+                "id": "custom-profile-1",
+                "name": "Custom",
+                "routeChain": "AETHER",
+                "mtu": 1280,
+                "tcpBufferKb": 64,
+                "pingIntervalSec": 15,
+                "scanLevel": 2,
+                "obfuscation": "AUTO"
+              },
+              {
+                "id": "netprofile-12345678",
+                "name": "Custom (Tuned)",
+                "routeChain": "AETHER"
+              }
+            ]
+        """.trimIndent()
+
+        val combined = SettingsMigrator.migrateSettingsAndProfiles(
+            rawSettingsJson = v12Json,
+            rawProfilesJson = v12ProfilesJson,
+            legacyVpnMode = null,
+            legacyWasOn = false
+        )
+        assertEquals(13, AppSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, combined.settings.schemaVersion)
+        assertTrue(combined.settings.freshAfterDrop)
+        assertEquals("custom-profile-1", combined.settings.activeProfileId)
+        assertFalse(combined.profiles.any { it.id.startsWith("netprofile-") || it.name.endsWith(" (Tuned)") })
+        val customMigrated = combined.profiles.first { it.id == "custom-profile-1" }
+        assertEquals(1500, customMigrated.mtu)
+        assertEquals(256, customMigrated.tcpBufferKb)
+        assertEquals(5, customMigrated.pingIntervalSec)
+        assertEquals(1, customMigrated.scanLevel)
+
+        val v13Json = """
+            {
+              "schemaVersion": 13,
+              "activeProfileId": "custom-profile-1",
+              "freshAfterDrop": false
+            }
+        """.trimIndent()
+        val preserved13 = SettingsMigrator.migrateSettingsJson(v13Json, null, false)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, preserved13.schemaVersion)
+        assertFalse(preserved13.freshAfterDrop)
     }
 }

@@ -1,0 +1,27 @@
+Task for Nova (Android, Kotlin). Goal: connecting on Hamrah-e Aval (MCI) must work again the way it did in v1.0.28. Do NOT add new features. Fix only the following, then make the build and tests pass. Skip part 4 below if you find it is already done.
+
+Background (verified by diffing v1.0.28 against the current code): the connect path itself (CoreAdapter, TunnelStartOrchestrator, TunEngine) is almost unchanged since 1.0.28. What changed is that network-scan results now silently modify the ACTIVE profile (for example obfuscation = NONE, which makes Aether run with `--noize off`; in 1.0.28 the default was AUTO = `--noize balanced`). The device log on MCI shows `obfuscation profile: off` on every attempt. Cause: NetworkAutoApplyCoordinator.resolveAutoApplyAction returns SuggestScanNewNetwork or NoOp when the current network has no record, so the profile tuned on another network stays active, and NetworkScanCoordinator also uses the active (already tuned) profile as its baseline.
+
+1) Keep the user's own profile untouched
+- Never overwrite the user's profile when a scan finishes. A scan result is stored ONLY as a separate derived profile (copy) linked to that network fingerprint. The original profile the user created or edited stays exactly as the user left it.
+- Add `baseProfileId` in AppSettings. It changes only when the user picks or edits a profile manually (recordManualProfilePick). Auto-apply never changes it. Migration: baseProfileId = current activeProfileId if empty.
+- In applyBeforeConnectIfNeeded and onPhysicalNetworkSwitched: if the network has a valid record, activate its derived profile (as now). If the network has NO valid record, or the record is stale, activate baseProfileId again whenever the active profile is a network-derived one. Log one line each time: "NetworkAutoApply: fp=<key> record=<none|valid|stale> active=<id> base=<id> decision=<...>".
+- NetworkScanCoordinator and every quick scan must always use baseProfileId as the baseline, never the active profile.
+
+2) A tuned profile must never be worse than the base
+- NetworkRecommendationEngine.pickWinnerTrial currently ranks by throughput only. Change it: a trial is eligible only if it validated real HTTPS traffic through the tunnel. The baseline trial (the base profile as is) always counts as a candidate. If the baseline validated and the best other trial is not at least 20% faster, keep the baseline settings (no derived profile, no change). Do not ever recommend obfuscation NONE unless the baseline with balanced also failed or was clearly slower in the same scan.
+- If all trials failed, store nothing and show "no better setting found on this network; using default".
+
+3) Add a visible "Reset network tuning" action
+- In Settings and in the network-profile chip: one button that deletes all NetworkScanRecords for the current network (or all networks, with a confirm) and re-activates baseProfileId.
+
+4) Connect-time safety net (no record on this network)
+- If the first two connect attempts on a network fail with the current settings, retry in this order, about 20 s each, judging success by a real HTTPS check through the tunnel: obfuscation FIREWALL, then GFW, then AUTO (balanced). Remember the first one that works for this fingerprint (derived profile) and use it first next time. Log "learned=<setting> fp=<key>".
+- Make sure the hidden connect timeout (35 s) is never shorter than the scan budget plus 10 s.
+
+5) Logging for diagnosis
+- Add to the ConnectSummary log line: activeProfile id/name, whether it is a network-derived profile, and the sanitized Aether argument list (no keys/secrets).
+- When a validated tunnel (hedge or primary) is not adopted, log the exact reason.
+
+Tests: base profile restore on a no-record network, valid record activates derived profile, manual pick respected, scan never modifies the original profile, pickWinnerTrial keeps baseline when gain < 20%, never picks a failed trial.
+One commit: "fix: scan results no longer overwrite the active profile; restore base settings on unscanned networks".

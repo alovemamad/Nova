@@ -22,7 +22,10 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -32,7 +35,6 @@ sealed class CoreStartResult {
     data class Ready(val socksPort: Int, val httpPort: Int?, val detectedEndpoint: String?) : CoreStartResult()
     data class MissingBinary(val binaryName: String, val expectedPath: String) : CoreStartResult()
     data class PortConflict(val port: Int) : CoreStartResult()
-    data class FailFast(val reason: String, val shortTag: String = reason) : CoreStartResult()
     data class TimedOut(val reason: String) : CoreStartResult()
     data class Failed(val reason: String) : CoreStartResult()
 }
@@ -107,18 +109,6 @@ class CoreProcessManager(
         val intentionalStop: AtomicBoolean = AtomicBoolean(false)
     )
 
-    class LaunchedAttempt internal constructor(
-        internal val managed: ManagedProcess,
-        val readyDeferred: CompletableDeferred<CoreStartResult>,
-        val startElapsedMs: Long
-    ) {
-        @Volatile
-        internal var readerJob: Job? = null
-        val validationStartedAtMs = AtomicLong(0L)
-        val validatedAtMs = AtomicLong(0L)
-        val detectedEndpoint = AtomicReference<String?>(null)
-    }
-
     private val mutex = Mutex()
     private val procLock = Any()
     private val activeProcesses = mutableListOf<ManagedProcess>()
@@ -163,7 +153,7 @@ class CoreProcessManager(
 
     /**
      * Immediately interrupts any in-flight readiness wait and begins stopping live processes
-     * without waiting for [mutex] (e.g. when the user cancels during a long scan).
+     * without waiting for [mutex].
      */
     fun forceAbort() {
         markIntentionalStop()
@@ -201,15 +191,16 @@ class CoreProcessManager(
             }
         }
 
-        // Pre-check TCP port conflicts before launching
-        if (!isTcpPortAvailable(bindHost, plan.finalSocksPort)) {
-            LogRepository.e("CoreProcess", "TCP port conflict on SOCKS5 port ${plan.finalSocksPort}")
-            return@withLock CoreStartResult.PortConflict(plan.finalSocksPort)
+        // Pre-check TCP port conflicts (fail loudly if anything is still listening or bound).
+        val portsToCheck = buildList {
+            add(bindHost to plan.finalSocksPort)
+            plan.finalHttpPort?.let { add(bindHost to it) }
+            plan.internalChainPort?.let { add("127.0.0.1" to it) }
         }
-        plan.finalHttpPort?.let { hp ->
-            if (!isTcpPortAvailable(bindHost, hp)) {
-                LogRepository.e("CoreProcess", "TCP port conflict on HTTP port $hp")
-                return@withLock CoreStartResult.PortConflict(hp)
+        for ((host, port) in portsToCheck) {
+            if (!isTcpPortFree(host, port)) {
+                LogRepository.e("CoreProcess", "TCP port conflict on port $port")
+                return@withLock CoreStartResult.PortConflict(port)
             }
         }
 
@@ -224,13 +215,13 @@ class CoreProcessManager(
             }
 
             val stageName = stage.adapter.id
-            val isReadyLine = stage.readinessMatcher ?: stage.adapter::isReadinessLine
             val readyDeferred = CompletableDeferred<Result<String?>>()
             currentReadyDeferred = readyDeferred
-            val readinessStartMs = SystemClock.elapsedRealtime()
-            val readinessDeadlineMs = AtomicLong(readinessStartMs + stage.readinessTimeoutMs)
-            val readinessHardCapMs = readinessStartMs + stage.readinessTimeoutMs + stage.progressExtensionMs
-            var progressExtended = false
+            val aetherValidatedSignal = AtomicBoolean(false)
+            val psiphonOrTorSignal = AtomicBoolean(false)
+            val aetherValidatedElapsedMs = AtomicLong(0L)
+            val startElapsedMs = SystemClock.elapsedRealtime()
+            val readinessDeadlineMs = startElapsedMs + stage.readinessTimeoutMs
             val lastErrorLine = AtomicReference<String?>(null)
             val effectiveDir = (plan.workDir ?: workDir()).apply { mkdirs() }
             val pb = ProcessBuilder(stage.args)
@@ -239,6 +230,10 @@ class CoreProcessManager(
             pb.environment()["HOME"] = effectiveDir.absolutePath
             pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
             stage.envVars.forEach { (k, v) -> pb.environment()[k] = v }
+
+            // Log the full Aether command line once per attempt (redacting secrets), matching 8VPN.
+            val sanitizedCmdArgs = stage.args.drop(1).joinToString(" ") { InputValidators.redactSensitiveForLog(it) }
+            LogRepository.i("CoreProcess", "exec: aether $sanitizedCmdArgs")
 
             val proc = try {
                 withContext(Dispatchers.IO) { pb.start() }
@@ -288,30 +283,36 @@ class CoreProcessManager(
                                 lastDetectedEndpoint.set(ep)
                             }
 
-                            if (!readySignaled && stage.failFastMatcher?.invoke(line) == true) {
-                                val failTag = AetherCoreAdapter.failFastReason(line) ?: "fail_fast"
-                                LogRepository.w(stageName, "Fail-fast matcher hit ($failTag); aborting retry loop")
-                                managed.intentionalStop.set(true)
-                                readySignaled = true
-                                readyDeferred.complete(Result.failure(FailFastException(failTag, InputValidators.redactSensitiveForLog(line.trim()))))
-                                runCatching { if (proc.isAlive) proc.destroy() }
-                                break
-                            }
-
-                            if (!readySignaled && !progressExtended &&
-                                stage.progressExtensionMs > 0L &&
-                                stage.progressMatcher?.invoke(line) == true
-                            ) {
-                                progressExtended = true
-                                val extended = SystemClock.elapsedRealtime() + stage.progressExtensionMs
-                                readinessDeadlineMs.accumulateAndGet(minOf(extended, readinessHardCapMs)) { a, b -> maxOf(a, b) }
-                            }
-
-                            if (!readySignaled && isReadyLine(line)) {
-                                readySignaled = true
-                                readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))
-                            } else if (readySignaled &&
-                                !managed.intentionalStop.get() &&
+                            if (!readySignaled) {
+                                if (AetherCoreAdapter.isReadinessLine(line)) {
+                                    if (aetherValidatedSignal.compareAndSet(false, true)) {
+                                        aetherValidatedElapsedMs.set(SystemClock.elapsedRealtime())
+                                    }
+                                }
+                                when (stage.readinessStrategy) {
+                                    ReadinessStrategy.AETHER -> {
+                                        val customMatch = stage.readinessMatcher?.invoke(line) == true
+                                        if (customMatch || AetherCoreAdapter.isReadinessLine(line)) {
+                                            psiphonOrTorSignal.set(true)
+                                        }
+                                    }
+                                    ReadinessStrategy.PSIPHON_ONLY -> {
+                                        if (AetherCoreAdapter.isPsiphonReadinessLine(line)) {
+                                            psiphonOrTorSignal.set(true)
+                                        }
+                                    }
+                                    ReadinessStrategy.AETHER_PSIPHON_CHAIN -> {
+                                        if (AetherCoreAdapter.isPsiphonReadinessLine(line)) {
+                                            psiphonOrTorSignal.set(true)
+                                        }
+                                    }
+                                    ReadinessStrategy.TOR -> {
+                                        if (AetherCoreAdapter.isTorReadinessLine(line)) {
+                                            psiphonOrTorSignal.set(true)
+                                        }
+                                    }
+                                }
+                            } else if (!managed.intentionalStop.get() &&
                                 !shuttingDown &&
                                 managed.generation == activeGeneration.get()
                             ) {
@@ -359,245 +360,68 @@ class CoreProcessManager(
                     onUnexpectedExit(code, stageName)
                 }
             }
-            synchronized(procLock) {
-                readerJobs.add(job)
+
+            // Active 8VPN readiness watcher: enforces log readiness + port open (+ Psiphon 60s fallback / Tor SOCKS5 probe).
+            val probeJob = scope.launch(Dispatchers.IO) {
+                while (isActive && !readyDeferred.isCompleted && !shuttingDown && managed.generation == activeGeneration.get()) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now >= readinessDeadlineMs) break
+                    val elapsed = now - startElapsedMs
+
+                    val logConditionMet = when (stage.readinessStrategy) {
+                        ReadinessStrategy.AETHER ->
+                            aetherValidatedSignal.get() || psiphonOrTorSignal.get()
+                        ReadinessStrategy.PSIPHON_ONLY ->
+                            psiphonOrTorSignal.get() || elapsed >= AetherCommandBuilder.PSIPHON_WAIT_FALLBACK_MS
+                        ReadinessStrategy.AETHER_PSIPHON_CHAIN -> {
+                            val aetherAt = aetherValidatedElapsedMs.get()
+                            psiphonOrTorSignal.get() ||
+                                (aetherValidatedSignal.get() && aetherAt > 0L && (now - aetherAt) >= AetherCommandBuilder.PSIPHON_WAIT_FALLBACK_MS)
+                        }
+                        ReadinessStrategy.TOR ->
+                            psiphonOrTorSignal.get()
+                    }
+
+                    if (logConditionMet && isTcpPortAccepting("127.0.0.1", plan.finalSocksPort)) {
+                        if (stage.readinessStrategy == ReadinessStrategy.TOR) {
+                            if (probeThroughSocks5("127.0.0.1", plan.finalSocksPort, timeoutMs = 8_000)) {
+                                readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))
+                                break
+                            }
+                            delay(1_500L)
+                        } else {
+                            readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))
+                            break
+                        }
+                    } else {
+                        delay(150L)
+                    }
+                }
             }
 
-            var rawReadyResult: Result<String?>? = null
-            while (rawReadyResult == null) {
-                val remainingMs = readinessDeadlineMs.get() - SystemClock.elapsedRealtime()
-                if (remainingMs <= 0L) break
-                rawReadyResult = withTimeoutOrNull(remainingMs) { readyDeferred.await() }
+            synchronized(procLock) {
+                readerJobs.add(job)
+                readerJobs.add(probeJob)
             }
-            val readyResult = rawReadyResult
+
+            val remainingMs = (readinessDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+            val readyResult = withTimeoutOrNull(remainingMs) { readyDeferred.await() }
+            probeJob.cancel()
             currentReadyDeferred = null
+
             if (readyResult == null) {
                 stopInternal()
-                return@withLock CoreStartResult.TimedOut("$stageName timed out waiting for readiness log")
+                return@withLock CoreStartResult.TimedOut("$stageName timed out waiting for readiness")
             }
             if (readyResult.isFailure) {
                 val ex = readyResult.exceptionOrNull()
                 stopInternal()
-                if (ex is FailFastException) {
-                    return@withLock CoreStartResult.FailFast(ex.message ?: ex.shortTag, ex.shortTag)
-                }
                 val msg = ex?.message ?: "$stageName failed to start"
                 return@withLock CoreStartResult.Failed(msg)
             }
         }
 
         CoreStartResult.Ready(plan.finalSocksPort, plan.finalHttpPort, lastDetectedEndpoint.get())
-    }
-
-    /**
-     * Prepares a clean multi-process session (max 2 parallel hedged Aether attempts).
-     * Returns the session generation token.
-     */
-    suspend fun beginHedgedSession(cleanupOrphans: Boolean = true): Long = mutex.withLock {
-        shuttingDown = true
-        stopInternal()
-        if (cleanupOrphans) {
-            killOrphanedHelpers()
-        }
-        shuttingDown = false
-        activeGeneration.incrementAndGet()
-    }
-
-    /**
-     * Launches a single-stage [BuiltLaunchPlan] asynchronously inside an existing [sessionGen]
-     * without grabbing [mutex], allowing at most 2 parallel candidates to race cleanly.
-     */
-    suspend fun launchAttempt(
-        plan: BuiltLaunchPlan,
-        bindHost: String,
-        debugConnections: Boolean,
-        sessionGen: Long,
-        onValidationProgress: (LaunchedAttempt, Long) -> Unit = { _, _ -> },
-        onTunnelValidated: (LaunchedAttempt, Long) -> Unit = { _, _ -> }
-    ): Result<LaunchedAttempt> {
-        val stage = plan.stages.firstOrNull()
-            ?: return Result.failure(IllegalArgumentException("Empty launch plan"))
-        for (binFile in stage.preflightBinaries) {
-            if (!binFile.exists() || !binFile.canExecute()) {
-                return Result.failure(MissingBinaryException(binFile.name, binFile.absolutePath))
-            }
-        }
-        if (!isTcpPortAvailable(bindHost, plan.finalSocksPort)) {
-            return Result.failure(PortConflictException(plan.finalSocksPort))
-        }
-        plan.finalHttpPort?.let { hp ->
-            if (!isTcpPortAvailable(bindHost, hp)) {
-                return Result.failure(PortConflictException(hp))
-            }
-        }
-        if (shuttingDown || activeGeneration.get() != sessionGen) {
-            return Result.failure(CancellationException("Session aborted before launch"))
-        }
-
-        val stageName = stage.adapter.id
-        val isReadyLine = stage.readinessMatcher ?: stage.adapter::isReadinessLine
-        val effectiveDir = (plan.workDir ?: workDir()).apply { mkdirs() }
-        val pb = ProcessBuilder(stage.args)
-            .directory(effectiveDir)
-            .redirectErrorStream(true)
-        pb.environment()["HOME"] = effectiveDir.absolutePath
-        pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
-        stage.envVars.forEach { (k, v) -> pb.environment()[k] = v }
-
-        val proc = try {
-            withContext(Dispatchers.IO) { pb.start() }
-        } catch (e: Exception) {
-            return Result.failure(IllegalStateException("Failed to launch $stageName: ${e.message}", e))
-        }
-
-        val managed = ManagedProcess(proc, sessionGen)
-        synchronized(procLock) {
-            activeProcesses.add(managed)
-        }
-        if (shuttingDown || activeGeneration.get() != sessionGen) {
-            terminateManagedList(listOf(managed), waitTimeoutMs = 400L)
-            return Result.failure(CancellationException("Session aborted during launch"))
-        }
-
-        val readyDeferred = CompletableDeferred<CoreStartResult>()
-        val launchTimeMs = SystemClock.elapsedRealtime()
-        val attempt = LaunchedAttempt(
-            managed = managed,
-            readyDeferred = readyDeferred,
-            startElapsedMs = launchTimeMs
-        )
-        val lastErrorLine = AtomicReference<String?>(null)
-        val resetTracker = if (debugConnections) ConnectionResetTracker() else null
-
-        val job = scope.launch(Dispatchers.IO) {
-            var readySignaled = false
-            var fatalSignaled = false
-            try {
-                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-                    var line: String?
-                    while (isActive) {
-                        line = reader.readLine() ?: break
-                        LogRepository.i(stageName, line)
-                        if (AetherCoreAdapter.isPsiphonDatastoreError(line)) {
-                            psiphonSlot = (psiphonSlot + 1) % 8
-                        }
-                        if (line.contains("error", ignoreCase = true) || line.contains("[-]")) {
-                            lastErrorLine.set(InputValidators.redactSensitiveForLog(line.trim()))
-                        }
-                        if (resetTracker != null) {
-                            resetTracker.inspectLine(line, plan.effectiveRoute.name)?.let { warnMsg ->
-                                LogRepository.w("ConnReset", warnMsg)
-                            }
-                        }
-                        stage.adapter.extractEndpoint(line)?.let { ep ->
-                            attempt.detectedEndpoint.set(ep)
-                        }
-
-                        if (!readySignaled && stage.failFastMatcher?.invoke(line) == true) {
-                            val failTag = AetherCoreAdapter.failFastReason(line) ?: "fail_fast"
-                            LogRepository.w(stageName, "Hedged attempt hit fail-fast ($failTag)")
-                            managed.intentionalStop.set(true)
-                            readySignaled = true
-                            readyDeferred.complete(CoreStartResult.FailFast(InputValidators.redactSensitiveForLog(line.trim()), failTag))
-                            runCatching { if (proc.isAlive) proc.destroy() }
-                            break
-                        }
-
-                        if (!readySignaled && stage.progressMatcher?.invoke(line) == true) {
-                            val now = SystemClock.elapsedRealtime()
-                            if (attempt.validationStartedAtMs.compareAndSet(0L, now)) {
-                                onValidationProgress(attempt, now)
-                            }
-                        }
-
-                        if (!readySignaled && stage.adapter.isReadinessLine(line)) {
-                            val now = SystemClock.elapsedRealtime()
-                            if (attempt.validatedAtMs.compareAndSet(0L, now)) {
-                                onTunnelValidated(attempt, now)
-                            }
-                        }
-
-                        if (!readySignaled && isReadyLine(line)) {
-                            val now = SystemClock.elapsedRealtime()
-                            if (attempt.validatedAtMs.compareAndSet(0L, now)) {
-                                onTunnelValidated(attempt, now)
-                            }
-                            readySignaled = true
-                            readyDeferred.complete(
-                                CoreStartResult.Ready(
-                                    socksPort = plan.finalSocksPort,
-                                    httpPort = plan.finalHttpPort,
-                                    detectedEndpoint = attempt.detectedEndpoint.get()
-                                )
-                            )
-                        } else if (readySignaled &&
-                            !managed.intentionalStop.get() &&
-                            !shuttingDown &&
-                            managed.generation == activeGeneration.get()
-                        ) {
-                            if (!fatalSignaled && AetherCoreAdapter.isFatalTunnelLine(line)) {
-                                fatalSignaled = true
-                                val summary = InputValidators.redactSensitiveForLog(line.trim())
-                                LogRepository.w("CoreProcess", "Detected fatal tunnel error: $summary")
-                                onFatalTunnelError?.invoke(summary)
-                            } else if (AetherCoreAdapter.isFastWatchdogSignal(line)) {
-                                val summary = InputValidators.redactSensitiveForLog(line.trim())
-                                LogRepository.w("CoreProcess", "Detected fast watchdog signal: $summary")
-                                onFastWatchdogSignal?.invoke(summary)
-                            }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                if (!readySignaled) {
-                    readyDeferred.complete(CoreStartResult.Failed(e.message ?: "Read failed"))
-                }
-            }
-
-            val code = runCatching { proc.waitFor() }.getOrDefault(-1)
-            val why = when (code) {
-                137 -> " (SIGKILL)"
-                139 -> " (SIGSEGV)"
-                134 -> " (SIGABRT)"
-                143 -> " (SIGTERM)"
-                else -> ""
-            }
-            val isCurrent = !managed.intentionalStop.get() &&
-                !shuttingDown &&
-                managed.generation == activeGeneration.get()
-            if (!readySignaled) {
-                val detail = lastErrorLine.get()?.let { ": $it" } ?: ""
-                readyDeferred.complete(CoreStartResult.Failed("$stageName exited before ready (code=$code$why)$detail"))
-            } else if (isCurrent) {
-                LogRepository.w("CoreProcess", "$stageName exited unexpectedly with code $code$why")
-                onUnexpectedExit(code, stageName)
-            }
-        }
-        attempt.readerJob = job
-        synchronized(procLock) {
-            readerJobs.add(job)
-        }
-        return Result.success(attempt)
-    }
-
-    suspend fun stopAttempt(attempt: LaunchedAttempt, waitTimeoutMs: Long = 1_500L) = withContext(Dispatchers.IO) {
-        attempt.managed.intentionalStop.set(true)
-        synchronized(procLock) {
-            activeProcesses.remove(attempt.managed)
-            attempt.readerJob?.let { readerJobs.remove(it) }
-        }
-        terminateManagedList(listOf(attempt.managed), waitTimeoutMs)
-        attempt.readerJob?.cancel()
-        attempt.readerJob?.let { job -> withTimeoutOrNull(400L) { job.join() } }
-        Unit
-    }
-
-    suspend fun keepOnlyWinner(winner: LaunchedAttempt, others: List<LaunchedAttempt>) {
-        others.forEach { loser ->
-            if (loser.managed !== winner.managed) {
-                stopAttempt(loser, waitTimeoutMs = 900L)
-            }
-        }
     }
 
     suspend fun stopAll(killOrphans: Boolean = true) = mutex.withLock {
@@ -627,7 +451,6 @@ class CoreProcessManager(
 
     private fun terminateManagedList(procs: List<ManagedProcess>, waitTimeoutMs: Long) {
         if (procs.isEmpty()) return
-        // Send SIGTERM first so Aether can close its connect-ip H2 stream cleanly before exit.
         procs.forEach { managed ->
             managed.intentionalStop.set(true)
             runCatching {
@@ -655,7 +478,7 @@ class CoreProcessManager(
     }
 
     /**
-     * Kills orphaned helper binaries belonging strictly to our own Linux UID.
+     * Kills orphaned helper binaries belonging strictly to our own Linux UID using SIGKILL, matching 8VPN.
      */
     private suspend fun killOrphanedHelpers() = withContext(Dispatchers.IO) {
         val myUid = AndroidProcess.myUid()
@@ -675,30 +498,88 @@ class CoreProcessManager(
 
                 val cmdline = File(entry, "cmdline").takeIf { it.canRead() }?.readText()?.replace('\u0000', ' ') ?: ""
                 if (targets.any { cmdline.contains(it) }) {
-                    LogRepository.w("CoreProcess", "Killing orphaned helper PID $pid")
-                    AndroidProcess.sendSignal(pid, 15)
-                    delay(120)
-                    if (entry.exists()) {
-                        AndroidProcess.sendSignal(pid, 9)
-                    }
+                    LogRepository.w("CoreProcess", "Killing orphaned helper PID $pid with SIGKILL")
+                    AndroidProcess.sendSignal(pid, 9)
                 }
             }
         }
     }
 
-    private fun isTcpPortAvailable(host: String, port: Int): Boolean {
+    private fun isTcpPortFree(bindHost: String, port: Int): Boolean {
+        if (isTcpPortAccepting("127.0.0.1", port)) return false
         return try {
-            val addr = InetAddress.getByName(host)
-            ServerSocket(port, 1, addr).use { }
+            val addr = InetAddress.getByName(bindHost)
+            ServerSocket().use { ss ->
+                ss.reuseAddress = false
+                ss.bind(InetSocketAddress(addr, port), 1)
+            }
             true
         } catch (_: Exception) {
             false
         }
     }
 
-    internal class FailFastException(val shortTag: String, message: String) : IllegalStateException(message)
-    internal class MissingBinaryException(val binaryName: String, val expectedPath: String) : IllegalStateException(expectedPath)
-    internal class PortConflictException(val port: Int) : IllegalStateException("Port $port in use")
+    private fun isTcpPortAccepting(host: String, port: Int): Boolean = try {
+        Socket().use { sock ->
+            sock.connect(InetSocketAddress(host, port), 150)
+            true
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Performs a lightweight SOCKS5 CONNECT + HTTP generate_204 probe through Tor's SOCKS5 port
+     * to confirm the circuit passes traffic before reporting Tor Ready.
+     */
+    private fun probeThroughSocks5(socksHost: String, socksPort: Int, timeoutMs: Int): Boolean = try {
+        Socket().use { socket ->
+            socket.soTimeout = timeoutMs
+            socket.connect(InetSocketAddress(socksHost, socksPort), 2_000)
+            val out = socket.getOutputStream()
+            val inp = socket.getInputStream()
+
+            // SOCKS5 no-auth greeting
+            out.write(byteArrayOf(0x05, 0x01, 0x00))
+            out.flush()
+            val greetResp = ByteArray(2)
+            if (inp.read(greetResp) != 2 || greetResp[0] != 0x05.toByte() || greetResp[1] != 0x00.toByte()) {
+                return false
+            }
+
+            // SOCKS5 CONNECT domain: cp.cloudflare.com:80
+            val hostBytes = "cp.cloudflare.com".toByteArray(StandardCharsets.US_ASCII)
+            val req = ByteArray(7 + hostBytes.size)
+            req[0] = 0x05
+            req[1] = 0x01 // CONNECT
+            req[2] = 0x00
+            req[3] = 0x03 // DOMAINNAME
+            req[4] = hostBytes.size.toByte()
+            System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
+            req[5 + hostBytes.size] = 0x00
+            req[6 + hostBytes.size] = 80.toByte()
+            out.write(req)
+            out.flush()
+
+            val connResp = ByteArray(10)
+            if (inp.read(connResp) < 4 || connResp[0] != 0x05.toByte() || connResp[1] != 0x00.toByte()) {
+                return false
+            }
+
+            val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\nConnection: close\r\n\r\n"
+                .toByteArray(StandardCharsets.US_ASCII)
+            out.write(httpReq)
+            out.flush()
+
+            val buf = ByteArray(32)
+            val read = inp.read(buf)
+            if (read <= 0) return false
+            val line = String(buf, 0, read, StandardCharsets.US_ASCII)
+            line.startsWith("HTTP/1.")
+        }
+    } catch (_: Exception) {
+        false
+    }
 
     companion object {
         const val GRACEFUL_STOP_WAIT_MS = 1_500L

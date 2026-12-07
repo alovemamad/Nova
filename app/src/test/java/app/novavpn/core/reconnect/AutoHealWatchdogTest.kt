@@ -20,94 +20,73 @@ import org.junit.Test
 class AutoHealWatchdogTest {
 
     @Test
-    fun `two consecutive probe failures or fast signal plus one failure trigger RECOVER_DEAD with 60s cooldown`() {
+    fun `8VPN monitor policy requires consecutive probe failures without RX and respects slow routes`() {
         var now = 100_000L
         val policy = AutoHealPolicy(nowMs = { now })
 
-        // First probe failure waits for confirmation
-        val first = policy.onProbeResult(
-            success = false,
-            latencyMs = null,
-            enabled = true,
-            connectInProgress = false,
-            isPaused = false,
-            isScreenOn = true
+        // First two failures do not drop
+        assertEquals(
+            WatchdogTrigger.NONE,
+            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
         )
-        assertEquals(WatchdogTrigger.NONE, first.trigger)
+        assertEquals(
+            WatchdogTrigger.NONE,
+            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
+        )
 
-        // Second failure triggers dead recovery
-        val second = policy.onProbeResult(
+        // Probe failure when RX bytes grew resets failure streak and keeps alive
+        val rxAlive = policy.onProbeResult(
             success = false,
             latencyMs = null,
             enabled = true,
             connectInProgress = false,
             isPaused = false,
-            isScreenOn = true
+            isScreenOn = true,
+            rxGrew = true
         )
-        assertEquals(WatchdogTrigger.RECOVER_DEAD, second.trigger)
+        assertEquals(WatchdogTrigger.NONE, rxAlive.trigger)
+        assertEquals("data_flowing", rxAlive.skipReason)
+        assertEquals(0, policy.consecutiveFailures)
 
-        // Within 60s cooldown, fast signal + failure is rate-limited
-        now += 20_000L
-        policy.onFastSignal("EOF")
-        val cooled = policy.onProbeResult(
-            success = false,
-            latencyMs = null,
-            enabled = true,
-            connectInProgress = false,
-            isPaused = false,
-            isScreenOn = true
+        // Three consecutive dead probes trigger RECOVER_DEAD
+        assertEquals(
+            WatchdogTrigger.NONE,
+            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
         )
-        assertEquals(WatchdogTrigger.NONE, cooled.trigger)
-        assertEquals("rate_limited_60s", cooled.skipReason)
+        assertEquals(
+            WatchdogTrigger.NONE,
+            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
+        )
+        val third = policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
+        assertEquals(WatchdogTrigger.RECOVER_DEAD, third.trigger)
 
-        // After 60s cooldown, fast signal + 1 failure triggers immediately
-        now += 50_000L
-        policy.onFastSignal("core_exit")
-        val immediate = policy.onProbeResult(
-            success = false,
-            latencyMs = null,
-            enabled = true,
-            connectInProgress = false,
-            isPaused = false,
-            isScreenOn = true
-        )
-        assertEquals(WatchdogTrigger.RECOVER_DEAD, immediate.trigger)
+        // Slow routes (Psiphon/Tor/reverse) enforce >=5 failures, 25s timeout, >=8s interval, 20s RX alive window
+        assertTrue(AutoHealPolicy.isSlowRoute(RouteChain.PSIPHON_REVERSE))
+        assertTrue(AutoHealPolicy.isSlowRoute(RouteChain.TOR_REVERSE))
+        assertEquals(5, AutoHealPolicy.monitorFailureThreshold(RouteChain.AETHER_PSIPHON, 3))
+        assertEquals(25_000L, AutoHealPolicy.monitorProbeTimeoutMs(RouteChain.PSIPHON_REVERSE))
+        assertEquals(8_000L, AutoHealPolicy.monitorProbeIntervalMs(RouteChain.TOR_ONLY, 5))
+        assertEquals(20_000L, AutoHealPolicy.monitorAliveWindowMs(RouteChain.TOR_REVERSE))
     }
 
     @Test
-    fun `TX growing with RX zero for 8s triggers OPTIMIZE_QUALITY only when screen is on`() {
+    fun `monitor never triggers quality restarts from traffic bytes alone`() {
         var now = 1_000_000L
         val policy = AutoHealPolicy(nowMs = { now })
 
-        // Baseline sample
         assertEquals(
             WatchdogTrigger.NONE,
             policy.onTrafficBytes(txBytes = 1000L, rxBytes = 5000L, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
         )
-
-        // TX grows, RX stays flat at t0
-        now += 1_000L
+        now += 20_000L
         assertEquals(
             WatchdogTrigger.NONE,
-            policy.onTrafficBytes(txBytes = 2000L, rxBytes = 5000L, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
-        )
-
-        // 8s later with screen off: suppressed
-        now += AutoHealPolicy.STALL_THRESHOLD_MS + 100L
-        assertEquals(
-            WatchdogTrigger.NONE,
-            policy.onTrafficBytes(txBytes = 3500L, rxBytes = 5000L, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = false)
-        )
-
-        // With screen on: triggers optimization
-        assertEquals(
-            WatchdogTrigger.OPTIMIZE_QUALITY,
-            policy.onTrafficBytes(txBytes = 4200L, rxBytes = 5000L, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
+            policy.onTrafficBytes(txBytes = 9000L, rxBytes = 5000L, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
         )
     }
 
     @Test
-    fun `auto heal keeps last 5 decisions and computes probe intervals per sensitivity`() {
+    fun `auto heal keeps last 5 decisions and uses fixed 5s interval unless paused`() {
         var now = 1_000L
         val policy = AutoHealPolicy(nowMs = { now })
         repeat(7) { i ->
@@ -120,8 +99,8 @@ class AutoHealWatchdogTest {
         assertEquals("r6", stored.last().reason)
 
         assertNull(AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.NORMAL, isScreenOn = true, isPaused = true))
-        assertEquals(12_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.AGGRESSIVE, isScreenOn = true, isPaused = false))
-        assertEquals(120_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.BATTERY_SAVER, isScreenOn = false, isPaused = false))
+        assertEquals(5_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.AGGRESSIVE, isScreenOn = true, isPaused = false))
+        assertEquals(5_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.BATTERY_SAVER, isScreenOn = false, isPaused = false))
     }
 
     @Test
@@ -167,7 +146,7 @@ class AutoHealWatchdogTest {
     }
 
     @Test
-    fun `NetworkIdentityPolicy ignores churn on same link and settles 1500ms on physical switch`() {
+    fun `NetworkIdentityPolicy ignores churn on same link and reconnects immediately on 8VPN physical switch`() {
         var now = 10_000L
         val policy = NetworkIdentityPolicy(elapsedMs = { now })
         val wifiA = PhysicalNetworkSnapshot(networkHandle = 101L, transport = NetworkTransportKind.WIFI, interfaceName = "wlan0")
@@ -177,13 +156,9 @@ class AutoHealWatchdogTest {
         // Same physical network churn -> NoOp
         assertEquals(NetworkIdentityAction.NoOp, policy.onNetworkEvaluated(wifiA, isValidated = true))
 
-        // Different validated network -> settle 1500ms first
-        val firstChange = policy.onNetworkEvaluated(mobile, isValidated = true)
-        assertTrue(firstChange is NetworkIdentityAction.ScheduleIdentityConfirm)
-
-        now += 1_500L
-        val settled = policy.onNetworkEvaluated(mobile, isValidated = true)
-        assertTrue(settled is NetworkIdentityAction.TriggerReconnect)
+        // Different validated network triggers immediate quick reconnect under default 8VPN settleMs = 0L
+        val immediateSwitch = policy.onNetworkEvaluated(mobile, isValidated = true)
+        assertTrue(immediateSwitch is NetworkIdentityAction.TriggerReconnect)
 
         // Losing all networks transitions through waiting mode
         val lost = policy.onNetworkLost(hasAnyRemainingInternet = false)

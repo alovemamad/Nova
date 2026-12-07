@@ -168,8 +168,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
         val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
         val undoDiagnosticProfile by viewModel.undoDiagnosticProfile.collectAsStateWithLifecycle()
-        val networkScanState by viewModel.networkScanState.collectAsStateWithLifecycle()
-        val unseenNetworkHint by viewModel.unseenNetworkHint.collectAsStateWithLifecycle()
 
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -484,13 +482,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         lanAddresses = lanAddresses,
                                                         testingTelemetry = testingTelemetry,
                                                         telemetryUpdatedAtMs = telemetryUpdatedAtMs,
-                                                        unseenNetworkHint = unseenNetworkHint,
-                                                        onScanNewNetworkClick = {
-                                                            openDiagnosticsTabNonce++
-                                                            viewModel.startNetworkScan()
-                                                            navigateTo(NovaDestination.Stats)
-                                                        },
-                                                        onDismissNewNetworkHint = { viewModel.dismissNewNetworkHint() },
                                                         onToggleConnect = handleConnectOrFix,
                                                         onFreshScanReconnect = { viewModel.connectWithFreshScan() },
                                                         onRefreshTelemetry = { viewModel.refreshTelemetry() },
@@ -529,7 +520,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                     ProfilesScreen(
                                                         profiles = profiles,
                                                         activeProfileId = settings.activeProfileId,
-                                                        networkProfiles = settings.networkProfiles,
                                                         onSelectProfile = { id -> viewModel.selectProfile(id) },
                                                         onSaveProfile = { prof, setActive -> viewModel.saveProfile(prof, setActive) },
                                                         onDuplicateProfile = { id -> viewModel.duplicateProfile(id) },
@@ -554,9 +544,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         dailyUsage = dailyUsage,
                                                         sessions = sessions,
                                                         diagnosticReport = diagReport,
-                                                        networkScanState = networkScanState,
-                                                        activeProfileId = settings.activeProfileId,
-                                                        unseenNetworkHint = unseenNetworkHint,
                                                         openDiagnosticsTabNonce = openDiagnosticsTabNonce,
                                                         domainTestResult = domainTestResult,
                                                         domainTestRunning = domainTestRunning,
@@ -567,13 +554,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         aetherAppliedRuleCount = aetherCsvStats.applied,
                                                         aetherRuleLimitExceeded = aetherCsvStats.clipped,
                                                         undoAvailable = undoDiagnosticProfile != null,
-                                                        onStartNetworkScan = { viewModel.startNetworkScan() },
-                                                        onSkipNetworkScanTrials = { viewModel.skipNetworkScanStageB() },
-                                                        onCancelNetworkScan = { viewModel.cancelNetworkScan() },
-                                                        onConfirmOverwriteNetworkProfile = { viewModel.confirmOverwriteNetworkProfile() },
-                                                        onDismissOverwriteNetworkProfile = { viewModel.dismissOverwriteNetworkProfile() },
-                                                        onActivateNetworkProfile = { id -> viewModel.activateNetworkProfile(id) },
-                                                        onDismissNewNetworkHint = { viewModel.dismissNewNetworkHint() },
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
                                                         onRerunFailedDiagnostics = { viewModel.rerunFailedDiagnostics() },
                                                         onCancelDiagnostics = { viewModel.cancelDiagnostics() },

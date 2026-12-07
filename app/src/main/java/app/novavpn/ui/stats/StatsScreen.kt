@@ -74,8 +74,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.net.DiagnosticsEngine
-import app.novavpn.core.net.NetworkFingerprint
-import app.novavpn.core.net.NetworkScanUiState
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.TunEngineManager
 import app.novavpn.core.tun.displayLabel
@@ -133,9 +131,6 @@ fun StatsScreen(
     dailyUsage: List<DataUsageDay>,
     sessions: List<SessionRecord>,
     diagnosticReport: DiagnosticReport,
-    networkScanState: NetworkScanUiState = NetworkScanUiState(),
-    activeProfileId: String = "",
-    unseenNetworkHint: NetworkFingerprint? = null,
     openDiagnosticsTabNonce: Int = 0,
     domainTestResult: DomainTestResult? = null,
     domainTestRunning: Boolean = false,
@@ -146,13 +141,6 @@ fun StatsScreen(
     aetherAppliedRuleCount: Int = 0,
     aetherRuleLimitExceeded: Boolean = false,
     undoAvailable: Boolean = false,
-    onStartNetworkScan: () -> Unit = {},
-    onSkipNetworkScanTrials: () -> Unit = {},
-    onCancelNetworkScan: () -> Unit = {},
-    onConfirmOverwriteNetworkProfile: () -> Unit = {},
-    onDismissOverwriteNetworkProfile: () -> Unit = {},
-    onActivateNetworkProfile: (String) -> Unit = {},
-    onDismissNewNetworkHint: () -> Unit = {},
     onRunDiagnostics: () -> Unit,
     onRerunFailedDiagnostics: () -> Unit = {},
     onCancelDiagnostics: () -> Unit = {},
@@ -367,33 +355,6 @@ fun StatsScreen(
                         }
                     }
                 } else {
-                    // 0. Per-Network Scan Hint (when newly seen) + Top Network Scan Card
-                    if (unseenNetworkHint != null && !networkScanState.running) {
-                        item(key = "diag_new_network_hint") {
-                            NewNetworkHintBanner(
-                                fingerprint = unseenNetworkHint,
-                                onScanNow = onStartNetworkScan,
-                                onDismiss = onDismissNewNetworkHint,
-                                modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    item(key = "diag_network_scan") {
-                        NetworkScanCard(
-                            scanState = networkScanState,
-                            activeProfileId = activeProfileId,
-                            onStartScan = onStartNetworkScan,
-                            onSkipTrials = onSkipNetworkScanTrials,
-                            onCancelScan = onCancelNetworkScan,
-                            onConfirmOverwrite = onConfirmOverwriteNetworkProfile,
-                            onDismissOverwrite = onDismissOverwriteNetworkProfile,
-                            onActivateProfile = onActivateNetworkProfile,
-                            onApplyDiagnosticFix = onApplyDiagnosticFix,
-                            modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()
-                        )
-                    }
-
                     // 1. Diagnostics Header & Controls Card
                     item(key = "diag_header") {
                         GlassCard(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {

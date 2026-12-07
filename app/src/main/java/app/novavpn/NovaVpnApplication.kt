@@ -7,7 +7,6 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import app.novavpn.core.net.DiagnosticsEngine
-import app.novavpn.core.net.NetworkAutoApplyCoordinator
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.GeoResourceRepository
@@ -43,6 +42,7 @@ class NovaVpnApplication : Application() {
             appScope.launch {
                 try {
                     cleanupLeftoverRaceDirs()
+                    ServiceLocator.settingsRepository.runStartupMigrationsIfNeeded()
                     ServiceLocator.settingsRepository.ensurePerInstallRandomPorts()
                     val singBoxAvailable = app.novavpn.core.tun.SingBoxTunEngine.isAvailable()
                     if (singBoxAvailable) {
@@ -130,8 +130,6 @@ object ServiceLocator {
         private set
     lateinit var tunnelOrchestrator: TunnelStartOrchestrator
         private set
-    lateinit var networkAutoApplyCoordinator: NetworkAutoApplyCoordinator
-        private set
     lateinit var vpnController: VpnController
         private set
 
@@ -149,14 +147,12 @@ object ServiceLocator {
             geoResourceRepository = GeoResourceRepository(appCtx)
             diagnosticsEngine = DiagnosticsEngine()
             tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository)
-            networkAutoApplyCoordinator = NetworkAutoApplyCoordinator(appCtx, settingsRepository)
             vpnController = VpnController(
                 appCtx,
                 settingsRepository,
                 statsRepository,
                 diagnosticsEngine,
-                tunnelOrchestrator,
-                networkAutoApplyCoordinator
+                tunnelOrchestrator
             )
             initError = null
             initialized = true

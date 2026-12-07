@@ -1,0 +1,34 @@
+Task for Nova (Android, Kotlin). REMOVE the whole "network scan / per-network profiles / auto-apply" feature and the later ECH/SNI additions, and bring Diagnostics back to how it was before (as in v1.0.36). Do not add anything new. Keep everything else exactly as it is now: the onTaskRemoved fix (VPN stays on when swiping from recents), battery optimization, true sing-box traffic stats (SingBoxTrafficReader / Clash API), the removal of the disconnect clip and of the country speed test (those stay removed), the profile editor buttons fix, the removed tour.
+
+You cannot delete files, so for every file listed under A: overwrite it with ONLY its `package ...` line plus a one-line comment `// removed`, so nothing references it and the build still compiles. Then fix every reference.
+
+A) Neutralize these files (package line only):
+ - core/net/NetworkScanEngine.kt
+ - core/net/NetworkScanCoordinator.kt
+ - core/net/NetworkRecommendationEngine.kt
+ - core/net/NetworkAutoApplyCoordinator.kt
+ - core/net/SharedNetworkProbes.kt
+ - core/tun/NetworkTrialRunner.kt
+ - ui/stats/NetworkScanCard.kt
+ - test: core/net/NetworkScanLogicTest.kt
+ - the docs prompt .txt files added to the repo by earlier work (nova-netscan-*.txt under the prompts folder) if any are in the source set.
+
+B) Remove all usages:
+ 1. NovaVpnApplication.kt / ServiceLocator: remove networkAutoApplyCoordinator and its constructor wiring.
+ 2. NovaVpnService.kt: remove the three calls to networkAutoApplyCoordinator (applyBeforeConnectIfNeeded before ACTION_START and onPhysicalNetworkSwitched on network change).
+ 3. VpnController.kt: remove the autoApplyCoordinator parameter and its call in connect.
+ 4. NovaVpnViewModel.kt: remove networkScanCoordinator, autoApplyCoordinator, networkScanState, unseenNetworkHint, staleNetworkHint, startNetworkScan, skipNetworkScanStageB, cancelNetworkScan, confirm/dismissOverwriteNetworkProfile, activateNetworkProfile, dismissNewNetworkHint, syncCurrentNetworkState and the extra network callbacks added for them (keep any network callback that existed in v1.0.36 for reconnect logic).
+ 5. NovaVpnRoot.kt, HomeScreen.kt, StatsScreen.kt, ProfilesScreen.kt, SettingsScreen.kt: remove all parameters, items and banners of the feature: NewNetworkHintBanner and item "home_new_network_hint", "diag_new_network_hint", the top network-scan card, "Tuned: <label>" chip, tuned-for label on profile cards, switches settings_auto_apply_network_profile and "scan new networks automatically".
+ 6. StatsScreen DIAGNOSTICS sub-tab and DiagnosticsEngine: restore exactly the previous (v1.0.36) behavior and UI: the original diagnostic checks with their fix-action buttons, no scan, no network record.
+ 7. CoreAdapter.kt: remove the echMode / masqueSni / fragmentSizeRange handling and the scanMode override; restore the original scan flag selection from scanLevel (1 -> --turbo, 3 -> --thorough, else --balanced) and the original noize mapping (AUTO -> balanced, NONE -> off, QUIC_TLS_CAMO -> light, WIREGUARD_NOISE -> balanced, AGGRESSIVE_DPI -> gfw). Keep `when` exhaustive: for FIREWALL and AGGRESSIVE (enum values may stay only so old saved data still decodes) map FIREWALL -> "firewall", AGGRESSIVE -> "aggressive".
+ 8. AetherCommandBuilder.kt, CoreProcessManager.kt, TunnelStartOrchestrator.kt, AutoHealWatchdog.kt: remove only what belongs to this feature (TimedOut state may stay if it compiles and is handled the same as Failed; remove anything that reads network records, scan results or trials). Keep the 35 s / 90 s watchdog values as they are now.
+ 9. ConnectivityHelper.kt: remove fingerprint(), NetworkFingerprint building, SIM/SSID/ISP cache helpers and anything else added for the scan, unless another remaining class uses it. Keep currentNetworkKey and what existed in v1.0.36.
+ 10. VpnModels.kt / SettingsDataStore.kt: remove AppSettings.networkProfiles, autoApplyNetworkProfile, autoQuickScanNewNetworks, NetworkScanRecord and related types, VpnProfile.echMode / masqueSni / fragmentSizeRange / scanMode, EchMode, ScanModeOverride. Make sure the settings JSON decoder uses ignoreUnknownKeys = true so already-saved settings still load (add a migration step; bump the schema version).
+ 11. strings.xml (en and fa): remove all netscan_* and settings_auto_apply_* / ech / sni strings that are no longer used (leave unused strings if removal risks the build).
+ 12. One-time migration on first launch after this update: delete every profile that was created by the scan (any profile whose id is referenced by the old networkProfiles values, or whose name was generated as a network-tuned copy), clear the old network records, and if the active profile was one of them set activeProfileId back to the profile the user had chosen manually (or to preset-aether if unknown). If an existing profile has obfuscation NONE only because the scan set it, set it back to AUTO. This migration must run before any connect.
+ 13. Tests: delete or neutralize tests that cover the removed feature (SettingsMigrationTest parts for the new fields; AutoHealWatchdogTest parts that cover the scan). Add one test that old settings JSON containing the removed fields still decodes.
+
+C0) Final check for the country speed test (must stay fully removed): search the whole project (code, strings en/fa, tests) for AutoCountryTester, AutoCountryTest*, CountryTest*, country speed test / progress / ETA / "fastest country" UI and strings; nothing may remain except the neutralized AutoCountryTester.kt. Psiphon country "Auto" must only pass the AUTO value to Psiphon (no flag, no testing). res/raw/disconnect_clip.mp4 cannot be deleted; make sure nothing references it.
+
+C) Done when: the project compiles, unit tests pass, no reference to NetworkScan*, NetworkTrialRunner, NetworkRecommendation*, NetworkAutoApply*, EchMode, ScanModeOverride remains outside the neutralized files, and Diagnostics looks and behaves like v1.0.36.
+One commit: "revert: remove network scan and per-network profiles, restore previous diagnostics".

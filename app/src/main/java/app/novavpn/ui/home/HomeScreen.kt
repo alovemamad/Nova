@@ -66,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.novavpn.core.net.LanShareHelper
-import app.novavpn.core.net.NetworkFingerprint
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
@@ -100,7 +99,6 @@ import app.novavpn.ui.glass.glassPress
 import app.novavpn.ui.glass.liquidGlass
 import app.novavpn.ui.glass.tvFocusVisual
 import app.novavpn.ui.glass.tvFocusable
-import app.novavpn.ui.stats.NewNetworkHintBanner
 import app.novavpn.ui.theme.JetBrainsMonoFamily
 import app.novavpn.ui.theme.countryCodeToFlag
 import app.novavpn.ui.theme.fmtDigits
@@ -120,9 +118,6 @@ fun HomeScreen(
     lanAddresses: List<LanShareHelper.Addr> = emptyList(),
     testingTelemetry: Boolean = false,
     telemetryUpdatedAtMs: Long = 0L,
-    unseenNetworkHint: NetworkFingerprint? = null,
-    onScanNewNetworkClick: () -> Unit = {},
-    onDismissNewNetworkHint: () -> Unit = {},
     onToggleConnect: () -> Unit,
     onFreshScanReconnect: () -> Unit,
     onRefreshTelemetry: () -> Unit = {},
@@ -261,19 +256,6 @@ fun HomeScreen(
                         modifier = Modifier.testTag("home_refresh_telemetry_button")
                     )
                 }
-            }
-        }
-
-        if (unseenNetworkHint != null) {
-            item(key = "home_new_network_hint") {
-                NewNetworkHintBanner(
-                    fingerprint = unseenNetworkHint,
-                    onScanNow = onScanNewNetworkClick,
-                    onDismiss = onDismissNewNetworkHint,
-                    modifier = Modifier
-                        .widthIn(max = contentMaxWidth)
-                        .fillMaxWidth()
-                )
             }
         }
 
@@ -840,7 +822,8 @@ fun HomeScreen(
             }
             val currentRegion = PsiphonRegions.find(currentCode.ifBlank { "AUTO" })
             val routeUsesPsiphon = activeProfile?.routeChain == RouteChain.AETHER_PSIPHON ||
-                activeProfile?.routeChain == RouteChain.PSIPHON_ONLY
+                activeProfile?.routeChain == RouteChain.PSIPHON_ONLY ||
+                activeProfile?.routeChain == RouteChain.PSIPHON_REVERSE
 
             GlassCard(
                 modifier = Modifier

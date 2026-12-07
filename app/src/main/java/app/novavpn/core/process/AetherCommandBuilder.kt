@@ -1,7 +1,6 @@
 package app.novavpn.core.process
 
 import app.novavpn.core.SessionProxyAuth
-import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnMode
@@ -10,21 +9,21 @@ import app.novavpn.domain.validation.InputValidators
 import app.novavpn.domain.validation.ValidationResult
 import java.io.File
 
+enum class ReadinessStrategy {
+    AETHER,
+    PSIPHON_ONLY,
+    AETHER_PSIPHON_CHAIN,
+    TOR
+}
+
 data class LaunchStage(
     val adapter: CoreAdapter,
     val args: List<String>,
     val preflightBinaries: List<File>,
     val envVars: Map<String, String> = emptyMap(),
-    val readinessTimeoutMs: Long = 45_000L,
-    val readinessMatcher: ((String) -> Boolean)? = null,
-    /**
-     * Lines that prove the core is past discovery and is validating a chosen gateway. When one
-     * appears, the readiness deadline is pushed out (once, capped) so a nearly-finished attempt
-     * is not killed by a short fast-path timeout.
-     */
-    val progressMatcher: ((String) -> Boolean)? = null,
-    val progressExtensionMs: Long = 0L,
-    val failFastMatcher: ((String) -> Boolean)? = null
+    val readinessTimeoutMs: Long = AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS,
+    val readinessStrategy: ReadinessStrategy = ReadinessStrategy.AETHER,
+    val readinessMatcher: ((String) -> Boolean)? = null
 )
 
 data class BuiltLaunchPlan(
@@ -32,6 +31,7 @@ data class BuiltLaunchPlan(
     val stages: List<LaunchStage>,
     val finalSocksPort: Int,
     val finalHttpPort: Int?,
+    val internalChainPort: Int? = null,
     val sessionAuth: SessionProxyAuth?,
     val generatedConfigFiles: List<File>,
     val workDir: File? = null
@@ -41,13 +41,19 @@ data class BuiltLaunchPlan(
 
 object AetherCommandBuilder {
 
-    /** Readiness budget for attempts that reuse a cached/saved gateway (stale ones must fail fast). */
-    const val FAST_CACHE_READINESS_MS = 16_000L
-
-    /** Extra time granted once Aether reports it is validating the selected gateway. */
-    const val PROGRESS_EXTENSION_MS = 8_000L
+    /** 8VPN readiness budgets per route family. */
+    const val AETHER_READINESS_TIMEOUT_MS = 300_000L
+    const val PSIPHON_READINESS_TIMEOUT_MS = 420_000L
+    const val TOR_READINESS_TIMEOUT_MS = 720_000L
+    const val PSIPHON_WAIT_FALLBACK_MS = 60_000L
 
     private val ENV_TOKEN_REGEX = Regex("""^[A-Z][A-Z0-9_]*=.*""")
+
+    fun readinessTimeoutForRoute(route: RouteChain): Long = when (route) {
+        RouteChain.AETHER, RouteChain.SMART_AUTO -> AETHER_READINESS_TIMEOUT_MS
+        RouteChain.PSIPHON_ONLY, RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_REVERSE -> PSIPHON_READINESS_TIMEOUT_MS
+        RouteChain.TOR_ONLY, RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE -> TOR_READINESS_TIMEOUT_MS
+    }
 
     fun build(
         nativeDir: File,
@@ -103,8 +109,8 @@ object AetherCommandBuilder {
 
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
         val aetherInternalPort = if (socksPort + 20 <= 65535) socksPort + 20 else socksPort - 20
-        val mtuValue = profile.mtu.coerceIn(576, 1500).toString()
-        val validateSecsValue = (validateSecsOverride ?: profile.validateSecs).coerceIn(2, 30).toString()
+        val mtuValue = profile.mtu.coerceIn(576, 1500)
+        val validateSecsValue = (validateSecsOverride ?: profile.validateSecs).coerceIn(2, 30)
 
         val aetherBin = File(nativeDir, "libaether.so")
         val psiphonBin = File(nativeDir, "libpsiphon.so")
@@ -115,22 +121,27 @@ object AetherCommandBuilder {
             put("AETHER_TOR_PT", "obfs4=${lyrebirdBin.absolutePath};webtunnel=${lyrebirdBin.absolutePath}")
             putAll(extraEnvVars)
         }
-        val aetherEnv = baseEnv + mapOf(
-            "AETHER_MASQUE_MTU" to mtuValue,
-            "AETHER_MASQUE_VALIDATE_SECS" to validateSecsValue,
-            "AETHER_WG_VALIDATE_SECS" to validateSecsValue
-        )
-
-        val isMasqueFamily = profile.aetherProtocol == AetherProtocol.MASQUE ||
-            profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
-            profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
-        val effectiveScanLevel = (scanLevelOverride ?: profile.scanLevel).coerceIn(1, 3)
-        val baseAetherTimeoutMs = if (isMasqueFamily) 135_000L else 95_000L
-        val computedAetherTimeoutMs = readinessTimeoutOverrideMs ?: when {
-            forceQuickReconnect == true -> FAST_CACHE_READINESS_MS
-            effectiveScanLevel >= 3 -> baseAetherTimeoutMs + 30_000L
-            else -> baseAetherTimeoutMs
+        // Only emit MTU / VALIDATE_SECS env vars when the user changed them from 8VPN defaults.
+        val aetherEnv = buildMap {
+            putAll(baseEnv)
+            if (mtuValue != VpnProfile.DEFAULT_MTU && !extraEnvVars.containsKey("AETHER_MASQUE_MTU")) {
+                put("AETHER_MASQUE_MTU", mtuValue.toString())
+            }
+            if (validateSecsValue != VpnProfile.DEFAULT_VALIDATE_SECS) {
+                if (!extraEnvVars.containsKey("AETHER_MASQUE_VALIDATE_SECS")) {
+                    put("AETHER_MASQUE_VALIDATE_SECS", validateSecsValue.toString())
+                }
+                if (!extraEnvVars.containsKey("AETHER_WG_VALIDATE_SECS")) {
+                    put("AETHER_WG_VALIDATE_SECS", validateSecsValue.toString())
+                }
+            }
         }
+
+        val defaultTimeoutMs = readinessTimeoutOverrideMs ?: readinessTimeoutForRoute(resolvedRoute)
+        val usesInternalPort = resolvedRoute == RouteChain.AETHER_PSIPHON ||
+            resolvedRoute == RouteChain.PSIPHON_REVERSE ||
+            resolvedRoute == RouteChain.AETHER_TOR ||
+            resolvedRoute == RouteChain.TOR_REVERSE
 
         val stage: LaunchStage = when (resolvedRoute) {
             RouteChain.AETHER, RouteChain.SMART_AUTO -> {
@@ -157,11 +168,9 @@ object AetherCommandBuilder {
                     args = args,
                     preflightBinaries = listOf(aetherBin),
                     envVars = aetherEnv,
-                    readinessTimeoutMs = computedAetherTimeoutMs,
-                    readinessMatcher = AetherCoreAdapter::isReadinessLine,
-                    progressMatcher = AetherCoreAdapter::isValidationProgressLine,
-                    progressExtensionMs = PROGRESS_EXTENSION_MS,
-                    failFastMatcher = AetherCoreAdapter::isFailFastLine
+                    readinessTimeoutMs = defaultTimeoutMs,
+                    readinessStrategy = ReadinessStrategy.AETHER,
+                    readinessMatcher = AetherCoreAdapter::isReadinessLine
                 )
             }
 
@@ -184,7 +193,8 @@ object AetherCommandBuilder {
                     args = args,
                     preflightBinaries = listOf(aetherBin, psiphonBin),
                     envVars = baseEnv,
-                    readinessTimeoutMs = readinessTimeoutOverrideMs ?: 95_000L,
+                    readinessTimeoutMs = defaultTimeoutMs,
+                    readinessStrategy = ReadinessStrategy.PSIPHON_ONLY,
                     readinessMatcher = AetherCoreAdapter::isPsiphonReadinessLine
                 )
             }
@@ -215,11 +225,41 @@ object AetherCommandBuilder {
                     args = args,
                     preflightBinaries = listOf(aetherBin, psiphonBin),
                     envVars = aetherEnv,
-                    readinessTimeoutMs = computedAetherTimeoutMs + 35_000L,
-                    readinessMatcher = AetherCoreAdapter::isPsiphonReadinessLine,
-                    progressMatcher = AetherCoreAdapter::isValidationProgressLine,
-                    progressExtensionMs = PROGRESS_EXTENSION_MS,
-                    failFastMatcher = AetherCoreAdapter::isFailFastLine
+                    readinessTimeoutMs = defaultTimeoutMs,
+                    readinessStrategy = ReadinessStrategy.AETHER_PSIPHON_CHAIN,
+                    readinessMatcher = AetherCoreAdapter::isPsiphonReadinessLine
+                )
+            }
+
+            RouteChain.PSIPHON_REVERSE -> {
+                val args = AetherCoreAdapter.buildTunnelArgs(
+                    nativeDir = nativeDir,
+                    workDir = effectiveWorkDir,
+                    socksBindAddress = "$bindHost:$socksPort",
+                    httpBindAddress = httpPort?.let { "$bindHost:$it" },
+                    profile = profile,
+                    settings = settings,
+                    useFreshScan = useFreshScan,
+                    extraArgs = extraCliArgs,
+                    routeChain = RouteChain.PSIPHON_REVERSE,
+                    chainExitSocksBind = "127.0.0.1:$aetherInternalPort",
+                    chainExitHttpBind = null,
+                    nonVpnDnsServers = nonVpnDnsServers,
+                    psiphonSlot = psiphonSlot,
+                    extraCompiledDirectRules = extraCompiledDirectRules,
+                    extraCompiledBlockRules = extraCompiledBlockRules,
+                    forceQuickReconnect = forceQuickReconnect,
+                    endpointOverride = endpointOverride,
+                    scanLevelOverride = scanLevelOverride
+                )
+                LaunchStage(
+                    adapter = AetherCoreAdapter,
+                    args = args,
+                    preflightBinaries = listOf(aetherBin, psiphonBin),
+                    envVars = aetherEnv,
+                    readinessTimeoutMs = defaultTimeoutMs,
+                    readinessStrategy = ReadinessStrategy.AETHER_PSIPHON_CHAIN,
+                    readinessMatcher = AetherCoreAdapter::isPsiphonReadinessLine
                 )
             }
 
@@ -242,7 +282,8 @@ object AetherCommandBuilder {
                     args = args,
                     preflightBinaries = listOf(aetherBin, lyrebirdBin),
                     envVars = baseEnv,
-                    readinessTimeoutMs = readinessTimeoutOverrideMs ?: 150_000L,
+                    readinessTimeoutMs = defaultTimeoutMs,
+                    readinessStrategy = ReadinessStrategy.TOR,
                     readinessMatcher = AetherCoreAdapter::isTorReadinessLine
                 )
             }
@@ -273,11 +314,41 @@ object AetherCommandBuilder {
                     args = args,
                     preflightBinaries = listOf(aetherBin, lyrebirdBin),
                     envVars = aetherEnv,
-                    readinessTimeoutMs = computedAetherTimeoutMs + 50_000L,
-                    readinessMatcher = AetherCoreAdapter::isTorReadinessLine,
-                    progressMatcher = AetherCoreAdapter::isValidationProgressLine,
-                    progressExtensionMs = PROGRESS_EXTENSION_MS,
-                    failFastMatcher = AetherCoreAdapter::isFailFastLine
+                    readinessTimeoutMs = defaultTimeoutMs,
+                    readinessStrategy = ReadinessStrategy.TOR,
+                    readinessMatcher = AetherCoreAdapter::isTorReadinessLine
+                )
+            }
+
+            RouteChain.TOR_REVERSE -> {
+                val args = AetherCoreAdapter.buildTunnelArgs(
+                    nativeDir = nativeDir,
+                    workDir = effectiveWorkDir,
+                    socksBindAddress = "$bindHost:$socksPort",
+                    httpBindAddress = httpPort?.let { "$bindHost:$it" },
+                    profile = profile,
+                    settings = settings,
+                    useFreshScan = useFreshScan,
+                    extraArgs = extraCliArgs,
+                    routeChain = RouteChain.TOR_REVERSE,
+                    chainExitSocksBind = "127.0.0.1:$aetherInternalPort",
+                    chainExitHttpBind = null,
+                    nonVpnDnsServers = nonVpnDnsServers,
+                    psiphonSlot = psiphonSlot,
+                    extraCompiledDirectRules = extraCompiledDirectRules,
+                    extraCompiledBlockRules = extraCompiledBlockRules,
+                    forceQuickReconnect = forceQuickReconnect,
+                    endpointOverride = endpointOverride,
+                    scanLevelOverride = scanLevelOverride
+                )
+                LaunchStage(
+                    adapter = AetherCoreAdapter,
+                    args = args,
+                    preflightBinaries = listOf(aetherBin, lyrebirdBin),
+                    envVars = aetherEnv,
+                    readinessTimeoutMs = defaultTimeoutMs,
+                    readinessStrategy = ReadinessStrategy.TOR,
+                    readinessMatcher = AetherCoreAdapter::isTorReadinessLine
                 )
             }
         }
@@ -287,6 +358,7 @@ object AetherCommandBuilder {
             stages = listOf(stage),
             finalSocksPort = socksPort,
             finalHttpPort = httpPort,
+            internalChainPort = if (usesInternalPort) aetherInternalPort else null,
             sessionAuth = sessionAuth,
             generatedConfigFiles = listOfNotNull(
                 File(effectiveWorkDir, "psiphon-config.json").takeIf { it.exists() },

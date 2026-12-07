@@ -69,8 +69,8 @@ class SmartAutoScorerTest {
         val ranked = SmartAutoScorer.rankCandidates(pool, emptyList(), nowMs)
 
         val torFallbacks = SmartAutoScorer.selectTorFallbacks(ranked)
-        assertEquals(setOf(RouteChain.AETHER_TOR, RouteChain.TOR_ONLY), torFallbacks.map { it.route }.toSet())
-        val nonTorCount = ranked.count { it.route != RouteChain.AETHER_TOR && it.route != RouteChain.TOR_ONLY }
+        assertEquals(setOf(RouteChain.TOR_ONLY), torFallbacks.map { it.route }.toSet())
+        val nonTorCount = ranked.count { it.route != RouteChain.TOR_ONLY && it.route != RouteChain.AETHER_TOR }
         assertTrue(nonTorCount > 0)
         // Non-Tor candidates always rank ahead of Tor when un-demoted
         assertTrue(ranked.take(nonTorCount).none { it.route == RouteChain.TOR_ONLY || it.route == RouteChain.AETHER_TOR })

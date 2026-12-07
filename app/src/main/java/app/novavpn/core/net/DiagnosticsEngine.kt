@@ -443,6 +443,45 @@ class DiagnosticsEngine {
         }
     }
 
+    /**
+     * 8VPN-aligned connection monitor probe: tries `cp.cloudflare.com/generate_204` first,
+     * falling back to `www.gstatic.com/generate_204` if the primary fails.
+     */
+    suspend fun verifyMonitorConnectivity(
+        socksPort: Int?,
+        auth: SessionProxyAuth? = null,
+        timeoutMs: Long = 8_000L
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        var lastError: Throwable? = null
+        for (url in DEFAULT_HTTPS_PROBE_URLS) {
+            val client = createClient(
+                socksPort = socksPort,
+                auth = auth,
+                timeoutMs = timeoutMs,
+                callTimeoutMs = (timeoutMs + 1_500L).coerceAtLeast(3_000L)
+            )
+            val attempt = runCatchingCancellable {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "NovaVPN/1.0")
+                    .build()
+                var code = 0
+                val ms = measureTimeMillis {
+                    executeTracked(activeDiagnosticCalls, client, req) { resp ->
+                        code = resp.code
+                    }
+                }
+                if (code !in 200..299) {
+                    error("Monitor probe ($url) returned HTTP $code")
+                }
+                ms.toInt().coerceAtLeast(1)
+            }
+            if (attempt.isSuccess) return@withContext attempt
+            lastError = attempt.exceptionOrNull()
+        }
+        Result.failure(lastError ?: IOException("Monitor probe failed"))
+    }
+
     suspend fun fetchExitIpInfo(socksPort: Int?, auth: SessionProxyAuth? = null): ExitGeoInfo? = withContext(Dispatchers.IO) {
         val client = createClient(socksPort, auth)
         val primary = runCatchingCancellable {
@@ -1007,8 +1046,8 @@ class DiagnosticsEngine {
             RouteChain.AETHER -> listOf("libaether.so")
             RouteChain.PSIPHON_ONLY -> listOf("libpsiphon.so")
             RouteChain.TOR_ONLY -> listOf("libtor.so", "liblyrebird.so")
-            RouteChain.AETHER_PSIPHON -> listOf("libaether.so", "libpsiphon.so")
-            RouteChain.AETHER_TOR -> listOf("libaether.so", "libtor.so", "liblyrebird.so")
+            RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_REVERSE -> listOf("libaether.so", "libpsiphon.so")
+            RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE -> listOf("libaether.so", "libtor.so", "liblyrebird.so")
             RouteChain.SMART_AUTO -> listOf("libaether.so")
         }
         val missingRequired = requiredForProfile.filter { it !in presentBins }

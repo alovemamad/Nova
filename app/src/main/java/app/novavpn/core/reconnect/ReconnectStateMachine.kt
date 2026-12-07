@@ -137,8 +137,8 @@ class ReconnectStateMachine(
         if (wasWaiting || switched) {
             ReconnectDecision(
                 action = ReconnectActionType.RECONNECT_WITH_DELAY,
-                delayMs = 500L,
-                useFreshScan = !_state.preferLastGoodGateway || switched,
+                delayMs = 0L,
+                useFreshScan = !_state.preferLastGoodGateway,
                 nextAttemptCount = _state.attemptCount,
                 dropReason = if (switched) DropReason.NETWORK_SWITCHED else DropReason.NETWORK_LOST
             )

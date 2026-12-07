@@ -1040,7 +1040,8 @@ class HevSocks5TunEngine(
             debugConnections: Boolean = false,
             enableUdp: Boolean = true
         ): String = buildString {
-            val isSlowRoute = profile.routeChain in SingBoxTunEngine.TCP_ONLY_ROUTES
+            val isSlowRoute = profile.routeChain != RouteChain.AETHER &&
+                profile.routeChain != RouteChain.SMART_AUTO
             appendLine("tunnel:")
             appendLine("  mtu: ${profile.mtu}")
             appendLine("  ipv4: 198.18.0.1")

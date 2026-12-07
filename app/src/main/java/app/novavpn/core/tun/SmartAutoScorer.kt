@@ -47,7 +47,7 @@ object SmartAutoScorer {
     const val DEMOTION_DURATION_MS = 30L * 60L * 1000L
     const val FAILURES_BEFORE_DEMOTION = 3
 
-    private val TOR_ROUTES = setOf(RouteChain.TOR_ONLY, RouteChain.AETHER_TOR)
+    private val TOR_ROUTES = setOf(RouteChain.TOR_ONLY, RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE)
 
     fun buildCandidatePool(
         profile: VpnProfile,
@@ -55,57 +55,51 @@ object SmartAutoScorer {
         hasTor: Boolean
     ): List<SmartAutoCandidate> {
         val list = mutableListOf<SmartAutoCandidate>()
-        val primaryProto = profile.aetherProtocol
+        // 1. MASQUE-H2
         list += SmartAutoCandidate(
             route = RouteChain.AETHER,
-            protocol = primaryProto,
-            masqueOverH2 = profile.masqueOverH2,
+            protocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
             tlsFragment = profile.tlsFragment
         )
-        // Alternate Aether transport/protocol for parallel diversity on censored networks
-        val altCandidate = if (primaryProto == AetherProtocol.WIREGUARD || primaryProto == AetherProtocol.WARP_IN_WARP) {
-            SmartAutoCandidate(
-                route = RouteChain.AETHER,
-                protocol = AetherProtocol.MASQUE,
-                masqueOverH2 = true,
-                tlsFragment = profile.tlsFragment
-            )
-        } else {
-            SmartAutoCandidate(
-                route = RouteChain.AETHER,
-                protocol = AetherProtocol.WIREGUARD,
-                masqueOverH2 = false,
-                tlsFragment = false
-            )
-        }
-        if (altCandidate !in list) list += altCandidate
+        // 2. MASQUE-H3
+        list += SmartAutoCandidate(
+            route = RouteChain.AETHER,
+            protocol = AetherProtocol.MASQUE,
+            masqueOverH2 = false,
+            tlsFragment = false
+        )
+        // 3. WireGuard
+        list += SmartAutoCandidate(
+            route = RouteChain.AETHER,
+            protocol = AetherProtocol.WIREGUARD,
+            masqueOverH2 = false,
+            tlsFragment = false
+        )
 
         if (hasPsiphon) {
+            // 4. Aether+Psiphon
             list += SmartAutoCandidate(
                 route = RouteChain.AETHER_PSIPHON,
                 protocol = AetherProtocol.WARP_IN_MASQUE,
                 masqueOverH2 = profile.masqueOverH2,
                 tlsFragment = profile.tlsFragment
             )
+            // 5. Psiphon only
             list += SmartAutoCandidate(
                 route = RouteChain.PSIPHON_ONLY,
-                protocol = primaryProto,
-                masqueOverH2 = profile.masqueOverH2,
-                tlsFragment = profile.tlsFragment
+                protocol = AetherProtocol.MASQUE,
+                masqueOverH2 = true,
+                tlsFragment = false
             )
         }
         if (hasTor) {
-            list += SmartAutoCandidate(
-                route = RouteChain.AETHER_TOR,
-                protocol = primaryProto,
-                masqueOverH2 = profile.masqueOverH2,
-                tlsFragment = profile.tlsFragment
-            )
+            // 6. Tor only
             list += SmartAutoCandidate(
                 route = RouteChain.TOR_ONLY,
-                protocol = primaryProto,
-                masqueOverH2 = profile.masqueOverH2,
-                tlsFragment = profile.tlsFragment
+                protocol = AetherProtocol.MASQUE,
+                masqueOverH2 = true,
+                tlsFragment = false
             )
         }
         return list.distinct()
@@ -115,7 +109,7 @@ object SmartAutoScorer {
         score != null && score.demotedUntilMs > nowMs
 
     fun computeScore(record: SmartAutoRouteScore?, nowMs: Long): Double {
-        if (record == null) return 520.0
+        if (record == null) return 250.0
         if (isDemoted(record, nowMs)) return -10_000.0 - (record.consecutiveFailures * 100.0)
 
         val connectPenalty = (record.connectTimeMs.coerceIn(0L, 15_000L) / 25.0)
@@ -129,7 +123,6 @@ object SmartAutoScorer {
             0.35
         }
         val failurePenalty = record.consecutiveFailures * 220.0
-        // Stale older entries (>24h) lose boost so fresh candidates can compete smoothly
         return (rawQuality * (0.35 + 0.65 * decayWeight)) - failurePenalty
     }
 
@@ -142,10 +135,17 @@ object SmartAutoScorer {
             compareByDescending<SmartAutoCandidate> { cand ->
                 val rec = scoresForNetwork.firstOrNull { cand.matches(it) }
                 val base = computeScore(rec, nowMs)
-                // Keep Tor strictly behind non-Tor unless everything non-Tor is demoted
-                if (cand.route in TOR_ROUTES && !isDemoted(rec, nowMs)) base - 800.0 else base
+                val workedCleanly = rec != null && rec.lastSuccessMs > 0L && rec.consecutiveFailures == 0 && !isDemoted(rec, nowMs)
+                when {
+                    workedCleanly && cand.route !in TOR_ROUTES -> base + 1_000.0
+                    workedCleanly -> base + 500.0
+                    cand.route in TOR_ROUTES && !isDemoted(rec, nowMs) -> base - 800.0
+                    else -> base
+                }
             }.thenBy { cand ->
-                if (cand.route in TOR_ROUTES) 1 else 0
+                val rec = scoresForNetwork.firstOrNull { cand.matches(it) }
+                val workedCleanly = rec != null && rec.lastSuccessMs > 0L && rec.consecutiveFailures == 0 && !isDemoted(rec, nowMs)
+                if (cand.route in TOR_ROUTES && !workedCleanly) 1 else 0
             }
         )
     }
@@ -158,7 +158,7 @@ object SmartAutoScorer {
         return rankedPool.firstOrNull { cand ->
             if (cand.route in TOR_ROUTES) return@firstOrNull false
             val rec = scoresForNetwork.firstOrNull { cand.matches(it) }
-            rec != null && !isDemoted(rec, nowMs) && rec.lastSuccessMs > 0L
+            rec != null && !isDemoted(rec, nowMs) && rec.lastSuccessMs > 0L && rec.consecutiveFailures == 0
         }
     }
 

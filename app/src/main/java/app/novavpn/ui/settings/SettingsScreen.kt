@@ -476,12 +476,12 @@ fun SettingsScreen(
                 )
                 GlassDivider()
                 GlassSwitchRow(
-                    title = stringResource(R.string.settings_auto_apply_network_profile),
-                    subtitle = stringResource(R.string.settings_auto_apply_network_profile_desc),
-                    icon = GlassIcons.Globe,
-                    checked = settings.autoApplyNetworkProfile,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(autoApplyNetworkProfile = checked) } },
-                    modifier = Modifier.testTag("settings_auto_apply_network_profile_switch")
+                    title = stringResource(R.string.settings_fresh_after_drop),
+                    subtitle = stringResource(R.string.settings_fresh_after_drop_desc),
+                    icon = GlassIcons.Refresh,
+                    checked = settings.freshAfterDrop,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(freshAfterDrop = checked) } },
+                    modifier = Modifier.testTag("settings_fresh_after_drop_switch")
                 )
                 GlassDivider()
                 GlassRow(

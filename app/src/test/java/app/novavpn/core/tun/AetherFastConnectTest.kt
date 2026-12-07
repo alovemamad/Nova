@@ -5,25 +5,23 @@ import androidx.test.core.app.ApplicationProvider
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.BuiltLaunchPlan
+import app.novavpn.core.reconnect.DropCarrierPolicy
 import app.novavpn.data.store.SettingsRepository
 import app.novavpn.domain.model.AetherProtocol
-import app.novavpn.domain.model.NetworkCacheFailureState
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.routing.GeoDatParser
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -36,37 +34,29 @@ class AetherFastConnectTest {
             stages = emptyList(),
             finalSocksPort = 24808,
             finalHttpPort = null,
+            internalChainPort = null,
             sessionAuth = null,
             generatedConfigFiles = emptyList(),
             workDir = File("/tmp")
         )
 
-    private fun readyResult(
-        kind: TunnelStartOrchestrator.HedgedAttemptKind,
+    private fun readySuccess(
         route: RouteChain = RouteChain.AETHER_PSIPHON,
-        scanMs: Long,
-        validationMs: Long,
-        totalMs: Long
-    ): TunnelStartOrchestrator.RaceAttemptResult.Ready {
+        useQuickCache: Boolean
+    ): TunnelStartOrchestrator.SmartCandidateResult.Success {
         val candidate = SmartAutoCandidate(route, AetherProtocol.MASQUE, masqueOverH2 = true)
-        return TunnelStartOrchestrator.RaceAttemptResult.Ready(
-            kind = kind,
-            success = TunnelStartOrchestrator.SmartCandidateResult.Success(
-                candidate = candidate,
-                route = route,
-                plan = dummyPlan(route),
-                socksPort = if (kind == TunnelStartOrchestrator.HedgedAttemptKind.HEDGE) 25101 else 24808,
-                httpPort = null,
-                auth = null,
-                detectedEndpoint = "162.159.192.1:443",
-                connectElapsedMs = totalMs,
-                pingMs = 62,
-                usedSavedEndpoint = kind == TunnelStartOrchestrator.HedgedAttemptKind.CACHED,
-                usedQuickCache = false
-            ),
-            scanMs = scanMs,
-            validationMs = validationMs,
-            totalMs = totalMs
+        return TunnelStartOrchestrator.SmartCandidateResult.Success(
+            candidate = candidate,
+            route = route,
+            plan = dummyPlan(route),
+            socksPort = 24808,
+            httpPort = null,
+            auth = null,
+            detectedEndpoint = "162.159.192.1:443",
+            connectElapsedMs = 850L,
+            pingMs = null,
+            usedSavedEndpoint = false,
+            usedQuickCache = useQuickCache
         )
     }
 
@@ -82,281 +72,151 @@ class AetherFastConnectTest {
     }
 
     @Test
-    fun `cached succeeds without hedge under 3500ms`() = runTest {
+    fun `single-route retry tries 3 attempts x 1s then drops orphans and runs 3 fresh-scan attempts`() = runTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val delays = mutableListOf<Long>()
         val orchestrator = TunnelStartOrchestrator(
             settingsRepo = SettingsRepository(ctx),
             diagnostics = DiagnosticsEngine(),
             nowMsProvider = { testScheduler.currentTime },
             elapsedMsProvider = { testScheduler.currentTime },
-            delayFn = { delay(it) }
-        )
-
-        var hedgeLaunched = false
-        val driver = object : TunnelStartOrchestrator.AetherRaceDriver {
-            override suspend fun launchAndAwait(
-                kind: TunnelStartOrchestrator.HedgedAttemptKind,
-                isTurboHedge: Boolean,
-                validateSecs: Int,
-                onValidationProgress: (Long) -> Unit,
-                onTunnelValidated: (Long) -> Unit,
-                onHandleCreated: (suspend () -> Unit) -> Unit
-            ): TunnelStartOrchestrator.RaceAttemptResult {
-                if (kind == TunnelStartOrchestrator.HedgedAttemptKind.HEDGE) {
-                    hedgeLaunched = true
-                }
-                delay(200L)
-                onValidationProgress(testScheduler.currentTime)
-                delay(700L)
-                onTunnelValidated(testScheduler.currentTime)
-                return readyResult(kind, scanMs = 200L, validationMs = 700L, totalMs = 900L)
+            delayFn = {
+                delays += it
+                delay(it)
             }
-        }
-
-        val summary = orchestrator.executeHedgedAetherRace(
-            driver = driver,
-            canTryCached = true,
-            skipReasonTag = "used",
-            adaptiveValidateSecs = 8,
-            isCancelled = { false },
-            onProbeProgress = {}
         )
 
-        assertFalse(hedgeLaunched)
-        assertEquals("cached", summary.winnerSource)
-        assertEquals("no", summary.hedgeStatus)
-        assertEquals("900ms", summary.cachedStatus)
-    }
-
-    @Test
-    fun `cached stall at 3500ms launches parallel turbo hedge and hedge wins and kills cached`() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val orchestrator = TunnelStartOrchestrator(
-            settingsRepo = SettingsRepository(ctx),
-            diagnostics = DiagnosticsEngine(),
-            nowMsProvider = { testScheduler.currentTime },
-            elapsedMsProvider = { testScheduler.currentTime },
-            delayFn = { delay(it) }
-        )
-
-        var cachedStopped = false
-        val driver = object : TunnelStartOrchestrator.AetherRaceDriver {
-            override suspend fun launchAndAwait(
-                kind: TunnelStartOrchestrator.HedgedAttemptKind,
-                isTurboHedge: Boolean,
-                validateSecs: Int,
-                onValidationProgress: (Long) -> Unit,
-                onTunnelValidated: (Long) -> Unit,
-                onHandleCreated: (suspend () -> Unit) -> Unit
-            ): TunnelStartOrchestrator.RaceAttemptResult {
-                return if (kind == TunnelStartOrchestrator.HedgedAttemptKind.CACHED) {
-                    onHandleCreated { cachedStopped = true }
-                    delay(200L)
-                    onValidationProgress(testScheduler.currentTime)
-                    // Stalls past 3500ms validation stall threshold (8000ms+)
-                    delay(9_000L)
-                    readyResult(kind, scanMs = 200L, validationMs = 9_000L, totalMs = 9_200L)
-                } else {
-                    // Hedge started at t=3700ms finishes in 1400ms (t=5100ms)
-                    onHandleCreated {}
-                    delay(600L)
-                    onValidationProgress(testScheduler.currentTime)
-                    delay(800L)
-                    onTunnelValidated(testScheduler.currentTime)
-                    readyResult(kind, scanMs = 600L, validationMs = 800L, totalMs = 1_400L)
-                }
+        val scanModes = mutableListOf<Boolean>()
+        var stopAllCalls = 0
+        val backend = object : TunnelStartOrchestrator.SingleRouteBackend {
+            override suspend fun stopAll(killOrphans: Boolean) {
+                if (killOrphans) stopAllCalls++
             }
-        }
 
-        val summary = orchestrator.executeHedgedAetherRace(
-            driver = driver,
-            canTryCached = true,
-            skipReasonTag = "used",
-            adaptiveValidateSecs = 8,
-            isCancelled = { false },
-            onProbeProgress = {}
-        )
-
-        assertEquals("hedge", summary.winnerSource)
-        assertEquals("started at 3700ms", summary.hedgeStatus)
-        assertEquals(5_100L, testScheduler.currentTime)
-        assertTrue(cachedStopped)
-    }
-
-    @Test
-    fun `cached fail-fast connect-ip 400 triggers immediate hedge instead of waiting`() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val orchestrator = TunnelStartOrchestrator(
-            settingsRepo = SettingsRepository(ctx),
-            diagnostics = DiagnosticsEngine(),
-            nowMsProvider = { testScheduler.currentTime },
-            elapsedMsProvider = { testScheduler.currentTime },
-            delayFn = { delay(it) }
-        )
-
-        val driver = object : TunnelStartOrchestrator.AetherRaceDriver {
-            override suspend fun launchAndAwait(
-                kind: TunnelStartOrchestrator.HedgedAttemptKind,
-                isTurboHedge: Boolean,
-                validateSecs: Int,
-                onValidationProgress: (Long) -> Unit,
-                onTunnelValidated: (Long) -> Unit,
-                onHandleCreated: (suspend () -> Unit) -> Unit
-            ): TunnelStartOrchestrator.RaceAttemptResult {
-                return if (kind == TunnelStartOrchestrator.HedgedAttemptKind.CACHED) {
-                    delay(300L)
-                    TunnelStartOrchestrator.RaceAttemptResult.FailFast(
-                        tag = "connect-ip_400",
-                        reason = "[h2] connect-ip status: 400",
-                        atMs = testScheduler.currentTime,
-                        scanMs = 300L,
-                        validationMs = 0L
+            override suspend fun runAttempt(useFreshScan: Boolean): TunnelStartOrchestrator.SmartCandidateResult {
+                scanModes += useFreshScan
+                return if (scanModes.size < 4) {
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                        SmartAutoCandidate(RouteChain.AETHER_PSIPHON, AetherProtocol.MASQUE),
+                        "stalled"
                     )
                 } else {
-                    delay(500L)
-                    delay(700L)
-                    readyResult(kind, scanMs = 500L, validationMs = 700L, totalMs = 1_200L)
+                    readySuccess(RouteChain.AETHER_PSIPHON, useQuickCache = !useFreshScan)
                 }
             }
         }
 
-        val summary = orchestrator.executeHedgedAetherRace(
-            driver = driver,
-            canTryCached = true,
-            skipReasonTag = "used",
-            adaptiveValidateSecs = 8,
+        val outcome = orchestrator.executeSingleRouteRetry(
+            backend = backend,
+            profile = VpnProfile(id = "p", name = "P", routeChain = RouteChain.AETHER_PSIPHON),
+            networkKey = "wifi:home",
+            useFreshScan = false,
+            hadBeenConnectedOnce = false,
+            compiledGeo = GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 0L,
             isCancelled = { false },
             onProbeProgress = {}
         )
 
-        assertEquals("hedge", summary.winnerSource)
-        assertEquals("failed-fast(connect-ip_400)", summary.cachedStatus)
-        assertEquals("started at 300ms", summary.hedgeStatus)
-        assertEquals(1_500L, testScheduler.currentTime)
+        assertTrue(outcome is CoreProbeOutcome.Ready)
+        assertEquals(listOf(false, false, false, true), scanModes)
+        assertEquals(1, stopAllCalls)
+        assertEquals(listOf(1_000L, 1_000L), delays)
     }
 
     @Test
-    fun `cancelling hedged race stops both cached and hedge processes`() = runTest {
+    fun `initial connect fails after 6 attempts while drop-recovery keeps trying every 20s and waits offline`() = runTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        var cancelled = false
+        val delays = mutableListOf<Long>()
         val orchestrator = TunnelStartOrchestrator(
             settingsRepo = SettingsRepository(ctx),
             diagnostics = DiagnosticsEngine(),
             nowMsProvider = { testScheduler.currentTime },
             elapsedMsProvider = { testScheduler.currentTime },
-            delayFn = { delay(it) }
+            delayFn = {
+                delays += it
+                delay(it)
+            }
         )
 
-        val stopCount = AtomicInteger(0)
-        val driver = object : TunnelStartOrchestrator.AetherRaceDriver {
-            override suspend fun launchAndAwait(
-                kind: TunnelStartOrchestrator.HedgedAttemptKind,
-                isTurboHedge: Boolean,
-                validateSecs: Int,
-                onValidationProgress: (Long) -> Unit,
-                onTunnelValidated: (Long) -> Unit,
-                onHandleCreated: (suspend () -> Unit) -> Unit
-            ): TunnelStartOrchestrator.RaceAttemptResult {
-                onHandleCreated { stopCount.incrementAndGet() }
-                if (kind == TunnelStartOrchestrator.HedgedAttemptKind.CACHED) {
-                    delay(100L)
-                    onValidationProgress(testScheduler.currentTime)
-                }
-                delay(20_000L)
-                return readyResult(kind, scanMs = 100L, validationMs = 1_000L, totalMs = 1_100L)
+        var initialAttempts = 0
+        val failingBackend = object : TunnelStartOrchestrator.SingleRouteBackend {
+            override suspend fun stopAll(killOrphans: Boolean) {}
+            override suspend fun runAttempt(useFreshScan: Boolean): TunnelStartOrchestrator.SmartCandidateResult {
+                initialAttempts++
+                return TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                    SmartAutoCandidate(RouteChain.AETHER, AetherProtocol.MASQUE),
+                    "unreachable"
+                )
             }
         }
 
-        val job = launch {
-            orchestrator.executeHedgedAetherRace(
-                driver = driver,
-                canTryCached = true,
-                skipReasonTag = "used",
-                adaptiveValidateSecs = 8,
-                isCancelled = { cancelled },
-                onProbeProgress = {}
-            )
-        }
-        advanceTimeBy(4_000L)
-        runCurrent()
-        cancelled = true
-        job.cancel()
-        job.join()
+        val failedOutcome = orchestrator.executeSingleRouteRetry(
+            backend = failingBackend,
+            profile = VpnProfile(id = "p1", name = "P1", routeChain = RouteChain.AETHER),
+            networkKey = "cell:lte",
+            useFreshScan = false,
+            hadBeenConnectedOnce = false,
+            compiledGeo = GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 0L,
+            isCancelled = { false },
+            onProbeProgress = {}
+        )
+        assertTrue(failedOutcome is CoreProbeOutcome.Failure)
+        assertEquals(6, initialAttempts)
 
-        assertEquals(2, stopCount.get())
+        // With hadBeenConnectedOnce = true: pauses 20s after 2nd cycle and waits offline before 7th attempt.
+        delays.clear()
+        var recoveryAttempts = 0
+        var waitedForOnline = false
+        var online = true
+        val recoveringBackend = object : TunnelStartOrchestrator.SingleRouteBackend {
+            override suspend fun stopAll(killOrphans: Boolean) {}
+            override suspend fun runAttempt(useFreshScan: Boolean): TunnelStartOrchestrator.SmartCandidateResult {
+                recoveryAttempts++
+                if (recoveryAttempts == 6) {
+                    online = false
+                }
+                return if (recoveryAttempts <= 6) {
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                        SmartAutoCandidate(RouteChain.AETHER, AetherProtocol.MASQUE),
+                        "temporary loss"
+                    )
+                } else {
+                    readySuccess(RouteChain.AETHER, useQuickCache = false)
+                }
+            }
+        }
+
+        val recoveredOutcome = orchestrator.executeSingleRouteRetry(
+            backend = recoveringBackend,
+            profile = VpnProfile(id = "p2", name = "P2", routeChain = RouteChain.AETHER),
+            networkKey = "cell:lte",
+            useFreshScan = false,
+            hadBeenConnectedOnce = true,
+            compiledGeo = GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 0L,
+            isNetworkOnline = { online },
+            waitForOnline = {
+                waitedForOnline = true
+                online = true
+            },
+            isCancelled = { false },
+            onProbeProgress = {}
+        )
+
+        assertTrue(recoveredOutcome is CoreProbeOutcome.Ready)
+        assertTrue(waitedForOnline)
+        assertEquals(7, recoveryAttempts)
+        assertTrue(delays.contains(TunnelStartOrchestrator.KEEP_TRYING_WAIT_MS))
     }
 
     @Test
-    fun `two consecutive cached failures trigger 20m turbo-first cooldown and adaptive validateSecs`() {
-        val t0 = 1_000_000L
-        val afterFirstFail = TunnelStartOrchestrator.nextNetworkCacheFailureState(
-            previous = NetworkCacheFailureState(),
-            cachedSucceededWithoutHedge = false,
-            cachedFailed = true,
-            validationDurationMs = 7_500L,
-            validationTimedOut = false,
-            nowMs = t0
-        )
-        assertEquals(1, afterFirstFail.consecutiveFailures)
-        assertEquals(0L, afterFirstFail.turboFirstUntilMs)
-        assertEquals(12, afterFirstFail.adaptiveValidateSecs)
-
-        val afterSecondFail = TunnelStartOrchestrator.nextNetworkCacheFailureState(
-            previous = afterFirstFail,
-            cachedSucceededWithoutHedge = false,
-            cachedFailed = true,
-            validationDurationMs = 11_000L,
-            validationTimedOut = true,
-            nowMs = t0 + 10_000L
-        )
-        assertEquals(2, afterSecondFail.consecutiveFailures)
-        assertEquals(t0 + 10_000L + TunnelStartOrchestrator.TURBO_FIRST_COOLDOWN_MS, afterSecondFail.turboFirstUntilMs)
-        assertEquals(15, afterSecondFail.adaptiveValidateSecs)
-        assertEquals(
-            15,
-            TunnelStartOrchestrator.computeAdaptiveValidateSecs(afterSecondFail, VpnProfile.DEFAULT_VALIDATE_SECS)
-        )
-
-        val afterFastSuccess = TunnelStartOrchestrator.nextNetworkCacheFailureState(
-            previous = afterSecondFail,
-            cachedSucceededWithoutHedge = true,
-            cachedFailed = false,
-            validationDurationMs = 1_200L,
-            validationTimedOut = false,
-            nowMs = t0 + 50_000L
-        )
-        assertEquals(0, afterFastSuccess.consecutiveFailures)
-        assertEquals(0L, afterFastSuccess.turboFirstUntilMs)
-        assertEquals(12, afterFastSuccess.adaptiveValidateSecs)
-
-        val breakdown = TunnelStartOrchestrator.formatConnectBreakdownLine(
-            probeMeta = CoreProbeOutcome.Ready(
-                route = RouteChain.AETHER_PSIPHON,
-                plan = dummyPlan(),
-                socksPort = 24808,
-                httpPort = null,
-                auth = null,
-                initialPingMs = 55,
-                cachedStatus = "failed-fast(connect-ip_400)",
-                hedgeStatus = "started at 300ms",
-                scanMs = 500L,
-                validationMs = 700L,
-                winnerLabel = "AETHER_PSIPHON/MASQUE/H2/hedge"
-            ),
-            route = RouteChain.AETHER_PSIPHON,
-            carrier = "MASQUE/H2",
-            totalMs = 1_500L,
-            engineTag = "sing-box",
-            engineStartMs = 120L
-        )
-        assertTrue(breakdown.startsWith("ConnectBreakdown:"))
-        assertTrue(breakdown.contains("cached=failed-fast(connect-ip_400)"))
-        assertTrue(breakdown.contains("hedge=started at 300ms"))
-        assertTrue(breakdown.contains("scan=500ms"))
-        assertTrue(breakdown.contains("validation=700ms"))
-        assertTrue(breakdown.contains("winner=AETHER_PSIPHON/MASQUE/H2/hedge"))
-        assertTrue(breakdown.contains("total=1500ms"))
-        assertTrue(breakdown.contains("engine=sing-box"))
-        assertTrue(breakdown.contains("engineStartMs=120ms"))
+    fun `DropCarrierPolicy alternates H2 and H3 only for non-reverse MASQUE transports`() {
+        assertEquals(false, DropCarrierPolicy.nextMasqueOverH2OnDrop(true, AetherProtocol.MASQUE, RouteChain.AETHER))
+        assertEquals(true, DropCarrierPolicy.nextMasqueOverH2OnDrop(false, AetherProtocol.MASQUE_IN_MASQUE, RouteChain.AETHER_PSIPHON))
+        assertNull(DropCarrierPolicy.nextMasqueOverH2OnDrop(true, AetherProtocol.WIREGUARD, RouteChain.AETHER))
+        assertNull(DropCarrierPolicy.nextMasqueOverH2OnDrop(true, AetherProtocol.MASQUE, RouteChain.PSIPHON_REVERSE))
+        assertNull(DropCarrierPolicy.nextMasqueOverH2OnDrop(true, AetherProtocol.MASQUE, RouteChain.TOR_REVERSE))
     }
 }

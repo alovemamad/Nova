@@ -249,7 +249,7 @@ class AetherCommandBuilderTest {
     }
 
     @Test
-    fun `sets readiness timeouts long enough for Aether WG 80s and MASQUE 120s scan budgets`() {
+    fun `sets 8VPN readiness timeouts for Aether 300s, Psiphon 420s, and Tor 720s`() {
         val nativeDir = tempFolder.newFolder("jni5")
         val workDir = tempFolder.newFolder("work5")
         val settings = AppSettings()
@@ -262,27 +262,49 @@ class AetherCommandBuilderTest {
             resolvedRoute = RouteChain.AETHER,
             useFreshScan = true
         ).getOrThrow()
-        assertTrue(masquePlan.stages.single().readinessTimeoutMs >= 135_000L)
+        val masqueStage = masquePlan.stages.single()
+        assertEquals(AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS, masqueStage.readinessTimeoutMs)
+        assertNull(masqueStage.envVars["AETHER_MASQUE_MTU"])
+        assertNull(masqueStage.envVars["AETHER_MASQUE_VALIDATE_SECS"])
+        assertFalse(masqueStage.args.contains("--noize"))
 
-        val wgPlan = AetherCommandBuilder.build(
+        val psiRevPlan = AetherCommandBuilder.build(
             nativeDir = nativeDir,
             workDir = workDir,
-            profile = VpnProfile(id = "w", name = "W", aetherProtocol = AetherProtocol.WIREGUARD),
+            profile = VpnProfile(
+                id = "pr",
+                name = "PsiRev",
+                routeChain = RouteChain.PSIPHON_REVERSE,
+                aetherProtocol = AetherProtocol.WIREGUARD,
+                masqueOverH2 = false,
+                psiphonRegion = "NL"
+            ),
             settings = settings,
-            resolvedRoute = RouteChain.AETHER,
+            resolvedRoute = RouteChain.PSIPHON_REVERSE,
             useFreshScan = true
         ).getOrThrow()
-        assertTrue(wgPlan.stages.single().readinessTimeoutMs >= 95_000L)
+        val psiRevStage = psiRevPlan.stages.single()
+        assertEquals(AetherCommandBuilder.PSIPHON_READINESS_TIMEOUT_MS, psiRevStage.readinessTimeoutMs)
+        assertTrue(psiRevStage.args.contains("--psiphon-reverse"))
+        assertTrue(psiRevStage.args.contains("--masque"))
+        assertTrue(psiRevStage.args.contains("--h2"))
+        assertTrue(psiRevStage.args.containsAll(listOf("--psiphon-region", "NL")))
+        assertEquals(psiRevPlan.finalSocksPort + 20, psiRevPlan.internalChainPort)
 
-        val thoroughMasque = AetherCommandBuilder.build(
+        val torRevPlan = AetherCommandBuilder.build(
             nativeDir = nativeDir,
             workDir = workDir,
-            profile = VpnProfile(id = "mt", name = "MT", aetherProtocol = AetherProtocol.MASQUE, scanLevel = 3),
+            profile = VpnProfile(id = "tr", name = "TorRev", routeChain = RouteChain.TOR_REVERSE),
             settings = settings,
-            resolvedRoute = RouteChain.AETHER,
+            resolvedRoute = RouteChain.TOR_REVERSE,
             useFreshScan = true
         ).getOrThrow()
-        assertTrue(thoroughMasque.stages.single().readinessTimeoutMs >= 165_000L)
+        val torRevStage = torRevPlan.stages.single()
+        assertEquals(AetherCommandBuilder.TOR_READINESS_TIMEOUT_MS, torRevStage.readinessTimeoutMs)
+        assertTrue(torRevStage.args.contains("--tor-reverse"))
+        assertTrue(torRevStage.args.contains("--masque"))
+        assertTrue(torRevStage.args.contains("--h2"))
+        assertEquals(torRevPlan.finalSocksPort + 20, torRevPlan.internalChainPort)
     }
 
     @Test
@@ -313,7 +335,7 @@ class AetherCommandBuilderTest {
         val stage = quickPlan.stages.single()
         assertEquals("3", stage.envVars["AETHER_MASQUE_VALIDATE_SECS"])
         assertEquals("3", stage.envVars["AETHER_WG_VALIDATE_SECS"])
-        assertEquals(AetherCommandBuilder.FAST_CACHE_READINESS_MS, stage.readinessTimeoutMs)
+        assertEquals(AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS, stage.readinessTimeoutMs)
         assertTrue(stage.args.contains("--quick-reconnect"))
         assertFalse(stage.args.contains("--no-quick-reconnect"))
         val directArgIdx = stage.args.indexOf("--route-direct")
@@ -342,7 +364,7 @@ class AetherCommandBuilderTest {
     }
 
     @Test
-    fun `fast cache attempt gets 16s budget and is extended once validation starts`() {
+    fun `readinessTimeoutOverrideMs caps Smart Auto candidates while non-overridden uses route budget`() {
         val nativeDir = tempFolder.newFolder("jni-fast")
         val workDir = tempFolder.newFolder("work-fast")
         val profile = VpnProfile(
@@ -362,9 +384,7 @@ class AetherCommandBuilderTest {
             forceQuickReconnect = true
         ).getOrThrow().stages.single()
 
-        assertEquals(AetherCommandBuilder.FAST_CACHE_READINESS_MS, fast.readinessTimeoutMs)
-        assertEquals(16_000L, fast.readinessTimeoutMs)
-        assertEquals(AetherCommandBuilder.PROGRESS_EXTENSION_MS, fast.progressExtensionMs)
+        assertEquals(AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS, fast.readinessTimeoutMs)
         assertTrue(fast.args.contains("--quick-reconnect"))
 
         val override = AetherCommandBuilder.build(
@@ -374,13 +394,13 @@ class AetherCommandBuilderTest {
             settings = AppSettings(),
             resolvedRoute = RouteChain.AETHER,
             useFreshScan = false,
-            readinessTimeoutOverrideMs = 35_000L
+            readinessTimeoutOverrideMs = 90_000L
         ).getOrThrow().stages.single()
-        assertEquals(35_000L, override.readinessTimeoutMs)
+        assertEquals(90_000L, override.readinessTimeoutMs)
     }
 
     @Test
-    fun `validate-secs defaults to 8 and is clamped before reaching the core env`() {
+    fun `validate-secs defaults to 8 (omitted from env) and non-defaults are clamped in env`() {
         val nativeDir = tempFolder.newFolder("jni-vs")
         val workDir = tempFolder.newFolder("work-vs")
         assertEquals(8, VpnProfile(id = "d", name = "d").validateSecs)
@@ -394,8 +414,8 @@ class AetherCommandBuilderTest {
             useFreshScan = false
         ).getOrThrow().stages.single().envVars
 
-        assertEquals("8", envFor(8)["AETHER_MASQUE_VALIDATE_SECS"])
-        assertEquals("8", envFor(8)["AETHER_WG_VALIDATE_SECS"])
+        assertNull(envFor(8)["AETHER_MASQUE_VALIDATE_SECS"])
+        assertNull(envFor(8)["AETHER_WG_VALIDATE_SECS"])
         assertEquals("2", envFor(0)["AETHER_MASQUE_VALIDATE_SECS"])
         assertEquals("30", envFor(999)["AETHER_WG_VALIDATE_SECS"])
     }

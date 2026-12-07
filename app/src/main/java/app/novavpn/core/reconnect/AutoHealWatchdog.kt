@@ -26,37 +26,21 @@ data class ProbeResultDecision(
 )
 
 /**
- * Pure JVM policy + state tracker for connection health probes, dead-tunnel recovery
- * (2 failed probes or 1 fast signal + 1 failed probe), rolling quality baseline,
- * and TX-up/RX-0 stall detection.
+ * 8VPN-aligned connection monitor policy:
+ * - Regular routes: 8s timeout, default 5s interval, 3 consecutive failed probes with no RX bytes arriving
+ * - Slow routes (Psiphon/Tor): 25s timeout, min 8s interval, min 5 consecutive failed probes, any RX within 20s counts alive
+ * - Never triggers quality/latency/single-probe restarts.
  */
 class AutoHealPolicy(
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
-    private val recentProbes = ArrayDeque<Pair<Boolean, Int?>>(QUALITY_WINDOW)
     private val decisions = ArrayDeque<AutoHealDecision>(MAX_DECISIONS)
 
     var consecutiveFailures: Int = 0
         private set
-    var fastSignalReceived: Boolean = false
-        private set
-    var consecutiveHighLatency: Int = 0
-        private set
-
-    private var lastLadderRunAtMs: Long = Long.MIN_VALUE / 4
-    private var lastQualityLadderRunAtMs: Long = Long.MIN_VALUE / 4
-    private var stallStartedAtMs: Long = 0L
-    private var prevTxBytes: Long = -1L
-    private var prevRxBytes: Long = -1L
 
     fun reset() {
         consecutiveFailures = 0
-        fastSignalReceived = false
-        consecutiveHighLatency = 0
-        stallStartedAtMs = 0L
-        prevTxBytes = -1L
-        prevRxBytes = -1L
-        recentProbes.clear()
     }
 
     fun recentDecisions(): List<AutoHealDecision> = decisions.toList()
@@ -82,12 +66,8 @@ class AutoHealPolicy(
         return decisions.toList()
     }
 
-    /**
-     * Fast signal from core/engine stdout or unexpected exit: marks fast-signal flag
-     * so the next probe failure immediately trips recovery (no waiting for 2nd timed interval).
-     */
     fun onFastSignal(reason: String) {
-        fastSignalReceived = true
+        // Ignored: 8VPN never tears down a tunnel on log hints or single-probe failures.
     }
 
     fun onTrafficBytes(
@@ -97,45 +77,7 @@ class AutoHealPolicy(
         connectInProgress: Boolean,
         isPaused: Boolean,
         isScreenOn: Boolean
-    ): WatchdogTrigger {
-        if (!enabled || connectInProgress || isPaused) {
-            stallStartedAtMs = 0L
-            prevTxBytes = txBytes
-            prevRxBytes = rxBytes
-            return WatchdogTrigger.NONE
-        }
-        val now = nowMs()
-        if (prevTxBytes < 0L || rxBytes > prevRxBytes || txBytes < prevTxBytes || rxBytes < prevRxBytes) {
-            stallStartedAtMs = 0L
-            prevTxBytes = txBytes
-            prevRxBytes = rxBytes
-            return WatchdogTrigger.NONE
-        }
-        val txGrew = txBytes > prevTxBytes
-        val rxFlat = rxBytes == prevRxBytes
-        prevTxBytes = txBytes
-        prevRxBytes = rxBytes
-
-        if (txGrew && rxFlat) {
-            if (stallStartedAtMs == 0L) {
-                stallStartedAtMs = now
-            } else if (now - stallStartedAtMs >= STALL_THRESHOLD_MS) {
-                if (!isScreenOn) {
-                    return WatchdogTrigger.NONE
-                }
-                if (now - lastQualityLadderRunAtMs >= QUALITY_LADDER_COOLDOWN_MS &&
-                    now - lastLadderRunAtMs >= DEAD_LADDER_COOLDOWN_MS
-                ) {
-                    lastQualityLadderRunAtMs = now
-                    stallStartedAtMs = 0L
-                    return WatchdogTrigger.OPTIMIZE_QUALITY
-                }
-            }
-        } else if (!rxFlat) {
-            stallStartedAtMs = 0L
-        }
-        return WatchdogTrigger.NONE
-    }
+    ): WatchdogTrigger = WatchdogTrigger.NONE
 
     fun onProbeResult(
         success: Boolean,
@@ -143,120 +85,84 @@ class AutoHealPolicy(
         enabled: Boolean,
         connectInProgress: Boolean,
         isPaused: Boolean,
-        isScreenOn: Boolean
+        isScreenOn: Boolean,
+        failureLimit: Int = DEFAULT_FAILURE_LIMIT,
+        rxGrew: Boolean = false
     ): ProbeResultDecision {
         if (!enabled || connectInProgress || isPaused) {
             return ProbeResultDecision(WatchdogTrigger.NONE, skipReason = "inactive_or_connecting")
         }
-        val now = nowMs()
-        if (recentProbes.size >= QUALITY_WINDOW) {
-            recentProbes.removeFirst()
-        }
-        recentProbes.addLast(success to if (success) latencyMs else null)
 
-        val baseline = computeMedianBaselineMs()
-        val failCount = recentProbes.count { !it.first }
-        val failureRatePct = if (recentProbes.isEmpty()) 0 else (failCount * 100) / recentProbes.size
-
-        if (!success) {
-            consecutiveFailures++
-            consecutiveHighLatency = 0
-            val shouldRecoverDead = consecutiveFailures >= 2 || (fastSignalReceived && consecutiveFailures >= 1)
-            if (shouldRecoverDead) {
-                return if (now - lastLadderRunAtMs >= DEAD_LADDER_COOLDOWN_MS) {
-                    lastLadderRunAtMs = now
-                    consecutiveFailures = 0
-                    fastSignalReceived = false
-                    ProbeResultDecision(
-                        trigger = WatchdogTrigger.RECOVER_DEAD,
-                        baselineMs = baseline,
-                        failureRatePct = failureRatePct
-                    )
-                } else {
-                    ProbeResultDecision(
-                        trigger = WatchdogTrigger.NONE,
-                        baselineMs = baseline,
-                        failureRatePct = failureRatePct,
-                        skipReason = "rate_limited_60s"
-                    )
-                }
-            }
+        if (success) {
+            consecutiveFailures = 0
             return ProbeResultDecision(
                 trigger = WatchdogTrigger.NONE,
-                baselineMs = baseline,
-                failureRatePct = failureRatePct
+                baselineMs = latencyMs,
+                failureRatePct = 0
             )
         }
 
-        // Probe succeeded
-        consecutiveFailures = 0
-        fastSignalReceived = false
-        stallStartedAtMs = 0L
+        if (rxGrew) {
+            consecutiveFailures = 0
+            return ProbeResultDecision(
+                trigger = WatchdogTrigger.NONE,
+                baselineMs = null,
+                failureRatePct = 0,
+                skipReason = "data_flowing"
+            )
+        }
 
-        if (latencyMs != null && baseline != null && recentProbes.count { it.first && it.second != null } >= 3) {
-            val degradedLimit = maxOf(baseline * 3, baseline + 1200)
-            if (latencyMs > degradedLimit) {
-                consecutiveHighLatency++
-            } else {
-                consecutiveHighLatency = 0
-            }
+        consecutiveFailures++
+        val threshold = failureLimit.coerceAtLeast(1)
+        return if (consecutiveFailures >= threshold) {
+            consecutiveFailures = 0
+            ProbeResultDecision(
+                trigger = WatchdogTrigger.RECOVER_DEAD,
+                baselineMs = null,
+                failureRatePct = 100
+            )
         } else {
-            consecutiveHighLatency = 0
-        }
-
-        val highFailRate = recentProbes.size >= QUALITY_WINDOW && failureRatePct >= 40
-        val sustainedLatencySpike = consecutiveHighLatency >= 3
-
-        if (highFailRate || sustainedLatencySpike) {
-            if (!isScreenOn) {
-                return ProbeResultDecision(
-                    trigger = WatchdogTrigger.NONE,
-                    baselineMs = baseline,
-                    failureRatePct = failureRatePct,
-                    skipReason = "screen_off_quality_skip"
-                )
-            }
-            if (now - lastQualityLadderRunAtMs >= QUALITY_LADDER_COOLDOWN_MS &&
-                now - lastLadderRunAtMs >= DEAD_LADDER_COOLDOWN_MS
-            ) {
-                lastQualityLadderRunAtMs = now
-                consecutiveHighLatency = 0
-                recentProbes.clear()
-                return ProbeResultDecision(
-                    trigger = WatchdogTrigger.OPTIMIZE_QUALITY,
-                    baselineMs = baseline,
-                    failureRatePct = failureRatePct
-                )
-            }
-            return ProbeResultDecision(
+            ProbeResultDecision(
                 trigger = WatchdogTrigger.NONE,
-                baselineMs = baseline,
-                failureRatePct = failureRatePct,
-                skipReason = "quality_rate_limited_90s"
+                baselineMs = null,
+                failureRatePct = (consecutiveFailures * 100) / threshold
             )
         }
-
-        return ProbeResultDecision(
-            trigger = WatchdogTrigger.NONE,
-            baselineMs = baseline,
-            failureRatePct = failureRatePct
-        )
-    }
-
-    private fun computeMedianBaselineMs(): Int? {
-        val sorted = recentProbes.mapNotNull { (ok, ms) -> if (ok) ms else null }.sorted()
-        if (sorted.isEmpty()) return null
-        val mid = sorted.size / 2
-        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2
     }
 
     companion object {
-        const val DEAD_LADDER_COOLDOWN_MS = 60_000L
-        const val QUALITY_LADDER_COOLDOWN_MS = 90_000L
-        const val STALL_THRESHOLD_MS = 8_000L
-        const val PROBE_TIMEOUT_MS = 4_000L
-        const val QUALITY_WINDOW = 10
+        const val DEFAULT_FAILURE_LIMIT = 3
+        const val PROBE_TIMEOUT_MS = 8_000L
+        const val SLOW_PROBE_TIMEOUT_MS = 25_000L
+        const val SLOW_ALIVE_DATA_WINDOW_MS = 20_000L
+        const val SLOW_MIN_PROBE_INTERVAL_MS = 8_000L
+        const val SLOW_MIN_FAILURE_LIMIT = 5
         const val MAX_DECISIONS = 5
+
+        fun isSlowRoute(route: RouteChain): Boolean = route in setOf(
+            RouteChain.PSIPHON_ONLY,
+            RouteChain.AETHER_PSIPHON,
+            RouteChain.PSIPHON_REVERSE,
+            RouteChain.TOR_ONLY,
+            RouteChain.AETHER_TOR,
+            RouteChain.TOR_REVERSE
+        )
+
+        fun monitorProbeTimeoutMs(route: RouteChain): Long =
+            if (isSlowRoute(route)) SLOW_PROBE_TIMEOUT_MS else PROBE_TIMEOUT_MS
+
+        fun monitorFailureThreshold(route: RouteChain, profileFailureLimit: Int): Int {
+            val base = profileFailureLimit.coerceAtLeast(1)
+            return if (isSlowRoute(route)) maxOf(base, SLOW_MIN_FAILURE_LIMIT) else base
+        }
+
+        fun monitorProbeIntervalMs(route: RouteChain, profileIntervalSec: Int): Long {
+            val baseMs = profileIntervalSec.coerceAtLeast(1) * 1000L
+            return if (isSlowRoute(route)) maxOf(baseMs, SLOW_MIN_PROBE_INTERVAL_MS) else baseMs
+        }
+
+        fun monitorAliveWindowMs(route: RouteChain): Long =
+            if (isSlowRoute(route)) SLOW_ALIVE_DATA_WINDOW_MS else 0L
 
         fun probeIntervalMs(
             sensitivity: AutoHealSensitivity,
@@ -264,11 +170,28 @@ class AutoHealPolicy(
             isPaused: Boolean
         ): Long? {
             if (isPaused) return null
-            return when (sensitivity) {
-                AutoHealSensitivity.NORMAL -> if (isScreenOn) 20_000L else 90_000L
-                AutoHealSensitivity.AGGRESSIVE -> if (isScreenOn) 12_000L else 60_000L
-                AutoHealSensitivity.BATTERY_SAVER -> if (isScreenOn) 30_000L else 120_000L
-            }
+            return 5_000L
+        }
+    }
+}
+
+object DropCarrierPolicy {
+    fun nextMasqueOverH2OnDrop(
+        currentMasqueOverH2: Boolean,
+        protocol: app.novavpn.domain.model.AetherProtocol,
+        route: RouteChain
+    ): Boolean? {
+        if (route == RouteChain.PSIPHON_REVERSE ||
+            route == RouteChain.TOR_REVERSE ||
+            route == RouteChain.PSIPHON_ONLY ||
+            route == RouteChain.TOR_ONLY
+        ) {
+            return null
+        }
+        return when (protocol) {
+            app.novavpn.domain.model.AetherProtocol.MASQUE,
+            app.novavpn.domain.model.AetherProtocol.MASQUE_IN_MASQUE -> !currentMasqueOverH2
+            else -> null
         }
     }
 }
@@ -463,7 +386,8 @@ sealed class NetworkIdentityAction {
  * on an actually different validated network, and transitions smoothly through "Waiting for network".
  */
 class NetworkIdentityPolicy(
-    private val elapsedMs: () -> Long = { System.currentTimeMillis() }
+    private val elapsedMs: () -> Long = { System.currentTimeMillis() },
+    private val settleMs: Long = 0L
 ) {
     private var lastValidated: PhysicalNetworkSnapshot? = null
     private var waitingForNetwork: Boolean = false
@@ -535,16 +459,7 @@ class NetworkIdentityPolicy(
             return NetworkIdentityAction.NoOp
         }
 
-        val now = elapsedMs()
-        val tracked = pendingCandidate
-        if (tracked == null || !tracked.hasSameIdentity(current)) {
-            pendingCandidate = current
-            pendingSinceMs = now
-            return NetworkIdentityAction.ScheduleIdentityConfirm(IDENTITY_CHANGE_SETTLE_MS)
-        }
-
-        val heldFor = now - pendingSinceMs
-        if (heldFor >= IDENTITY_CHANGE_SETTLE_MS) {
+        if (settleMs <= 0L) {
             lastValidated = current
             pendingCandidate = null
             pendingSinceMs = 0L
@@ -553,11 +468,29 @@ class NetworkIdentityPolicy(
             )
         }
 
-        return NetworkIdentityAction.ScheduleIdentityConfirm(IDENTITY_CHANGE_SETTLE_MS - heldFor)
+        val now = elapsedMs()
+        val tracked = pendingCandidate
+        if (tracked == null || !tracked.hasSameIdentity(current)) {
+            pendingCandidate = current
+            pendingSinceMs = now
+            return NetworkIdentityAction.ScheduleIdentityConfirm(settleMs)
+        }
+
+        val heldFor = now - pendingSinceMs
+        if (heldFor >= settleMs) {
+            lastValidated = current
+            pendingCandidate = null
+            pendingSinceMs = 0L
+            return NetworkIdentityAction.TriggerReconnect(
+                String.format(Locale.US, "physical_network_changed:%s->%s", baseline.transport, current.transport)
+            )
+        }
+
+        return NetworkIdentityAction.ScheduleIdentityConfirm(settleMs - heldFor)
     }
 
     companion object {
-        const val IDENTITY_CHANGE_SETTLE_MS = 1_500L
+        const val IDENTITY_CHANGE_SETTLE_MS = 0L
     }
 }
 

@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.security.SecureRandom
@@ -43,9 +44,74 @@ object SettingsMigrator {
     }
     private val secureRandom = SecureRandom()
 
+    data class LegacyScanCleanupHints(
+        val schemaVersion: Int,
+        val baseProfileId: String?,
+        val scanCreatedProfileIds: Set<String>,
+        val scanSetNoneProfileIds: Set<String>,
+        val hasScanArtifacts: Boolean
+    )
+
+    data class CombinedMigrationResult(
+        val settings: AppSettings,
+        val profiles: List<VpnProfile>,
+        val changed: Boolean
+    )
+
     fun generateRandomPorts(): Pair<Int, Int> {
         val socks = 20000 + secureRandom.nextInt(25000)
         return socks to (socks + 1)
+    }
+
+    internal fun extractLegacyScanCleanupHints(rawSettingsJson: String?): LegacyScanCleanupHints {
+        if (rawSettingsJson.isNullOrBlank()) {
+            return LegacyScanCleanupHints(
+                schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION,
+                baseProfileId = null,
+                scanCreatedProfileIds = emptySet(),
+                scanSetNoneProfileIds = emptySet(),
+                hasScanArtifacts = false
+            )
+        }
+        return runCatching {
+            val obj = json.parseToJsonElement(rawSettingsJson) as? JsonObject
+            val version = obj?.get("schemaVersion")?.jsonPrimitive?.intOrNull ?: 1
+            val baseProfileId = obj?.get("baseProfileId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val networkProfilesObj = obj?.get("networkProfiles") as? JsonObject
+            val scanCreatedIds = mutableSetOf<String>()
+            val scanSetNoneIds = mutableSetOf<String>()
+            networkProfilesObj?.values?.forEach { elem ->
+                val rec = elem as? JsonObject ?: return@forEach
+                val pid = rec["profileId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (pid != null) {
+                    scanCreatedIds += pid
+                    val chosen = rec["chosenSettings"] as? JsonObject
+                    val chosenObf = chosen?.get("obfuscation")?.jsonPrimitive?.contentOrNull
+                    if (chosenObf == "NONE") {
+                        scanSetNoneIds += pid
+                    }
+                }
+            }
+            val hasArtifacts = networkProfilesObj != null ||
+                obj?.containsKey("baseProfileId") == true ||
+                obj?.containsKey("autoApplyNetworkProfile") == true ||
+                obj?.containsKey("autoQuickScanNewNetworks") == true
+            LegacyScanCleanupHints(
+                schemaVersion = version,
+                baseProfileId = baseProfileId,
+                scanCreatedProfileIds = scanCreatedIds,
+                scanSetNoneProfileIds = scanSetNoneIds,
+                hasScanArtifacts = hasArtifacts
+            )
+        }.getOrElse {
+            LegacyScanCleanupHints(
+                schemaVersion = 1,
+                baseProfileId = null,
+                scanCreatedProfileIds = emptySet(),
+                scanSetNoneProfileIds = emptySet(),
+                hasScanArtifacts = false
+            )
+        }
     }
 
     fun migrateSettingsJson(rawJson: String?, legacyVpnMode: String?, legacyWasOn: Boolean): AppSettings {
@@ -82,12 +148,10 @@ object SettingsMigrator {
                     localSocksPort = safeSocks,
                     localHttpPort = safeHttp,
                     portsInitialized = true,
+                    freshAfterDrop = if (version < 13) true else decoded.freshAfterDrop,
                     useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
                     autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
-                    autoApplyNetworkProfile = if (version < 11) true else decoded.autoApplyNetworkProfile,
-                    autoQuickScanNewNetworks = if (version < 12) false else decoded.autoQuickScanNewNetworks,
-                    baseProfileId = if (version < 12) decoded.activeProfileId else decoded.baseProfileId,
                     glass = if (version < 10) {
                         decoded.glass.copy(connectControl = GlassConnectControl.ZED_GLASS)
                     } else {
@@ -102,16 +166,132 @@ object SettingsMigrator {
         }
     }
 
-    fun migrateProfilesJson(rawJson: String?): List<VpnProfile> {
+    fun migrateProfilesJson(
+        rawJson: String?,
+        schemaVersion: Int = 12,
+        hints: LegacyScanCleanupHints = LegacyScanCleanupHints(
+            schemaVersion = schemaVersion,
+            baseProfileId = null,
+            scanCreatedProfileIds = emptySet(),
+            scanSetNoneProfileIds = emptySet(),
+            hasScanArtifacts = false
+        )
+    ): List<VpnProfile> {
         if (rawJson.isNullOrBlank()) return defaultProfiles()
         return runCatching {
             val parsed = json.decodeFromString<List<VpnProfile>>(rawJson)
             if (parsed.isEmpty()) {
                 defaultProfiles()
             } else {
-                ensureIndependentAetherPreset(migrateValidateSecs(parsed))
+                val protectedIds = setOf(VpnProfile.PRESET_AETHER_ID, AppSettings.DEFAULT_PROFILE_ID)
+                val cleaned = parsed.filterNot { profile ->
+                    profile.id !in protectedIds && isScanCreatedProfile(profile, hints)
+                }
+                val nonEmpty = cleaned.ifEmpty { defaultProfiles() }
+                val upgraded = if (schemaVersion < AppSettings.CURRENT_SCHEMA_VERSION) {
+                    migrateLegacyDefaults(nonEmpty, hints)
+                } else {
+                    migrateValidateSecs(nonEmpty)
+                }
+                ensureIndependentAetherPreset(upgraded)
             }
         }.getOrElse { defaultProfiles() }
+    }
+
+    fun migrateSettingsAndProfiles(
+        rawSettingsJson: String?,
+        rawProfilesJson: String?,
+        legacyVpnMode: String?,
+        legacyWasOn: Boolean
+    ): CombinedMigrationResult {
+        val hints = extractLegacyScanCleanupHints(rawSettingsJson)
+        var settings = migrateSettingsJson(rawSettingsJson, legacyVpnMode, legacyWasOn)
+        val profiles = migrateProfilesJson(
+            rawJson = rawProfilesJson,
+            schemaVersion = hints.schemaVersion,
+            hints = hints
+        )
+
+        val survivingIds = profiles.mapTo(mutableSetOf()) { it.id }
+        val activeStillPresent = settings.activeProfileId in survivingIds
+        if (!activeStillPresent) {
+            val restoredActive = when {
+                hints.baseProfileId != null && hints.baseProfileId in survivingIds -> hints.baseProfileId
+                VpnProfile.PRESET_AETHER_ID in survivingIds -> VpnProfile.PRESET_AETHER_ID
+                else -> profiles.first().id
+            }
+            settings = settings.copy(activeProfileId = restoredActive)
+        }
+
+        val changed = rawSettingsJson.isNullOrBlank() ||
+            hints.schemaVersion < AppSettings.CURRENT_SCHEMA_VERSION ||
+            hints.hasScanArtifacts ||
+            !activeStillPresent
+
+        return CombinedMigrationResult(
+            settings = settings.copy(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION),
+            profiles = profiles,
+            changed = changed
+        )
+    }
+
+    private fun isScanCreatedProfile(profile: VpnProfile, hints: LegacyScanCleanupHints): Boolean {
+        if (profile.id in hints.scanCreatedProfileIds) return true
+        if (profile.id.startsWith("netprofile-")) return true
+        if (profile.name.endsWith(" (Tuned)") || profile.name.endsWith(" (Auto-Tuned)")) return true
+        return false
+    }
+
+    /**
+     * Migrates pre-v13 legacy profile defaults to the 8VPN-aligned defaults while preserving
+     * explicit custom values and reverting scan-induced obfuscation=NONE back to AUTO.
+     */
+    internal fun migrateLegacyDefaults(
+        profiles: List<VpnProfile>,
+        hints: LegacyScanCleanupHints
+    ): List<VpnProfile> = profiles.map { profile ->
+        val migratedValidate = if (profile.validateSecs == VpnProfile.LEGACY_VALIDATE_SECS) {
+            VpnProfile.DEFAULT_VALIDATE_SECS
+        } else {
+            profile.validateSecs
+        }
+        val migratedMtu = if (profile.mtu == VpnProfile.LEGACY_MTU) {
+            VpnProfile.DEFAULT_MTU
+        } else {
+            profile.mtu
+        }
+        val migratedTcpBuffer = if (profile.tcpBufferKb == VpnProfile.LEGACY_TCP_BUFFER_KB) {
+            VpnProfile.DEFAULT_TCP_BUFFER_KB
+        } else {
+            profile.tcpBufferKb
+        }
+        val migratedPing = if (profile.pingIntervalSec == VpnProfile.LEGACY_PING_INTERVAL_SEC) {
+            VpnProfile.DEFAULT_PING_INTERVAL_SEC
+        } else {
+            profile.pingIntervalSec
+        }
+        val migratedScan = if (profile.scanLevel == VpnProfile.LEGACY_SCAN_LEVEL) {
+            VpnProfile.DEFAULT_SCAN_LEVEL
+        } else {
+            profile.scanLevel
+        }
+        val migratedObfuscation = when {
+            profile.obfuscation == ObfuscationProfile.NONE &&
+                (profile.id in hints.scanSetNoneProfileIds || hints.schemaVersion in 11..12) ->
+                ObfuscationProfile.AUTO
+            (profile.id == VpnProfile.PRESET_AETHER_ID || profile.id == "preset-aether-masque") &&
+                profile.obfuscation == ObfuscationProfile.QUIC_TLS_CAMO ->
+                ObfuscationProfile.AUTO
+            else -> profile.obfuscation
+        }
+        profile.copy(
+            validateSecs = migratedValidate,
+            mtu = migratedMtu,
+            tcpBufferKb = migratedTcpBuffer,
+            pingIntervalSec = migratedPing,
+            scanLevel = migratedScan,
+            obfuscation = migratedObfuscation
+        )
     }
 
     /**
@@ -128,14 +308,6 @@ object SettingsMigrator {
             }
         }
 
-    /**
-     * - When `libbox.aar` is not bundled, an older preference of [TunEnginePreference.SINGBOX_ONLY]
-     *   would fail if not routed to `hev-socks5-tunnel`; automatically migrate it to
-     *   [TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV].
-     * - When `libbox.aar` IS bundled, migrate existing Auto users once by showing the informational
-     *   notice (`Auto now uses sing-box`), while explicit `HEV_SOCKS5_ONLY` / `HEV_SOCKS5_TCP_ONLY`
-     *   choices remain untouched.
-     */
     internal fun migrateTunEnginePreference(
         settings: AppSettings,
         singBoxAvailable: Boolean
@@ -178,10 +350,10 @@ object SettingsMigrator {
         routeChain = RouteChain.AETHER,
         aetherProtocol = AetherProtocol.MASQUE,
         masqueOverH2 = true,
-        obfuscation = ObfuscationProfile.QUIC_TLS_CAMO,
+        obfuscation = ObfuscationProfile.AUTO,
         psiphonRegion = "",
         requiresCountry = false,
-        mtu = 1280
+        mtu = VpnProfile.DEFAULT_MTU
     )
 
     fun defaultProfiles(): List<VpnProfile> = listOf(
@@ -192,7 +364,7 @@ object SettingsMigrator {
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = true,
             obfuscation = ObfuscationProfile.AUTO,
-            mtu = 1280
+            mtu = VpnProfile.DEFAULT_MTU
         ),
         independentAetherPreset(),
         VpnProfile(
@@ -201,10 +373,10 @@ object SettingsMigrator {
             routeChain = RouteChain.AETHER,
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = true,
-            obfuscation = ObfuscationProfile.QUIC_TLS_CAMO,
+            obfuscation = ObfuscationProfile.AUTO,
             requiresCountry = false,
             psiphonRegion = "",
-            mtu = 1280
+            mtu = VpnProfile.DEFAULT_MTU
         ),
         VpnProfile(
             id = "preset-aether-wg",
@@ -214,7 +386,7 @@ object SettingsMigrator {
             obfuscation = ObfuscationProfile.WIREGUARD_NOISE,
             requiresCountry = false,
             psiphonRegion = "",
-            mtu = 1280
+            mtu = VpnProfile.DEFAULT_MTU
         ),
         VpnProfile(
             id = "preset-aether-psiphon",
@@ -224,7 +396,17 @@ object SettingsMigrator {
             masqueOverH2 = true,
             psiphonRegion = "AUTO",
             requiresCountry = true,
-            mtu = 1280
+            mtu = VpnProfile.DEFAULT_MTU
+        ),
+        VpnProfile(
+            id = "preset-psiphon-reverse",
+            name = "Psiphon → Aether",
+            routeChain = RouteChain.PSIPHON_REVERSE,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            psiphonRegion = "AUTO",
+            requiresCountry = true,
+            mtu = VpnProfile.DEFAULT_MTU
         ),
         VpnProfile(
             id = "preset-aether-tor",
@@ -235,7 +417,18 @@ object SettingsMigrator {
             torUseBridges = false,
             requiresCountry = false,
             psiphonRegion = "",
-            mtu = 1280
+            mtu = VpnProfile.DEFAULT_MTU
+        ),
+        VpnProfile(
+            id = "preset-tor-reverse",
+            name = "Tor → Aether",
+            routeChain = RouteChain.TOR_REVERSE,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            torUseBridges = false,
+            requiresCountry = false,
+            psiphonRegion = "",
+            mtu = VpnProfile.DEFAULT_MTU
         )
     )
 }
@@ -254,6 +447,9 @@ class SettingsRepository(private val context: Context) {
         coerceInputValues = true
     }
     private val mutex = Mutex()
+
+    @Volatile
+    private var startupMigrated = false
 
     private object Keys {
         val SCHEMA_VERSION = intPreferencesKey("schema_version")
@@ -281,21 +477,60 @@ class SettingsRepository(private val context: Context) {
         }
 
     val profilesFlow: Flow<List<VpnProfile>> = context.novaDataStore.data
-        .map { prefs -> prefs[Keys.PROFILES_JSON] }
+        .map { prefs ->
+            prefs[Keys.SETTINGS_JSON] to prefs[Keys.PROFILES_JSON]
+        }
         .distinctUntilChanged()
-        .map { rawJson -> SettingsMigrator.migrateProfilesJson(rawJson) }
+        .map { (rawSettingsJson, rawProfilesJson) ->
+            val hints = SettingsMigrator.extractLegacyScanCleanupHints(rawSettingsJson)
+            SettingsMigrator.migrateProfilesJson(
+                rawJson = rawProfilesJson,
+                schemaVersion = hints.schemaVersion,
+                hints = hints
+            )
+        }
 
-    suspend fun getSettings(): AppSettings = settingsFlow.first()
+    suspend fun runStartupMigrationsIfNeeded() {
+        if (startupMigrated) return
+        mutex.withLock {
+            if (startupMigrated) return
+            context.novaDataStore.edit { prefs ->
+                val result = SettingsMigrator.migrateSettingsAndProfiles(
+                    rawSettingsJson = prefs[Keys.SETTINGS_JSON],
+                    rawProfilesJson = prefs[Keys.PROFILES_JSON],
+                    legacyVpnMode = prefs[Keys.LEGACY_MODE],
+                    legacyWasOn = prefs[Keys.WAS_VPN_ACTIVE] ?: false
+                )
+                if (result.changed || prefs[Keys.PROFILES_JSON].isNullOrBlank()) {
+                    prefs[Keys.SCHEMA_VERSION] = AppSettings.CURRENT_SCHEMA_VERSION
+                    prefs[Keys.SETTINGS_JSON] = json.encodeToString(result.settings)
+                    prefs[Keys.PROFILES_JSON] = json.encodeToString(result.profiles)
+                    prefs[Keys.WAS_VPN_ACTIVE] = result.settings.wasVpnActiveBeforeKill
+                }
+            }
+            startupMigrated = true
+        }
+    }
 
-    suspend fun getProfiles(): List<VpnProfile> = profilesFlow.first()
+    suspend fun getSettings(): AppSettings {
+        runStartupMigrationsIfNeeded()
+        return settingsFlow.first()
+    }
+
+    suspend fun getProfiles(): List<VpnProfile> {
+        runStartupMigrationsIfNeeded()
+        return profilesFlow.first()
+    }
 
     suspend fun getActiveProfile(): VpnProfile {
-        val settings = getSettings()
-        val profiles = getProfiles()
+        runStartupMigrationsIfNeeded()
+        val settings = settingsFlow.first()
+        val profiles = profilesFlow.first()
         return profiles.firstOrNull { it.id == settings.activeProfileId } ?: profiles.first()
     }
 
     suspend fun ensurePerInstallRandomPorts() {
+        runStartupMigrationsIfNeeded()
         updateSettings { current ->
             if (current.portsInitialized) current
             else {
@@ -308,6 +543,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun migrateUnavailableTunEngineIfNeeded(
         singBoxAvailable: Boolean = SingBoxTunEngine.isAvailable()
     ) {
+        runStartupMigrationsIfNeeded()
         var migrated = false
         updateSettings { current ->
             val (next, changed) = SettingsMigrator.migrateTunEnginePreference(current, singBoxAvailable)
@@ -332,16 +568,21 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         mutex.withLock {
             context.novaDataStore.edit { prefs ->
-                val current = SettingsMigrator.migrateSettingsJson(
-                    rawJson = prefs[Keys.SETTINGS_JSON],
+                val result = SettingsMigrator.migrateSettingsAndProfiles(
+                    rawSettingsJson = prefs[Keys.SETTINGS_JSON],
+                    rawProfilesJson = prefs[Keys.PROFILES_JSON],
                     legacyVpnMode = prefs[Keys.LEGACY_MODE],
                     legacyWasOn = prefs[Keys.WAS_VPN_ACTIVE] ?: false
                 )
-                val updated = transform(current).copy(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION)
+                if (result.changed) {
+                    prefs[Keys.PROFILES_JSON] = json.encodeToString(result.profiles)
+                }
+                val updated = transform(result.settings).copy(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION)
                 prefs[Keys.SCHEMA_VERSION] = AppSettings.CURRENT_SCHEMA_VERSION
                 prefs[Keys.SETTINGS_JSON] = json.encodeToString(updated)
                 prefs[Keys.WAS_VPN_ACTIVE] = updated.wasVpnActiveBeforeKill
             }
+            startupMigrated = true
         }
     }
 
@@ -352,22 +593,26 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveProfile(profile: VpnProfile, setActive: Boolean = false) {
         mutex.withLock {
             context.novaDataStore.edit { prefs ->
-                val list = SettingsMigrator.migrateProfilesJson(prefs[Keys.PROFILES_JSON]).toMutableList()
+                val result = SettingsMigrator.migrateSettingsAndProfiles(
+                    rawSettingsJson = prefs[Keys.SETTINGS_JSON],
+                    rawProfilesJson = prefs[Keys.PROFILES_JSON],
+                    legacyVpnMode = prefs[Keys.LEGACY_MODE],
+                    legacyWasOn = prefs[Keys.WAS_VPN_ACTIVE] ?: false
+                )
+                val list = result.profiles.toMutableList()
                 val idx = list.indexOfFirst { it.id == profile.id }
                 val stamped = profile.copy(updatedAtEpochMs = System.currentTimeMillis())
                 if (idx >= 0) list[idx] = stamped else list.add(stamped)
                 prefs[Keys.PROFILES_JSON] = json.encodeToString(list)
-                if (setActive) {
-                    val currentSettings = SettingsMigrator.migrateSettingsJson(
-                        prefs[Keys.SETTINGS_JSON],
-                        prefs[Keys.LEGACY_MODE],
-                        prefs[Keys.WAS_VPN_ACTIVE] ?: false
-                    )
-                    prefs[Keys.SETTINGS_JSON] = json.encodeToString(
-                        currentSettings.copy(activeProfileId = stamped.id)
-                    )
+                val nextSettings = if (setActive) {
+                    result.settings.copy(activeProfileId = stamped.id)
+                } else {
+                    result.settings
                 }
+                prefs[Keys.SCHEMA_VERSION] = AppSettings.CURRENT_SCHEMA_VERSION
+                prefs[Keys.SETTINGS_JSON] = json.encodeToString(nextSettings)
             }
+            startupMigrated = true
         }
     }
 
@@ -385,21 +630,26 @@ class SettingsRepository(private val context: Context) {
     suspend fun deleteProfile(id: String) {
         mutex.withLock {
             context.novaDataStore.edit { prefs ->
-                val list = SettingsMigrator.migrateProfilesJson(prefs[Keys.PROFILES_JSON]).toMutableList()
+                val result = SettingsMigrator.migrateSettingsAndProfiles(
+                    rawSettingsJson = prefs[Keys.SETTINGS_JSON],
+                    rawProfilesJson = prefs[Keys.PROFILES_JSON],
+                    legacyVpnMode = prefs[Keys.LEGACY_MODE],
+                    legacyWasOn = prefs[Keys.WAS_VPN_ACTIVE] ?: false
+                )
+                val list = result.profiles.toMutableList()
                 if (list.size <= 1) return@edit
                 list.removeAll { it.id == id }
                 prefs[Keys.PROFILES_JSON] = json.encodeToString(list)
-                val currentSettings = SettingsMigrator.migrateSettingsJson(
-                    prefs[Keys.SETTINGS_JSON],
-                    prefs[Keys.LEGACY_MODE],
-                    prefs[Keys.WAS_VPN_ACTIVE] ?: false
-                )
-                if (currentSettings.activeProfileId == id) {
-                    prefs[Keys.SETTINGS_JSON] = json.encodeToString(
-                        currentSettings.copy(activeProfileId = list.first().id)
-                    )
+                val currentSettings = result.settings
+                val updatedSettings = if (currentSettings.activeProfileId == id) {
+                    currentSettings.copy(activeProfileId = list.first().id)
+                } else {
+                    currentSettings
                 }
+                prefs[Keys.SCHEMA_VERSION] = AppSettings.CURRENT_SCHEMA_VERSION
+                prefs[Keys.SETTINGS_JSON] = json.encodeToString(updatedSettings)
             }
+            startupMigrated = true
         }
     }
 
@@ -430,6 +680,7 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.SETTINGS_JSON] = json.encodeToString(cleanSettings)
                 prefs[Keys.PROFILES_JSON] = json.encodeToString(validProfiles)
             }
+            startupMigrated = true
         }
     }
 }

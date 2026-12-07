@@ -15,7 +15,6 @@ import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
-import app.novavpn.core.net.NetworkAutoApplyCoordinator
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.SessionDurationTracker
 import app.novavpn.core.tun.CoreProbeOutcome
@@ -74,8 +73,7 @@ class VpnController(
     private val settingsRepo: SettingsRepository,
     private val statsRepo: StatsRepository,
     private val diagnostics: DiagnosticsEngine,
-    private val orchestrator: TunnelStartOrchestrator,
-    private val autoApplyCoordinator: NetworkAutoApplyCoordinator? = null
+    private val orchestrator: TunnelStartOrchestrator
 ) {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e("VpnController", "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message}")
@@ -414,9 +412,6 @@ class VpnController(
         if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
 
         proxyUserCancelled = false
-        runCatching {
-            autoApplyCoordinator?.applyBeforeConnectIfNeeded { notice -> emitUserNotice(notice) }
-        }
         val settings = settingsRepo.getSettings()
         val profile = settingsRepo.getActiveProfile()
 
@@ -502,7 +497,7 @@ class VpnController(
                 useFreshScan = useFreshScan,
                 isCancelled = { proxyUserCancelled },
                 onProbeProgress = { label -> updateSmartProbeStatus(label) },
-                verifyHttpsAfterCoreStart = true
+                verifyHttpsAfterCoreStart = false
             )
         } catch (ce: CancellationException) {
             withContext(NonCancellable) {
@@ -515,6 +510,10 @@ class VpnController(
             is CoreProbeOutcome.Ready -> {
                 val elapsedMs = SystemClock.elapsedRealtime() - connectStartMs
                 val effectiveCarrier = outcome.carrierLabel.ifBlank { profile.aetherProtocol.name }
+                val settings = settingsRepo.getSettings()
+                val activeProf = settingsRepo.getActiveProfile()
+                val isDerived = false
+                val aetherArgs = outcome.plan.stages.flatMap { it.args }
                 LogRepository.i(
                     "ConnectSummary",
                     TunnelStartOrchestrator.formatConnectSummary(
@@ -523,7 +522,11 @@ class VpnController(
                         usedSavedEndpoint = outcome.usedSavedEndpoint,
                         usedQuickCache = outcome.usedQuickCache,
                         winningCandidate = outcome.winningCandidate,
-                        timeToConnectedMs = elapsedMs
+                        timeToConnectedMs = elapsedMs,
+                        activeProfileId = activeProf.id,
+                        activeProfileName = activeProf.name,
+                        isNetworkDerived = isDerived,
+                        aetherArgs = aetherArgs
                     )
                 )
                 LogRepository.i(
@@ -611,11 +614,21 @@ class VpnController(
                     )
                 }
 
-                if (!pingProbeInFlight && tick % profile.pingIntervalSec.coerceIn(5, 120) == 0) {
+                val probeTimeoutMs = if (profile.routeChain in setOf(
+                        app.novavpn.domain.model.RouteChain.PSIPHON_ONLY,
+                        app.novavpn.domain.model.RouteChain.AETHER_PSIPHON,
+                        app.novavpn.domain.model.RouteChain.PSIPHON_REVERSE,
+                        app.novavpn.domain.model.RouteChain.TOR_ONLY,
+                        app.novavpn.domain.model.RouteChain.AETHER_TOR,
+                        app.novavpn.domain.model.RouteChain.TOR_REVERSE
+                    )
+                ) 25_000L else 8_000L
+                val minIntervalSec = if (probeTimeoutMs > 8_000L) 8 else 1
+                if (!pingProbeInFlight && tick % profile.pingIntervalSec.coerceIn(minIntervalSec, 120) == 0) {
                     pingProbeInFlight = true
                     launch {
                         try {
-                            val ping = diagnostics.verifyRealHttpsConnectivity(socksPort, auth).getOrNull()
+                            val ping = diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs).getOrNull()
                             if (_status.value.state == VpnState.CONNECTED) {
                                 _status.update { it.copy(pingMs = ping) }
                                 if (ping != null) {

@@ -20,13 +20,13 @@ interface CoreAdapter {
 }
 
 /**
- * Verified CLI contract for CluvexStudio/Aether v2.4.0 (`libaether.so`):
+ * Verified CLI contract for CluvexStudio/Aether v2.4.0 (`libaether.so`), aligned with 8VPN:
  * - `--config <path>` identity config path inside writable app files dir
  * - `--bind <host:port>` SOCKS5 listen address (no auth; loopback by default)
  * - `--http-proxy <host:port>` optional HTTP CONNECT listen address
  * - `--masque` | `--wg` | `--gool` | `--gool --gool-classic` | `--mim`
  * - `--h3` (QUIC/HTTP3) or `--h2` (HTTP/2 over TCP) + `--fragment` (TLS ClientHello fragmentation)
- * - `--noize <off|light|firewall|balanced|gfw|aggressive>`
+ * - `--noize <off|light|firewall|balanced|gfw|aggressive>` (omitted when obfuscation is AUTO)
  * - `--peer <ip:port>` / `--h2-peer <ip:port>` / `--wg-peer <ip:port>` / `--wiw-outer <ip:port>` / `--mim-outer <ip:port>`
  * - `--turbo` | `--balanced` | `--thorough`
  * - `--quick-reconnect` | `--no-quick-reconnect`
@@ -34,9 +34,9 @@ interface CoreAdapter {
  * - `--dns <ip[,ip]>` (inside-tunnel plain resolvers when plain IP DNS is configured)
  * - `--upstream <uri>`
  * - `--route-direct <comma-separated>` / `--route-block <comma-separated>`
- * - Built-in Psiphon orchestration: `--psiphon` / `--psiphon-only` with `--psiphon-bin`, `--psiphon-dir`, `--psiphon-bind`, `--psiphon-http`, `--psiphon-region`, `--psiphon-mode`, `--psiphon-config`
- * - Built-in Arti Tor orchestration: `--tor` / `--tor-only` with `--tor-dir`, `--tor-bind`, `--tor-http`, `--tor-pt <proto=path>`, `--tor-bridge-file <path>` / `--tor-bridges`
- * - Env: `AETHER_MASQUE_MTU=<576..1500>`, `AETHER_LOG_LEVEL`, `AETHER_TOR_PT`
+ * - Built-in Psiphon orchestration: `--psiphon` / `--psiphon-only` / `--psiphon-reverse`
+ * - Built-in Arti Tor orchestration: `--tor` / `--tor-only` / `--tor-reverse`
+ * - Env: `AETHER_MASQUE_MTU`, `AETHER_LOG_LEVEL`, `AETHER_TOR_PT`
  */
 object AetherCoreAdapter : CoreAdapter {
     override val id: String = "aether"
@@ -129,6 +129,25 @@ object AetherCoreAdapter : CoreAdapter {
                 )
             }
 
+            RouteChain.PSIPHON_REVERSE -> {
+                args.addAll(listOf("--bind", socksBindAddress))
+                if (httpBindAddress != null) {
+                    args.addAll(listOf("--http-proxy", httpBindAddress))
+                }
+                args.add("--psiphon-reverse")
+                appendPsiphonArgs(
+                    args = args,
+                    nativeDir = nativeDir,
+                    workDir = workDir,
+                    profile = profile,
+                    bindOverride = chainExitSocksBind,
+                    httpBind = chainExitHttpBind,
+                    extraArgs = extraArgs,
+                    nonVpnDnsServers = nonVpnDnsServers,
+                    psiphonSlot = psiphonSlot
+                )
+            }
+
             RouteChain.AETHER_TOR -> {
                 args.addAll(listOf("--bind", socksBindAddress))
                 args.add("--tor")
@@ -141,16 +160,38 @@ object AetherCoreAdapter : CoreAdapter {
                     httpBind = chainExitHttpBind
                 )
             }
+
+            RouteChain.TOR_REVERSE -> {
+                args.addAll(listOf("--bind", socksBindAddress))
+                if (httpBindAddress != null) {
+                    args.addAll(listOf("--http-proxy", httpBindAddress))
+                }
+                args.add("--tor-reverse")
+                appendTorArgs(
+                    args = args,
+                    nativeDir = nativeDir,
+                    workDir = workDir,
+                    profile = profile,
+                    bindOverride = chainExitSocksBind,
+                    httpBind = chainExitHttpBind
+                )
+            }
         }
 
+        val isReverseRoute = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
+        val effectiveProtocol = if (isReverseRoute) AetherProtocol.MASQUE else profile.aetherProtocol
         val hasExplicitCarrierArg = extraArgs.any { it == "--h2" || it == "--h3" }
-        val useH2 = profile.masqueOverH2 || extraArgs.contains("--h2")
+        val useH2 = if (isReverseRoute) true else (profile.masqueOverH2 || extraArgs.contains("--h2"))
 
-        // Core WARP/MASQUE transport selection (explicit so interactive prompts never trigger)
-        when (profile.aetherProtocol) {
+        // Core WARP/MASQUE transport selection (reverse routes force MASQUE over H2 per 8VPN)
+        when (effectiveProtocol) {
             AetherProtocol.MASQUE -> {
                 args.add("--masque")
-                if (!hasExplicitCarrierArg) args.add(if (useH2) "--h2" else "--h3")
+                if (isReverseRoute) {
+                    args.add("--h2")
+                } else if (!hasExplicitCarrierArg) {
+                    args.add(if (useH2) "--h2" else "--h3")
+                }
             }
             AetherProtocol.WIREGUARD -> args.add("--wg")
             AetherProtocol.WARP_IN_MASQUE -> {
@@ -171,20 +212,9 @@ object AetherCoreAdapter : CoreAdapter {
             args.add("--fragment")
         }
 
-        when (profile.echMode) {
-            app.novavpn.domain.model.EchMode.AUTO -> args.addAll(listOf("--ech", "auto"))
-            app.novavpn.domain.model.EchMode.GREASE -> args.add("--enable-ech-grease")
-            app.novavpn.domain.model.EchMode.OFF -> {}
-        }
-        if (profile.masqueSni.isNotBlank()) {
-            args.addAll(listOf("--masque-sni", profile.masqueSni.trim()))
-        }
-        if (profile.fragmentSizeRange.isNotBlank()) {
-            args.addAll(listOf("--fragment-size", profile.fragmentSizeRange.trim()))
-        }
-
-        val noizeFlag = when (profile.obfuscation) {
-            ObfuscationProfile.AUTO -> "balanced"
+        // Only emit --noize when user explicitly chose a non-AUTO obfuscation profile (matching 8VPN).
+        val noizeFlag: String? = when (profile.obfuscation) {
+            ObfuscationProfile.AUTO -> null
             ObfuscationProfile.NONE -> "off"
             ObfuscationProfile.QUIC_TLS_CAMO -> "light"
             ObfuscationProfile.WIREGUARD_NOISE -> "balanced"
@@ -192,11 +222,13 @@ object AetherCoreAdapter : CoreAdapter {
             ObfuscationProfile.FIREWALL -> "firewall"
             ObfuscationProfile.AGGRESSIVE -> "aggressive"
         }
-        args.addAll(listOf("--noize", noizeFlag))
+        if (noizeFlag != null) {
+            args.addAll(listOf("--noize", noizeFlag))
+        }
 
         val explicitEndpoint = endpointOverride?.trim()?.takeIf { it.isNotBlank() } ?: profile.customEndpoint.trim()
         if (explicitEndpoint.isNotBlank()) {
-            when (profile.aetherProtocol) {
+            when (effectiveProtocol) {
                 AetherProtocol.WIREGUARD -> args.addAll(listOf("--wg-peer", explicitEndpoint))
                 AetherProtocol.WARP_IN_WARP -> args.addAll(listOf("--wiw-outer", explicitEndpoint))
                 AetherProtocol.MASQUE_IN_MASQUE -> args.addAll(listOf("--mim-outer", explicitEndpoint))
@@ -215,18 +247,12 @@ object AetherCoreAdapter : CoreAdapter {
             }
         }
 
-        val scanFlags = when (profile.scanMode) {
-            app.novavpn.domain.model.ScanModeOverride.STEALTH -> listOf("--scan", "stealth")
-            app.novavpn.domain.model.ScanModeOverride.IRONCLAD -> listOf("--scan", "ironclad")
-            app.novavpn.domain.model.ScanModeOverride.DEFAULT -> listOf(
-                when ((scanLevelOverride ?: profile.scanLevel).coerceIn(1, 3)) {
-                    1 -> "--turbo"
-                    3 -> "--thorough"
-                    else -> "--balanced"
-                }
-            )
+        val scanFlag = when ((scanLevelOverride ?: profile.scanLevel).coerceIn(1, 3)) {
+            1 -> "--turbo"
+            3 -> "--thorough"
+            else -> "--balanced"
         }
-        args.addAll(scanFlags)
+        args.add(scanFlag)
 
         when {
             profile.ipv4Enabled && profile.ipv6Enabled -> args.add("--dual")
@@ -489,10 +515,6 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("tunnel validated")
     }
 
-    /**
-     * Lines Aether prints once a gateway has been chosen and is being validated
-     * (log lines taken from Aether v2.4.0 runs: MASQUE and WireGuard).
-     */
     fun isValidationProgressLine(line: String): Boolean {
         val lower = line.lowercase()
         return lower.contains("passed handshake + data-plane") ||
@@ -501,10 +523,6 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("connect-ip status: 200")
     }
 
-    /**
-     * Lines proving the current gateway/session rejected the handshake cleanly before validation
-     * (so waiting for Aether's 2s+5s internal retry wastes connect time).
-     */
     fun isFailFastLine(line: String): Boolean = failFastReason(line) != null
 
     fun failFastReason(line: String): String? {

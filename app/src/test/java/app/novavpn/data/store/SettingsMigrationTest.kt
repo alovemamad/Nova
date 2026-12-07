@@ -260,7 +260,7 @@ class SettingsMigrationTest {
     }
 
     @Test
-    fun `migrates older schema to v11 defaulting autoApplyNetworkProfile=true and preserves explicit v11 choices`() {
+    fun `migrates older schema to v12 defaulting autoApplyNetworkProfile=true and preserves explicit v12 choices`() {
         val v10Json = """
             {
               "schemaVersion": 10,
@@ -269,14 +269,17 @@ class SettingsMigrationTest {
             }
         """.trimIndent()
         val migratedFrom10 = SettingsMigrator.migrateSettingsJson(v10Json, null, false)
-        assertEquals(11, AppSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(12, AppSettings.CURRENT_SCHEMA_VERSION)
         assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, migratedFrom10.schemaVersion)
         assertTrue(migratedFrom10.autoApplyNetworkProfile)
+        assertFalse(migratedFrom10.autoQuickScanNewNetworks)
+        assertEquals(migratedFrom10.activeProfileId, migratedFrom10.baseProfileId)
         assertTrue(migratedFrom10.networkProfiles.isEmpty())
 
         val v11Json = """
             {
               "schemaVersion": 11,
+              "activeProfileId": "custom-profile-1",
               "autoApplyNetworkProfile": false,
               "networkProfiles": {
                 "cell:43211": {
@@ -292,6 +295,8 @@ class SettingsMigrationTest {
         val preserved11 = SettingsMigrator.migrateSettingsJson(v11Json, null, false)
         assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, preserved11.schemaVersion)
         assertFalse(preserved11.autoApplyNetworkProfile)
+        assertFalse(preserved11.autoQuickScanNewNetworks)
+        assertEquals("custom-profile-1", preserved11.baseProfileId)
         assertEquals(1, preserved11.networkProfiles.size)
         assertEquals("Hamrah-e Aval", preserved11.networkProfiles.getValue("cell:43211").label)
     }

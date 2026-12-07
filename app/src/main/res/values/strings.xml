@@ -685,5 +685,10 @@
     <string name="netscan_system_checks_title">Device &amp; System</string>
     <string name="settings_auto_apply_network_profile">Apply network profiles automatically</string>
     <string name="settings_auto_apply_network_profile_desc">Switches to a scanned network profile before connecting or when moving between networks</string>
+    <string name="settings_auto_quick_scan_new_networks">Scan new networks automatically (quick)</string>
+    <string name="settings_auto_quick_scan_new_networks_desc">Runs a silent Stage A background scan on unscanned networks after first connection</string>
+    <string name="netscan_quick_scan_done">Quick scan done - run full scan for protocol tuning</string>
+    <string name="netscan_unscanned">This network has not been scanned yet</string>
+    <string name="netscan_rescan_recommended">Rescan recommended (%1$s)</string>
     <string name="profile_auto_tuned_badge">Auto-tuned for %1$s</string>
 </resources>

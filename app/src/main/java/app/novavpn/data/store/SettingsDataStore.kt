@@ -86,6 +86,8 @@ object SettingsMigrator {
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
                     autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
                     autoApplyNetworkProfile = if (version < 11) true else decoded.autoApplyNetworkProfile,
+                    autoQuickScanNewNetworks = if (version < 12) false else decoded.autoQuickScanNewNetworks,
+                    baseProfileId = if (version < 12) decoded.activeProfileId else decoded.baseProfileId,
                     glass = if (version < 10) {
                         decoded.glass.copy(connectControl = GlassConnectControl.ZED_GLASS)
                     } else {

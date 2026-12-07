@@ -33,6 +33,7 @@ sealed class CoreStartResult {
     data class MissingBinary(val binaryName: String, val expectedPath: String) : CoreStartResult()
     data class PortConflict(val port: Int) : CoreStartResult()
     data class FailFast(val reason: String, val shortTag: String = reason) : CoreStartResult()
+    data class TimedOut(val reason: String) : CoreStartResult()
     data class Failed(val reason: String) : CoreStartResult()
 }
 
@@ -372,7 +373,7 @@ class CoreProcessManager(
             currentReadyDeferred = null
             if (readyResult == null) {
                 stopInternal()
-                return@withLock CoreStartResult.Failed("$stageName timed out waiting for readiness log")
+                return@withLock CoreStartResult.TimedOut("$stageName timed out waiting for readiness log")
             }
             if (readyResult.isFailure) {
                 val ex = readyResult.exceptionOrNull()

@@ -171,6 +171,18 @@ object AetherCoreAdapter : CoreAdapter {
             args.add("--fragment")
         }
 
+        when (profile.echMode) {
+            app.novavpn.domain.model.EchMode.AUTO -> args.addAll(listOf("--ech", "auto"))
+            app.novavpn.domain.model.EchMode.GREASE -> args.add("--enable-ech-grease")
+            app.novavpn.domain.model.EchMode.OFF -> {}
+        }
+        if (profile.masqueSni.isNotBlank()) {
+            args.addAll(listOf("--masque-sni", profile.masqueSni.trim()))
+        }
+        if (profile.fragmentSizeRange.isNotBlank()) {
+            args.addAll(listOf("--fragment-size", profile.fragmentSizeRange.trim()))
+        }
+
         val noizeFlag = when (profile.obfuscation) {
             ObfuscationProfile.AUTO -> "balanced"
             ObfuscationProfile.NONE -> "off"
@@ -203,12 +215,18 @@ object AetherCoreAdapter : CoreAdapter {
             }
         }
 
-        val scanFlag = when ((scanLevelOverride ?: profile.scanLevel).coerceIn(1, 3)) {
-            1 -> "--turbo"
-            3 -> "--thorough"
-            else -> "--balanced"
+        val scanFlags = when (profile.scanMode) {
+            app.novavpn.domain.model.ScanModeOverride.STEALTH -> listOf("--scan", "stealth")
+            app.novavpn.domain.model.ScanModeOverride.IRONCLAD -> listOf("--scan", "ironclad")
+            app.novavpn.domain.model.ScanModeOverride.DEFAULT -> listOf(
+                when ((scanLevelOverride ?: profile.scanLevel).coerceIn(1, 3)) {
+                    1 -> "--turbo"
+                    3 -> "--thorough"
+                    else -> "--balanced"
+                }
+            )
         }
-        args.add(scanFlag)
+        args.addAll(scanFlags)
 
         when {
             profile.ipv4Enabled && profile.ipv6Enabled -> args.add("--dual")

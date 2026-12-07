@@ -1,0 +1,39 @@
+Follow-up to the network scan feature. Do all 4 parts. Do not touch the manifest, build files, libbox, CI or version. Keep it compiling and tests passing (update tests of changed logic).
+
+Verified problems in the current code (v1.0.37):
+ (1) NetworkTrialRunner.buildCandidates() forces `routeChain = RouteChain.AETHER` and keeps `aetherProtocol = baseProfile.aetherProtocol` (the user's current protocol) for EVERY trial; trials only vary obfuscation, an H2/H3 flip and TLS fragment. So the scan never compares protocols or route chains and always tunes around the protocol the user already had.
+ (2) NetworkRecommendationEngine.pickWinnerTrial() picks max throughput from a SINGLE noisy run: no noise margin, no stability check, no preference for simpler settings.
+ (3) Device log: a scan showed only 3 trials (baseline, gfw, light); `firewall`, `none` and the H2/H3 flip never appeared, failures are never logged, there is no winner/summary line, and two connects ended with state=ERROR reason=CORE_EXITED exactly 35.1 s after a scan started although the Aether scan budget is 45 s (a shorter hidden timeout).
+ (4) The "new network found" hint is shown on Home (HomeScreen.kt item "home_new_network_hint") and on the Diagnostics tab (StatsScreen.kt item "diag_new_network_hint", NetworkScanCard.kt banner "new_network_hint_banner").
+
+=== PART 1: Really smart selection (protocol + obfuscation + transport + fallback chain) ===
+Rewrite buildCandidates / runTrials planning as an adaptive staged search, using the measured Stage A facts to prune. All trials still use isolated test cores (existing NetworkTrialRunner machinery), 2 connecting in parallel but ONE measured at a time. Whole scan target <= 150 s, with an ETA in the UI and early stop when a clear winner exists.
+ Round 1 - protocol/transport (default obfuscation AUTO, ignore the user's current protocol): MASQUE over H2, MASQUE over H3 (only if udp443 != NO), WIREGUARD (only if udp443 != NO). If none succeeds, or the best result is < 5 Mbps, also test WARP_IN_MASQUE, MASQUE_IN_MASQUE and WARP_IN_WARP (the last only if udp443 != NO).
+ Round 2 - obfuscation on the Round 1 winner: if its time-to-ready > 10 s, or throughput < 10 Mbps, or any Round 1 candidate failed -> test FIREWALL, GFW (AGGRESSIVE_DPI), LIGHT (QUIC_TLS_CAMO), NONE; otherwise only test FIREWALL and NONE.
+ Round 3 - TLS fragment on the best config, only if stage A saw TLS resets or every previous trial was weak/failed.
+ Round 4 - fallback chains, ONLY if no Aether trial succeeded at all: PSIPHON_ONLY, then AETHER_PSIPHON, then TOR_ONLY (each with its own timeout); the first that works sets routeChain in the recommendation and is clearly labeled "fallback because direct Aether is blocked here".
+ Per trial measure (existing numbers) but run throughput TWICE (4 MB, ignore first 500 ms) and keep both runs.
+ Winner selection (replace pickWinnerTrial): candidates must have succeeded; score = median(run1, run2) x stability where stability = 1 - min(0.5, |run1-run2| / max(run1, run2)); then among all candidates whose score is within 15% of the best, choose the SIMPLEST (complexity rank: obfuscation AUTO/NONE < LIGHT < FIREWALL < GFW; no TLS fragment < TLS fragment; MASQUE-H2 / MASQUE-H3 < WIREGUARD < WARP_IN_* / MASQUE_IN_MASQUE), ties -> lower time-to-ready, then lower RTT. Keep the runner-up (best candidate with a DIFFERENT protocol or obfuscation) in the record as the fallback settings.
+ Apply the recommendation to ALL tuned fields from the winner: aetherProtocol, masqueOverH2, obfuscation, tlsFragment, routeChain (only for Round 4 fallbacks), plus the existing DNS/IPv6/MTU/validateSecs/ping/scanLevel rules.
+ Logging: one line per trial including failures with a reason ("NetScan: trial firewall FAILED reason=timeout/validation/400/..."), per-round summary, and a final "NetScan: winner=<name> score=.. runnerUp=<name>" line. Fix the 35 s problem: find the connect/readiness timeout that ends the core with CORE_EXITED while the scan budget is 45 s and make it >= scan budget + 10 s (both for normal connects and trials); an exit caused by that timeout must be logged as "connect timeout", not CORE_EXITED.
+
+=== PART 2: Remove the "new network" hints ===
+ - Delete the Home item "home_new_network_hint" and its state/ViewModel plumbing; delete the "diag_new_network_hint" item and the banner composable in NetworkScanCard.kt (neutralize if unused) plus its strings. No banner, toast or dialog about new networks anywhere.
+ - The Network scan card on the Diagnostics tab itself stays and shows the state in-line: "This network has not been scanned yet" with the Start scan button, or "Last scan <date>" with Re-scan, or "Rescan recommended (<reason>)".
+ - Settings: add a switch "Scan new networks automatically (quick)" default OFF. When ON, after the first CONNECTED session on an unscanned network run Stage A only in the background (no core trials, no notification), store a record marked `partial = true` and apply only the cheap evidence-based fixes (DNS mode, IPv6, MTU) to that network's profile; the card then shows "Quick scan done - run full scan for protocol tuning".
+ - Home may show a small read-only chip on the active profile when a network profile is active ("Tuned: <label>"), with no buttons.
+
+=== PART 3: One integrated system (single source of truth = NetworkScanRecord per fingerprint) ===
+ - Profiles screen: network profiles show the "Auto-tuned for <label>" chip, last scan date, a "Re-scan this network" action, and "Use runner-up settings".
+ - TunnelStartOrchestrator / Smart Auto: when a record exists for the current network, use its winner as the FIRST attempt (protocol, obfuscation, H2/H3, last-good gateway) and skip protocols the record proved to fail; otherwise behave as today.
+ - Self-healing loop: store live stats in the record (connectsOk, connectsFail, lastFailAt, avgReadyMs) updated from the ConnectSummary path. If a connect with the network profile fails 2 times in a row, automatically apply the record's runner-up settings for the next attempt; if that also fails, clear the cached gateway for the network, set the record state to "rescan recommended" (shown in-line in the card only) and fall back to the normal Smart Auto ladder.
+ - AutoHealWatchdog/failover ladder: when degraded on this network, try the record's runner-up before the generic ladder steps.
+ - Reuse, do not duplicate: the DNS hijack/IPv6/MTU checks in DiagnosticsEngine and the new NetworkScanEngine must share the same functions; a normal "Run diagnostics" refreshes the overlapping Stage A fields of the current network's record, and a network scan result feeds the diagnostics rows so both screens always agree.
+ - NetworkAutoApplyCoordinator keeps handling activation on connect and on network change (via ReconnectStateMachine.onNetworkAvailable); make sure a profile edited by the user is never overwritten silently and that a manual profile choice is respected until the network changes.
+ - History/ConnectSummary/logs include "networkProfile=<label>" so sessions can be compared per network.
+ - Settings: keep "Apply network profiles automatically" (default ON) and the new quick-scan switch together in one "Network profiles" section.
+
+=== PART 4: Quality ===
+ - All user-visible numbers still come from real measurements; "not measured" when a probe could not run; never invent values.
+ - Unit tests (pure logic): adaptive round planning (pruning rules), winner selection with the 15% simplicity margin and stability factor, fallback-chain selection, runner-up choice, self-healing counters (2 failures -> runner-up -> rescan state), schema migration if the record gains fields (bump CURRENT_SCHEMA_VERSION only if needed and migrate).
+Make sure everything compiles and tests pass. One commit: "feat: smart adaptive network scan, integrated network profiles, remove new-network hints".

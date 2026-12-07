@@ -703,6 +703,16 @@ class TunnelStartOrchestrator(
                             validationMs = valMs
                         )
                     }
+                    is CoreStartResult.TimedOut -> {
+                        coreManager.stopAttempt(attempt, waitTimeoutMs = 500L)
+                        RaceAttemptResult.Failed(
+                            reason = rawRes.reason,
+                            atMs = nowDoneMs,
+                            scanMs = scanMs,
+                            validationMs = valMs,
+                            validationTimedOut = true
+                        )
+                    }
                     is CoreStartResult.MissingBinary -> RaceAttemptResult.MissingBinary(rawRes.binaryName, rawRes.expectedPath)
                     is CoreStartResult.PortConflict -> RaceAttemptResult.PortConflict(rawRes.port)
                     is CoreStartResult.Failed -> {
@@ -1061,6 +1071,9 @@ class TunnelStartOrchestrator(
                     }
                     is CoreStartResult.FailFast -> {
                         SmartCandidateResult.Failed(candidate, res.reason)
+                    }
+                    is CoreStartResult.TimedOut -> {
+                        SmartCandidateResult.Failed(candidate, res.reason, dropReason = DropReason.CONNECT_TIMEOUT)
                     }
                     is CoreStartResult.MissingBinary -> SmartCandidateResult.MissingBinary(res.binaryName, res.expectedPath)
                     is CoreStartResult.PortConflict -> SmartCandidateResult.PortConflict(res.port)
@@ -1894,6 +1907,11 @@ class TunnelStartOrchestrator(
                 is CoreStartResult.FailFast -> {
                     lastError = coreRes.reason
                     dropReason = DropReason.CORE_EXITED
+                    suggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
+                }
+                is CoreStartResult.TimedOut -> {
+                    lastError = coreRes.reason
+                    dropReason = DropReason.CONNECT_TIMEOUT
                     suggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
                 }
                 is CoreStartResult.MissingBinary -> {

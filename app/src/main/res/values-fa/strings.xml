@@ -685,5 +685,10 @@
     <string name="netscan_system_checks_title">دستگاه و سیستم</string>
     <string name="settings_auto_apply_network_profile">اعمال خودکار پروفایل‌های شبکه</string>
     <string name="settings_auto_apply_network_profile_desc">پیش از اتصال یا هنگام تغییر شبکه، خودکار به پروفایل بهینه همان شبکه سوئیچ می‌کند</string>
+    <string name="settings_auto_quick_scan_new_networks">اسکن خودکار شبکه‌های جدید (سریع)</string>
+    <string name="settings_auto_quick_scan_new_networks_desc">پس از اولین اتصال روی شبکه‌های اسکن‌نشده، اسکن صامت مرحله الف در پس‌زمینه انجام می‌دهد</string>
+    <string name="netscan_quick_scan_done">اسکن سریع انجام شد — برای تنظیم پروتکل اسکن کامل را اجرا کنید</string>
+    <string name="netscan_unscanned">این شبکه هنوز اسکن نشده است</string>
+    <string name="netscan_rescan_recommended">اسکن مجدد توصیه می‌شود (%1$s)</string>
     <string name="profile_auto_tuned_badge">تنظیم‌شده برای %1$s</string>
 </resources>

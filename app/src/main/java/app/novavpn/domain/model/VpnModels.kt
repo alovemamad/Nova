@@ -178,10 +178,25 @@ data class GlassPrefs(
 )
 
 @Serializable
+enum class EchMode {
+    OFF,
+    AUTO,
+    GREASE
+}
+
+@Serializable
+enum class ScanModeOverride {
+    DEFAULT,
+    STEALTH,
+    IRONCLAD
+}
+
+@Serializable
 enum class DropReason {
     NONE,
     USER_DISCONNECTED,
     CORE_EXITED,
+    CONNECT_TIMEOUT,
     PING_TIMEOUT,
     NETWORK_LOST,
     NETWORK_SWITCHED,
@@ -224,6 +239,10 @@ data class VpnProfile(
     val scanLevel: Int = 2, // 1 = Fast, 2 = Balanced, 3 = Deep
     val validateSecs: Int = VpnProfile.DEFAULT_VALIDATE_SECS, // Aether data-plane probe wait; 5s rejected healthy but cold gateways
     val obfuscation: ObfuscationProfile = ObfuscationProfile.AUTO,
+    val echMode: EchMode = EchMode.OFF,
+    val masqueSni: String = "",
+    val fragmentSizeRange: String = "",
+    val scanMode: ScanModeOverride = ScanModeOverride.DEFAULT,
     val ipv4Enabled: Boolean = true,
     val ipv6Enabled: Boolean = false,
     val mtu: Int = 1280,
@@ -316,6 +335,10 @@ data class NetworkTrialResultRecord(
     val readyMs: Long = 0L,
     val rttMs: Long? = null,
     val throughputMbps: Float = 0f,
+    val run1Mbps: Float? = null,
+    val run2Mbps: Float? = null,
+    val round: Int = 1,
+    val routeChain: RouteChain? = null,
     val selectedGateway: String? = null,
     val errorMessage: String? = null,
     val aetherProtocol: AetherProtocol? = null,
@@ -333,6 +356,11 @@ data class NetworkTunedSettings(
     val tlsFragment: Boolean? = null,
     val obfuscation: ObfuscationProfile? = null,
     val aetherProtocol: AetherProtocol? = null,
+    val echMode: EchMode? = null,
+    val masqueSni: String? = null,
+    val fragmentSizeRange: String? = null,
+    val scanMode: ScanModeOverride? = null,
+    val routeChain: RouteChain? = null,
     val ipv6Enabled: Boolean? = null,
     val mtu: Int? = null,
     val validateSecs: Int? = null,
@@ -367,10 +395,19 @@ data class NetworkScanRecord(
     val tlsTamperDetected: Boolean = false,
     val trials: List<NetworkTrialResultRecord> = emptyList(),
     val chosenSettings: NetworkTunedSettings = NetworkTunedSettings(),
+    val runnerUpSettings: NetworkTunedSettings? = null,
+    val partial: Boolean = false,
     val settingDiffs: List<NetworkSettingDiff> = emptyList(),
     val findings: List<NetworkScanFinding> = emptyList(),
     val profileId: String = "",
-    val scanAppVersion: String = ""
+    val scanAppVersion: String = "",
+    val connectsOk: Int = 0,
+    val connectsFail: Int = 0,
+    val lastFailAtEpochMs: Long = 0L,
+    val avgReadyMs: Long = 0L,
+    val consecutiveFailures: Int = 0,
+    val usingRunnerUp: Boolean = false,
+    val rescanRecommendedReason: String = ""
 ) {
     fun isValidAt(nowMs: Long): Boolean =
         scannedAtEpochMs > 0L && nowMs >= scannedAtEpochMs && (nowMs - scannedAtEpochMs) <= VALIDITY_MS
@@ -386,6 +423,7 @@ data class AppSettings(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val onboardingCompleted: Boolean = false,
     val activeProfileId: String = DEFAULT_PROFILE_ID,
+    val baseProfileId: String = DEFAULT_PROFILE_ID,
     val vpnMode: VpnMode = VpnMode.VPN,
     val tunEnginePreference: TunEnginePreference = TunEnginePreference.AUTO_SINGBOX_FALLBACK_HEV,
     val keepTunOnReconnect: Boolean = true,
@@ -410,6 +448,7 @@ data class AppSettings(
     val networkCacheFailureStates: Map<String, NetworkCacheFailureState> = emptyMap(),
     val networkProfiles: Map<String, NetworkScanRecord> = emptyMap(),
     val autoApplyNetworkProfile: Boolean = true,
+    val autoQuickScanNewNetworks: Boolean = false,
     val lastKnownGoodEndpoint: String = "",
     val lastKnownGoodEndpointProtocol: AetherProtocol? = null,
     val lastKnownGoodEndpointNetworkKey: String = "",
@@ -437,7 +476,7 @@ data class AppSettings(
     val tourCompleted: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 11
+        const val CURRENT_SCHEMA_VERSION = 12
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }

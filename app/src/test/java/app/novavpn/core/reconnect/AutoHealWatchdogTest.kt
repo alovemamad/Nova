@@ -225,5 +225,24 @@ class AutoHealWatchdogTest {
                 baseProfile.copy(psiphonRegion = "NL")
             )
         )
+        assertEquals(
+            ReconnectRequirement.RESTART_CORE,
+            SettingsReconnectPolicy.requiresReconnect(
+                baseSettings,
+                baseSettings,
+                baseProfile.copy(masqueSni = "chatgpt.com"),
+                baseProfile.copy(masqueSni = "www.cloudflare.com")
+            )
+        )
+    }
+
+    @Test
+    fun `StallDetector requires 15s without RX and 2 consecutive failed probes before triggering`() {
+        val lastRxAt = 10_000L
+        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 14_999L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 2))
+        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 15_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 1))
+        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 20_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 0))
+        assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 15_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 2))
+        assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 30_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 3))
     }
 }

@@ -1,6 +1,7 @@
 package app.novavpn.core.process
 
 import android.content.Context
+import android.os.Looper
 import android.os.Process as AndroidProcess
 import android.os.SystemClock
 import app.novavpn.core.net.ConnectivityHelper
@@ -101,13 +102,22 @@ class CoreProcessManager(
     private val scope: CoroutineScope,
     private val onUnexpectedExit: (Int, String) -> Unit,
     private val onFatalTunnelError: ((String) -> Unit)? = null,
-    private val onFastWatchdogSignal: ((String) -> Unit)? = null
+    private val onFastWatchdogSignal: ((String) -> Unit)? = null,
+    private val findHelperPids: () -> List<Int> = { findOwnHelperPidsInProc() },
+    private val sendSignal: (Int, Int) -> Unit = { pid, sig -> AndroidProcess.sendSignal(pid, sig) },
+    private val portFreeChecker: (String, Int) -> Boolean = { host, port -> checkTcpPortFree(host, port) },
+    private val ephemeralPortAllocator: (String, Set<Int>) -> Int = { host, excluded -> allocateEphemeralTcpPort(host, excluded) },
+    private val elapsedMsFn: () -> Long = { SystemClock.elapsedRealtime() },
+    private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+    private val processStarter: ((List<String>, File, Map<String, String>) -> Process)? = null
 ) {
     internal data class ManagedProcess(
         val proc: Process,
         val generation: Long,
         val intentionalStop: AtomicBoolean = AtomicBoolean(false)
     )
+
+    private class PortConflictException(val port: Int) : RuntimeException("TCP port $port in use")
 
     private val mutex = Mutex()
     private val procLock = Any()
@@ -148,38 +158,43 @@ class CoreProcessManager(
     }
 
     suspend fun cleanupOrphansNow() {
-        killOrphanedHelpers()
+        killAndWaitOrphanedHelpers()
     }
 
     /**
-     * Immediately interrupts any in-flight readiness wait and begins stopping live processes
-     * without waiting for [mutex].
+     * Immediately interrupts any in-flight readiness wait and begins stopping live processes.
+     * When called off the Android UI main thread, polls up to 5s (sending SIGKILL after 1.5s) until
+     * managed processes and own-UID helper processes have exited.
      */
     fun forceAbort() {
         markIntentionalStop()
         currentReadyDeferred?.complete(Result.failure(CancellationException("Aborted by user")))
         val snapshot = synchronized(procLock) { activeProcesses.toList() }
-        snapshot.forEach { managed ->
-            managed.intentionalStop.set(true)
-            runCatching {
-                if (managed.proc.isAlive) {
-                    managed.proc.destroy()
-                }
+        val isMainThread = runCatching { Looper.getMainLooper()?.thread === Thread.currentThread() }.getOrDefault(false)
+        if (isMainThread) {
+            snapshot.forEach { managed ->
+                managed.intentionalStop.set(true)
+                runCatching { if (managed.proc.isAlive) managed.proc.destroy() }
             }
+            findHelperPids().forEach { pid -> runCatching { sendSignal(pid, SIGTERM) } }
+            scope.launch(Dispatchers.IO) {
+                stopAll(killOrphans = true)
+            }
+            return
         }
+        waitForProcessesAndHelpersExitBlocking(snapshot, killOrphans = true)
     }
 
     suspend fun startPlan(
         plan: BuiltLaunchPlan,
         bindHost: String,
         cleanupOrphans: Boolean = true,
-        debugConnections: Boolean = false
+        debugConnections: Boolean = false,
+        allowAutoReplacePorts: Boolean = true,
+        rebuildPlanWithPorts: ((socksPort: Int, httpPort: Int?, internalChainPort: Int?) -> Result<BuiltLaunchPlan>)? = null
     ): CoreStartResult = mutex.withLock {
         shuttingDown = true
-        stopInternal()
-        if (cleanupOrphans) {
-            killOrphanedHelpers()
-        }
+        stopInternal(killOrphans = cleanupOrphans)
 
         // Pre-check all required native binaries for every stage
         for (stage in plan.stages) {
@@ -191,26 +206,113 @@ class CoreProcessManager(
             }
         }
 
-        // Pre-check TCP port conflicts (fail loudly if anything is still listening or bound).
-        val portsToCheck = buildList {
-            add(bindHost to plan.finalSocksPort)
-            plan.finalHttpPort?.let { add(bindHost to it) }
-            plan.internalChainPort?.let { add("127.0.0.1" to it) }
+        // Check TCP ports: poll up to 8s if busy, and auto-replace when port was auto-chosen.
+        var currentSocksPort = plan.finalSocksPort
+        var currentHttpPort = plan.finalHttpPort
+        var currentInternalPort = plan.internalChainPort
+        val reservedPorts = mutableSetOf<Int>().apply {
+            add(currentSocksPort)
+            currentHttpPort?.let(::add)
+            currentInternalPort?.let(::add)
         }
-        for ((host, port) in portsToCheck) {
-            if (!isTcpPortFree(host, port)) {
-                LogRepository.e("CoreProcess", "TCP port conflict on port $port")
-                return@withLock CoreStartResult.PortConflict(port)
+        var portsChanged = false
+        var killedOrphansDuringWait = false
+
+        suspend fun resolvePort(host: String, port: Int): Result<Pair<Int, Boolean>> {
+            if (portFreeChecker(host, port)) {
+                return Result.success(port to false)
             }
+            val waitStart = elapsedMsFn()
+            if (cleanupOrphans && !killedOrphansDuringWait) {
+                killedOrphansDuringWait = true
+                findHelperPids().forEach { pid ->
+                    LogRepository.w("CoreProcess", "Killing leftover helper PID $pid while waiting on busy port $port")
+                    runCatching { sendSignal(pid, SIGKILL) }
+                }
+            }
+            while ((elapsedMsFn() - waitStart) < PORT_FREE_WAIT_MS) {
+                delayFn(PORT_FREE_POLL_MS)
+                if (portFreeChecker(host, port)) {
+                    val waited = (elapsedMsFn() - waitStart).coerceAtLeast(1L)
+                    LogRepository.i("CoreProcess", "port $port busy, waited $waited ms")
+                    return Result.success(port to false)
+                }
+            }
+            if (!allowAutoReplacePorts) {
+                LogRepository.e("CoreProcess", "TCP port conflict on port $port")
+                return Result.failure(PortConflictException(port))
+            }
+            val replacement = runCatching { ephemeralPortAllocator(host, reservedPorts) }.getOrElse {
+                return Result.failure(PortConflictException(port))
+            }
+            reservedPorts += replacement
+            LogRepository.w("CoreProcess", "port $port busy, using $replacement")
+            return Result.success(replacement to true)
+        }
+
+        val socksResolved = resolvePort(bindHost, currentSocksPort)
+        if (socksResolved.isFailure) {
+            val conflictPort = (socksResolved.exceptionOrNull() as? PortConflictException)?.port ?: currentSocksPort
+            return@withLock CoreStartResult.PortConflict(conflictPort)
+        }
+        socksResolved.getOrThrow().let { (port, replaced) ->
+            if (replaced) {
+                currentSocksPort = port
+                portsChanged = true
+            }
+        }
+
+        if (currentHttpPort != null) {
+            val httpResolved = resolvePort(bindHost, currentHttpPort)
+            if (httpResolved.isFailure) {
+                val conflictPort = (httpResolved.exceptionOrNull() as? PortConflictException)?.port ?: currentHttpPort
+                return@withLock CoreStartResult.PortConflict(conflictPort)
+            }
+            httpResolved.getOrThrow().let { (port, replaced) ->
+                if (replaced) {
+                    currentHttpPort = port
+                    portsChanged = true
+                }
+            }
+        }
+
+        if (currentInternalPort != null) {
+            val internalResolved = resolvePort("127.0.0.1", currentInternalPort)
+            if (internalResolved.isFailure) {
+                val conflictPort = (internalResolved.exceptionOrNull() as? PortConflictException)?.port ?: currentInternalPort
+                return@withLock CoreStartResult.PortConflict(conflictPort)
+            }
+            internalResolved.getOrThrow().let { (port, replaced) ->
+                if (replaced) {
+                    currentInternalPort = port
+                    portsChanged = true
+                }
+            }
+        }
+
+        val effectivePlan = if (portsChanged) {
+            if (rebuildPlanWithPorts != null) {
+                val rebuilt = rebuildPlanWithPorts(currentSocksPort, currentHttpPort, currentInternalPort)
+                if (rebuilt.isFailure) {
+                    return@withLock CoreStartResult.Failed(
+                        rebuilt.exceptionOrNull()?.message ?: "Failed to rebuild launch plan with replacement ports"
+                    )
+                }
+                rebuilt.getOrThrow()
+            } else {
+                rewritePlanPorts(plan, bindHost, currentSocksPort, currentHttpPort, currentInternalPort)
+            }
+        } else {
+            plan
         }
 
         val myGeneration = activeGeneration.incrementAndGet()
         shuttingDown = false
         val lastDetectedEndpoint = AtomicReference<String?>(null)
 
-        for (stage in plan.stages) {
+        for (stage in effectivePlan.stages) {
             if (shuttingDown || activeGeneration.get() != myGeneration) {
-                stopInternal()
+                stopInternal(killOrphans = cleanupOrphans)
                 return@withLock CoreStartResult.Failed("Cancelled before starting ${stage.adapter.id}")
             }
 
@@ -220,26 +322,31 @@ class CoreProcessManager(
             val aetherValidatedSignal = AtomicBoolean(false)
             val psiphonOrTorSignal = AtomicBoolean(false)
             val aetherValidatedElapsedMs = AtomicLong(0L)
-            val startElapsedMs = SystemClock.elapsedRealtime()
+            val startElapsedMs = elapsedMsFn()
             val readinessDeadlineMs = startElapsedMs + stage.readinessTimeoutMs
             val lastErrorLine = AtomicReference<String?>(null)
-            val effectiveDir = (plan.workDir ?: workDir()).apply { mkdirs() }
-            val pb = ProcessBuilder(stage.args)
-                .directory(effectiveDir)
-                .redirectErrorStream(true)
-            pb.environment()["HOME"] = effectiveDir.absolutePath
-            pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
-            stage.envVars.forEach { (k, v) -> pb.environment()[k] = v }
+            val effectiveDir = (effectivePlan.workDir ?: workDir()).apply { mkdirs() }
 
             // Log the full Aether command line once per attempt (redacting secrets), matching 8VPN.
             val sanitizedCmdArgs = stage.args.drop(1).joinToString(" ") { InputValidators.redactSensitiveForLog(it) }
             LogRepository.i("CoreProcess", "exec: aether $sanitizedCmdArgs")
 
             val proc = try {
-                withContext(Dispatchers.IO) { pb.start() }
+                val starter = processStarter
+                if (starter != null) {
+                    withContext(Dispatchers.IO) { starter(stage.args, effectiveDir, stage.envVars) }
+                } else {
+                    val pb = ProcessBuilder(stage.args)
+                        .directory(effectiveDir)
+                        .redirectErrorStream(true)
+                    pb.environment()["HOME"] = effectiveDir.absolutePath
+                    pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
+                    stage.envVars.forEach { (k, v) -> pb.environment()[k] = v }
+                    withContext(Dispatchers.IO) { pb.start() }
+                }
             } catch (e: Exception) {
                 currentReadyDeferred = null
-                stopInternal()
+                stopInternal(killOrphans = cleanupOrphans)
                 return@withLock CoreStartResult.Failed("Failed to launch $stageName: ${e.message}")
             }
 
@@ -250,7 +357,7 @@ class CoreProcessManager(
 
             if (shuttingDown || activeGeneration.get() != myGeneration) {
                 currentReadyDeferred = null
-                stopInternal()
+                stopInternal(killOrphans = cleanupOrphans)
                 return@withLock CoreStartResult.Failed("Aborted during launch of $stageName")
             }
 
@@ -274,7 +381,7 @@ class CoreProcessManager(
                                 lastErrorLine.set(InputValidators.redactSensitiveForLog(line.trim()))
                             }
                             if (resetTracker != null) {
-                                resetTracker.inspectLine(line, plan.effectiveRoute.name)?.let { warnMsg ->
+                                resetTracker.inspectLine(line, effectivePlan.effectiveRoute.name)?.let { warnMsg ->
                                     LogRepository.w("ConnReset", warnMsg)
                                 }
                             }
@@ -286,7 +393,7 @@ class CoreProcessManager(
                             if (!readySignaled) {
                                 if (AetherCoreAdapter.isReadinessLine(line)) {
                                     if (aetherValidatedSignal.compareAndSet(false, true)) {
-                                        aetherValidatedElapsedMs.set(SystemClock.elapsedRealtime())
+                                        aetherValidatedElapsedMs.set(elapsedMsFn())
                                     }
                                 }
                                 when (stage.readinessStrategy) {
@@ -362,9 +469,10 @@ class CoreProcessManager(
             }
 
             // Active 8VPN readiness watcher: enforces log readiness + port open (+ Psiphon 60s fallback / Tor SOCKS5 probe).
+            val probeHost = if (bindHost == "0.0.0.0") "127.0.0.1" else bindHost
             val probeJob = scope.launch(Dispatchers.IO) {
                 while (isActive && !readyDeferred.isCompleted && !shuttingDown && managed.generation == activeGeneration.get()) {
-                    val now = SystemClock.elapsedRealtime()
+                    val now = elapsedMsFn()
                     if (now >= readinessDeadlineMs) break
                     val elapsed = now - startElapsedMs
 
@@ -382,9 +490,9 @@ class CoreProcessManager(
                             psiphonOrTorSignal.get()
                     }
 
-                    if (logConditionMet && isTcpPortAccepting("127.0.0.1", plan.finalSocksPort)) {
+                    if (logConditionMet && isTcpPortAccepting(probeHost, effectivePlan.finalSocksPort)) {
                         if (stage.readinessStrategy == ReadinessStrategy.TOR) {
-                            if (probeThroughSocks5("127.0.0.1", plan.finalSocksPort, timeoutMs = 8_000)) {
+                            if (probeThroughSocks5(probeHost, effectivePlan.finalSocksPort, timeoutMs = 8_000)) {
                                 readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))
                                 break
                             }
@@ -404,36 +512,33 @@ class CoreProcessManager(
                 readerJobs.add(probeJob)
             }
 
-            val remainingMs = (readinessDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+            val remainingMs = (readinessDeadlineMs - elapsedMsFn()).coerceAtLeast(1L)
             val readyResult = withTimeoutOrNull(remainingMs) { readyDeferred.await() }
             probeJob.cancel()
             currentReadyDeferred = null
 
             if (readyResult == null) {
-                stopInternal()
+                stopInternal(killOrphans = cleanupOrphans)
                 return@withLock CoreStartResult.TimedOut("$stageName timed out waiting for readiness")
             }
             if (readyResult.isFailure) {
                 val ex = readyResult.exceptionOrNull()
-                stopInternal()
+                stopInternal(killOrphans = cleanupOrphans)
                 val msg = ex?.message ?: "$stageName failed to start"
                 return@withLock CoreStartResult.Failed(msg)
             }
         }
 
-        CoreStartResult.Ready(plan.finalSocksPort, plan.finalHttpPort, lastDetectedEndpoint.get())
+        CoreStartResult.Ready(effectivePlan.finalSocksPort, effectivePlan.finalHttpPort, lastDetectedEndpoint.get())
     }
 
     suspend fun stopAll(killOrphans: Boolean = true) = mutex.withLock {
         markIntentionalStop()
         currentReadyDeferred?.complete(Result.failure(CancellationException("Stopped")))
-        stopInternal()
-        if (killOrphans) {
-            killOrphanedHelpers()
-        }
+        stopInternal(killOrphans = killOrphans)
     }
 
-    private suspend fun stopInternal() = withContext(Dispatchers.IO) {
+    private suspend fun stopInternal(killOrphans: Boolean = true) = withContext(Dispatchers.IO) {
         activeGeneration.incrementAndGet()
         val (procs, jobs) = synchronized(procLock) {
             val p = activeProcesses.toList()
@@ -442,81 +547,192 @@ class CoreProcessManager(
             readerJobs.clear()
             p to j
         }
-        terminateManagedList(procs, waitTimeoutMs = GRACEFUL_STOP_WAIT_MS)
+        waitForProcessesAndHelpersExit(procs, killOrphans = killOrphans)
         jobs.forEach { it.cancel() }
         withTimeoutOrNull(600L) {
             jobs.forEach { it.join() }
         }
     }
 
-    private fun terminateManagedList(procs: List<ManagedProcess>, waitTimeoutMs: Long) {
-        if (procs.isEmpty()) return
+    private suspend fun killAndWaitOrphanedHelpers() = withContext(Dispatchers.IO) {
+        waitForProcessesAndHelpersExit(emptyList(), killOrphans = true)
+    }
+
+    private suspend fun waitForProcessesAndHelpersExit(
+        procs: List<ManagedProcess>,
+        killOrphans: Boolean
+    ) {
+        val stopStartMs = elapsedMsFn()
+        val termSentHelpers = HashSet<Int>()
+        val killedHelpers = HashSet<Int>()
+        var sigkillSentToManaged = false
+
         procs.forEach { managed ->
             managed.intentionalStop.set(true)
             runCatching {
-                if (managed.proc.isAlive) {
-                    managed.proc.destroy()
+                if (managed.proc.isAlive) managed.proc.destroy()
+            }
+        }
+
+        if (killOrphans) {
+            findHelperPids().forEach { pid ->
+                if (termSentHelpers.add(pid)) {
+                    runCatching { sendSignal(pid, SIGTERM) }
                 }
             }
         }
-        val deadlineMs = SystemClock.elapsedRealtime() + waitTimeoutMs
-        for (managed in procs) {
-            val remaining = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
-            runCatching {
-                if (managed.proc.isAlive) {
-                    val exited = managed.proc.waitFor(remaining, TimeUnit.MILLISECONDS)
-                    if (!exited && managed.proc.isAlive) {
-                        managed.proc.destroyForcibly()
-                        managed.proc.waitFor(250, TimeUnit.MILLISECONDS)
+
+        while (true) {
+            val elapsed = (elapsedMsFn() - stopStartMs).coerceAtLeast(0L)
+            val aliveManaged = procs.filter { runCatching { it.proc.isAlive }.getOrDefault(false) }
+            val aliveHelpers = if (killOrphans) findHelperPids() else emptyList()
+
+            if (aliveManaged.isEmpty() && aliveHelpers.isEmpty()) {
+                break
+            }
+            if (elapsed >= TOTAL_STOP_WAIT_MS) {
+                // Best-effort final SIGKILL before giving up at 5s
+                aliveManaged.forEach { runCatching { it.proc.destroyForcibly() } }
+                aliveHelpers.forEach { pid ->
+                    LogRepository.w("CoreProcess", "Killing orphaned helper PID $pid with SIGKILL")
+                    runCatching { sendSignal(pid, SIGKILL) }
+                    killedHelpers.add(pid)
+                }
+                break
+            }
+            if (elapsed >= GRACEFUL_STOP_WAIT_MS) {
+                if (!sigkillSentToManaged) {
+                    sigkillSentToManaged = true
+                    aliveManaged.forEach { runCatching { it.proc.destroyForcibly() } }
+                }
+                if (killOrphans) {
+                    aliveHelpers.forEach { pid ->
+                        if (killedHelpers.add(pid)) {
+                            LogRepository.w("CoreProcess", "Killing orphaned helper PID $pid with SIGKILL")
+                            runCatching { sendSignal(pid, SIGKILL) }
+                        }
                     }
                 }
             }
+            delayFn(STOP_POLL_MS)
+        }
+
+        procs.forEach { managed ->
             runCatching { managed.proc.inputStream.close() }
             runCatching { managed.proc.errorStream.close() }
             runCatching { managed.proc.outputStream.close() }
         }
+
+        val totalMs = (elapsedMsFn() - stopStartMs).coerceAtLeast(0L)
+        if (procs.isNotEmpty() || killedHelpers.isNotEmpty() || termSentHelpers.isNotEmpty()) {
+            LogRepository.i("CoreProcess", "stop complete in $totalMs ms (helpers killed: ${killedHelpers.size})")
+        }
     }
 
-    /**
-     * Kills orphaned helper binaries belonging strictly to our own Linux UID using SIGKILL, matching 8VPN.
-     */
-    private suspend fun killOrphanedHelpers() = withContext(Dispatchers.IO) {
-        val myUid = AndroidProcess.myUid()
-        val myPid = AndroidProcess.myPid()
-        val targets = setOf("libaether.so", "libpsiphon.so", "libtor.so", "liblyrebird.so")
-        val procDir = File("/proc")
-        val entries = procDir.listFiles() ?: return@withContext
+    private fun waitForProcessesAndHelpersExitBlocking(
+        procs: List<ManagedProcess>,
+        killOrphans: Boolean
+    ) {
+        val stopStartMs = elapsedMsFn()
+        val termSentHelpers = HashSet<Int>()
+        val killedHelpers = HashSet<Int>()
+        var sigkillSentToManaged = false
 
-        for (entry in entries) {
-            val pid = entry.name.toIntOrNull() ?: continue
-            if (pid == myPid) continue
-            runCatching {
-                val statusText = File(entry, "status").takeIf { it.canRead() }?.readText() ?: return@runCatching
-                val uidLine = statusText.lineSequence().firstOrNull { it.startsWith("Uid:") } ?: return@runCatching
-                val procUid = uidLine.removePrefix("Uid:").trim().split(Regex("""\s+""")).firstOrNull()?.toIntOrNull()
-                if (procUid != myUid) return@runCatching
+        procs.forEach { managed ->
+            managed.intentionalStop.set(true)
+            runCatching { if (managed.proc.isAlive) managed.proc.destroy() }
+        }
 
-                val cmdline = File(entry, "cmdline").takeIf { it.canRead() }?.readText()?.replace('\u0000', ' ') ?: ""
-                if (targets.any { cmdline.contains(it) }) {
-                    LogRepository.w("CoreProcess", "Killing orphaned helper PID $pid with SIGKILL")
-                    AndroidProcess.sendSignal(pid, 9)
+        if (killOrphans) {
+            findHelperPids().forEach { pid ->
+                if (termSentHelpers.add(pid)) {
+                    runCatching { sendSignal(pid, SIGTERM) }
                 }
             }
         }
+
+        while (true) {
+            val elapsed = (elapsedMsFn() - stopStartMs).coerceAtLeast(0L)
+            val aliveManaged = procs.filter { runCatching { it.proc.isAlive }.getOrDefault(false) }
+            val aliveHelpers = if (killOrphans) findHelperPids() else emptyList()
+
+            if (aliveManaged.isEmpty() && aliveHelpers.isEmpty()) break
+            if (elapsed >= TOTAL_STOP_WAIT_MS) {
+                aliveManaged.forEach { runCatching { it.proc.destroyForcibly() } }
+                aliveHelpers.forEach { pid ->
+                    LogRepository.w("CoreProcess", "Killing orphaned helper PID $pid with SIGKILL")
+                    runCatching { sendSignal(pid, SIGKILL) }
+                    killedHelpers.add(pid)
+                }
+                break
+            }
+            if (elapsed >= GRACEFUL_STOP_WAIT_MS) {
+                if (!sigkillSentToManaged) {
+                    sigkillSentToManaged = true
+                    aliveManaged.forEach { runCatching { it.proc.destroyForcibly() } }
+                }
+                if (killOrphans) {
+                    aliveHelpers.forEach { pid ->
+                        if (killedHelpers.add(pid)) {
+                            LogRepository.w("CoreProcess", "Killing orphaned helper PID $pid with SIGKILL")
+                            runCatching { sendSignal(pid, SIGKILL) }
+                        }
+                    }
+                }
+            }
+            runCatching { Thread.sleep(STOP_POLL_MS) }
+        }
+        val totalMs = (elapsedMsFn() - stopStartMs).coerceAtLeast(0L)
+        if (procs.isNotEmpty() || killedHelpers.isNotEmpty() || termSentHelpers.isNotEmpty()) {
+            LogRepository.i("CoreProcess", "stop complete in $totalMs ms (helpers killed: ${killedHelpers.size})")
+        }
     }
 
-    private fun isTcpPortFree(bindHost: String, port: Int): Boolean {
-        if (isTcpPortAccepting("127.0.0.1", port)) return false
-        return try {
-            val addr = InetAddress.getByName(bindHost)
-            ServerSocket().use { ss ->
-                ss.reuseAddress = false
-                ss.bind(InetSocketAddress(addr, port), 1)
+    private fun rewritePlanPorts(
+        plan: BuiltLaunchPlan,
+        bindHost: String,
+        newSocksPort: Int,
+        newHttpPort: Int?,
+        newInternalPort: Int?
+    ): BuiltLaunchPlan {
+        val usesChain = plan.internalChainPort != null
+        val isReverse = plan.effectiveRoute == app.novavpn.domain.model.RouteChain.PSIPHON_REVERSE ||
+            plan.effectiveRoute == app.novavpn.domain.model.RouteChain.TOR_REVERSE
+        val updatedStages = plan.stages.map { stage ->
+            val args = stage.args.toMutableList()
+            fun replaceFlag(flag: String, value: String) {
+                val idx = args.indexOf(flag)
+                if (idx >= 0 && idx + 1 < args.size) {
+                    args[idx + 1] = value
+                }
             }
-            true
-        } catch (_: Exception) {
-            false
+            if (usesChain && newInternalPort != null) {
+                if (isReverse) {
+                    replaceFlag("--bind", "$bindHost:$newSocksPort")
+                    newHttpPort?.let { replaceFlag("--http-proxy", "$bindHost:$it") }
+                    replaceFlag("--psiphon-bind", "127.0.0.1:$newInternalPort")
+                    replaceFlag("--tor-bind", "127.0.0.1:$newInternalPort")
+                } else {
+                    replaceFlag("--bind", "127.0.0.1:$newInternalPort")
+                    replaceFlag("--psiphon-bind", "$bindHost:$newSocksPort")
+                    replaceFlag("--tor-bind", "$bindHost:$newSocksPort")
+                    newHttpPort?.let {
+                        replaceFlag("--psiphon-http", "$bindHost:$it")
+                        replaceFlag("--tor-http", "$bindHost:$it")
+                    }
+                }
+            } else {
+                replaceFlag("--bind", "$bindHost:$newSocksPort")
+                newHttpPort?.let { replaceFlag("--http-proxy", "$bindHost:$it") }
+            }
+            stage.copy(args = args)
         }
+        return plan.copy(
+            stages = updatedStages,
+            finalSocksPort = newSocksPort,
+            finalHttpPort = newHttpPort,
+            internalChainPort = newInternalPort
+        )
     }
 
     private fun isTcpPortAccepting(host: String, port: Int): Boolean = try {
@@ -583,5 +799,76 @@ class CoreProcessManager(
 
     companion object {
         const val GRACEFUL_STOP_WAIT_MS = 1_500L
+        const val TOTAL_STOP_WAIT_MS = 5_000L
+        const val STOP_POLL_MS = 100L
+        const val PORT_FREE_WAIT_MS = 8_000L
+        const val PORT_FREE_POLL_MS = 200L
+        private const val SIGKILL = 9
+        private const val SIGTERM = 15
+
+        private val HELPER_TARGETS = setOf("libaether.so", "libpsiphon.so", "libtor.so", "liblyrebird.so")
+
+        fun findOwnHelperPidsInProc(): List<Int> {
+            val myUid = AndroidProcess.myUid()
+            val myPid = AndroidProcess.myPid()
+            val procDir = File("/proc")
+            val entries = procDir.listFiles() ?: return emptyList()
+            val found = mutableListOf<Int>()
+            for (entry in entries) {
+                val pid = entry.name.toIntOrNull() ?: continue
+                if (pid == myPid) continue
+                runCatching {
+                    val statusText = File(entry, "status").takeIf { it.canRead() }?.readText() ?: return@runCatching
+                    val uidLine = statusText.lineSequence().firstOrNull { it.startsWith("Uid:") } ?: return@runCatching
+                    val procUid = uidLine.removePrefix("Uid:").trim().split(Regex("""\s+""")).firstOrNull()?.toIntOrNull()
+                    if (procUid != myUid) return@runCatching
+
+                    val cmdline = File(entry, "cmdline").takeIf { it.canRead() }?.readText()?.replace('\u0000', ' ') ?: ""
+                    if (HELPER_TARGETS.any { cmdline.contains(it) }) {
+                        found += pid
+                    }
+                }
+            }
+            return found
+        }
+
+        fun checkTcpPortFree(bindHost: String, port: Int): Boolean {
+            val accepting = try {
+                Socket().use { sock ->
+                    sock.connect(InetSocketAddress("127.0.0.1", port), 150)
+                    true
+                }
+            } catch (_: Exception) {
+                false
+            }
+            if (accepting) return false
+            return try {
+                val addr = InetAddress.getByName(bindHost)
+                ServerSocket().use { ss ->
+                    ss.reuseAddress = false
+                    ss.bind(InetSocketAddress(addr, port), 1)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun allocateEphemeralTcpPort(bindHost: String, excludedPorts: Set<Int> = emptySet()): Int {
+            val addr = runCatching { InetAddress.getByName(bindHost) }.getOrNull()
+            repeat(32) {
+                val candidate = runCatching {
+                    ServerSocket().use { ss ->
+                        ss.reuseAddress = true
+                        ss.bind(InetSocketAddress(addr ?: InetAddress.getByName("127.0.0.1"), 0), 1)
+                        ss.localPort
+                    }
+                }.getOrNull()
+                if (candidate != null && candidate in 1024..65535 && candidate !in excludedPorts) {
+                    return candidate
+                }
+            }
+            error("Unable to allocate a free ephemeral TCP port on $bindHost")
+        }
     }
 }

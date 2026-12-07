@@ -279,7 +279,7 @@ class VpnController(
                 NovaVpnService.markActiveStopRequested()
                 sendServiceAction(NovaVpnService.ACTION_STOP)
                 var waitedMs = 0L
-                while (waitedMs < 3_000L) {
+                while (waitedMs < 6_500L) {
                     val s = _status.value.state
                     if (s == VpnState.DISCONNECTED || s == VpnState.ERROR) break
                     delay(100)
@@ -355,7 +355,7 @@ class VpnController(
                 handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE)
             }
             delay(200)
-            connectInternal(useFreshScan = useFreshScan)
+            connectInternal(useFreshScan = useFreshScan, isAutomaticRestart = true)
             _status.update { it.copy(applyingChanges = false) }
         }
     }
@@ -407,7 +407,10 @@ class VpnController(
         return effective.vpnMode == VpnMode.VPN && VpnService.prepare(context) != null
     }
 
-    private suspend fun connectInternal(useFreshScan: Boolean) = stateMutex.withLock {
+    private suspend fun connectInternal(
+        useFreshScan: Boolean,
+        isAutomaticRestart: Boolean = false
+    ) = stateMutex.withLock {
         val current = _status.value.state
         if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
 
@@ -435,6 +438,7 @@ class VpnController(
                 activeProfileName = profile.name,
                 activeRoute = profile.routeChain,
                 activeProtocol = profile.aetherProtocol,
+                activeSni = profile.masqueSni.ifBlank { null },
                 errorMessage = null,
                 suggestedFix = SuggestedFixAction.NONE,
                 smartAutoDecisionReason = null,
@@ -458,7 +462,7 @@ class VpnController(
             val job = scope.launch {
                 stateMutex.withLock {
                     if (!proxyUserCancelled) {
-                        startProxyOnlyLocked(settings, profile, useFreshScan)
+                        startProxyOnlyLocked(settings, profile, useFreshScan, isAutomaticRestart)
                     }
                 }
             }
@@ -485,9 +489,16 @@ class VpnController(
         }
     }
 
-    private suspend fun startProxyOnlyLocked(settings: AppSettings, profile: VpnProfile, useFreshScan: Boolean) {
+    private suspend fun startProxyOnlyLocked(
+        settings: AppSettings,
+        profile: VpnProfile,
+        useFreshScan: Boolean,
+        isAutomaticRestart: Boolean = false
+    ) {
         val connectStartMs = SystemClock.elapsedRealtime()
         val networkKey = ConnectivityHelper.currentNetworkKey(context)
+        val networkOperatorKey = ConnectivityHelper.currentNetworkOperatorKey(context)
+        val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(context)
         val outcome = try {
             orchestrator.startCoreAndProbe(
                 coreManager = proxyProcessManager,
@@ -497,7 +508,10 @@ class VpnController(
                 useFreshScan = useFreshScan,
                 isCancelled = { proxyUserCancelled },
                 onProbeProgress = { label -> updateSmartProbeStatus(label) },
-                verifyHttpsAfterCoreStart = false
+                verifyHttpsAfterCoreStart = false,
+                networkOperatorKey = networkOperatorKey,
+                hasGlobalIpv6 = hasGlobalIpv6,
+                isAutomaticRestart = isAutomaticRestart || useFreshScan
             )
         } catch (ce: CancellationException) {
             withContext(NonCancellable) {
@@ -509,7 +523,9 @@ class VpnController(
         when (outcome) {
             is CoreProbeOutcome.Ready -> {
                 val elapsedMs = SystemClock.elapsedRealtime() - connectStartMs
-                val effectiveCarrier = outcome.carrierLabel.ifBlank { profile.aetherProtocol.name }
+                val winningProfile = outcome.sessionProfile ?: profile
+                val effectiveCarrier = outcome.carrierLabel.ifBlank { winningProfile.aetherProtocol.name }
+                val activeSniValue = (outcome.sessionAttemptSpec?.sni ?: winningProfile.masqueSni).ifBlank { null }
                 val settings = settingsRepo.getSettings()
                 val activeProf = settingsRepo.getActiveProfile()
                 val isDerived = false
@@ -547,7 +563,8 @@ class VpnController(
                         state = VpnState.CONNECTED,
                         activeProfileName = profile.name,
                         activeRoute = outcome.route,
-                        activeProtocol = profile.aetherProtocol,
+                        activeProtocol = winningProfile.aetherProtocol,
+                        activeSni = activeSniValue,
                         activeTunEngine = TunEngineType.NONE,
                         pingMs = outcome.initialPingMs,
                         smartProbeStatus = null,
@@ -562,7 +579,7 @@ class VpnController(
                     )
                 }
                 notifySystemSurfaces()
-                startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, profile)
+                startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, winningProfile)
             }
             is CoreProbeOutcome.Failure -> {
                 handleProxyStopLocked(outcome.dropReason, outcome.errorMessage, outcome.suggestedFix)

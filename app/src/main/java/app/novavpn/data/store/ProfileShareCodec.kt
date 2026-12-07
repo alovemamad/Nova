@@ -42,6 +42,7 @@ object ProfileShareCodec {
         decoded.copy(
             id = UUID.randomUUID().toString(),
             name = decoded.name.ifBlank { "Imported Profile" },
+            masqueSni = decoded.masqueSni.trim(),
             updatedAtEpochMs = System.currentTimeMillis()
         )
     }

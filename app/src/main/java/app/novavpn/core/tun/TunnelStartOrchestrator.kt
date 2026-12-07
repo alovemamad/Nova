@@ -14,14 +14,17 @@ import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.CarrierHint
 import app.novavpn.domain.model.DropReason
+import app.novavpn.domain.model.MasqueIpVersion
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SmartAutoRouteScore
 import app.novavpn.domain.model.SuggestedFixAction
+import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.domain.validation.InputValidators
 import kotlinx.coroutines.delay
 import java.io.File
+import java.security.SecureRandom
 import java.util.Locale
 
 sealed class CoreProbeOutcome {
@@ -43,7 +46,9 @@ sealed class CoreProbeOutcome {
         val hedgeStatus: String = "no",
         val scanMs: Long = 0L,
         val validationMs: Long = 0L,
-        val winnerLabel: String = winningCandidate
+        val winnerLabel: String = winningCandidate,
+        val sessionProfile: VpnProfile? = null,
+        val sessionAttemptSpec: MasqueAttemptSpec? = null
     ) : CoreProbeOutcome()
 
     data class Failure(
@@ -55,12 +60,13 @@ sealed class CoreProbeOutcome {
 
 /**
  * 8VPN-aligned single-core tunnel orchestrator:
- * - Non-Smart-Auto routes run ONE core at a time (300s / 420s / 720s readiness budgets),
- *   3 attempts x 1s pause -> "No luck. Dropping everything and starting over with a fresh scan" ->
- *   3 fresh-scan attempts -> fail on initial connect or keep trying every 20s if the link had been up.
+ * - Non-Smart-Auto routes run ONE core at a time (300s / 420s / 720s readiness budgets).
+ *   For MASQUE routes, rotates SNI fallback list on H2 -> SNI list on H3 -> IPv6 (--dual / -6)
+ *   when global IPv6 is present -> fresh scan.
  * - Smart Auto runs a sequential list (MASQUE-H2, MASQUE-H3, WireGuard, Aether+Psiphon, Psiphon only, Tor),
- *   one core at a time, capped at 90s per candidate, remembering the working candidate first next time.
- * - No parallel hedged core and no pre-CONNECTED HTTPS gate.
+ *   one core at a time, capped at 90s per candidate, remembering the working candidate + SNI first next time.
+ * - Allocates a fresh random local port per attempt unless custom ports are user-fixed in Proxy-Only mode,
+ *   and never ends automatic restarts with PORT_CONFLICT.
  */
 class TunnelStartOrchestrator(
     private val settingsRepo: SettingsRepository,
@@ -68,7 +74,8 @@ class TunnelStartOrchestrator(
     private val geoRepo: GeoResourceRepository? = null,
     private val nowMsProvider: () -> Long = System::currentTimeMillis,
     private val elapsedMsProvider: () -> Long = { SystemClock.elapsedRealtime() },
-    private val delayFn: suspend (Long) -> Unit = { delay(it) }
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
+    private val randomPortProvider: (Set<Int>) -> Int = { excluded -> allocateRandomLocalPort(excluded) }
 ) {
     internal sealed class SmartCandidateResult {
         data class Success(
@@ -82,7 +89,8 @@ class TunnelStartOrchestrator(
             val connectElapsedMs: Long,
             val pingMs: Int?,
             val usedSavedEndpoint: Boolean,
-            val usedQuickCache: Boolean
+            val usedQuickCache: Boolean,
+            val effectiveProfile: VpnProfile? = null
         ) : SmartCandidateResult()
 
         data class MissingBinary(val binaryName: String, val expectedPath: String) : SmartCandidateResult()
@@ -112,6 +120,53 @@ class TunnelStartOrchestrator(
     internal interface SingleRouteBackend {
         suspend fun stopAll(killOrphans: Boolean = true)
         suspend fun runAttempt(useFreshScan: Boolean): SmartCandidateResult
+        suspend fun runAttemptWithSpec(
+            useFreshScan: Boolean,
+            attemptProfile: VpnProfile
+        ): SmartCandidateResult = runAttempt(useFreshScan)
+    }
+
+    private data class AttemptPortAllocation(
+        val socksPortOverride: Int?,
+        val httpPortOverride: Int?,
+        val internalChainPortOverride: Int?,
+        val allowAutoReplacePorts: Boolean
+    )
+
+    private fun allocateAttemptPorts(
+        settings: AppSettings,
+        isAutomaticRestart: Boolean,
+        previousPorts: MutableSet<Int>
+    ): AttemptPortAllocation {
+        val fixedProxyPorts = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
+        if (fixedProxyPorts) {
+            return AttemptPortAllocation(
+                socksPortOverride = null,
+                httpPortOverride = null,
+                internalChainPortOverride = null,
+                allowAutoReplacePorts = false
+            )
+        }
+        val socksPort = randomPortProvider(previousPorts)
+        previousPorts += socksPort
+        val httpPort = if (settings.vpnMode == VpnMode.PROXY_ONLY) {
+            randomPortProvider(previousPorts).also { previousPorts += it }
+        } else {
+            null
+        }
+        val defaultInternal = if (socksPort + 20 <= 65535) socksPort + 20 else socksPort - 20
+        val internalPort = if (defaultInternal !in previousPorts && defaultInternal in 1024..65535) {
+            defaultInternal
+        } else {
+            randomPortProvider(previousPorts)
+        }
+        previousPorts += internalPort
+        return AttemptPortAllocation(
+            socksPortOverride = socksPort,
+            httpPortOverride = httpPort,
+            internalChainPortOverride = internalPort,
+            allowAutoReplacePorts = true
+        )
     }
 
     suspend fun startCoreAndProbe(
@@ -127,7 +182,11 @@ class TunnelStartOrchestrator(
         onProbeProgress: (String) -> Unit,
         verifyHttpsAfterCoreStart: Boolean = false,
         allowCrossRouteFallback: Boolean = false,
-        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet(),
+        networkOperatorKey: String = networkKey,
+        hasGlobalIpv6: Boolean = false,
+        isAutomaticRestart: Boolean = false,
+        initialAttemptSpec: MasqueAttemptSpec? = null
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
 
@@ -144,11 +203,14 @@ class TunnelStartOrchestrator(
             )
         }
 
+        val usedAttemptPorts = mutableSetOf<Int>()
         if (profile.routeChain == RouteChain.SMART_AUTO) {
             val backend = createRealSmartAutoBackend(
                 coreManager = coreManager,
                 settings = settings,
                 compiledGeo = compiledGeo,
+                isAutomaticRestart = isAutomaticRestart,
+                usedAttemptPorts = usedAttemptPorts,
                 isCancelled = isCancelled
             )
             return executeSmartAuto(
@@ -164,7 +226,11 @@ class TunnelStartOrchestrator(
                 startOverallMs = startOverallMs,
                 isCancelled = isCancelled,
                 onProbeProgress = onProbeProgress,
-                excludedRoutesOnFailover = excludedRoutesOnFailover
+                excludedRoutesOnFailover = excludedRoutesOnFailover,
+                networkOperatorKey = networkOperatorKey,
+                hasGlobalIpv6 = hasGlobalIpv6,
+                isAutomaticRestart = isAutomaticRestart,
+                initialAttemptSpec = initialAttemptSpec
             )
         }
 
@@ -178,30 +244,51 @@ class TunnelStartOrchestrator(
                 coreManager.stopAll(killOrphans = killOrphans)
             }
 
-            override suspend fun runAttempt(useFreshScan: Boolean): SmartCandidateResult {
+            override suspend fun runAttempt(useFreshScan: Boolean): SmartCandidateResult =
+                runAttemptWithSpec(useFreshScan = useFreshScan, attemptProfile = profile)
+
+            override suspend fun runAttemptWithSpec(
+                useFreshScan: Boolean,
+                attemptProfile: VpnProfile
+            ): SmartCandidateResult {
                 val candidate = SmartAutoCandidate(
-                    route = profile.routeChain,
-                    protocol = profile.aetherProtocol,
-                    masqueOverH2 = profile.masqueOverH2,
-                    tlsFragment = profile.tlsFragment
+                    route = attemptProfile.routeChain,
+                    protocol = attemptProfile.aetherProtocol,
+                    masqueOverH2 = attemptProfile.masqueOverH2,
+                    tlsFragment = attemptProfile.tlsFragment
                 )
                 if (isCancelled()) {
                     return SmartCandidateResult.Failed(candidate, "Connection cancelled", DropReason.USER_DISCONNECTED, SuggestedFixAction.NONE)
                 }
-                val forceQuick = !useFreshScan && settings.preferLastGoodGateway && profile.customEndpoint.isBlank()
-                val planResult = AetherCommandBuilder.build(
+                val forceQuick = !useFreshScan && settings.preferLastGoodGateway && attemptProfile.customEndpoint.isBlank()
+                val portAlloc = allocateAttemptPorts(settings, isAutomaticRestart, usedAttemptPorts)
+
+                fun buildForPorts(
+                    socksPort: Int?,
+                    httpPort: Int?,
+                    internalChainPort: Int?
+                ): Result<BuiltLaunchPlan> = AetherCommandBuilder.build(
                     nativeDir = nativeDir,
                     workDir = workDir,
-                    profile = profile,
+                    profile = attemptProfile,
                     settings = settings,
-                    resolvedRoute = profile.routeChain,
+                    resolvedRoute = attemptProfile.routeChain,
                     useFreshScan = useFreshScan,
                     sessionAuth = null,
                     nonVpnDnsServers = nonVpnDns,
                     psiphonSlot = coreManager.psiphonSlot,
                     extraCompiledDirectRules = compiledGeo.directRules,
                     extraCompiledBlockRules = compiledGeo.blockRules,
-                    forceQuickReconnect = forceQuick
+                    forceQuickReconnect = forceQuick,
+                    socksPortOverride = socksPort,
+                    httpPortOverride = httpPort,
+                    internalChainPortOverride = internalChainPort
+                )
+
+                val planResult = buildForPorts(
+                    portAlloc.socksPortOverride,
+                    portAlloc.httpPortOverride,
+                    portAlloc.internalChainPortOverride
                 )
                 if (planResult.isFailure) {
                     return SmartCandidateResult.Failed(
@@ -218,16 +305,20 @@ class TunnelStartOrchestrator(
                         plan = plan,
                         bindHost = bindHost,
                         cleanupOrphans = true,
-                        debugConnections = settings.debugConnections
+                        debugConnections = settings.debugConnections,
+                        allowAutoReplacePorts = portAlloc.allowAutoReplacePorts,
+                        rebuildPlanWithPorts = { newSocks, newHttp, newInternal ->
+                            buildForPorts(newSocks, newHttp, newInternal)
+                        }
                     )
                 ) {
                     is CoreStartResult.Ready -> {
                         val elapsed = (elapsedMsProvider() - attemptStart).coerceAtLeast(1L)
-                        LogRepository.i("Timing", "Core ready (${profile.routeChain.name}) in ${elapsed}ms")
+                        LogRepository.i("Timing", "Core ready (${attemptProfile.routeChain.name}) in ${elapsed}ms")
                         SmartCandidateResult.Success(
                             candidate = candidate,
-                            route = profile.routeChain,
-                            plan = plan,
+                            route = attemptProfile.routeChain,
+                            plan = plan.copy(finalSocksPort = res.socksPort, finalHttpPort = res.httpPort),
                             socksPort = res.socksPort,
                             httpPort = res.httpPort,
                             auth = plan.sessionAuth,
@@ -235,7 +326,8 @@ class TunnelStartOrchestrator(
                             connectElapsedMs = elapsed,
                             pingMs = null,
                             usedSavedEndpoint = false,
-                            usedQuickCache = forceQuick
+                            usedQuickCache = forceQuick,
+                            effectiveProfile = attemptProfile
                         )
                     }
                     is CoreStartResult.MissingBinary -> SmartCandidateResult.MissingBinary(res.binaryName, res.expectedPath)
@@ -261,7 +353,12 @@ class TunnelStartOrchestrator(
             isNetworkOnline = isNetworkOnline,
             waitForOnline = waitForOnline,
             isCancelled = isCancelled,
-            onProbeProgress = onProbeProgress
+            onProbeProgress = onProbeProgress,
+            settings = settings,
+            networkOperatorKey = networkOperatorKey,
+            hasGlobalIpv6 = hasGlobalIpv6,
+            isAutomaticRestart = isAutomaticRestart,
+            initialAttemptSpec = initialAttemptSpec
         )
     }
 
@@ -276,16 +373,49 @@ class TunnelStartOrchestrator(
         isNetworkOnline: () -> Boolean = { true },
         waitForOnline: suspend () -> Unit = {},
         isCancelled: () -> Boolean,
-        onProbeProgress: (String) -> Unit
+        onProbeProgress: (String) -> Unit,
+        settings: AppSettings = AppSettings(),
+        networkOperatorKey: String = networkKey,
+        hasGlobalIpv6: Boolean = false,
+        isAutomaticRestart: Boolean = false,
+        initialAttemptSpec: MasqueAttemptSpec? = null
     ): CoreProbeOutcome {
+        val usesLadder = MasqueFallbackLadder.usesMasqueLadder(profile.routeChain, profile.aetherProtocol)
+        val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
         var cycleIndex = 0
         var cycleFreshScan = useFreshScan
+        var activeLearnedCombo = if (usesLadder) settings.learnedMasqueCombos[networkOperatorKey] else null
         var lastError = "Failed to establish tunnel core"
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
 
         while (true) {
-            for (attempt in 1..ATTEMPTS_PER_CYCLE) {
+            val steps: List<MasqueAttemptSpec> = if (usesLadder) {
+                val baseSeq = MasqueFallbackLadder.buildSequence(
+                    profile = profile,
+                    fallbackList = settings.sniFallbackList,
+                    hasGlobalIpv6 = hasGlobalIpv6,
+                    learnedCombo = if (cycleIndex == 0) activeLearnedCombo else null,
+                    initialFreshScan = cycleFreshScan
+                )
+                if (cycleIndex == 0 && initialAttemptSpec != null) {
+                    listOf(initialAttemptSpec) + baseSeq.filterNot { it.matchesCombo(initialAttemptSpec) }
+                } else {
+                    baseSeq
+                }
+            } else {
+                val baseSpec = MasqueAttemptSpec(
+                    sni = profile.masqueSni.trim(),
+                    masqueOverH2 = profile.masqueOverH2,
+                    ipVersion = MasqueFallbackLadder.baseIpVersion(profile),
+                    useFreshScan = cycleFreshScan
+                )
+                List(ATTEMPTS_PER_CYCLE) { baseSpec }
+            }
+
+            val totalAttempts = steps.size.coerceAtLeast(1)
+            for ((index, step) in steps.withIndex()) {
+                val attemptNum = index + 1
                 if (isCancelled()) {
                     return CoreProbeOutcome.Failure(
                         DropReason.USER_DISCONNECTED,
@@ -305,25 +435,48 @@ class TunnelStartOrchestrator(
                     }
                 }
 
-                val modeLabel = if (cycleFreshScan) "fresh scan" else "quick reconnect"
+                val attemptFresh = cycleFreshScan || step.useFreshScan
+                val attemptProfile = if (usesLadder) step.applyToProfile(profile) else profile
+                val carrierTag = step.carrierTag(attemptProfile.aetherProtocol, attemptProfile.routeChain)
+                val sniLabel = step.sni.ifEmpty { "default" }
+                val modeLabel = if (attemptFresh) "fresh scan" else "quick reconnect"
+
                 LogRepository.i(
                     "TunnelStart",
-                    "Starting core, attempt $attempt of $ATTEMPTS_PER_CYCLE ($modeLabel)"
+                    "attempt $attemptNum/$totalAttempts: sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} ($modeLabel)"
                 )
-                onProbeProgress("${profile.routeChain.name} ($attempt/$ATTEMPTS_PER_CYCLE)…")
+                if (index > 0 && usesLadder) {
+                    LogRepository.i(
+                        "TunnelStart",
+                        "ladder rotate $attemptNum/$totalAttempts: trying sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag}"
+                    )
+                }
+                onProbeProgress("${profile.routeChain.name} ($attemptNum/$totalAttempts · $sniLabel)…")
 
-                when (val res = backend.runAttempt(useFreshScan = cycleFreshScan)) {
+                when (val res = backend.runAttemptWithSpec(useFreshScan = attemptFresh, attemptProfile = attemptProfile)) {
                     is SmartCandidateResult.Success -> {
-                        val carrierDesc = describeCarrier(res.route, profile)
+                        val winningProfile = res.effectiveProfile ?: attemptProfile
+                        val carrierDesc = describeCarrier(res.route, winningProfile)
                         val totalPhaseMs = (elapsedMsProvider() - startOverallMs).coerceAtLeast(0L)
                         LogRepository.i("Timing", "Total core phase completed in ${totalPhaseMs}ms")
                         val activeEp = res.detectedEndpoint
                         val nowEpochMs = nowMsProvider()
                         runCatching {
                             settingsRepo.updateSettings { s ->
+                                val nextCombos = if (usesLadder) {
+                                    LearnedComboPolicy.recordSuccess(
+                                        existing = s.learnedMasqueCombos,
+                                        networkOperatorKey = networkOperatorKey,
+                                        spec = step,
+                                        nowMs = nowEpochMs
+                                    )
+                                } else {
+                                    s.learnedMasqueCombos
+                                }
                                 s.copy(
+                                    learnedMasqueCombos = nextCombos,
                                     lastKnownGoodEndpoint = activeEp ?: s.lastKnownGoodEndpoint,
-                                    lastKnownGoodEndpointProtocol = if (activeEp != null) profile.aetherProtocol else s.lastKnownGoodEndpointProtocol,
+                                    lastKnownGoodEndpointProtocol = if (activeEp != null) winningProfile.aetherProtocol else s.lastKnownGoodEndpointProtocol,
                                     lastKnownGoodEndpointNetworkKey = if (activeEp != null) networkKey else s.lastKnownGoodEndpointNetworkKey,
                                     lastKnownGoodEndpointSavedAtMs = if (activeEp != null) nowEpochMs else s.lastKnownGoodEndpointSavedAtMs,
                                     lastSuccessfulNetworkKey = networkKey,
@@ -332,6 +485,12 @@ class TunnelStartOrchestrator(
                                     lastCoreReadyMs = res.connectElapsedMs
                                 )
                             }
+                        }
+                        if (usesLadder) {
+                            LogRepository.i(
+                                "TunnelStart",
+                                "learned: sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} net=$networkOperatorKey"
+                            )
                         }
                         return CoreProbeOutcome.Ready(
                             route = res.route,
@@ -349,7 +508,9 @@ class TunnelStartOrchestrator(
                             hedgeStatus = "no",
                             scanMs = res.connectElapsedMs,
                             validationMs = 0L,
-                            winnerLabel = "${res.route.name}/$carrierDesc/$modeLabel"
+                            winnerLabel = "${res.route.name}/$carrierDesc/$modeLabel",
+                            sessionProfile = winningProfile,
+                            sessionAttemptSpec = step
                         )
                     }
                     is SmartCandidateResult.MissingBinary -> {
@@ -360,20 +521,50 @@ class TunnelStartOrchestrator(
                         )
                     }
                     is SmartCandidateResult.PortConflict -> {
-                        return CoreProbeOutcome.Failure(
-                            dropReason = DropReason.PORT_CONFLICT,
-                            errorMessage = "Local port ${res.port} is already in use by another process.",
-                            suggestedFix = SuggestedFixAction.RESET_PORTS
-                        )
+                        if (allowFixedPortError) {
+                            return CoreProbeOutcome.Failure(
+                                dropReason = DropReason.PORT_CONFLICT,
+                                errorMessage = "Custom local port ${res.port} is already in use by another process.",
+                                suggestedFix = SuggestedFixAction.NONE
+                            )
+                        }
+                        LogRepository.w("TunnelStart", "Port ${res.port} busy on attempt $attemptNum/$totalAttempts; retrying with fresh port")
+                        lastError = "Local port ${res.port} busy; retrying with fresh port"
+                        lastDropReason = DropReason.CORE_EXITED
+                        lastSuggestedFix = SuggestedFixAction.NONE
+                        if (attemptNum < totalAttempts && !isCancelled()) {
+                            delayFn(RETRY_PAUSE_MS)
+                        }
                     }
                     is SmartCandidateResult.Failed -> {
                         lastError = res.reason
                         lastDropReason = res.dropReason
                         lastSuggestedFix = res.suggestedFix
+                        if (usesLadder && activeLearnedCombo != null) {
+                            val learnedSpec = MasqueAttemptSpec(
+                                sni = activeLearnedCombo.sni,
+                                masqueOverH2 = activeLearnedCombo.masqueOverH2,
+                                ipVersion = activeLearnedCombo.ipVersion
+                            )
+                            if (step.matchesCombo(learnedSpec)) {
+                                var updatedMap = settings.learnedMasqueCombos
+                                runCatching {
+                                    settingsRepo.updateSettings { s ->
+                                        updatedMap = LearnedComboPolicy.recordFailure(
+                                            existing = s.learnedMasqueCombos,
+                                            networkOperatorKey = networkOperatorKey,
+                                            failedSpec = step
+                                        )
+                                        s.copy(learnedMasqueCombos = updatedMap)
+                                    }
+                                }
+                                activeLearnedCombo = updatedMap[networkOperatorKey]
+                            }
+                        }
                         if (res.dropReason == DropReason.INVALID_CONFIG) {
                             return CoreProbeOutcome.Failure(lastDropReason, lastError, lastSuggestedFix)
                         }
-                        if (attempt < ATTEMPTS_PER_CYCLE && !isCancelled()) {
+                        if (attemptNum < totalAttempts && !isCancelled()) {
                             delayFn(RETRY_PAUSE_MS)
                         }
                     }
@@ -434,6 +625,8 @@ class TunnelStartOrchestrator(
         coreManager: CoreProcessManager,
         settings: AppSettings,
         compiledGeo: GeoDatParser.CompiledProfileGeoRules,
+        isAutomaticRestart: Boolean,
+        usedAttemptPorts: MutableSet<Int>,
         isCancelled: () -> Boolean
     ): SmartAutoBackend {
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
@@ -479,7 +672,12 @@ class TunnelStartOrchestrator(
                     ) ?: compiledGeo
                 }
 
-                val planResult = AetherCommandBuilder.build(
+                val portAlloc = allocateAttemptPorts(settings, isAutomaticRestart, usedAttemptPorts)
+                fun buildForPorts(
+                    socksPort: Int?,
+                    httpPort: Int?,
+                    internalChainPort: Int?
+                ): Result<BuiltLaunchPlan> = AetherCommandBuilder.build(
                     nativeDir = nativeDir,
                     workDir = mainWorkDir,
                     profile = candidateProfile,
@@ -491,8 +689,17 @@ class TunnelStartOrchestrator(
                     psiphonSlot = coreManager.psiphonSlot,
                     extraCompiledDirectRules = candidateGeo.directRules,
                     extraCompiledBlockRules = candidateGeo.blockRules,
-                    forceQuickReconnect = useQuickCache && profile.customEndpoint.isBlank(),
-                    readinessTimeoutOverrideMs = readinessTimeoutOverrideMs
+                    forceQuickReconnect = useQuickCache && candidateProfile.customEndpoint.isBlank(),
+                    readinessTimeoutOverrideMs = readinessTimeoutOverrideMs,
+                    socksPortOverride = socksPort,
+                    httpPortOverride = httpPort,
+                    internalChainPortOverride = internalChainPort
+                )
+
+                val planResult = buildForPorts(
+                    portAlloc.socksPortOverride,
+                    portAlloc.httpPortOverride,
+                    portAlloc.internalChainPortOverride
                 )
                 if (planResult.isFailure) {
                     return SmartCandidateResult.Failed(
@@ -510,7 +717,11 @@ class TunnelStartOrchestrator(
                         plan = plan,
                         bindHost = bindHost,
                         cleanupOrphans = true,
-                        debugConnections = settings.debugConnections
+                        debugConnections = settings.debugConnections,
+                        allowAutoReplacePorts = portAlloc.allowAutoReplacePorts,
+                        rebuildPlanWithPorts = { newSocks, newHttp, newInternal ->
+                            buildForPorts(newSocks, newHttp, newInternal)
+                        }
                     )
                 ) {
                     is CoreStartResult.Ready -> {
@@ -519,7 +730,7 @@ class TunnelStartOrchestrator(
                         SmartCandidateResult.Success(
                             candidate = candidate,
                             route = candidate.route,
-                            plan = plan,
+                            plan = plan.copy(finalSocksPort = res.socksPort, finalHttpPort = res.httpPort),
                             socksPort = res.socksPort,
                             httpPort = res.httpPort,
                             auth = plan.sessionAuth,
@@ -527,7 +738,8 @@ class TunnelStartOrchestrator(
                             connectElapsedMs = coreElapsed,
                             pingMs = null,
                             usedSavedEndpoint = false,
-                            usedQuickCache = useQuickCache
+                            usedQuickCache = useQuickCache,
+                            effectiveProfile = candidateProfile
                         )
                     }
                     is CoreStartResult.TimedOut -> SmartCandidateResult.Failed(
@@ -556,9 +768,14 @@ class TunnelStartOrchestrator(
         startOverallMs: Long,
         isCancelled: () -> Boolean,
         onProbeProgress: (String) -> Unit,
-        excludedRoutesOnFailover: Set<RouteChain> = emptySet()
+        excludedRoutesOnFailover: Set<RouteChain> = emptySet(),
+        networkOperatorKey: String = networkKey,
+        hasGlobalIpv6: Boolean = false,
+        isAutomaticRestart: Boolean = false,
+        initialAttemptSpec: MasqueAttemptSpec? = null
     ): CoreProbeOutcome {
         val nowMs = nowMsProvider()
+        val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
         val hasPsiphon = backend.hasPsiphonBinary()
         val hasTor = backend.hasTorBinary()
         val pool = SmartAutoScorer.buildCandidatePool(profile, hasPsiphon = hasPsiphon, hasTor = hasTor)
@@ -571,6 +788,15 @@ class TunnelStartOrchestrator(
                 rankedRaw.filter { it.route in excludedRoutesOnFailover }
         }
 
+        val learnedCombo = settings.learnedMasqueCombos[networkOperatorKey]
+        val primarySni = (initialAttemptSpec?.sni ?: learnedCombo?.sni ?: profile.masqueSni).trim()
+        val sanitizedFallback = settings.sniFallbackList
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && InputValidators.validateMasqueSni(it, allowEmpty = false).isValid }
+            .distinct()
+            .ifEmpty { VpnProfile.DEFAULT_SNI_FALLBACK_LIST }
+        val extraFallbackSnis = sanitizedFallback.filterNot { it == primarySni }
+
         val rememberedWinner = SmartAutoScorer.selectBestNonDemotedFastCandidate(ranked, networkScores, nowMs)
         var forceFreshAll = useFreshScan
         val alternativesTried = mutableListOf<String>()
@@ -578,109 +804,198 @@ class TunnelStartOrchestrator(
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
 
-        while (true) {
-            for (candidate in ranked) {
+        suspend fun runCandidateAttempt(
+            candidate: SmartAutoCandidate,
+            attemptProfile: VpnProfile,
+            step: MasqueAttemptSpec,
+            attemptIndex: Int,
+            totalPlanned: Int
+        ): CoreProbeOutcome? {
+            if (isCancelled()) {
+                return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
+            }
+            if (!isNetworkOnline()) {
+                onProbeProgress("Waiting for network…")
+                waitForOnline()
                 if (isCancelled()) {
                     return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
                 }
-                if (!isNetworkOnline()) {
-                    onProbeProgress("Waiting for network…")
-                    waitForOnline()
-                    if (isCancelled()) {
-                        return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
-                    }
+            }
+
+            val candidateCapMs = minOf(
+                AetherCommandBuilder.readinessTimeoutForRoute(candidate.route),
+                SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS
+            )
+            val tryQuickFirst = !forceFreshAll &&
+                candidate == rememberedWinner &&
+                attemptProfile.customEndpoint.isBlank() &&
+                settings.preferLastGoodGateway
+
+            val quickFlagsToTry = if (tryQuickFirst) listOf(true, false) else listOf(false)
+            var candidateFailed = false
+
+            for (useQuick in quickFlagsToTry) {
+                if (isCancelled()) {
+                    return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
                 }
-
-                val candidateCapMs = minOf(
-                    AetherCommandBuilder.readinessTimeoutForRoute(candidate.route),
-                    SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS
+                val modeTag = if (useQuick) "quick reconnect" else "fresh scan"
+                val carrierTag = step.carrierTag(candidate.protocol, candidate.route)
+                val sniLabel = step.sni.ifEmpty { "default" }
+                LogRepository.i(
+                    "SmartAuto",
+                    "attempt $attemptIndex/$totalPlanned: ${candidate.label} sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} ($modeTag, timeout=${candidateCapMs / 1000}s)"
                 )
-                val tryQuickFirst = !forceFreshAll &&
-                    candidate == rememberedWinner &&
-                    profile.customEndpoint.isBlank() &&
-                    settings.preferLastGoodGateway
+                onProbeProgress("Trying: ${candidate.label}…")
 
-                val quickFlagsToTry = if (tryQuickFirst) listOf(true, false) else listOf(false)
-                var candidateFailed = false
-
-                for (useQuick in quickFlagsToTry) {
-                    if (isCancelled()) {
-                        return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
-                    }
-                    val modeTag = if (useQuick) "quick reconnect" else "fresh scan"
-                    LogRepository.i("SmartAuto", "Starting ${candidate.label} ($modeTag, timeout=${candidateCapMs / 1000}s)")
-                    onProbeProgress("Trying: ${candidate.label}…")
-
-                    when (
-                        val res = backend.runCandidate(
+                when (
+                    val res = backend.runCandidate(
+                        candidate = candidate,
+                        profile = attemptProfile,
+                        useQuickCache = useQuick,
+                        readinessTimeoutOverrideMs = candidateCapMs
+                    )
+                ) {
+                    is SmartCandidateResult.Success -> {
+                        val elapsedSec = String.format(Locale.US, "%.1f", res.connectElapsedMs / 1000.0)
+                        networkScores = SmartAutoScorer.recordSuccess(
+                            existing = networkScores,
                             candidate = candidate,
-                            profile = profile,
-                            useQuickCache = useQuick,
-                            readinessTimeoutOverrideMs = candidateCapMs
+                            connectTimeMs = res.connectElapsedMs,
+                            probeLatencyMs = res.pingMs ?: 120,
+                            nowMs = nowMs
                         )
-                    ) {
-                        is SmartCandidateResult.Success -> {
-                            val elapsedSec = String.format(Locale.US, "%.1f", res.connectElapsedMs / 1000.0)
-                            networkScores = SmartAutoScorer.recordSuccess(
-                                existing = networkScores,
-                                candidate = candidate,
-                                connectTimeMs = res.connectElapsedMs,
-                                probeLatencyMs = res.pingMs ?: 120,
-                                nowMs = nowMs
-                            )
-                            val scoreVal = SmartAutoScorer.computeScore(
-                                networkScores.firstOrNull { candidate.matches(it) },
-                                nowMs
-                            )
-                            val why = SmartAutoScorer.formatDecisionReason(
-                                winner = candidate,
-                                modeLabel = if (useQuick) "cached ${elapsedSec}s" else "sequential ${elapsedSec}s",
-                                score = scoreVal,
-                                alternativesTried = alternativesTried
-                            )
-                            return finalizeSuccess(
-                                result = res,
-                                profile = profile,
-                                networkKey = networkKey,
-                                updatedNetworkScores = networkScores,
-                                compiledGeo = compiledGeo,
-                                smartAutoDecisionReason = why,
-                                smartAutoScore = scoreVal,
-                                startOverallMs = startOverallMs,
-                                winnerSource = if (useQuick) "cached" else "scan"
-                            )
-                        }
-                        is SmartCandidateResult.MissingBinary -> {
+                        val scoreVal = SmartAutoScorer.computeScore(
+                            networkScores.firstOrNull { candidate.matches(it) },
+                            nowMs
+                        )
+                        val why = SmartAutoScorer.formatDecisionReason(
+                            winner = candidate,
+                            modeLabel = if (useQuick) "cached ${elapsedSec}s" else "sequential ${elapsedSec}s",
+                            score = scoreVal,
+                            alternativesTried = alternativesTried
+                        )
+                        return finalizeSuccess(
+                            result = res,
+                            profile = attemptProfile,
+                            attemptSpec = step,
+                            networkKey = networkKey,
+                            networkOperatorKey = networkOperatorKey,
+                            updatedNetworkScores = networkScores,
+                            compiledGeo = compiledGeo,
+                            smartAutoDecisionReason = why,
+                            smartAutoScore = scoreVal,
+                            startOverallMs = startOverallMs,
+                            winnerSource = if (useQuick) "cached" else "scan"
+                        )
+                    }
+                    is SmartCandidateResult.MissingBinary -> {
+                        return CoreProbeOutcome.Failure(
+                            dropReason = DropReason.MISSING_BINARY,
+                            errorMessage = "Native binary missing: ${res.binaryName} (${res.expectedPath}).",
+                            suggestedFix = SuggestedFixAction.NONE
+                        )
+                    }
+                    is SmartCandidateResult.PortConflict -> {
+                        if (allowFixedPortError) {
                             return CoreProbeOutcome.Failure(
-                                dropReason = DropReason.MISSING_BINARY,
-                                errorMessage = "Native binary missing: ${res.binaryName} (${res.expectedPath}).",
+                                dropReason = DropReason.PORT_CONFLICT,
+                                errorMessage = "Custom local port ${res.port} is already in use by another process.",
                                 suggestedFix = SuggestedFixAction.NONE
                             )
                         }
-                        is SmartCandidateResult.PortConflict -> {
-                            return CoreProbeOutcome.Failure(
-                                dropReason = DropReason.PORT_CONFLICT,
-                                errorMessage = "Local port ${res.port} is already in use by another process.",
-                                suggestedFix = SuggestedFixAction.RESET_PORTS
-                            )
-                        }
-                        is SmartCandidateResult.Failed -> {
-                            lastError = res.reason
-                            lastDropReason = res.dropReason
-                            lastSuggestedFix = res.suggestedFix
-                            candidateFailed = true
-                            backend.stopAll(killOrphans = true)
-                        }
+                        lastError = "Local port ${res.port} busy; retrying with fresh port"
+                        lastDropReason = DropReason.CORE_EXITED
+                        lastSuggestedFix = SuggestedFixAction.NONE
+                        candidateFailed = true
+                        backend.stopAll(killOrphans = true)
+                    }
+                    is SmartCandidateResult.Failed -> {
+                        lastError = res.reason
+                        lastDropReason = res.dropReason
+                        lastSuggestedFix = res.suggestedFix
+                        candidateFailed = true
+                        backend.stopAll(killOrphans = true)
                     }
                 }
+            }
 
-                if (candidateFailed) {
-                    alternativesTried += "${candidate.label} (failed)"
-                    networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
-                    if (!isCancelled()) {
-                        delayFn(RETRY_PAUSE_MS)
+            if (candidateFailed) {
+                alternativesTried += "${candidate.label} (failed)"
+                networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
+                if (learnedCombo != null && MasqueFallbackLadder.usesMasqueLadder(candidate.route, candidate.protocol)) {
+                    val learnedSpec = MasqueAttemptSpec(learnedCombo.sni, learnedCombo.masqueOverH2, learnedCombo.ipVersion)
+                    if (step.matchesCombo(learnedSpec)) {
+                        runCatching {
+                            settingsRepo.updateSettings { s ->
+                                s.copy(
+                                    learnedMasqueCombos = LearnedComboPolicy.recordFailure(
+                                        existing = s.learnedMasqueCombos,
+                                        networkOperatorKey = networkOperatorKey,
+                                        failedSpec = step
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
+                if (!isCancelled()) {
+                    delayFn(RETRY_PAUSE_MS)
+                }
+            }
+            return null
+        }
+
+        while (true) {
+            val primaryIpVersion = initialAttemptSpec?.ipVersion
+                ?: learnedCombo?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || hasGlobalIpv6 }
+                ?: MasqueFallbackLadder.baseIpVersion(profile)
+            val pass1Steps = ranked.map { cand ->
+                val isMasque = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol)
+                val step = MasqueAttemptSpec(
+                    sni = if (isMasque) primarySni else profile.masqueSni.trim(),
+                    masqueOverH2 = cand.masqueOverH2,
+                    ipVersion = if (isMasque) primaryIpVersion else MasqueFallbackLadder.baseIpVersion(profile),
+                    useFreshScan = forceFreshAll
+                )
+                val candProf = if (isMasque) {
+                    step.applyToProfile(profile.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment))
+                } else {
+                    profile.copy(aetherProtocol = cand.protocol, masqueOverH2 = cand.masqueOverH2, tlsFragment = cand.tlsFragment)
+                }
+                Triple(cand, candProf, step)
+            }
+
+            val masqueH2Cand = ranked.firstOrNull { MasqueFallbackLadder.usesMasqueLadder(it.route, it.protocol) && it.masqueOverH2 }
+            val masqueH3Cand = ranked.firstOrNull { MasqueFallbackLadder.usesMasqueLadder(it.route, it.protocol) && !it.masqueOverH2 }
+            val extraLadderSteps = buildList {
+                // Alternate SNIs on H2 then H3 after primary pass fails
+                masqueH2Cand?.let { cand ->
+                    extraFallbackSnis.forEach { sni ->
+                        val step = MasqueAttemptSpec(sni, masqueOverH2 = true, ipVersion = MasqueIpVersion.V4, useFreshScan = forceFreshAll)
+                        add(Triple(cand, step.applyToProfile(profile.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
+                    }
+                }
+                masqueH3Cand?.let { cand ->
+                    extraFallbackSnis.forEach { sni ->
+                        val step = MasqueAttemptSpec(sni, masqueOverH2 = false, ipVersion = MasqueIpVersion.V4, useFreshScan = forceFreshAll)
+                        add(Triple(cand, step.applyToProfile(profile.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
+                    }
+                }
+                // IPv6 --dual and -6 when device has a global IPv6 address
+                if (hasGlobalIpv6 && masqueH2Cand != null) {
+                    listOf(MasqueIpVersion.DUAL, MasqueIpVersion.V6).forEach { ipVer ->
+                        val step = MasqueAttemptSpec(profile.masqueSni.trim(), masqueOverH2 = true, ipVersion = ipVer, useFreshScan = forceFreshAll)
+                        add(Triple(masqueH2Cand, step.applyToProfile(profile.copy(aetherProtocol = masqueH2Cand.protocol, tlsFragment = masqueH2Cand.tlsFragment)), step))
+                    }
+                }
+            }
+
+            val allAttempts = pass1Steps + extraLadderSteps
+            val totalPlanned = allAttempts.size.coerceAtLeast(1)
+            for ((idx, entry) in allAttempts.withIndex()) {
+                val (cand, candProf, step) = entry
+                val outcome = runCandidateAttempt(cand, candProf, step, idx + 1, totalPlanned)
+                if (outcome != null) return outcome
             }
 
             if (isCancelled()) {
@@ -717,7 +1032,9 @@ class TunnelStartOrchestrator(
     private suspend fun finalizeSuccess(
         result: SmartCandidateResult.Success,
         profile: VpnProfile,
+        attemptSpec: MasqueAttemptSpec,
         networkKey: String,
+        networkOperatorKey: String,
         updatedNetworkScores: List<SmartAutoRouteScore>,
         compiledGeo: GeoDatParser.CompiledProfileGeoRules,
         smartAutoDecisionReason: String,
@@ -738,11 +1055,23 @@ class TunnelStartOrchestrator(
         val carrierKey = "$networkKey:${candidateProfile.aetherProtocol.name}"
         val activeEp = result.detectedEndpoint
         val carrierDesc = describeCarrier(result.route, candidateProfile)
+        val isMasque = MasqueFallbackLadder.usesMasqueLadder(result.route, candidateProfile.aetherProtocol)
 
         var latestSettings = AppSettings()
         runCatching {
             settingsRepo.updateSettings { s ->
+                val nextCombos = if (isMasque) {
+                    LearnedComboPolicy.recordSuccess(
+                        existing = s.learnedMasqueCombos,
+                        networkOperatorKey = networkOperatorKey,
+                        spec = attemptSpec,
+                        nowMs = nowEpochMs
+                    )
+                } else {
+                    s.learnedMasqueCombos
+                }
                 s.copy(
+                    learnedMasqueCombos = nextCombos,
                     bestRoutePerNetwork = s.bestRoutePerNetwork + (networkKey to result.route),
                     bestCarrierPerNetwork = s.bestCarrierPerNetwork + (
                         carrierKey to CarrierHint(
@@ -762,6 +1091,12 @@ class TunnelStartOrchestrator(
                     lastCoreReadyMs = result.connectElapsedMs
                 ).also { latestSettings = it }
             }
+        }
+        if (isMasque) {
+            LogRepository.i(
+                "SmartAuto",
+                "learned: sni=${attemptSpec.sni.ifEmpty { "default" }} carrier=${attemptSpec.carrierTag(candidateProfile.aetherProtocol, result.route)} ip=${attemptSpec.ipVersion.logTag} net=$networkOperatorKey"
+            )
         }
 
         val winningCompiledGeo = if (result.route == profile.routeChain) {
@@ -793,7 +1128,9 @@ class TunnelStartOrchestrator(
             hedgeStatus = "no",
             scanMs = result.connectElapsedMs,
             validationMs = 0L,
-            winnerLabel = "${result.route.name}/$carrierDesc/$winnerSource"
+            winnerLabel = "${result.route.name}/$carrierDesc/$winnerSource",
+            sessionProfile = candidateProfile,
+            sessionAttemptSpec = attemptSpec
         )
     }
 
@@ -802,6 +1139,15 @@ class TunnelStartOrchestrator(
         const val RETRY_PAUSE_MS = 1_000L
         const val KEEP_TRYING_WAIT_MS = 20_000L
         const val SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS = 90_000L
+        private val portRng = SecureRandom()
+
+        fun allocateRandomLocalPort(excluded: Set<Int> = emptySet()): Int {
+            repeat(64) {
+                val p = 20000 + portRng.nextInt(30000)
+                if (p !in excluded) return p
+            }
+            return (20000..49999).firstOrNull { it !in excluded } ?: 24808
+        }
 
         internal fun describeCarrier(route: RouteChain, profile: VpnProfile): String {
             if (route == RouteChain.PSIPHON_ONLY) return "PSIPHON"

@@ -196,6 +196,20 @@ object DropCarrierPolicy {
     }
 }
 
+object StallDetector {
+    const val STALL_NO_RX_MS = 15_000L
+    const val STALL_PROBE_FAILURES = 2
+
+    fun shouldTriggerStall(
+        nowMs: Long,
+        lastRxAtMs: Long,
+        consecutiveProbeFailures: Int
+    ): Boolean {
+        val elapsedNoRxMs = (nowMs - lastRxAtMs).coerceAtLeast(0L)
+        return elapsedNoRxMs >= STALL_NO_RX_MS && consecutiveProbeFailures >= STALL_PROBE_FAILURES
+    }
+}
+
 sealed class TunFailoverDecision {
     data class SwitchTo(
         val targetEngine: TunEngineType,
@@ -331,6 +345,7 @@ object SettingsReconnectPolicy {
                     oldProfile.aetherProtocol != newProfile.aetherProtocol ||
                     oldProfile.obfuscation != newProfile.obfuscation ||
                     oldProfile.masqueOverH2 != newProfile.masqueOverH2 ||
+                    oldProfile.masqueSni != newProfile.masqueSni ||
                     oldProfile.tlsFragment != newProfile.tlsFragment ||
                     oldProfile.customEndpoint != newProfile.customEndpoint ||
                     oldProfile.upstreamProxyUri != newProfile.upstreamProxyUri ||

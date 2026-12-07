@@ -216,12 +216,29 @@ data class CarrierHint(
 )
 
 @Serializable
+enum class MasqueIpVersion(val cliFlag: String, val logTag: String) {
+    V4("-4", "4"),
+    DUAL("--dual", "dual"),
+    V6("-6", "6")
+}
+
+@Serializable
+data class LearnedMasqueCombo(
+    val sni: String,
+    val masqueOverH2: Boolean,
+    val ipVersion: MasqueIpVersion = MasqueIpVersion.V4,
+    val consecutiveFailures: Int = 0,
+    val lastWorkedAtMs: Long = 0L
+)
+
+@Serializable
 data class VpnProfile(
     val id: String,
     val name: String,
     val routeChain: RouteChain = RouteChain.SMART_AUTO,
     val aetherProtocol: AetherProtocol = AetherProtocol.MASQUE,
     val masqueOverH2: Boolean = true,
+    val masqueSni: String = DEFAULT_MASQUE_SNI,
     val tlsFragment: Boolean = false,
     val customEndpoint: String = "",
     val scanLevel: Int = DEFAULT_SCAN_LEVEL, // 1 = Turbo, 2 = Balanced, 3 = Thorough
@@ -250,6 +267,14 @@ data class VpnProfile(
         get() = !requiresCountry || id == PRESET_AETHER_ID
 
     companion object {
+        const val DEFAULT_MASQUE_SNI = "chatgpt.com"
+        const val LEGACY_DEFAULT_SNI = "www.cloudflare.com"
+        const val ALT_MASQUE_SNI = "consumer-masque.cloudflareclient.com"
+        val DEFAULT_SNI_FALLBACK_LIST = listOf(
+            DEFAULT_MASQUE_SNI,
+            LEGACY_DEFAULT_SNI,
+            ALT_MASQUE_SNI
+        )
         const val DEFAULT_VALIDATE_SECS = 8
         /** Value shipped in v1.0.5 and persisted for existing users; migrated to [DEFAULT_VALIDATE_SECS]. */
         const val LEGACY_VALIDATE_SECS = 5
@@ -294,9 +319,12 @@ data class AppSettings(
     val localSocksPort: Int = 24808,
     val localHttpPort: Int = 24809,
     val portsInitialized: Boolean = false,
+    val customPortsFixed: Boolean = false,
     val shareProxyOnLan: Boolean = false,
     val preferLastGoodGateway: Boolean = true,
     val freshAfterDrop: Boolean = true,
+    val sniFallbackList: List<String> = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+    val learnedMasqueCombos: Map<String, LearnedMasqueCombo> = emptyMap(),
     val autoConnect: AutoConnectSettings = AutoConnectSettings(),
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val dynamicColor: Boolean = false,
@@ -336,7 +364,7 @@ data class AppSettings(
     val tourCompleted: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 13
+        const val CURRENT_SCHEMA_VERSION = 14
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }
@@ -361,6 +389,7 @@ data class VpnRuntimeStatus(
     val activeProfileName: String = "Nova Smart",
     val activeRoute: RouteChain = RouteChain.AETHER,
     val activeProtocol: AetherProtocol = AetherProtocol.MASQUE,
+    val activeSni: String? = null,
     val activeTunEngine: TunEngineType = TunEngineType.NONE,
     val uptimeSeconds: Long = 0L,
     val pingMs: Int? = null,

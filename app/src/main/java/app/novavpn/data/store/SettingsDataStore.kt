@@ -149,6 +149,7 @@ object SettingsMigrator {
                     localHttpPort = safeHttp,
                     portsInitialized = true,
                     freshAfterDrop = if (version < 13) true else decoded.freshAfterDrop,
+                    sniFallbackList = decoded.sniFallbackList.ifEmpty { VpnProfile.DEFAULT_SNI_FALLBACK_LIST },
                     useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
                     autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
@@ -159,7 +160,9 @@ object SettingsMigrator {
                     }
                 )
             } else {
-                decoded
+                decoded.copy(
+                    sniFallbackList = decoded.sniFallbackList.ifEmpty { VpnProfile.DEFAULT_SNI_FALLBACK_LIST }
+                )
             }
         }.getOrElse {
             AppSettings(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION)
@@ -243,8 +246,8 @@ object SettingsMigrator {
     }
 
     /**
-     * Migrates pre-v13 legacy profile defaults to the 8VPN-aligned defaults while preserving
-     * explicit custom values and reverting scan-induced obfuscation=NONE back to AUTO.
+     * Migrates pre-v14 legacy profile defaults while preserving explicit custom values
+     * and reverting scan-induced obfuscation=NONE back to AUTO.
      */
     internal fun migrateLegacyDefaults(
         profiles: List<VpnProfile>,
@@ -284,13 +287,19 @@ object SettingsMigrator {
                 ObfuscationProfile.AUTO
             else -> profile.obfuscation
         }
+        val migratedSni = if (hints.schemaVersion < 14 && profile.masqueSni.isBlank()) {
+            VpnProfile.DEFAULT_MASQUE_SNI
+        } else {
+            profile.masqueSni.trim()
+        }
         profile.copy(
             validateSecs = migratedValidate,
             mtu = migratedMtu,
             tcpBufferKb = migratedTcpBuffer,
             pingIntervalSec = migratedPing,
             scanLevel = migratedScan,
-            obfuscation = migratedObfuscation
+            obfuscation = migratedObfuscation,
+            masqueSni = migratedSni
         )
     }
 

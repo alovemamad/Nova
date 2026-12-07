@@ -303,7 +303,7 @@ class SettingsMigrationTest {
             legacyVpnMode = null,
             legacyWasOn = false
         )
-        assertEquals(13, AppSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(14, AppSettings.CURRENT_SCHEMA_VERSION)
         assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, combined.settings.schemaVersion)
         assertTrue(combined.settings.freshAfterDrop)
         assertEquals("custom-profile-1", combined.settings.activeProfileId)
@@ -324,5 +324,71 @@ class SettingsMigrationTest {
         val preserved13 = SettingsMigrator.migrateSettingsJson(v13Json, null, false)
         assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, preserved13.schemaVersion)
         assertFalse(preserved13.freshAfterDrop)
+    }
+
+    @Test
+    fun `migrates pre-v14 profiles to chatgpt_com MASQUE SNI and preserves v14 explicit empty SNI`() {
+        val v13SettingsJson = """
+            {
+              "schemaVersion": 13,
+              "activeProfileId": "custom-v13"
+            }
+        """.trimIndent()
+        val v13ProfilesJson = """
+            [
+              {
+                "id": "custom-v13",
+                "name": "Pre-v14 Profile",
+                "routeChain": "AETHER"
+              },
+              {
+                "id": "custom-v13-empty",
+                "name": "Legacy Blank",
+                "routeChain": "AETHER",
+                "masqueSni": ""
+              }
+            ]
+        """.trimIndent()
+
+        val migratedV13 = SettingsMigrator.migrateSettingsAndProfiles(
+            rawSettingsJson = v13SettingsJson,
+            rawProfilesJson = v13ProfilesJson,
+            legacyVpnMode = null,
+            legacyWasOn = false
+        )
+        assertTrue(migratedV13.changed)
+        assertEquals(14, migratedV13.settings.schemaVersion)
+        assertEquals(VpnProfile.DEFAULT_SNI_FALLBACK_LIST, migratedV13.settings.sniFallbackList)
+        val p1 = migratedV13.profiles.first { it.id == "custom-v13" }
+        val p2 = migratedV13.profiles.first { it.id == "custom-v13-empty" }
+        assertEquals("chatgpt.com", p1.masqueSni)
+        assertEquals("chatgpt.com", p2.masqueSni)
+
+        val v14SettingsJson = """
+            {
+              "schemaVersion": 14,
+              "activeProfileId": "custom-v14-default",
+              "sniFallbackList": ["example.org", "cdn.example.net"]
+            }
+        """.trimIndent()
+        val v14ProfilesJson = """
+            [
+              {
+                "id": "custom-v14-default",
+                "name": "Explicit Aether Default",
+                "routeChain": "AETHER",
+                "masqueSni": ""
+              }
+            ]
+        """.trimIndent()
+
+        val preservedV14 = SettingsMigrator.migrateSettingsAndProfiles(
+            rawSettingsJson = v14SettingsJson,
+            rawProfilesJson = v14ProfilesJson,
+            legacyVpnMode = null,
+            legacyWasOn = false
+        )
+        assertEquals(listOf("example.org", "cdn.example.net"), preservedV14.settings.sniFallbackList)
+        assertEquals("", preservedV14.profiles.first { it.id == "custom-v14-default" }.masqueSni)
     }
 }

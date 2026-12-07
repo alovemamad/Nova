@@ -85,6 +85,7 @@ fun ProfileEditorDialog(
     var protocol by remember { mutableStateOf(initial?.aetherProtocol ?: AetherProtocol.MASQUE) }
     // Default new profiles to HTTP/2 (TCP) for higher reliability on constrained networks
     var masqueOverH2 by remember { mutableStateOf(initial?.masqueOverH2 ?: true) }
+    var masqueSni by remember { mutableStateOf(initial?.masqueSni ?: VpnProfile.DEFAULT_MASQUE_SNI) }
     var tlsFragment by remember { mutableStateOf(initial?.tlsFragment ?: false) }
     var obfuscation by remember { mutableStateOf(initial?.obfuscation ?: ObfuscationProfile.AUTO) }
     var endpoint by remember { mutableStateOf(initial?.customEndpoint ?: "") }
@@ -124,6 +125,11 @@ fun ProfileEditorDialog(
         val cleanName = name.trim()
         if (cleanName.isEmpty()) {
             validationError = "Profile name cannot be empty"
+            return@save
+        }
+        val masqueSniCheck = InputValidators.validateMasqueSni(masqueSni, allowEmpty = true)
+        if (masqueSniCheck is ValidationResult.Invalid) {
+            validationError = masqueSniCheck.reason
             return@save
         }
         val epCheck = InputValidators.validateEndpoint(endpoint, allowEmpty = true)
@@ -186,6 +192,7 @@ fun ProfileEditorDialog(
                 routeChain = routeChain,
                 aetherProtocol = if (isReverseRoute) AetherProtocol.MASQUE else protocol,
                 masqueOverH2 = if (isReverseRoute) true else masqueOverH2,
+                masqueSni = masqueSni.trim(),
                 tlsFragment = tlsFragment,
                 customEndpoint = endpoint.trim(),
                 scanLevel = scanLevel,
@@ -417,6 +424,67 @@ fun ProfileEditorDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = look.textSecondary
                         )
+                    }
+
+                    val showMasqueSni = isReverseRouteSelected ||
+                        routeChain == RouteChain.SMART_AUTO ||
+                        protocol == AetherProtocol.MASQUE ||
+                        protocol == AetherProtocol.WARP_IN_MASQUE ||
+                        protocol == AetherProtocol.MASQUE_IN_MASQUE
+                    val liveMasqueSniCheck = remember(masqueSni) {
+                        InputValidators.validateMasqueSni(masqueSni, allowEmpty = true)
+                    }
+                    AnimatedVisibility(visible = showMasqueSni) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = masqueSni,
+                                onValueChange = {
+                                    masqueSni = it
+                                    validationError = null
+                                },
+                                label = { Text(stringResource(R.string.profile_masque_sni)) },
+                                placeholder = { Text(VpnProfile.DEFAULT_MASQUE_SNI) },
+                                singleLine = true,
+                                isError = liveMasqueSniCheck is ValidationResult.Invalid,
+                                supportingText = {
+                                    if (liveMasqueSniCheck is ValidationResult.Invalid) {
+                                        Text(liveMasqueSniCheck.reason, color = look.danger)
+                                    } else {
+                                        Text(
+                                            stringResource(R.string.profile_masque_sni_hint),
+                                            color = look.textSecondary
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = novaOutlinedTextFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusVisual(RoundedCornerShape(14.dp), 1.01f)
+                                    .testTag("profile_masque_sni_input")
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val presets = listOf(
+                                    VpnProfile.DEFAULT_MASQUE_SNI to VpnProfile.DEFAULT_MASQUE_SNI,
+                                    VpnProfile.LEGACY_DEFAULT_SNI to VpnProfile.LEGACY_DEFAULT_SNI,
+                                    VpnProfile.ALT_MASQUE_SNI to VpnProfile.ALT_MASQUE_SNI,
+                                    "" to stringResource(R.string.profile_masque_sni_default_chip)
+                                )
+                                presets.forEach { (value, label) ->
+                                    GlassOptionPill(
+                                        label = label,
+                                        selected = masqueSni.trim() == value,
+                                        onClick = {
+                                            masqueSni = value
+                                            validationError = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Row(

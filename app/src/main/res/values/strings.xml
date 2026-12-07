@@ -651,4 +651,16 @@
     <!-- Fresh Scan After Drop -->
     <string name="settings_fresh_after_drop">Fresh scan after drop</string>
     <string name="settings_fresh_after_drop_desc">Run a full gateway scan when reconnecting after a connection drop</string>
+
+    <!-- MASQUE SNI & Learned Settings -->
+    <string name="profile_masque_sni">MASQUE SNI</string>
+    <string name="profile_masque_sni_hint">Server name sent in the TLS handshake. If connection fails, try another one.</string>
+    <string name="profile_masque_sni_default_chip">Default (Aether)</string>
+    <string name="settings_sni_fallback_list">SNI fallback list</string>
+    <string name="settings_sni_fallback_list_desc">%1$d hostnames tried in order when MASQUE fails</string>
+    <string name="settings_sni_fallback_dialog_hint">One hostname per line (tried on H2, then H3)</string>
+    <string name="settings_reset_learned">Reset learned settings</string>
+    <string name="settings_reset_learned_desc">Clear learned SNI, carrier, IPv6, and best-route history per network</string>
+    <string name="msg_learned_settings_reset">Learned network and SNI settings reset</string>
+    <string name="msg_sni_fallback_updated">Updated SNI fallback list</string>
 </resources>

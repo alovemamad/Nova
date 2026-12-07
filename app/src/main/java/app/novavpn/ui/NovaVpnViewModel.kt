@@ -1432,10 +1432,40 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val (newSocks, newHttp) = SettingsMigrator.generateRandomPorts()
             settingsRepo.updateSettings {
-                it.copy(localSocksPort = newSocks, localHttpPort = newHttp, portsInitialized = true)
+                it.copy(
+                    localSocksPort = newSocks,
+                    localHttpPort = newHttp,
+                    portsInitialized = true,
+                    customPortsFixed = false
+                )
             }
             vpnController.clearError()
             _uiMessage.value = "Reset local ports to $newSocks / $newHttp"
+        }
+    }
+
+    fun updateSniFallbackList(list: List<String>) {
+        updateSettings { it.copy(sniFallbackList = list) }
+        _uiMessage.value = appCtx.getString(R.string.msg_sni_fallback_updated)
+    }
+
+    fun resetLearnedSettings() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                s.copy(
+                    learnedMasqueCombos = emptyMap(),
+                    smartAutoScores = emptyMap(),
+                    bestRoutePerNetwork = emptyMap(),
+                    bestCarrierPerNetwork = emptyMap(),
+                    networkCacheFailureStates = emptyMap(),
+                    lastKnownGoodEndpoint = "",
+                    lastKnownGoodEndpointProtocol = null,
+                    lastKnownGoodEndpointNetworkKey = "",
+                    lastKnownGoodEndpointSavedAtMs = 0L,
+                    lastSmartAutoDecisionReason = ""
+                )
+            }
+            _uiMessage.value = appCtx.getString(R.string.msg_learned_settings_reset)
         }
     }
 

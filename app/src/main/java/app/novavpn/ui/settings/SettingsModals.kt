@@ -41,6 +41,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -50,6 +51,7 @@ import app.novavpn.domain.model.AutoConnectSettings
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
 import app.novavpn.domain.model.SplitTunnelMode
+import app.novavpn.domain.validation.InputValidators
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
@@ -598,6 +600,82 @@ fun PortsEditorDialog(
                             onSave(s, h)
                         }
                     }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SniFallbackListDialog(
+    currentList: List<String>,
+    onSave: (List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val look = LocalGlassLook.current
+    val inputFocus = remember { FocusRequester() }
+    var text by remember(currentList) { mutableStateOf(currentList.joinToString("\n")) }
+    val parseResult = remember(text) { InputValidators.parseAndValidateSniFallbackList(text) }
+    var submitError by remember { mutableStateOf<String?>(null) }
+
+    GlassModalDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.settings_sni_fallback_list),
+        icon = GlassIcons.Globe,
+        initialFocusRequester = inputFocus
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = {
+                    text = it
+                    submitError = null
+                },
+                label = { Text(stringResource(R.string.settings_sni_fallback_list)) },
+                supportingText = {
+                    val liveErr = parseResult.exceptionOrNull()?.message ?: submitError
+                    if (liveErr != null) {
+                        Text(liveErr, color = look.danger)
+                    } else {
+                        Text(
+                            stringResource(R.string.settings_sni_fallback_dialog_hint),
+                            color = look.textSecondary
+                        )
+                    }
+                },
+                isError = parseResult.isFailure,
+                minLines = 3,
+                maxLines = 8,
+                shape = RoundedCornerShape(14.dp),
+                colors = novaOutlinedTextFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusVisual(
+                        shape = RoundedCornerShape(14.dp),
+                        scaleOnFocus = 1.01f,
+                        focusRequester = inputFocus
+                    )
+                    .testTag("sni_fallback_input")
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GlassCapsuleButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = onDismiss
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                GlassCapsuleButton(
+                    text = stringResource(R.string.common_save),
+                    prominent = true,
+                    onClick = {
+                        val res = InputValidators.parseAndValidateSniFallbackList(text)
+                        if (res.isSuccess) {
+                            onSave(res.getOrThrow())
+                        } else {
+                            submitError = res.exceptionOrNull()?.message ?: "Invalid hostname list"
+                        }
+                    },
+                    modifier = Modifier.testTag("sni_fallback_save_button")
                 )
             }
         }

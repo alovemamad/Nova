@@ -299,7 +299,7 @@ class TunnelLifecycleCoordinator(
         stopEpoch.incrementAndGet()
         isUserStopping = true
         var stopExecuted = false
-        val completedWithinTimeout = withTimeoutOrNull(2_900L) {
+        val completedWithinTimeout = withTimeoutOrNull(6_500L) {
             lifecycleMutex.withLock {
                 stopExecuted = true
                 stopLocked(reason, errorMessage, suggestedFix, stopService)
@@ -415,7 +415,7 @@ class TunnelLifecycleCoordinator(
         hasActiveCoreSession = false
         activeAuth = null
         state = if (errorMessage != null) VpnState.ERROR else VpnState.DISCONNECTED
-        withTimeoutOrNull(2_700L) {
+        withTimeoutOrNull(6_500L) {
             runCatchingCancellable { ops.stopAllCoreAndTun() }
         }
         ops.onStopped(reason, errorMessage, suggestedFix, stopService)

@@ -494,4 +494,133 @@ class AetherCommandBuilderTest {
         assertTrue(warn != null && warn.contains("Repeated connection reset") && warn.contains("AETHER_PSIPHON"))
         assertFalse("Public IPv4 should be redacted", warn!!.contains("93.184.216.34"))
     }
+
+    @Test
+    fun `emits --masque-sni for MASQUE and reverse routes, omits for WG or Psiphon-Tor only or empty SNI, and avoids duplicates`() {
+        val nativeDir = tempFolder.newFolder("jni_sni")
+        val workDir = tempFolder.newFolder("work_sni")
+        val settings = AppSettings()
+
+        val masquePlan = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "s1", name = "S1", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.MASQUE),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow()
+        val s1Args = masquePlan.aetherArgs!!
+        assertEquals(1, s1Args.count { it == "--masque-sni" })
+        assertEquals("chatgpt.com", s1Args[s1Args.indexOf("--masque-sni") + 1])
+
+        val warpInMasqueArgs = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "s2", name = "S2", routeChain = RouteChain.AETHER_PSIPHON, aetherProtocol = AetherProtocol.WARP_IN_MASQUE, masqueSni = "cdn.example.org"),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER_PSIPHON,
+            useFreshScan = false
+        ).getOrThrow().aetherArgs!!
+        assertEquals("cdn.example.org", warpInMasqueArgs[warpInMasqueArgs.indexOf("--masque-sni") + 1])
+
+        val mimArgs = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "s3", name = "S3", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.MASQUE_IN_MASQUE, masqueSni = "mim.example.com"),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow().aetherArgs!!
+        assertEquals("mim.example.com", mimArgs[mimArgs.indexOf("--masque-sni") + 1])
+
+        listOf(RouteChain.PSIPHON_REVERSE, RouteChain.TOR_REVERSE).forEach { reverseRoute ->
+            val revArgs = AetherCommandBuilder.build(
+                nativeDir = nativeDir,
+                workDir = workDir,
+                profile = VpnProfile(id = "rev-$reverseRoute", name = "Rev", routeChain = reverseRoute, aetherProtocol = AetherProtocol.WIREGUARD, masqueSni = "chatgpt.com"),
+                settings = settings,
+                resolvedRoute = reverseRoute,
+                useFreshScan = false
+            ).getOrThrow().aetherArgs!!
+            assertTrue("$reverseRoute must emit --masque-sni", revArgs.containsAll(listOf("--masque-sni", "chatgpt.com")))
+        }
+
+        // Omitted for WireGuard, WARP_IN_WARP, PSIPHON_ONLY, TOR_ONLY, and blank ""
+        val wgArgs = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "wg", name = "WG", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.WIREGUARD),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow().aetherArgs!!
+        assertFalse(wgArgs.contains("--masque-sni"))
+
+        val wiwArgs = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "wiw", name = "WIW", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.WARP_IN_WARP),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow().aetherArgs!!
+        assertFalse(wiwArgs.contains("--masque-sni"))
+
+        listOf(RouteChain.PSIPHON_ONLY, RouteChain.TOR_ONLY).forEach { directOnly ->
+            val onlyArgs = AetherCommandBuilder.build(
+                nativeDir = nativeDir,
+                workDir = workDir,
+                profile = VpnProfile(id = "only-$directOnly", name = "Only", routeChain = directOnly, aetherProtocol = AetherProtocol.MASQUE),
+                settings = settings,
+                resolvedRoute = directOnly,
+                useFreshScan = false
+            ).getOrThrow().aetherArgs!!
+            assertFalse(onlyArgs.contains("--masque-sni"))
+        }
+
+        val blankSniArgs = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "blank", name = "Blank", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.MASQUE, masqueSni = ""),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow().aetherArgs!!
+        assertFalse(blankSniArgs.contains("--masque-sni"))
+
+        // Extra args with --masque-sni or --masque-sni= prevents duplicate emission
+        val overrideArgs1 = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "ov1", name = "Ov1", extraCoreArgs = "--masque-sni override.example.com"),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow().aetherArgs!!
+        assertEquals(1, overrideArgs1.count { it == "--masque-sni" })
+        assertFalse(overrideArgs1.contains("chatgpt.com"))
+        assertTrue(overrideArgs1.contains("override.example.com"))
+
+        val overrideArgs2 = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "ov2", name = "Ov2", extraCoreArgs = "--masque-sni=eq.example.com"),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow().aetherArgs!!
+        assertFalse(overrideArgs2.contains("--masque-sni"))
+        assertTrue(overrideArgs2.contains("--masque-sni=eq.example.com"))
+
+        // Rejects invalid IP as MASQUE SNI
+        val invalid = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(id = "bad", name = "Bad", masqueSni = "1.1.1.1"),
+            settings = settings,
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        )
+        assertTrue(invalid.isFailure)
+    }
 }

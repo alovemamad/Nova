@@ -651,4 +651,16 @@
     <!-- Fresh Scan After Drop -->
     <string name="settings_fresh_after_drop">اسکن تازه پس از قطع اتصال</string>
     <string name="settings_fresh_after_drop_desc">هنگام اتصال مجدد پس از قطعی، به‌جای اتصال سریع یک اسکن کامل انجام می‌دهد</string>
+
+    <!-- MASQUE SNI & Learned Settings -->
+    <string name="profile_masque_sni">MASQUE SNI</string>
+    <string name="profile_masque_sni_hint">نام سروری که در شروع اتصال TLS ارسال می‌شود؛ اگر وصل نشد گزینه دیگری را امتحان کنید.</string>
+    <string name="profile_masque_sni_default_chip">پیش‌فرض (Aether)</string>
+    <string name="settings_sni_fallback_list">لیست SNIهای جایگزین</string>
+    <string name="settings_sni_fallback_list_desc">%1$d هاست به ترتیب هنگام خطای MASQUE امتحان می‌شوند</string>
+    <string name="settings_sni_fallback_dialog_hint">هر خط یک دامنه (ابتدا روی H2، سپس H3 آزمایش می‌شود)</string>
+    <string name="settings_reset_learned">بازنشانی تنظیمات یادگرفته‌شده</string>
+    <string name="settings_reset_learned_desc">پاک کردن تاریخچه SNI، کریر، IPv6 و بهترین مسیر یادگرفته‌شده برای هر شبکه</string>
+    <string name="msg_learned_settings_reset">تنظیمات یادگرفته‌شده شبکه و SNI پاک شد</string>
+    <string name="msg_sni_fallback_updated">لیست SNIهای جایگزین ذخیره شد</string>
 </resources>

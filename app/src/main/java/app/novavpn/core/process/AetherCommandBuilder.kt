@@ -73,6 +73,7 @@ object AetherCommandBuilder {
         readinessTimeoutOverrideMs: Long? = null,
         socksPortOverride: Int? = null,
         httpPortOverride: Int? = null,
+        internalChainPortOverride: Int? = null,
         workDirOverride: File? = null,
         validateSecsOverride: Int? = null
     ): Result<BuiltLaunchPlan> = runCatching {
@@ -89,6 +90,9 @@ object AetherCommandBuilder {
             require(InputValidators.validatePort(httpPort).isValid) { "Invalid local HTTP port: $httpPort" }
             require(httpPort != socksPort) { "SOCKS5 and HTTP ports must be distinct" }
         }
+
+        val sniCheck = InputValidators.validateMasqueSni(profile.masqueSni, allowEmpty = true)
+        require(sniCheck.isValid) { (sniCheck as? ValidationResult.Invalid)?.reason ?: "Invalid MASQUE SNI" }
 
         val effectiveCustomEndpoint = endpointOverride?.trim()?.takeIf { it.isNotBlank() } ?: profile.customEndpoint
         if (effectiveCustomEndpoint.isNotBlank()) {
@@ -108,7 +112,12 @@ object AetherCommandBuilder {
             .associate { it.substringBefore('=') to it.substringAfter('=') }
 
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
-        val aetherInternalPort = if (socksPort + 20 <= 65535) socksPort + 20 else socksPort - 20
+        val defaultInternalPort = if (socksPort + 20 <= 65535) socksPort + 20 else socksPort - 20
+        val aetherInternalPort = internalChainPortOverride ?: defaultInternalPort
+        require(InputValidators.validatePort(aetherInternalPort).isValid) { "Invalid internal chain port: $aetherInternalPort" }
+        require(aetherInternalPort != socksPort && aetherInternalPort != httpPort) {
+            "Internal chain port must be distinct from SOCKS5 and HTTP ports"
+        }
         val mtuValue = profile.mtu.coerceIn(576, 1500)
         val validateSecsValue = (validateSecsOverride ?: profile.validateSecs).coerceIn(2, 30)
 

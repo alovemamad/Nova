@@ -45,6 +45,14 @@ object AetherCoreAdapter : CoreAdapter {
     private val IPV4_ENDPOINT_REGEX = Regex("""(\d{1,3}(?:\.\d{1,3}){3}:\d{2,5})""")
     private val IPV6_ENDPOINT_REGEX = Regex("""(\[[0-9a-fA-F:]+]:\d{2,5})""")
 
+    fun supportsMasqueSni(routeChain: RouteChain, protocol: AetherProtocol): Boolean {
+        if (routeChain == RouteChain.PSIPHON_ONLY || routeChain == RouteChain.TOR_ONLY) return false
+        if (routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE) return true
+        return protocol == AetherProtocol.MASQUE ||
+            protocol == AetherProtocol.WARP_IN_MASQUE ||
+            protocol == AetherProtocol.MASQUE_IN_MASQUE
+    }
+
     fun buildTunnelArgs(
         nativeDir: File,
         workDir: File,
@@ -206,6 +214,12 @@ object AetherCoreAdapter : CoreAdapter {
                 args.add("--mim")
                 if (!hasExplicitCarrierArg) args.add(if (useH2) "--h2" else "--h3")
             }
+        }
+
+        val cleanMasqueSni = profile.masqueSni.trim()
+        val hasExplicitSniArg = extraArgs.any { it == "--masque-sni" || it.startsWith("--masque-sni=") }
+        if (supportsMasqueSni(routeChain, effectiveProtocol) && cleanMasqueSni.isNotEmpty() && !hasExplicitSniArg) {
+            args.addAll(listOf("--masque-sni", cleanMasqueSni))
         }
 
         if (profile.tlsFragment && !extraArgs.contains("--fragment")) {

@@ -413,4 +413,186 @@ class TunnelStartOrchestratorTest {
             tried
         )
     }
+
+    @Test
+    fun `executeSingleRouteRetry walks MASQUE SNI H2 then H3 then dual and v6 when IPv6 available and learns winner`() = kotlinx.coroutines.runBlocking {
+        val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
+        val diag = app.novavpn.core.net.DiagnosticsEngine()
+        var nowMs = 1_760_000_000_000L
+        val orchestrator = TunnelStartOrchestrator(
+            settingsRepo = repo,
+            diagnostics = diag,
+            nowMsProvider = { nowMs },
+            elapsedMsProvider = { 1_000L },
+            delayFn = {}
+        )
+
+        val settings = AppSettings(
+            vpnMode = app.novavpn.domain.model.VpnMode.VPN,
+            sniFallbackList = listOf("chatgpt.com", "www.cloudflare.com")
+        )
+        val profile = VpnProfile(
+            id = "ladder-test",
+            name = "Ladder",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            masqueSni = "chatgpt.com"
+        )
+
+        val attemptedCombos = mutableListOf<String>()
+        val backend = object : TunnelStartOrchestrator.SingleRouteBackend {
+            override suspend fun stopAll(killOrphans: Boolean) {}
+            override suspend fun runAttempt(useFreshScan: Boolean): TunnelStartOrchestrator.SmartCandidateResult =
+                error("Expected runAttemptWithSpec")
+
+            override suspend fun runAttemptWithSpec(
+                useFreshScan: Boolean,
+                attemptProfile: VpnProfile
+            ): TunnelStartOrchestrator.SmartCandidateResult {
+                val carrier = if (attemptProfile.masqueOverH2) "h2" else "h3"
+                val ip = when {
+                    attemptProfile.ipv4Enabled && attemptProfile.ipv6Enabled -> "dual"
+                    !attemptProfile.ipv4Enabled && attemptProfile.ipv6Enabled -> "6"
+                    else -> "4"
+                }
+                attemptedCombos += "${attemptProfile.masqueSni}|$carrier|$ip"
+                val cand = SmartAutoCandidate(RouteChain.AETHER, AetherProtocol.MASQUE, attemptProfile.masqueOverH2, false)
+                return if (ip == "6" && attemptProfile.masqueSni == "chatgpt.com") {
+                    TunnelStartOrchestrator.SmartCandidateResult.Success(
+                        candidate = cand,
+                        route = RouteChain.AETHER,
+                        plan = app.novavpn.core.process.BuiltLaunchPlan(
+                            effectiveRoute = RouteChain.AETHER,
+                            stages = emptyList(),
+                            finalSocksPort = 24808,
+                            finalHttpPort = null,
+                            internalChainPort = null,
+                            sessionAuth = null,
+                            generatedConfigFiles = emptyList()
+                        ),
+                        socksPort = 24808,
+                        httpPort = null,
+                        auth = null,
+                        detectedEndpoint = "162.159.192.1:443",
+                        connectElapsedMs = 900L,
+                        pingMs = null,
+                        usedSavedEndpoint = false,
+                        usedQuickCache = false,
+                        effectiveProfile = attemptProfile
+                    )
+                } else {
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(cand, "Blocked SNI")
+                }
+            }
+        }
+
+        val outcome = orchestrator.executeSingleRouteRetry(
+            backend = backend,
+            profile = profile,
+            networkKey = "wifi:home",
+            useFreshScan = false,
+            hadBeenConnectedOnce = false,
+            compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 1_000L,
+            isCancelled = { false },
+            onProbeProgress = {},
+            settings = settings,
+            networkOperatorKey = "wifi:home|irancell",
+            hasGlobalIpv6 = true
+        )
+
+        assertTrue(outcome is CoreProbeOutcome.Ready)
+        assertEquals(
+            listOf(
+                "chatgpt.com|h2|4",
+                "www.cloudflare.com|h2|4",
+                "chatgpt.com|h3|4",
+                "www.cloudflare.com|h3|4",
+                "chatgpt.com|h2|dual",
+                "chatgpt.com|h2|6"
+            ),
+            attemptedCombos
+        )
+
+        val savedSettings = repo.getSettings()
+        val learned = savedSettings.learnedMasqueCombos["wifi:home|irancell"]
+        assertEquals("chatgpt.com", learned?.sni)
+        assertEquals(app.novavpn.domain.model.MasqueIpVersion.V6, learned?.ipVersion)
+        assertEquals(0, learned?.consecutiveFailures)
+    }
+
+    @Test
+    fun `PortConflict never triggers RESET_PORTS during automatic restart or VPN mode, only manual fixed PROXY_ONLY`() = kotlinx.coroutines.runBlocking {
+        val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
+        val diag = app.novavpn.core.net.DiagnosticsEngine()
+        val orchestrator = TunnelStartOrchestrator(
+            settingsRepo = repo,
+            diagnostics = diag,
+            delayFn = {}
+        )
+        val profile = VpnProfile(
+            id = "wg-port-test",
+            name = "WG",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.WIREGUARD
+        )
+        val portConflictBackend = object : TunnelStartOrchestrator.SingleRouteBackend {
+            var attempts = 0
+            override suspend fun stopAll(killOrphans: Boolean) {}
+            override suspend fun runAttempt(useFreshScan: Boolean): TunnelStartOrchestrator.SmartCandidateResult =
+                runAttemptWithSpec(useFreshScan, profile)
+            override suspend fun runAttemptWithSpec(
+                useFreshScan: Boolean,
+                attemptProfile: VpnProfile
+            ): TunnelStartOrchestrator.SmartCandidateResult {
+                attempts++
+                return TunnelStartOrchestrator.SmartCandidateResult.PortConflict(10808)
+            }
+        }
+
+        // Automatic restart on fixed proxy ports never fails with PORT_CONFLICT or RESET_PORTS
+        val autoOutcome = orchestrator.executeSingleRouteRetry(
+            backend = portConflictBackend,
+            profile = profile,
+            networkKey = "wifi:test",
+            useFreshScan = false,
+            hadBeenConnectedOnce = false,
+            compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 1_000L,
+            isCancelled = { false },
+            onProbeProgress = {},
+            settings = AppSettings(
+                vpnMode = app.novavpn.domain.model.VpnMode.PROXY_ONLY,
+                customPortsFixed = true
+            ),
+            isAutomaticRestart = true
+        )
+        assertTrue(autoOutcome is CoreProbeOutcome.Failure)
+        val autoFailure = autoOutcome as CoreProbeOutcome.Failure
+        assertFalse(autoFailure.dropReason == app.novavpn.domain.model.DropReason.PORT_CONFLICT)
+        assertFalse(autoFailure.suggestedFix == app.novavpn.domain.model.SuggestedFixAction.RESET_PORTS)
+
+        // Manual start in PROXY_ONLY with customPortsFixed=true DOES report PORT_CONFLICT (without RESET_PORTS fix button)
+        val manualOutcome = orchestrator.executeSingleRouteRetry(
+            backend = portConflictBackend,
+            profile = profile,
+            networkKey = "wifi:test",
+            useFreshScan = false,
+            hadBeenConnectedOnce = false,
+            compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 1_000L,
+            isCancelled = { false },
+            onProbeProgress = {},
+            settings = AppSettings(
+                vpnMode = app.novavpn.domain.model.VpnMode.PROXY_ONLY,
+                customPortsFixed = true
+            ),
+            isAutomaticRestart = false
+        )
+        assertTrue(manualOutcome is CoreProbeOutcome.Failure)
+        val manualFailure = manualOutcome as CoreProbeOutcome.Failure
+        assertEquals(app.novavpn.domain.model.DropReason.PORT_CONFLICT, manualFailure.dropReason)
+        assertEquals(app.novavpn.domain.model.SuggestedFixAction.NONE, manualFailure.suggestedFix)
+    }
 }

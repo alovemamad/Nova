@@ -180,6 +180,25 @@ fun SettingsScreen(
     onSetDebugConnections: (Boolean) -> Unit = { enabled ->
         onUpdateSettings { it.copy(debugConnections = enabled) }
     },
+    onUpdateSniFallbackList: (List<String>) -> Unit = { list ->
+        onUpdateSettings { it.copy(sniFallbackList = list) }
+    },
+    onResetLearnedSettings: () -> Unit = {
+        onUpdateSettings {
+            it.copy(
+                learnedMasqueCombos = emptyMap(),
+                smartAutoScores = emptyMap(),
+                bestRoutePerNetwork = emptyMap(),
+                bestCarrierPerNetwork = emptyMap(),
+                networkCacheFailureStates = emptyMap(),
+                lastKnownGoodEndpoint = "",
+                lastKnownGoodEndpointProtocol = null,
+                lastKnownGoodEndpointNetworkKey = "",
+                lastKnownGoodEndpointSavedAtMs = 0L,
+                lastSmartAutoDecisionReason = ""
+            )
+        }
+    },
     onOpenExtensions: () -> Unit = {},
     onReplayTour: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
@@ -215,6 +234,7 @@ fun SettingsScreen(
     var showBackupDialog by remember { mutableStateOf(false) }
     var exportedJson by remember { mutableStateOf<String?>(null) }
     var showPortsDialog by remember { mutableStateOf(false) }
+    var showSniFallbackDialog by remember { mutableStateOf(false) }
     var showSystemKillSwitchDialog by remember { mutableStateOf(false) }
     var showGeoResourcesDialog by remember { mutableStateOf(false) }
 
@@ -489,6 +509,22 @@ fun SettingsScreen(
                     subtitle = fmtDigits("SOCKS5 :${settings.localSocksPort} · HTTP :${settings.localHttpPort}"),
                     icon = GlassIcons.Server,
                     onClick = { showPortsDialog = true }
+                )
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.settings_sni_fallback_list),
+                    subtitle = fmtDigits(stringResource(R.string.settings_sni_fallback_list_desc, settings.sniFallbackList.size)),
+                    icon = GlassIcons.Globe,
+                    onClick = { showSniFallbackDialog = true },
+                    modifier = Modifier.testTag("settings_sni_fallback_row")
+                )
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.settings_reset_learned),
+                    subtitle = stringResource(R.string.settings_reset_learned_desc),
+                    icon = GlassIcons.Refresh,
+                    onClick = onResetLearnedSettings,
+                    modifier = Modifier.testTag("settings_reset_learned_row")
                 )
                 GlassDivider()
                 val disabledLabel = stringResource(R.string.settings_disabled)
@@ -1309,10 +1345,28 @@ fun SettingsScreen(
         PortsEditorDialog(
             settings = settings,
             onSave = { socks, http ->
-                onUpdateSettings { it.copy(localSocksPort = socks, localHttpPort = http, portsInitialized = true) }
+                onUpdateSettings {
+                    it.copy(
+                        localSocksPort = socks,
+                        localHttpPort = http,
+                        portsInitialized = true,
+                        customPortsFixed = true
+                    )
+                }
                 showPortsDialog = false
             },
             onDismiss = { showPortsDialog = false }
+        )
+    }
+
+    if (showSniFallbackDialog) {
+        SniFallbackListDialog(
+            currentList = settings.sniFallbackList,
+            onSave = { list ->
+                onUpdateSniFallbackList(list)
+                showSniFallbackDialog = false
+            },
+            onDismiss = { showSniFallbackDialog = false }
         )
     }
 

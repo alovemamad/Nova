@@ -5,8 +5,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import android.telephony.TelephonyManager
 import app.novavpn.domain.model.AppSettings
 import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 
 /**
@@ -110,6 +113,43 @@ object ConnectivityHelper {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
             else -> "other"
         }
+    }
+
+    fun currentNetworkOperatorKey(context: Context): String {
+        val netKey = currentNetworkKey(context)
+        val op = runCatching {
+            val tm = context.applicationContext.getSystemService(TelephonyManager::class.java)
+            tm?.networkOperatorName?.trim().orEmpty()
+                .lowercase()
+                .replace(Regex("[^a-z0-9_-]"), "_")
+                .trim('_')
+        }.getOrDefault("")
+        return if (op.isNotBlank()) "$netKey|$op" else netKey
+    }
+
+    fun hasGlobalIpv6Address(context: Context): Boolean = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val net = underlyingNetwork(cm) ?: return false
+        val lp = cm.getLinkProperties(net) ?: return false
+        lp.linkAddresses.any { linkAddr -> isGlobalIpv6Address(linkAddr.address) }
+    }.getOrDefault(false)
+
+    fun isGlobalIpv6Address(addr: InetAddress?): Boolean {
+        if (addr !is Inet6Address) return false
+        if (addr.isLinkLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isMulticastAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isAnyLocalAddress
+        ) {
+            return false
+        }
+        val bytes = addr.address
+        if (bytes.size != 16) return false
+        // Exclude ULA fc00::/7 (RFC 4193)
+        val firstByte = bytes[0].toInt() and 0xFF
+        if ((firstByte and 0xFE) == 0xFC) return false
+        return true
     }
 
     fun isUntrustedWifi(context: Context, settings: AppSettings): Boolean {

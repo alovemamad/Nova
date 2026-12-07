@@ -31,11 +31,15 @@ import app.novavpn.core.reconnect.ReconnectActionType
 import app.novavpn.core.reconnect.ReconnectDecision
 import app.novavpn.core.reconnect.ReconnectStateMachine
 import app.novavpn.core.reconnect.SessionDurationTracker
+import app.novavpn.core.reconnect.StallDetector
 import app.novavpn.core.reconnect.TunFailoverDecision
 import app.novavpn.core.reconnect.TunFailoverTracker
 import app.novavpn.core.reconnect.WatchdogTrigger
 import app.novavpn.core.runCatchingCancellable
 import app.novavpn.core.tun.CoreProbeOutcome
+import app.novavpn.core.tun.LearnedComboPolicy
+import app.novavpn.core.tun.MasqueAttemptSpec
+import app.novavpn.core.tun.MasqueFallbackLadder
 import app.novavpn.core.tun.SingBoxTrafficReader
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.SingBoxWatchdog
@@ -144,6 +148,18 @@ class NovaVpnService : VpnService() {
 
     @Volatile
     private var sessionMasqueOverH2Override: Boolean? = null
+
+    @Volatile
+    private var activeSessionAttemptSpec: MasqueAttemptSpec? = null
+
+    @Volatile
+    private var activeSessionProfile: VpnProfile? = null
+
+    @Volatile
+    private var nextAttemptSpecOverride: MasqueAttemptSpec? = null
+
+    @Volatile
+    private var isAutomaticRestartInFlight: Boolean = false
 
     private var offlineWaiter: CompletableDeferred<Unit>? = null
     private var telemetryJob: Job? = null
@@ -315,6 +331,8 @@ class NovaVpnService : VpnService() {
                 val forceFreshTun = intent.getBooleanExtra(EXTRA_FORCE_FRESH_TUN, false)
                 pendingFailoverExcludedRoutes = emptySet()
                 sessionMasqueOverH2Override = null
+                nextAttemptSpecOverride = null
+                isAutomaticRestartInFlight = false
                 reconnectJob?.cancel()
                 reconnectJob = null
                 dropRecoveryJob?.cancel()
@@ -730,6 +748,7 @@ class NovaVpnService : VpnService() {
                         activeProfileName = profile.name,
                         activeRoute = profile.routeChain,
                         activeProtocol = profile.aetherProtocol,
+                        activeSni = profile.masqueSni.ifBlank { null },
                         errorMessage = null,
                         suggestedFix = SuggestedFixAction.NONE,
                         smartAutoDecisionReason = null,
@@ -773,6 +792,10 @@ class NovaVpnService : VpnService() {
                     rawProfile
                 }
                 val networkKey = ConnectivityHelper.currentNetworkKey(applicationContext)
+                val networkOpKey = ConnectivityHelper.currentNetworkOperatorKey(applicationContext)
+                val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(applicationContext)
+                val isAutoRestart = useFreshScan || isAutomaticRestartInFlight || hadBeenConnectedOnce
+                val initialSpec = nextAttemptSpecOverride
 
                 val excluded = pendingFailoverExcludedRoutes
                 val outcome = orchestrator.startCoreAndProbe(
@@ -788,13 +811,21 @@ class NovaVpnService : VpnService() {
                     onProbeProgress = { label -> controller.updateSmartProbeStatus(label) },
                     verifyHttpsAfterCoreStart = false,
                     allowCrossRouteFallback = excluded.isNotEmpty(),
-                    excludedRoutesOnFailover = excluded
+                    excludedRoutesOnFailover = excluded,
+                    networkOperatorKey = networkOpKey,
+                    hasGlobalIpv6 = hasGlobalIpv6,
+                    isAutomaticRestart = isAutoRestart,
+                    initialAttemptSpec = initialSpec
                 )
 
                 return when (outcome) {
                     is CoreProbeOutcome.Ready -> {
                         latestCompiledGeo = outcome.compiledGeoRules
                         latestProbeReady = outcome
+                        activeSessionAttemptSpec = outcome.sessionAttemptSpec
+                        activeSessionProfile = outcome.sessionProfile
+                        nextAttemptSpecOverride = null
+                        isAutomaticRestartInFlight = false
                         TunnelLifecycleCoordinator.CoreStepResult.Ready(
                             route = outcome.route,
                             socksPort = outcome.socksPort,
@@ -806,6 +837,10 @@ class NovaVpnService : VpnService() {
                     is CoreProbeOutcome.Failure -> {
                         latestCompiledGeo = GeoDatParser.CompiledProfileGeoRules()
                         latestProbeReady = null
+                        activeSessionAttemptSpec = null
+                        activeSessionProfile = null
+                        nextAttemptSpecOverride = null
+                        isAutomaticRestartInFlight = false
                         TunnelLifecycleCoordinator.CoreStepResult.Failed(
                             reason = outcome.dropReason,
                             errorMessage = outcome.errorMessage,
@@ -833,7 +868,7 @@ class NovaVpnService : VpnService() {
                 preferenceOverride: TunEnginePreference?
             ): TunnelLifecycleCoordinator.TunStepResult {
                 val settings = settingsRepo.getSettings()
-                val profile = settingsRepo.getActiveProfile()
+                val profile = activeSessionProfile ?: settingsRepo.getActiveProfile()
 
                 var pfd = tunInterface
                 var createdHere = false
@@ -952,7 +987,7 @@ class NovaVpnService : VpnService() {
                         var fdClosedLogged = false
                         var ifaceClosedLogged = false
 
-                        val completed = withTimeoutOrNull(2_700L) {
+                        val completed = withTimeoutOrNull(6_000L) {
                             coroutineScope {
                                 val tunTask = async {
                                     val engStart = SystemClock.elapsedRealtime()
@@ -981,7 +1016,7 @@ class NovaVpnService : VpnService() {
                         } ?: false
 
                         if (!completed) {
-                            LogRepository.w("NovaVpnService", "Stop: cleanup hit 2.7s bound; forcing immediate fallback close")
+                            LogRepository.w("NovaVpnService", "Stop: cleanup hit 6.0s bound; forcing immediate fallback close")
                             runCatching { tunManager.forceAbort() }
                             val hadFd = closeTunInterfaceAndReap("stopAll_forced")
                             runCatching { coreManager.forceAbort() }
@@ -1019,7 +1054,9 @@ class NovaVpnService : VpnService() {
                 stopStartedElapsedMs = 0L
                 lastClassifiedExitReason = null
                 val settings = settingsRepo.getSettings()
-                val profile = settingsRepo.getActiveProfile()
+                val profile = activeSessionProfile ?: settingsRepo.getActiveProfile()
+                isAutomaticRestartInFlight = false
+                val activeSniValue = (activeSessionAttemptSpec?.sni ?: profile.masqueSni).ifBlank { null }
                 val totalStart = connectStartedElapsedMs
                 connectStartedElapsedMs = 0L
                 val probeMeta = latestProbeReady
@@ -1076,6 +1113,7 @@ class NovaVpnService : VpnService() {
                         activeProfileName = profile.name,
                         activeRoute = route,
                         activeProtocol = profile.aetherProtocol,
+                        activeSni = activeSniValue,
                         activeTunEngine = tunEngine,
                         pingMs = pingMs ?: it.pingMs,
                         smartProbeStatus = null,
@@ -1220,6 +1258,10 @@ class NovaVpnService : VpnService() {
                 currentConnectedTunEngine = TunEngineType.NONE
                 hadBeenConnectedOnce = false
                 sessionMasqueOverH2Override = null
+                activeSessionAttemptSpec = null
+                activeSessionProfile = null
+                nextAttemptSpecOverride = null
+                isAutomaticRestartInFlight = false
 
                 val finalState = if (errorMessage != null) VpnState.ERROR else VpnState.DISCONNECTED
                 val totalStopMs = if (stopStartedElapsedMs > 0L) {
@@ -1317,6 +1359,7 @@ class NovaVpnService : VpnService() {
             var latestDownBps = 0L
             var latestTotalDown = 0L
             var latestRxAtMs = lastRxAtMs
+            var consecutiveProbeFailures = 0
             var pingProbeJob: Job? = null
             val powerManager = getSystemService(PowerManager::class.java)
 
@@ -1425,12 +1468,61 @@ class NovaVpnService : VpnService() {
                         lastProbeRx = currentRx
 
                         val latency = result.getOrNull()
+                        val bytesFlowedSinceProbe = currentRx > lastProbeRx || latestDownBps > 0L
                         if (result.isSuccess) {
+                            consecutiveProbeFailures = 0
                             reconnectMachine.onPingSucceeded()
                             controller.updateRuntimeStatus { it.copy(pingMs = latency) }
-                        } else if (rxGrew) {
+                        } else if (bytesFlowedSinceProbe) {
+                            consecutiveProbeFailures = 0
                             reconnectMachine.onPingSucceeded()
                             controller.updateRuntimeStatus { it.copy(pingMs = null) }
+                        } else {
+                            consecutiveProbeFailures++
+                            if (rxGrew) {
+                                reconnectMachine.onPingSucceeded()
+                                controller.updateRuntimeStatus { it.copy(pingMs = null) }
+                            }
+                        }
+
+                        if (StallDetector.shouldTriggerStall(nowAfterProbe, latestRxAtMs, consecutiveProbeFailures)) {
+                            val networkOpKey = ConnectivityHelper.currentNetworkOperatorKey(applicationContext)
+                            val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(applicationContext)
+                            val activeAttempt = activeSessionAttemptSpec
+                            val activeRouteForLadder = resolvedRoute
+                            if (MasqueFallbackLadder.usesMasqueLadder(activeRouteForLadder, profile.aetherProtocol)) {
+                                runCatching {
+                                    ServiceLocator.settingsRepository.updateSettings { s ->
+                                        s.copy(
+                                            learnedMasqueCombos = LearnedComboPolicy.recordFailure(
+                                                existing = s.learnedMasqueCombos,
+                                                networkOperatorKey = networkOpKey,
+                                                failedSpec = activeAttempt
+                                            )
+                                        )
+                                    }
+                                }
+                                val nextSpec = MasqueFallbackLadder.nextOnDropOrStall(
+                                    current = activeAttempt,
+                                    profile = profile.copy(routeChain = activeRouteForLadder),
+                                    fallbackList = currentSettings.sniFallbackList,
+                                    hasGlobalIpv6 = hasGlobalIpv6
+                                )
+                                nextAttemptSpecOverride = nextSpec
+                                LogRepository.w(
+                                    "AutoHeal",
+                                    "stall detected: no data 15 s, probes failed 2x -> next: sni=${nextSpec.sni.ifEmpty { "default" }} carrier=${nextSpec.carrierTag(profile.aetherProtocol, activeRouteForLadder)} ip=${nextSpec.ipVersion.logTag}"
+                                )
+                            } else {
+                                LogRepository.w(
+                                    "AutoHeal",
+                                    "stall detected: no data 15 s, probes failed 2x -> restarting (${activeRouteForLadder.name})"
+                                )
+                            }
+                            isAutomaticRestartInFlight = true
+                            telemetryJob?.cancel()
+                            triggerDropRecovery(DropReason.PING_TIMEOUT, "stall_15s_2_probes")
+                            return@launch
                         }
 
                         val decision = autoHealPolicy.onProbeResult(
@@ -1444,6 +1536,7 @@ class NovaVpnService : VpnService() {
                             rxGrew = rxGrew
                         )
                         if (decision.trigger == WatchdogTrigger.RECOVER_DEAD) {
+                            isAutomaticRestartInFlight = true
                             LogRepository.w(
                                 "AutoHeal",
                                 "Monitor detected dead link ($failureThreshold consecutive probe failures without RX bytes); reconnecting"
@@ -1469,26 +1562,59 @@ class NovaVpnService : VpnService() {
         telemetryJob?.cancel()
         telemetryJob = null
         singBoxTrafficReader.stop()
+        isAutomaticRestartInFlight = true
 
         val controller = ServiceLocator.vpnController
         val settings = ServiceLocator.settingsRepository.getSettings()
-        val profile = ServiceLocator.settingsRepository.getActiveProfile()
+        val profile = activeSessionProfile ?: ServiceLocator.settingsRepository.getActiveProfile()
         val activeRoute = currentConnectedRoute ?: profile.routeChain
 
-        val currentH2 = sessionMasqueOverH2Override ?: profile.masqueOverH2
-        val nextH2 = DropCarrierPolicy.nextMasqueOverH2OnDrop(
-            currentMasqueOverH2 = currentH2,
-            protocol = profile.aetherProtocol,
-            route = activeRoute
-        )
-        if (nextH2 != null && profile.routeChain != RouteChain.SMART_AUTO) {
-            sessionMasqueOverH2Override = nextH2
+        val usesLadder = MasqueFallbackLadder.usesMasqueLadder(activeRoute, profile.aetherProtocol)
+        if (nextAttemptSpecOverride == null && usesLadder) {
+            val networkOpKey = ConnectivityHelper.currentNetworkOperatorKey(applicationContext)
+            val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(applicationContext)
+            val currentAttempt = activeSessionAttemptSpec
+            runCatching {
+                ServiceLocator.settingsRepository.updateSettings { s ->
+                    s.copy(
+                        learnedMasqueCombos = LearnedComboPolicy.recordFailure(
+                            existing = s.learnedMasqueCombos,
+                            networkOperatorKey = networkOpKey,
+                            failedSpec = currentAttempt
+                        )
+                    )
+                }
+            }
+            val nextSpec = MasqueFallbackLadder.nextOnDropOrStall(
+                current = currentAttempt,
+                profile = profile.copy(routeChain = activeRoute),
+                fallbackList = settings.sniFallbackList,
+                hasGlobalIpv6 = hasGlobalIpv6
+            )
+            nextAttemptSpecOverride = nextSpec
+            if (profile.routeChain != RouteChain.SMART_AUTO) {
+                sessionMasqueOverH2Override = nextSpec.masqueOverH2
+            }
             LogRepository.i(
                 "NovaVpnService",
-                if (nextH2) "Link dropped. Trying H2 on the next attempt" else "Link dropped. Trying H3 on the next attempt"
+                "Link dropped ($summary) -> next: sni=${nextSpec.sni.ifEmpty { "default" }} carrier=${nextSpec.carrierTag(profile.aetherProtocol, activeRoute)} ip=${nextSpec.ipVersion.logTag}"
             )
-        } else {
-            LogRepository.w("NovaVpnService", "Tunnel dropped ($summary); reconnecting (freshAfterDrop=${settings.freshAfterDrop})")
+        } else if (nextAttemptSpecOverride == null) {
+            val currentH2 = sessionMasqueOverH2Override ?: profile.masqueOverH2
+            val nextH2 = DropCarrierPolicy.nextMasqueOverH2OnDrop(
+                currentMasqueOverH2 = currentH2,
+                protocol = profile.aetherProtocol,
+                route = activeRoute
+            )
+            if (nextH2 != null && profile.routeChain != RouteChain.SMART_AUTO) {
+                sessionMasqueOverH2Override = nextH2
+                LogRepository.i(
+                    "NovaVpnService",
+                    if (nextH2) "Link dropped. Trying H2 on the next attempt" else "Link dropped. Trying H3 on the next attempt"
+                )
+            } else {
+                LogRepository.w("NovaVpnService", "Tunnel dropped ($summary); reconnecting (freshAfterDrop=${settings.freshAfterDrop})")
+            }
         }
 
         val updatedDecisions = autoHealPolicy.recordDecision(summary, "drop_reconnect", "reconnecting")
@@ -1923,6 +2049,7 @@ class NovaVpnService : VpnService() {
                             ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                             val st = coordinator.state
                             if (st == VpnState.CONNECTED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
+                                isAutomaticRestartInFlight = true
                                 val settings = ServiceLocator.settingsRepository.getSettings()
                                 executeFreshScanReconnect(
                                     useFreshScan = false,
@@ -1944,6 +2071,7 @@ class NovaVpnService : VpnService() {
                     ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                     val st = coordinator.state
                     if (st == VpnState.CONNECTED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
+                        isAutomaticRestartInFlight = true
                         val settings = ServiceLocator.settingsRepository.getSettings()
                         executeFreshScanReconnect(
                             useFreshScan = false,

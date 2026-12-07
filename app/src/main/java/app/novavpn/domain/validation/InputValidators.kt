@@ -14,6 +14,7 @@ sealed class ValidationResult {
 object InputValidators {
     private val SHELL_META_REGEX = Regex("""[;|&$`><\n\r(){}*?~!]""")
     private val DOMAIN_REGEX = Regex("""^(\*\.)?([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$""")
+    private val MASQUE_SNI_HOST_REGEX = Regex("""^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$""")
     private val SINGLE_LABEL_HOST = Regex("""^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?$""")
     private val HEX_40_REGEX = Regex("""^[0-9a-fA-F]{40}$""")
     private val IPV4_REGEX = Regex("""^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$""")
@@ -244,6 +245,48 @@ object InputValidators {
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun validateMasqueSni(raw: String, allowEmpty: Boolean = true): ValidationResult {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return if (allowEmpty) ValidationResult.Valid
+            else ValidationResult.Invalid("SNI hostname cannot be empty")
+        }
+        if (trimmed.length > 253) {
+            return ValidationResult.Invalid("SNI hostname cannot exceed 253 characters")
+        }
+        if (SHELL_META_REGEX.containsMatchIn(trimmed) || trimmed.any { it.isWhitespace() } || trimmed.contains('*')) {
+            return ValidationResult.Invalid("SNI contains illegal characters or wildcards")
+        }
+        if (isValidIp(trimmed)) {
+            return ValidationResult.Invalid("MASQUE SNI must be a hostname, not an IP address")
+        }
+        if (!trimmed.contains('.')) {
+            return ValidationResult.Invalid("MASQUE SNI must contain at least one dot")
+        }
+        return if (MASQUE_SNI_HOST_REGEX.matches(trimmed)) {
+            ValidationResult.Valid
+        } else {
+            ValidationResult.Invalid("Invalid hostname for MASQUE SNI")
+        }
+    }
+
+    fun parseAndValidateSniFallbackList(raw: String): Result<List<String>> {
+        val lines = raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (lines.isEmpty()) {
+            return Result.failure(IllegalArgumentException("SNI fallback list cannot be empty"))
+        }
+        for (line in lines) {
+            val check = validateMasqueSni(line, allowEmpty = false)
+            if (check is ValidationResult.Invalid) {
+                return Result.failure(IllegalArgumentException("${line}: ${check.reason}"))
+            }
+        }
+        return Result.success(lines)
     }
 
     fun isValidIpv4(ip: String): Boolean {

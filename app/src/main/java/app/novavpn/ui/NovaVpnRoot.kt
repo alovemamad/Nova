@@ -622,6 +622,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSetUseFullIranDat = { enabled -> viewModel.setUseFullIranDatDirectList(enabled) },
                                                         onSetApplyOnChainedRoutes = { enabled -> viewModel.setApplyGeoDirectOnChainedRoutes(enabled) },
                                                         onSetDebugConnections = { enabled -> viewModel.setDebugConnections(enabled) },
+                                                        onUpdateSniFallbackList = { list -> viewModel.updateSniFallbackList(list) },
+                                                        onResetLearnedSettings = { viewModel.resetLearnedSettings() },
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }

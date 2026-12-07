@@ -108,7 +108,7 @@ class AetherFastConnectTest {
 
         val outcome = orchestrator.executeSingleRouteRetry(
             backend = backend,
-            profile = VpnProfile(id = "p", name = "P", routeChain = RouteChain.AETHER_PSIPHON),
+            profile = VpnProfile(id = "p", name = "P", routeChain = RouteChain.AETHER_PSIPHON, aetherProtocol = AetherProtocol.WIREGUARD),
             networkKey = "wifi:home",
             useFreshScan = false,
             hadBeenConnectedOnce = false,
@@ -153,7 +153,7 @@ class AetherFastConnectTest {
 
         val failedOutcome = orchestrator.executeSingleRouteRetry(
             backend = failingBackend,
-            profile = VpnProfile(id = "p1", name = "P1", routeChain = RouteChain.AETHER),
+            profile = VpnProfile(id = "p1", name = "P1", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.WIREGUARD),
             networkKey = "cell:lte",
             useFreshScan = false,
             hadBeenConnectedOnce = false,
@@ -190,7 +190,7 @@ class AetherFastConnectTest {
 
         val recoveredOutcome = orchestrator.executeSingleRouteRetry(
             backend = recoveringBackend,
-            profile = VpnProfile(id = "p2", name = "P2", routeChain = RouteChain.AETHER),
+            profile = VpnProfile(id = "p2", name = "P2", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.WIREGUARD),
             networkKey = "cell:lte",
             useFreshScan = false,
             hadBeenConnectedOnce = true,

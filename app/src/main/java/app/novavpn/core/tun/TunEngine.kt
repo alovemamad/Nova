@@ -632,7 +632,7 @@ class SingBoxTunEngine(
             clashApiSecret: String? = null
         ): String {
             val isTcpOnlyChain = effectiveRoute in TCP_ONLY_ROUTES
-            val remoteDnsServer = buildRemoteDnsServer(profile)
+            val remoteDnsServer = buildRemoteDnsServer(profile, effectiveRoute)
             val excluded = settings.excludedGeoRules
             val skipGeoDirect = GeoRulePolicy.shouldSkipGeoDirectForChain(effectiveRoute, settings)
             val disableGeoDirect = settings.disableAllGeoDirectRules
@@ -838,7 +838,45 @@ class SingBoxTunEngine(
             return json.encodeToString(root)
         }
 
-        private fun buildRemoteDnsServer(profile: VpnProfile): JsonObject {
+        private val FIREFOX_ALLOWED_DOH_IPS = setOf(
+            "1.1.1.1",
+            "1.0.0.1",
+            "8.8.8.8",
+            "8.8.4.4",
+            "9.9.9.9",
+            "149.112.112.112"
+        )
+
+        internal fun resolveFirefoxDohServer(profile: VpnProfile): String {
+            val candidates = listOf(
+                profile.customDnsSecondary.trim().substringBefore(':'),
+                profile.customDnsPrimary.trim()
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .removePrefix("tls://")
+                    .substringBefore('/')
+                    .substringBefore(':')
+            )
+            for (c in candidates) {
+                if (c in FIREFOX_ALLOWED_DOH_IPS) return c
+                when (c.lowercase()) {
+                    "cloudflare-dns.com", "one.one.one.one" -> return "1.1.1.1"
+                    "dns.google", "dns.google.com" -> return "8.8.8.8"
+                    "dns.quad9.net" -> return "9.9.9.9"
+                }
+            }
+            return "1.1.1.1"
+        }
+
+        private fun buildRemoteDnsServer(profile: VpnProfile, effectiveRoute: RouteChain): JsonObject {
+            if (effectiveRoute == RouteChain.FIREFOX || effectiveRoute == RouteChain.AETHER_FIREFOX) {
+                return buildJsonObject {
+                    put("tag", "remote")
+                    put("type", "https")
+                    put("server", resolveFirefoxDohServer(profile))
+                    put("detour", "proxy")
+                }
+            }
             val (host, port) = resolveTunnelTcpDnsTarget(profile)
             return buildJsonObject {
                 put("tag", "remote")

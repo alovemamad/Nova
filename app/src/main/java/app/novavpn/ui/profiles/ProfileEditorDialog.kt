@@ -282,7 +282,7 @@ fun ProfileEditorDialog(
                                     if (!isPresetAether) {
                                         requiresCountry = when (r) {
                                             RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY, RouteChain.PSIPHON_REVERSE -> true
-                                            RouteChain.AETHER, RouteChain.AETHER_TOR, RouteChain.TOR_ONLY, RouteChain.TOR_REVERSE -> false
+                                                                                                                                      RouteChain.AETHER, RouteChain.AETHER_TOR, RouteChain.TOR_ONLY, RouteChain.TOR_REVERSE, RouteChain.FIREFOX, RouteChain.AETHER_FIREFOX -> false
                                             RouteChain.SMART_AUTO -> requiresCountry
                                         }
                                     }

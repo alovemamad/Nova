@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Looper
 import android.os.Process as AndroidProcess
 import android.os.SystemClock
+import app.novavpn.core.firefox.CoreHandle
+import app.novavpn.core.firefox.Fx
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.validation.InputValidators
@@ -33,7 +35,12 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 sealed class CoreStartResult {
-    data class Ready(val socksPort: Int, val httpPort: Int?, val detectedEndpoint: String?) : CoreStartResult()
+    data class Ready(
+        val socksPort: Int,
+        val httpPort: Int?,
+        val detectedEndpoint: String?,
+        val internalChainPort: Int? = null
+    ) : CoreStartResult()
     data class MissingBinary(val binaryName: String, val expectedPath: String) : CoreStartResult()
     data class PortConflict(val port: Int) : CoreStartResult()
     data class TimedOut(val reason: String) : CoreStartResult()
@@ -132,6 +139,12 @@ class CoreProcessManager(
     private var shuttingDown = false
 
     @Volatile
+    private var activeExternalHandle: CoreHandle? = null
+
+    @Volatile
+    private var activeExternalClearedOnStop: Boolean = false
+
+    @Volatile
     var psiphonSlot: Int = 0
         private set
 
@@ -142,7 +155,27 @@ class CoreProcessManager(
     fun nonVpnDnsServers(): List<String> = ConnectivityHelper.nonVpnIpv4DnsServers(context)
 
     fun hasAliveProcess(): Boolean = synchronized(procLock) {
-        activeProcesses.any { runCatching { it.proc.isAlive }.getOrDefault(false) }
+        val managedAlive = activeProcesses.any { runCatching { it.proc.isAlive }.getOrDefault(false) }
+        val ext = activeExternalHandle
+        when {
+            ext != null && activeProcesses.isNotEmpty() -> managedAlive && ext.alive
+            ext != null -> ext.alive
+            else -> managedAlive
+        }
+    }
+
+    fun attachExternalHandle(handle: CoreHandle) {
+        synchronized(procLock) {
+            activeExternalHandle = handle
+            shuttingDown = false
+        }
+    }
+
+    fun notifyExternalUnexpectedExit(code: Int, binaryName: String) {
+        if (!shuttingDown) {
+            LogRepository.w("CoreProcess", "$binaryName exited unexpectedly with code $code")
+            onUnexpectedExit(code, binaryName)
+        }
     }
 
     /**
@@ -169,9 +202,14 @@ class CoreProcessManager(
     fun forceAbort() {
         markIntentionalStop()
         currentReadyDeferred?.complete(Result.failure(CancellationException("Aborted by user")))
+        val ext = synchronized(procLock) { activeExternalHandle.also { activeExternalHandle = null } }
+        Fx.session = null
         val snapshot = synchronized(procLock) { activeProcesses.toList() }
         val isMainThread = runCatching { Looper.getMainLooper()?.thread === Thread.currentThread() }.getOrDefault(false)
         if (isMainThread) {
+            ext?.let { handle ->
+                scope.launch(Dispatchers.IO) { runCatching { handle.stop() } }
+            }
             snapshot.forEach { managed ->
                 managed.intentionalStop.set(true)
                 runCatching { if (managed.proc.isAlive) managed.proc.destroy() }
@@ -182,6 +220,7 @@ class CoreProcessManager(
             }
             return
         }
+        runCatching { ext?.stop() }
         waitForProcessesAndHelpersExitBlocking(snapshot, killOrphans = true)
     }
 
@@ -371,6 +410,9 @@ class CoreProcessManager(
                         while (isActive) {
                             line = reader.readLine() ?: break
                             LogRepository.i(stageName, line)
+                            if (stageName == AetherCoreAdapter.id) {
+                                AetherCoreAdapter.captureVersionFromLine(line)
+                            }
                             if (AetherCoreAdapter.isPsiphonDatastoreError(line)) {
                                 psiphonSlot = (psiphonSlot + 1) % 8
                             }
@@ -415,6 +457,11 @@ class CoreProcessManager(
                                     }
                                     ReadinessStrategy.TOR -> {
                                         if (AetherCoreAdapter.isTorReadinessLine(line)) {
+                                            psiphonOrTorSignal.set(true)
+                                        }
+                                    }
+                                    ReadinessStrategy.FIREFOX -> {
+                                        if (stage.readinessMatcher?.invoke(line) == true) {
                                             psiphonOrTorSignal.set(true)
                                         }
                                     }
@@ -486,7 +533,8 @@ class CoreProcessManager(
                             psiphonOrTorSignal.get() ||
                                 (aetherValidatedSignal.get() && aetherAt > 0L && (now - aetherAt) >= AetherCommandBuilder.PSIPHON_WAIT_FALLBACK_MS)
                         }
-                        ReadinessStrategy.TOR ->
+                        ReadinessStrategy.TOR,
+                        ReadinessStrategy.FIREFOX ->
                             psiphonOrTorSignal.get()
                     }
 
@@ -529,7 +577,12 @@ class CoreProcessManager(
             }
         }
 
-        CoreStartResult.Ready(effectivePlan.finalSocksPort, effectivePlan.finalHttpPort, lastDetectedEndpoint.get())
+        CoreStartResult.Ready(
+            socksPort = effectivePlan.finalSocksPort,
+            httpPort = effectivePlan.finalHttpPort,
+            detectedEndpoint = lastDetectedEndpoint.get(),
+            internalChainPort = effectivePlan.internalChainPort
+        )
     }
 
     suspend fun stopAll(killOrphans: Boolean = true) = mutex.withLock {
@@ -540,13 +593,17 @@ class CoreProcessManager(
 
     private suspend fun stopInternal(killOrphans: Boolean = true) = withContext(Dispatchers.IO) {
         activeGeneration.incrementAndGet()
-        val (procs, jobs) = synchronized(procLock) {
+        val (procs, jobs, ext) = synchronized(procLock) {
             val p = activeProcesses.toList()
             val j = readerJobs.toList()
+            val e = activeExternalHandle
             activeProcesses.clear()
             readerJobs.clear()
-            p to j
+            activeExternalHandle = null
+            Triple(p, j, e)
         }
+        Fx.session = null
+        runCatching { ext?.stop() }
         waitForProcessesAndHelpersExit(procs, killOrphans = killOrphans)
         jobs.forEach { it.cancel() }
         withTimeoutOrNull(600L) {
@@ -806,7 +863,13 @@ class CoreProcessManager(
         private const val SIGKILL = 9
         private const val SIGTERM = 15
 
-        private val HELPER_TARGETS = setOf("libaether.so", "libpsiphon.so", "libtor.so", "liblyrebird.so")
+        private val HELPER_TARGETS = setOf(
+            "libaether.so",
+            "libpsiphon.so",
+            "libtor.so",
+            "liblyrebird.so",
+            "libfxcore.so"
+        )
 
         fun findOwnHelperPidsInProc(): List<Int> {
             val myUid = AndroidProcess.myUid()
@@ -830,6 +893,15 @@ class CoreProcessManager(
                 }
             }
             return found
+        }
+
+        fun isTcpPortAccepting(host: String, port: Int): Boolean = try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), 150)
+                true
+            }
+        } catch (_: Exception) {
+            false
         }
 
         fun checkTcpPortFree(bindHost: String, port: Int): Boolean {

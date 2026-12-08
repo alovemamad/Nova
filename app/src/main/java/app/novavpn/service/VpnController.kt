@@ -13,9 +13,13 @@ import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.core.firefox.Fx
+import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.CoreProcessManager
+import app.novavpn.core.reconnect.AutoHealPolicy
 import app.novavpn.core.reconnect.SessionDurationTracker
 import app.novavpn.core.tun.CoreProbeOutcome
 import app.novavpn.core.tun.TunnelStartOrchestrator
@@ -24,6 +28,7 @@ import app.novavpn.data.store.SettingsRepository
 import app.novavpn.data.store.StatsRepository
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
+import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.TunEngineType
@@ -530,6 +535,14 @@ class VpnController(
                 val activeProf = settingsRepo.getActiveProfile()
                 val isDerived = false
                 val aetherArgs = outcome.plan.stages.flatMap { it.args }
+                val aetherVer = if (outcome.route != RouteChain.FIREFOX &&
+                    outcome.route != RouteChain.PSIPHON_ONLY &&
+                    outcome.route != RouteChain.TOR_ONLY
+                ) {
+                    AetherCoreAdapter.displayVersion()
+                } else {
+                    ""
+                }
                 LogRepository.i(
                     "ConnectSummary",
                     TunnelStartOrchestrator.formatConnectSummary(
@@ -542,7 +555,8 @@ class VpnController(
                         activeProfileId = activeProf.id,
                         activeProfileName = activeProf.name,
                         isNetworkDerived = isDerived,
-                        aetherArgs = aetherArgs
+                        aetherArgs = aetherArgs,
+                        aetherVersion = aetherVer
                     )
                 )
                 LogRepository.i(
@@ -631,15 +645,19 @@ class VpnController(
                     )
                 }
 
-                val probeTimeoutMs = if (profile.routeChain in setOf(
-                        app.novavpn.domain.model.RouteChain.PSIPHON_ONLY,
-                        app.novavpn.domain.model.RouteChain.AETHER_PSIPHON,
-                        app.novavpn.domain.model.RouteChain.PSIPHON_REVERSE,
-                        app.novavpn.domain.model.RouteChain.TOR_ONLY,
-                        app.novavpn.domain.model.RouteChain.AETHER_TOR,
-                        app.novavpn.domain.model.RouteChain.TOR_REVERSE
-                    )
-                ) 25_000L else 8_000L
+                if ((profile.routeChain == RouteChain.FIREFOX || profile.routeChain == RouteChain.AETHER_FIREFOX) &&
+                    (tick == 8 || tick % 60 == 0)
+                ) {
+                    launch {
+                        runCatching {
+                            Fx.session?.accounts()?.let { list ->
+                                FxUsage.record(context, list, profile.fxAlertPercent, profile.fxAlertPercent > 0)
+                            }
+                        }
+                    }
+                }
+
+                val probeTimeoutMs = AutoHealPolicy.monitorProbeTimeoutMs(profile.routeChain)
                 val minIntervalSec = if (probeTimeoutMs > 8_000L) 8 else 1
                 if (!pingProbeInFlight && tick % profile.pingIntervalSec.coerceIn(minIntervalSec, 120) == 0) {
                     pingProbeInFlight = true

@@ -504,7 +504,7 @@ class AetherCommandBuilderTest {
         val masquePlan = AetherCommandBuilder.build(
             nativeDir = nativeDir,
             workDir = workDir,
-            profile = VpnProfile(id = "s1", name = "S1", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.MASQUE),
+            profile = VpnProfile(id = "s1", name = "S1", routeChain = RouteChain.AETHER, aetherProtocol = AetherProtocol.MASQUE, masqueSni = "chatgpt.com"),
             settings = settings,
             resolvedRoute = RouteChain.AETHER,
             useFreshScan = false

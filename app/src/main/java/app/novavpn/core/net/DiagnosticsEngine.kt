@@ -1012,7 +1012,7 @@ class DiagnosticsEngine {
         } else "Unknown"
 
         val nativeDir = context?.applicationInfo?.nativeLibraryDir?.let(::File)
-        val bins = listOf("libaether.so", "libpsiphon.so", "libtor.so", "liblyrebird.so")
+        val bins = listOf("libaether.so", "libpsiphon.so", "libtor.so", "liblyrebird.so", "libfxcore.so")
         val presentBins = bins.filter { name -> nativeDir != null && File(nativeDir, name).exists() }
 
         val activeTunBase = if (runtimeStatus.activeTunEngine != TunEngineType.NONE) {
@@ -1048,6 +1048,8 @@ class DiagnosticsEngine {
             RouteChain.TOR_ONLY -> listOf("libtor.so", "liblyrebird.so")
             RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_REVERSE -> listOf("libaether.so", "libpsiphon.so")
             RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE -> listOf("libaether.so", "libtor.so", "liblyrebird.so")
+            RouteChain.FIREFOX -> listOf("libfxcore.so")
+            RouteChain.AETHER_FIREFOX -> listOf("libaether.so", "libfxcore.so")
             RouteChain.SMART_AUTO -> listOf("libaether.so")
         }
         val missingRequired = requiredForProfile.filter { it !in presentBins }

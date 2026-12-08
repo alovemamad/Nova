@@ -21,7 +21,10 @@ import androidx.core.app.NotificationCompat
 import app.novavpn.NovaVpnApplication
 import app.novavpn.ServiceLocator
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.core.firefox.Fx
+import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.ConnectivityHelper
+import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.AutoHealPolicy
 import app.novavpn.core.reconnect.DropCarrierPolicy
@@ -782,7 +785,8 @@ class NovaVpnService : VpnService() {
                         RouteChain.PSIPHON_ONLY,
                         RouteChain.TOR_ONLY,
                         RouteChain.PSIPHON_REVERSE,
-                        RouteChain.TOR_REVERSE
+                        RouteChain.TOR_REVERSE,
+                        RouteChain.FIREFOX
                     ) &&
                     (rawProfile.aetherProtocol == AetherProtocol.MASQUE ||
                         rawProfile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE)
@@ -1067,13 +1071,22 @@ class NovaVpnService : VpnService() {
                     0L
                 }
                 if (!resumed && totalStart > 0L) {
+                    val aetherVer = if (route != RouteChain.FIREFOX &&
+                        route != RouteChain.PSIPHON_ONLY &&
+                        route != RouteChain.TOR_ONLY
+                    ) {
+                        AetherCoreAdapter.displayVersion()
+                    } else {
+                        ""
+                    }
                     val summary = app.novavpn.core.tun.TunnelStartOrchestrator.formatConnectSummary(
                         route = route,
                         carrier = probeMeta?.carrierLabel?.ifBlank { profile.aetherProtocol.name } ?: profile.aetherProtocol.name,
                         usedSavedEndpoint = probeMeta?.usedSavedEndpoint ?: false,
                         usedQuickCache = probeMeta?.usedQuickCache ?: false,
                         winningCandidate = probeMeta?.winningCandidate ?: route.name,
-                        timeToConnectedMs = elapsedMs
+                        timeToConnectedMs = elapsedMs,
+                        aetherVersion = aetherVer
                     )
                     LogRepository.i("ConnectSummary", summary)
                 }
@@ -1447,6 +1460,18 @@ class NovaVpnService : VpnService() {
                 if (tick % 4 == 0 && isScreenOn) {
                     val speedSummary = "↓ ${formatCompactRate(displayDownBps)} · ↑ ${formatCompactRate(displayUpBps)}"
                     updateNotification(speedSummary, isPaused = false)
+                }
+
+                if ((resolvedRoute == RouteChain.FIREFOX || resolvedRoute == RouteChain.AETHER_FIREFOX) &&
+                    (tick == 8 || tick % 60 == 0)
+                ) {
+                    launch {
+                        runCatching {
+                            Fx.session?.accounts()?.let { list ->
+                                FxUsage.record(applicationContext, list, profile.fxAlertPercent, profile.fxAlertPercent > 0)
+                            }
+                        }
+                    }
                 }
 
                 val currentSettings = ServiceLocator.settingsRepository.getSettings()

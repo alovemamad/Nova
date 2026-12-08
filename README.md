@@ -35,11 +35,13 @@ Device Apps ──▶ Android VpnService TUN (tun0)
 - **Zombie-State & Exit Classification**: A ~10s consistency monitor tears down stale sessions and surfaces `ExitReasonClassifier` diagnostics (`USER_STOP`, `SYSTEM_KILLED`, `CRASH`, `VPN_REVOKED`, `NETWORK_LOST`).
 
 ### Supported Route Chains & Protocols
-- **Routes**: `SMART_AUTO`, `AETHER`, `AETHER_PSIPHON`, `AETHER_TOR`, `PSIPHON_ONLY`, `TOR_ONLY`
+- **Routes**: `SMART_AUTO`, `AETHER`, `AETHER_PSIPHON`, `AETHER_TOR`, `PSIPHON_ONLY`, `TOR_ONLY`, `FIREFOX`, `AETHER_FIREFOX`
   - `TOR_ONLY` and `AETHER_TOR` require **both** `libtor.so` and `liblyrebird.so`.
   - `PSIPHON_ONLY` and `AETHER_PSIPHON` require `libpsiphon.so`.
+  - `FIREFOX` and `AETHER_FIREFOX` require `libfxcore.so` (with `AETHER_FIREFOX` chaining behind `libaether.so` via `-upstream`).
   - Missing required core binaries fail fast with `MISSING_BINARY` instead of hanging or simulating a connection.
-- **Aether Protocols & Hedged Fast Connect**: `MASQUE`, `WIREGUARD`, `WARP_IN_MASQUE`, `WARP_IN_WARP`, `MASQUE_IN_MASQUE` with adaptive validation (`8s` → `12s` → `15s`), fail-fast gateway error detection (`connect-ip status: 400`, `tunnel failed before validation`), and parallel turbo hedging after a `3.5s` validation stall (plus per-network `20 min` turbo-first cooldown after 2 cached failures).
+- **Aether `2.4.8` Protocols & Automatic MASQUE SNI**: `MASQUE`, `WIREGUARD`, `WARP_IN_MASQUE`, `WARP_IN_WARP`, `MASQUE_IN_MASQUE` built from `clubapp8/Aether`, defaulting `--masque-sni` to `auto` (with optional `--masque-sni-list`), adaptive validation (`8s` → `12s` → `15s`), and fail-fast gateway error detection.
+- **Firefox Account (Firefox VPN)**: Sign in with a Mozilla Firefox account (direct or in-app browser WebChannel flow), choose locations with ping testing, rotate multiple accounts at a custom usage threshold, track daily data usage with low-data alerts, export/import encrypted backups, and optionally fall back through Aether (`AETHER_FIREFOX`). Unofficial; not affiliated with Mozilla.
 - **Obfuscation Profiles**: `AUTO`, `NONE`, `QUIC_TLS_CAMO`, `WIREGUARD_NOISE`, `AGGRESSIVE_DPI` (plus MASQUE H2/H3 carrier & `--fragment` TLS ClientHello split options).
 - **Operation Modes**: Full device **VPN** (`VpnService`) or **Proxy Only** (`SOCKS5` + `HTTP` local listeners on per-install randomized ports `20000..44999` with per-session credentials and optional LAN sharing).
 
@@ -48,7 +50,7 @@ Device Apps ──▶ Android VpnService TUN (tun0)
 ## Key Features
 - **One-Tap Connect & Live Telemetry**: 5 connect control styles (`ZED_GLASS` default, `ORB`, `BUTTON`, responsive draggable `SLIDER` & `SWITCH`), uptime timer, live HTTPS ping, download/upload speeds + sparkline, exit IP + country flag, and classified last-drop diagnostics.
 - **Auto-Heal Watchdog & Seamless Core Failover**: Background health prober with configurable sensitivity (`Normal`, `Aggressive`, `Battery saver`), TX-up/RX-0 stall detection, `sing-box` ↔ `hev-socks5` automatic failover (`1/60s` rate limit with 2-strike session lock), physical network identity debounce, automatic reconnect when switching TUN cores or changing active network/routing settings, monotonic session history across all cores, and Auto-Heal + Speed-Test endpoint diagnostics (mobile `User-Agent`, Cloudflare/Hetzner/OVH fallback mirrors, `403`/`429` session skip, host display).
-- **Liquid Glass UI, Dynamic Color & Feature Tour**: Powered by `io.github.kyant0:backdrop:1.0.6` with a draggable liquid-glass bottom pill tab bar (`Home`, `Profiles`, `Stats`, `Settings`) supporting LTR and RTL, 5 wallpapers, 13 accent tints, **Clear** / **Tinted** glass materials, Android 12+ (`API 31+`) live Material You wallpaper colors, motion tilt highlights, **Reduce Transparency** mode, and a skippable 6-step visual Feature Tour (replayable from Settings).
+- **Liquid Glass UI, Dynamic Color & Feature Tour**: Powered by `io.github.kyant0:backdrop:1.0.6` with a draggable liquid-glass bottom pill tab bar (`Home`, `Profiles`, `Firefox Account`, `Stats`, `Settings`) supporting LTR and RTL, 5 wallpapers, 13 accent tints, **Clear** / **Tinted** glass materials, Android 12+ (`API 31+`) live Material You wallpaper colors, motion tilt highlights, **Reduce Transparency** mode, and a skippable 6-step visual Feature Tour (replayable from Settings).
 - **Split Tunneling, Unlimited Geo Rules & Extensions Store**: Exclude or include apps; import unlimited `.dat`/`.srs`/`.txt`/`.yaml`/`.acl` GeoIP/GeoSite files from storage, URL, QR code, or the **Extensions Store** (powered by `Chocolate4U/Iran-sing-box-rules`, `Chocolate4U/Iran-v2ray-rules`, `bootmortis/sing-geosite`, and `bootmortis/iran-hosted-domains` with jsDelivr mirrors, live GitHub catalog refresh, custom HTTPS URL download, VPN-proxied fetches when connected, and core-aware sorting). Compiles rules without truncation (`sing-box` JSON supports unlimited rules; Aether CLI displays a 96 KB limit warning when clipped).
 - **Bilingual UI (English + فارسی)**: Full RTL support (`Nova❤️‍🔥` launcher label on Android 12+ / `Nova` on older APIs across both English and Persian), bundled `Vazirmatn`, `Plus Jakarta Sans`, and `JetBrains Mono` fonts, and Latin/Persian digit formatting.
 
@@ -80,7 +82,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 ## Building Locally & CI
 
 ### 1. Native Core Binaries
-Run `scripts/build-native.sh` to fetch & verify prebuilt `arm64-v8a`, `armeabi-v7a`, and `x86_64` artifacts from upstream releases (`CluvexStudio/Aether` **`v2.4.0`** for `libaether.so`, `libpsiphon.so`, `liblyrebird.so`, and `heiher/hev-socks5-tunnel` **`2.20.0`** for `app/libs/hev-socks5-tunnel.aar`):
+CI builds `libaether.so`, `libpsiphon.so`, and `liblyrebird.so` directly from the **`clubapp8/Aether`** (`v2.4.8`) fork (`native` job) and `libfxcore.so` from **`armanlife/arman-vpn-client`** (`fxcore` job), replacing the pre-bundled binaries in `app/src/main/jniLibs/<abi>/`. For local offline builds, committed fallback binaries remain in `app/src/main/jniLibs/` alongside `app/libs/hev-socks5-tunnel.aar` (`2.20.0`). You can still run `scripts/build-native.sh` when needed:
 ```bash
 chmod +x scripts/build-native.sh
 ./scripts/build-native.sh
@@ -115,12 +117,12 @@ chmod +x scripts/build-libbox.sh
 ```
 
 ### 3. GitHub Actions CI
-`.github/workflows/android-ci.yml` includes a cached **`build-libbox`** job (Go `1.25.5`, NDK `28.0.13004108`, Java `17`) that compiles `app/libs/libbox.aar` and passes it to debug and release builds (`continue-on-error: true` so releases still succeed with `hev-socks5-tunnel` and note *"sing-box not included"* if `libbox` build fails). It runs Phone + TV unit tests, builds split Phone & TV APKs, generates `SHA256SUMS.txt`, and publishes GitHub Releases. Signing uses repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to `debug.keystore` if absent).
+`.github/workflows/android-ci.yml` includes the **`native`** matrix job (`clubapp8/Aether` `v2.4.8` + Psiphon + Lyrebird), **`fxcore`** matrix job (`armanlife/arman-vpn-client` `libfxcore.so`), and a cached **`build-libbox`** job (Go `1.23.1`, NDK `28.0.13004108`, Java `17`) that compiles `app/libs/libbox.aar` (`continue-on-error: true`). It runs Phone + TV unit tests, verifies `masque-sni-list`, `2.4.8`, and `libfxcore.so`, builds split Phone & TV APKs, generates `SHA256SUMS.txt`, and publishes GitHub Releases. Signing uses repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to `debug.keystore` if absent).
 
 ---
 
 ## How to Publish a Release
-1. Create `release-notes/<tag>.md` (for example `release-notes/v1.0.13.md`) using bilingual markers:
+1. Create `release-notes/<tag>.md` (for example `release-notes/v2.0.0.md`) using bilingual markers:
    ```markdown
    <!-- en -->
    - Summary of changes in English
@@ -128,8 +130,16 @@ chmod +x scripts/build-libbox.sh
    <!-- fa -->
    - خلاصه تغییرات به زبان فارسی
    ```
-2. Commit your changes and push a matching version tag (e.g., `git tag v1.0.13 && git push origin v1.0.13`), or trigger the **Nova VPN Android CI & Release** workflow manually via `workflow_dispatch`.
-3. CI reads `release-notes/<tag>.md` (or falls back to commit subjects since the previous tag if missing), attaches Phone + TV APKs and `SHA256SUMS.txt`, and publishes the release.
+2. Commit your changes and push a matching version tag (e.g., `git tag v2.0.0 && git push origin v2.0.0`), or trigger the **Nova VPN Android CI & Release** workflow manually via `workflow_dispatch`.
+3. CI reads `release-notes/<tag>.md` (or falls back to commit subjects in `<!-- en -->` and Persian summary in `<!-- fa -->`), attaches Phone + TV APKs and `SHA256SUMS.txt`, and publishes the release.
+
+---
+
+## Third-party components
+- **Aether (`libaether.so`, `libpsiphon.so`, `liblyrebird.so`)** — [clubapp8/Aether](https://github.com/clubapp8/Aether) (AGPL-3.0)
+- **Arman VPN core (`libfxcore.so`)** — [armanlife/arman-vpn-client](https://github.com/armanlife/arman-vpn-client) (GPL-3.0)
+- **8VPN (Firefox Account / `fxcore` runner & UI patterns adapted)** — [clubapp8/8vpn](https://github.com/clubapp8/8vpn) (AGPL-3.0)
+- *Disclaimer:* Nova VPN is an unofficial client and is not affiliated with Mozilla.
 
 ---
 

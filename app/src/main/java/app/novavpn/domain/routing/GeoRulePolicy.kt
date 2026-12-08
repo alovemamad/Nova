@@ -168,7 +168,9 @@ object GeoRulePolicy {
         RouteChain.AETHER_TOR,
         RouteChain.TOR_REVERSE -> true
         RouteChain.AETHER,
-        RouteChain.SMART_AUTO -> false
+        RouteChain.SMART_AUTO,
+        RouteChain.FIREFOX,
+        RouteChain.AETHER_FIREFOX -> false
     }
 
     fun shouldSkipGeoDirectForChain(routeChain: RouteChain, settings: AppSettings): Boolean =

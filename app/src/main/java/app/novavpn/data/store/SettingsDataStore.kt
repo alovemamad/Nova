@@ -136,6 +136,16 @@ object SettingsMigrator {
             val obj = json.parseToJsonElement(rawJson) as? JsonObject
             val version = obj?.get("schemaVersion")?.jsonPrimitive?.intOrNull ?: 1
             val decoded = json.decodeFromString<AppSettings>(rawJson)
+            val oldV14DefaultFallback = listOf(
+                VpnProfile.CHATGPT_MASQUE_SNI,
+                VpnProfile.LEGACY_DEFAULT_SNI,
+                VpnProfile.ALT_MASQUE_SNI
+            )
+            val migratedSniFallback = when {
+                decoded.sniFallbackList.isEmpty() -> VpnProfile.DEFAULT_SNI_FALLBACK_LIST
+                version < 15 && decoded.sniFallbackList == oldV14DefaultFallback -> VpnProfile.DEFAULT_SNI_FALLBACK_LIST
+                else -> decoded.sniFallbackList
+            }
             if (version < AppSettings.CURRENT_SCHEMA_VERSION) {
                 val safeSocks = if (decoded.localSocksPort in 1024..65535) decoded.localSocksPort else 10808
                 val safeHttp = if (decoded.localHttpPort in 1024..65535 && decoded.localHttpPort != safeSocks) {
@@ -149,7 +159,7 @@ object SettingsMigrator {
                     localHttpPort = safeHttp,
                     portsInitialized = true,
                     freshAfterDrop = if (version < 13) true else decoded.freshAfterDrop,
-                    sniFallbackList = decoded.sniFallbackList.ifEmpty { VpnProfile.DEFAULT_SNI_FALLBACK_LIST },
+                    sniFallbackList = migratedSniFallback,
                     useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
                     autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
@@ -161,7 +171,7 @@ object SettingsMigrator {
                 )
             } else {
                 decoded.copy(
-                    sniFallbackList = decoded.sniFallbackList.ifEmpty { VpnProfile.DEFAULT_SNI_FALLBACK_LIST }
+                    sniFallbackList = migratedSniFallback
                 )
             }
         }.getOrElse {
@@ -287,10 +297,11 @@ object SettingsMigrator {
                 ObfuscationProfile.AUTO
             else -> profile.obfuscation
         }
-        val migratedSni = if (hints.schemaVersion < 14 && profile.masqueSni.isBlank()) {
-            VpnProfile.DEFAULT_MASQUE_SNI
-        } else {
-            profile.masqueSni.trim()
+        val migratedSni = when {
+            profile.masqueSni.isBlank() -> VpnProfile.DEFAULT_MASQUE_SNI
+            hints.schemaVersion < 15 && profile.masqueSni.trim().equals(VpnProfile.CHATGPT_MASQUE_SNI, ignoreCase = true) ->
+                VpnProfile.DEFAULT_MASQUE_SNI
+            else -> profile.masqueSni.trim()
         }
         profile.copy(
             validateSecs = migratedValidate,
@@ -299,7 +310,13 @@ object SettingsMigrator {
             pingIntervalSec = migratedPing,
             scanLevel = migratedScan,
             obfuscation = migratedObfuscation,
-            masqueSni = migratedSni
+            masqueSni = migratedSni,
+            masqueSniList = profile.masqueSniList.trim(),
+            fxMode = profile.fxMode.trim().ifBlank { VpnProfile.DEFAULT_FX_MODE },
+            fxCountry = profile.fxCountry.trim(),
+            fxTransport = profile.fxTransport.trim().ifBlank { VpnProfile.DEFAULT_FX_TRANSPORT },
+            fxIpVersion = profile.fxIpVersion.trim().ifBlank { VpnProfile.DEFAULT_FX_IP_VERSION },
+            fxAlertPercent = profile.fxAlertPercent.coerceIn(0, 100)
         )
     }
 

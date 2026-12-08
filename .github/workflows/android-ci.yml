@@ -9,14 +9,183 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Optional version (e.g. 1.0.2). Leave empty to auto-bump from version.properties"
+        description: "Optional version (e.g. 2.0.0). Leave empty to auto-bump from version.properties"
         required: false
         default: ""
+      aether_repo:
+        description: "Aether repository (owner/name)"
+        required: false
+        default: "clubapp8/Aether"
+      aether_ref:
+        description: "Aether git ref/commit"
+        required: false
+        default: "d80921a279c44706eb8aaa16bede0809f09e3119"
+      fxcore_repo:
+        description: "Firefox VPN core repository (owner/name)"
+        required: false
+        default: "armanlife/arman-vpn-client"
+      fxcore_ref:
+        description: "Firefox VPN core git ref/commit"
+        required: false
+        default: "984fcea2a2380bb9f591a52d60accb70f5726a7d"
 
 permissions:
   contents: write
 
 jobs:
+  native:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+            goarch: arm64
+            goarm: ""
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+            goarch: arm
+            goarm: "7"
+          - abi: x86_64
+            target: x86_64-linux-android
+            goarch: amd64
+            goarm: ""
+    env:
+      AETHER_REPO: ${{ github.event.inputs.aether_repo || 'clubapp8/Aether' }}
+      AETHER_REF: ${{ github.event.inputs.aether_ref || 'd80921a279c44706eb8aaa16bede0809f09e3119' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Checkout Aether fork
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.AETHER_REPO }}
+          ref: ${{ env.AETHER_REF }}
+          path: aether-src
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Install CMake
+        uses: lukka/get-cmake@latest
+
+      - name: Install Android NDK r26d
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Psiphon and Lyrebird (Go)
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/stage/pt"
+          mkdir -p "$out"
+          bash aether-src/pt-build.sh linux ${{ matrix.goarch }} "$out" "${{ matrix.goarm }}"
+          bash aether-src/psiphon-build.sh linux ${{ matrix.goarch }} "$out" "${{ matrix.goarm }}"
+
+      - name: Build Aether (Rust, with Tor)
+        working-directory: aether-src/aether
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          under=$(echo "${{ matrix.target }}" | tr '-' '_')
+          export "BORING_BSSL_RUST_CPPLIB_${under}=static:-bundle=c++"
+          cargo ndk -t ${{ matrix.abi }} --platform 26 build --release --features tor
+          if readelf -d "target/${{ matrix.target }}/release/aether" | grep -Fq 'libc++_shared.so'; then
+            echo "ERROR: libaether.so dynamically links libc++_shared.so"
+            exit 1
+          fi
+
+      - name: Stage native binaries
+        run: |
+          set -euo pipefail
+          d="stage/jni/${{ matrix.abi }}"
+          mkdir -p "$d"
+          cp "aether-src/aether/target/${{ matrix.target }}/release/aether" "$d/libaether.so"
+          cp stage/pt/psiphon-tunnel-core "$d/libpsiphon.so"
+          cp stage/pt/lyrebird "$d/liblyrebird.so"
+          ls -lh "$d/"
+
+      - name: Upload native artifact (${{ matrix.abi }})
+        uses: actions/upload-artifact@v5
+        with:
+          name: native-${{ matrix.abi }}
+          path: stage/jni
+          retention-days: 7
+
+  fxcore:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            goarch: arm64
+            goarm: ""
+          - abi: armeabi-v7a
+            goarch: arm
+            goarm: "7"
+          - abi: x86_64
+            goarch: amd64
+            goarm: ""
+    env:
+      FXCORE_REPO: ${{ github.event.inputs.fxcore_repo || 'armanlife/arman-vpn-client' }}
+      FXCORE_REF: ${{ github.event.inputs.fxcore_ref || '984fcea2a2380bb9f591a52d60accb70f5726a7d' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Checkout Firefox VPN core source
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.FXCORE_REPO }}
+          ref: ${{ env.FXCORE_REF }}
+          path: fx-src
+          persist-credentials: false
+
+      - name: Set up Go from core module
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: fx-src/core/go.mod
+          cache: false
+
+      - name: Build libfxcore.so (${{ matrix.abi }})
+        run: |
+          set -euo pipefail
+          mkdir -p fx-src/core/cmd/fxcore
+          cp fxcore/main.go fxcore/extra-roots.pem fx-src/core/cmd/fxcore/
+          d="$GITHUB_WORKSPACE/stage/jni/${{ matrix.abi }}"
+          mkdir -p "$d"
+          cd fx-src/core
+          CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" GOARM="${{ matrix.goarm }}" \
+            go build -trimpath -ldflags "-s -w -buildid= -X github.com/armanlife/arman-vpn-client/core/internal/version.Current=1.0.22" \
+            -o "$d/libfxcore.so" ./cmd/fxcore
+          ls -lh "$d/libfxcore.so"
+
+      - name: Upload fxcore artifact (${{ matrix.abi }})
+        uses: actions/upload-artifact@v5
+        with:
+          name: fxcore-${{ matrix.abi }}
+          path: stage/jni
+          retention-days: 7
+
   build-libbox:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
@@ -98,7 +267,7 @@ jobs:
           retention-days: 7
 
   test-and-build-debug:
-    needs: [build-libbox]
+    needs: [native, fxcore, build-libbox]
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     steps:
@@ -111,6 +280,43 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+
+      - name: Download native core artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: native-*
+          merge-multiple: false
+          path: ci-native
+
+      - name: Download fxcore artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: fxcore-*
+          merge-multiple: false
+          path: ci-fxcore
+
+      - name: Stage and verify native cores (Aether 2.4.8 & fxcore)
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "app/src/main/jniLibs/${abi}"
+            find ci-native -type f -path "*/${abi}/lib*.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            find ci-fxcore -type f -path "*/${abi}/libfxcore.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            test -f "app/src/main/jniLibs/${abi}/libaether.so"
+            test -f "app/src/main/jniLibs/${abi}/libpsiphon.so"
+            test -f "app/src/main/jniLibs/${abi}/liblyrebird.so"
+            test -f "app/src/main/jniLibs/${abi}/libfxcore.so"
+            ls -lh "app/src/main/jniLibs/${abi}/"
+          done
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni-list"; then
+            echo "ERROR: libaether.so does not contain masque-sni-list"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.4.8"; then
+            echo "ERROR: libaether.so does not contain 2.4.8"
+            exit 1
+          fi
+          rm -rf ci-native ci-fxcore
 
       - name: Download optional libbox.aar
         continue-on-error: true
@@ -208,7 +414,7 @@ jobs:
           path: ci-debug-apks/**/*.apk
 
   publish-github-release:
-    needs: [test-and-build-debug, build-libbox]
+    needs: [test-and-build-debug, native, fxcore, build-libbox]
     runs-on: ubuntu-latest
     if: >
       !contains(github.event.head_commit.message, '[skip ci]') &&
@@ -235,6 +441,43 @@ jobs:
           java-version: '21'
           cache: gradle
 
+      - name: Download native core artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: native-*
+          merge-multiple: false
+          path: ci-native
+
+      - name: Download fxcore artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: fxcore-*
+          merge-multiple: false
+          path: ci-fxcore
+
+      - name: Stage and verify native cores (Aether 2.4.8 & fxcore)
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "app/src/main/jniLibs/${abi}"
+            find ci-native -type f -path "*/${abi}/lib*.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            find ci-fxcore -type f -path "*/${abi}/libfxcore.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            test -f "app/src/main/jniLibs/${abi}/libaether.so"
+            test -f "app/src/main/jniLibs/${abi}/libpsiphon.so"
+            test -f "app/src/main/jniLibs/${abi}/liblyrebird.so"
+            test -f "app/src/main/jniLibs/${abi}/libfxcore.so"
+            ls -lh "app/src/main/jniLibs/${abi}/"
+          done
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni-list"; then
+            echo "ERROR: libaether.so does not contain masque-sni-list"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.4.8"; then
+            echo "ERROR: libaether.so does not contain 2.4.8"
+            exit 1
+          fi
+          rm -rf ci-native ci-fxcore
+
       - name: Download optional libbox.aar
         continue-on-error: true
         uses: actions/download-artifact@v5
@@ -247,8 +490,8 @@ jobs:
         run: |
           set -euo pipefail
           source app/version.properties
-          CUR_CODE="${VERSION_CODE:-2}"
-          CUR_NAME="${VERSION_NAME:-1.0.1}"
+          CUR_CODE="${VERSION_CODE:-42}"
+          CUR_NAME="${VERSION_NAME:-2.0.0}"
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TARGET_NAME="${GITHUB_REF_NAME#v}"
@@ -282,12 +525,9 @@ jobs:
           echo "version_code=${NEXT_CODE}" >> "$GITHUB_OUTPUT"
           echo "Resolved release ${TAG} (code ${NEXT_CODE})"
 
-      - name: Ensure Native Core Binaries
+      - name: Verify hev-socks5-tunnel AAR
         run: |
-          if [[ ! -f app/src/main/jniLibs/arm64-v8a/libaether.so || ! -f app/libs/hev-socks5-tunnel.aar ]]; then
-            chmod +x scripts/build-native.sh
-            ./scripts/build-native.sh
-          fi
+          test -f app/libs/hev-socks5-tunnel.aar
 
       - name: Configure Maven Central mirror & Gradle wrapper
         run: |
@@ -498,11 +738,7 @@ jobs:
                 echo "- ${SINGBOX_STATUS}"
                 echo ""
                 echo "<!-- fa -->"
-                if [[ -n "${COMMIT_SUBJECTS}" ]]; then
-                  echo "${COMMIT_SUBJECTS}"
-                else
-                  echo "- رفع اشکالات و بهبود عملکرد"
-                fi
+                echo "- رفع اشکالات و بهبود عملکرد"
                 if [[ "${LIBBOX_INCLUDED}" != "true" ]]; then
                   echo "- وضعیت sing-box: در این نسخه قرار نگرفته است (فقط hev-socks5-tunnel)."
                 else

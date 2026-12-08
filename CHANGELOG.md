@@ -5,6 +5,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [v2.0.0]
+
+### English
+#### Added & Changed
+- **Aether `v2.4.8` Core**: Upgraded Aether core built from the `clubapp8/Aether` fork with automatic MASQUE SNI selection (`auto`, `base`, custom hostname, and `--masque-sni-list`) and live core version reporting in Settings → About and connection logs.
+- **Firefox Account (Firefox VPN)**: Added `libfxcore.so`, `FIREFOX` and `AETHER_FIREFOX` routes, multi-account management with usage rotation & low-data alerts, in-app WebView sign-in fallback, location picker & ping test, encrypted backups, and DoH DNS in `sing-box`.
+- **8VPN-Aligned Connection Flow & Persian Updater**: Stabilized port conflict handling on automatic restarts and updated the in-app updater dialog and release notes fallback to natural Persian.
+
+### فارسی
+#### افزوده‌شده و تغییرات
+- **ارتقای هسته Aether به نسخه 2.4.8**: ساخته‌شده از فورک `clubapp8/Aether` همراه با انتخاب خودکار MASQUE SNI (`auto`، `base`، دامنه دلخواه و `--masque-sni-list`) و نمایش نسخه زنده هسته در تنظیمات ← درباره برنامه.
+- **بخش جدید Firefox Account (Firefox VPN)**: افزودن هسته `libfxcore.so`، مسیرهای `FIREFOX` و `AETHER_FIREFOX`، مدیریت چند اکانت و چرخش خودکار با هشدار حجم، ورود با مرورگر داخلی، انتخاب لوکیشن و تست پینگ، بکاپ رمزنگاری‌شده و پشتیبانی DoH در `sing-box`.
+- **هماهنگی روند اتصال و فارسی‌سازی کامل به‌روزرسانی**: رفع خطای تداخل پورت در راه‌اندازی مجدد خودکار و فارسی‌سازی پنجره به‌روزرسانی و توضیحات نسخه.
+
+---
+
 ## [v1.0.17] - 2026-11-30
 
 ### English

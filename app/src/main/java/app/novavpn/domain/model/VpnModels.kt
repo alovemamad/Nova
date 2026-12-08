@@ -28,7 +28,9 @@ enum class RouteChain {
     AETHER_TOR,
     TOR_REVERSE,
     PSIPHON_ONLY,
-    TOR_ONLY
+    TOR_ONLY,
+    FIREFOX,
+    AETHER_FIREFOX
 }
 
 @Serializable
@@ -239,6 +241,7 @@ data class VpnProfile(
     val aetherProtocol: AetherProtocol = AetherProtocol.MASQUE,
     val masqueOverH2: Boolean = true,
     val masqueSni: String = DEFAULT_MASQUE_SNI,
+    val masqueSniList: String = "",
     val tlsFragment: Boolean = false,
     val customEndpoint: String = "",
     val scanLevel: Int = DEFAULT_SCAN_LEVEL, // 1 = Turbo, 2 = Balanced, 3 = Thorough
@@ -255,6 +258,12 @@ data class VpnProfile(
     val requiresCountry: Boolean = true,
     val torUseBridges: Boolean = false,
     val torBridges: List<String> = emptyList(),
+    val fxMode: String = DEFAULT_FX_MODE,
+    val fxCountry: String = "",
+    val fxTransport: String = DEFAULT_FX_TRANSPORT,
+    val fxIpVersion: String = DEFAULT_FX_IP_VERSION,
+    val fxFallback: Boolean = true,
+    val fxAlertPercent: Int = DEFAULT_FX_ALERT_PERCENT,
     val dnsMode: DnsMode = DnsMode.DOH,
     val customDnsPrimary: String = "https://cloudflare-dns.com/dns-query",
     val customDnsSecondary: String = "1.1.1.1",
@@ -267,14 +276,21 @@ data class VpnProfile(
         get() = !requiresCountry || id == PRESET_AETHER_ID
 
     companion object {
-        const val DEFAULT_MASQUE_SNI = "chatgpt.com"
+        const val DEFAULT_MASQUE_SNI = "auto"
+        const val BASE_MASQUE_SNI = "base"
         const val LEGACY_DEFAULT_SNI = "www.cloudflare.com"
+        const val CHATGPT_MASQUE_SNI = "chatgpt.com"
         const val ALT_MASQUE_SNI = "consumer-masque.cloudflareclient.com"
         val DEFAULT_SNI_FALLBACK_LIST = listOf(
             DEFAULT_MASQUE_SNI,
-            LEGACY_DEFAULT_SNI,
-            ALT_MASQUE_SNI
+            BASE_MASQUE_SNI,
+            ALT_MASQUE_SNI,
+            CHATGPT_MASQUE_SNI
         )
+        const val DEFAULT_FX_MODE = "auto"
+        const val DEFAULT_FX_TRANSPORT = "h2"
+        const val DEFAULT_FX_IP_VERSION = "auto"
+        const val DEFAULT_FX_ALERT_PERCENT = 90
         const val DEFAULT_VALIDATE_SECS = 8
         /** Value shipped in v1.0.5 and persisted for existing users; migrated to [DEFAULT_VALIDATE_SECS]. */
         const val LEGACY_VALIDATE_SECS = 5
@@ -364,7 +380,7 @@ data class AppSettings(
     val tourCompleted: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 14
+        const val CURRENT_SCHEMA_VERSION = 15
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }

@@ -253,29 +253,72 @@ object InputValidators {
             return if (allowEmpty) ValidationResult.Valid
             else ValidationResult.Invalid("SNI hostname cannot be empty")
         }
-        if (trimmed.length > 253) {
+        if (trimmed.equals("auto", ignoreCase = true) || trimmed.equals("base", ignoreCase = true)) {
+            return ValidationResult.Valid
+        }
+        return validateMasqueHostname(trimmed)
+    }
+
+    private fun validateMasqueHostname(hostname: String): ValidationResult {
+        if (hostname.length > 253) {
             return ValidationResult.Invalid("SNI hostname cannot exceed 253 characters")
         }
-        if (SHELL_META_REGEX.containsMatchIn(trimmed) || trimmed.any { it.isWhitespace() } || trimmed.contains('*')) {
+        if (SHELL_META_REGEX.containsMatchIn(hostname) || hostname.any { it.isWhitespace() } || hostname.contains('*')) {
             return ValidationResult.Invalid("SNI contains illegal characters or wildcards")
         }
-        if (isValidIp(trimmed)) {
+        if (isValidIp(hostname)) {
             return ValidationResult.Invalid("MASQUE SNI must be a hostname, not an IP address")
         }
-        if (!trimmed.contains('.')) {
+        if (!hostname.contains('.')) {
             return ValidationResult.Invalid("MASQUE SNI must contain at least one dot")
         }
-        return if (MASQUE_SNI_HOST_REGEX.matches(trimmed)) {
+        return if (MASQUE_SNI_HOST_REGEX.matches(hostname)) {
             ValidationResult.Valid
         } else {
             ValidationResult.Invalid("Invalid hostname for MASQUE SNI")
         }
     }
 
+    fun validateMasqueSniList(raw: String, allowEmpty: Boolean = true): ValidationResult {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return if (allowEmpty) ValidationResult.Valid
+            else ValidationResult.Invalid("MASQUE SNI list cannot be empty")
+        }
+        val items = trimmed.split(',').map { it.trim() }
+        if (items.any { it.isEmpty() }) {
+            return ValidationResult.Invalid("MASQUE SNI list contains an empty entry")
+        }
+        for (item in items) {
+            val check = validateMasqueHostname(item)
+            if (check is ValidationResult.Invalid) {
+                return ValidationResult.Invalid("$item: ${check.reason}")
+            }
+        }
+        return ValidationResult.Valid
+    }
+
+    fun normalizeMasqueSniList(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return trimmed.split(',')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(",")
+    }
+
     fun parseAndValidateSniFallbackList(raw: String): Result<List<String>> {
         val lines = raw.lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+            .map {
+                when {
+                    it.equals("auto", ignoreCase = true) -> "auto"
+                    it.equals("base", ignoreCase = true) -> "base"
+                    else -> it
+                }
+            }
             .distinct()
         if (lines.isEmpty()) {
             return Result.failure(IllegalArgumentException("SNI fallback list cannot be empty"))

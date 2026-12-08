@@ -49,7 +49,10 @@ data class MasqueAttemptSpec(
 object MasqueFallbackLadder {
 
     fun usesMasqueLadder(routeChain: RouteChain, protocol: AetherProtocol): Boolean {
-        if (routeChain == RouteChain.PSIPHON_ONLY || routeChain == RouteChain.TOR_ONLY) return false
+        if (routeChain == RouteChain.PSIPHON_ONLY ||
+            routeChain == RouteChain.TOR_ONLY ||
+            routeChain == RouteChain.FIREFOX
+        ) return false
         if (routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE) return true
         return protocol == AetherProtocol.MASQUE ||
             protocol == AetherProtocol.WARP_IN_MASQUE ||
@@ -58,7 +61,10 @@ object MasqueFallbackLadder {
 
     fun supportsCarrierAlternation(routeChain: RouteChain, protocol: AetherProtocol): Boolean {
         if (routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE) return false
-        if (routeChain == RouteChain.PSIPHON_ONLY || routeChain == RouteChain.TOR_ONLY) return false
+        if (routeChain == RouteChain.PSIPHON_ONLY ||
+            routeChain == RouteChain.TOR_ONLY ||
+            routeChain == RouteChain.FIREFOX
+        ) return false
         return protocol == AetherProtocol.MASQUE ||
             protocol == AetherProtocol.WARP_IN_MASQUE ||
             protocol == AetherProtocol.MASQUE_IN_MASQUE
@@ -70,10 +76,20 @@ object MasqueFallbackLadder {
         else -> MasqueIpVersion.V4
     }
 
+    internal fun normalizeSniToken(raw: String): String {
+        val t = raw.trim()
+        return when {
+            t.isEmpty() || t.equals("auto", ignoreCase = true) -> VpnProfile.DEFAULT_MASQUE_SNI
+            t.equals("base", ignoreCase = true) -> VpnProfile.BASE_MASQUE_SNI
+            else -> t
+        }
+    }
+
     /**
      * Builds the sequential MASQUE SNI / carrier / IPv6 fallback ladder:
      * 1) Learned combo (if present for this network+operator & valid)
-     * 2) (a) SNIs from fallback list on current carrier (h2 by default)
+     * 2) (a) SNIs from fallback list on current carrier (h2 by default):
+     *        auto -> base -> consumer-masque.cloudflareclient.com -> chatgpt.com
      * 3) (b) After exhausting current carrier, same SNI list on alternate carrier (h3) if supported
      * 4) (c) If global IPv6 is present on the default network, --dual then -6 with profile SNI
      * 5) Fresh scan cycle restarts from the ladder head when all IPv4+IPv6 steps fail
@@ -88,19 +104,15 @@ object MasqueFallbackLadder {
         val isReverse = profile.routeChain == RouteChain.PSIPHON_REVERSE ||
             profile.routeChain == RouteChain.TOR_REVERSE
         val primaryH2 = if (isReverse) true else profile.masqueOverH2
-        val cleanProfileSni = profile.masqueSni.trim()
+        val cleanProfileSni = normalizeSniToken(profile.masqueSni)
         val sanitizedFallback = fallbackList
-            .map { it.trim() }
+            .map { normalizeSniToken(it) }
             .filter { it.isNotEmpty() && InputValidators.validateMasqueSni(it, allowEmpty = false).isValid }
             .distinct()
             .ifEmpty { VpnProfile.DEFAULT_SNI_FALLBACK_LIST }
 
         val sniOrder = buildList {
-            if (cleanProfileSni.isEmpty()) {
-                add("")
-            } else {
-                add(cleanProfileSni)
-            }
+            add(cleanProfileSni)
             for (sni in sanitizedFallback) {
                 if (sni !in this) add(sni)
             }

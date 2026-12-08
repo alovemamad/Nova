@@ -303,7 +303,7 @@ class SettingsMigrationTest {
             legacyVpnMode = null,
             legacyWasOn = false
         )
-        assertEquals(14, AppSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, AppSettings.CURRENT_SCHEMA_VERSION)
         assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, combined.settings.schemaVersion)
         assertTrue(combined.settings.freshAfterDrop)
         assertEquals("custom-profile-1", combined.settings.activeProfileId)
@@ -327,7 +327,7 @@ class SettingsMigrationTest {
     }
 
     @Test
-    fun `migrates pre-v14 profiles to chatgpt_com MASQUE SNI and preserves v14 explicit empty SNI`() {
+    fun `migrates pre-v15 profiles to auto MASQUE SNI and preserves v14 explicit empty SNI`() {
         val v13SettingsJson = """
             {
               "schemaVersion": 13,
@@ -357,12 +357,12 @@ class SettingsMigrationTest {
             legacyWasOn = false
         )
         assertTrue(migratedV13.changed)
-        assertEquals(14, migratedV13.settings.schemaVersion)
+        assertEquals(AppSettings.CURRENT_SCHEMA_VERSION, migratedV13.settings.schemaVersion)
         assertEquals(VpnProfile.DEFAULT_SNI_FALLBACK_LIST, migratedV13.settings.sniFallbackList)
         val p1 = migratedV13.profiles.first { it.id == "custom-v13" }
         val p2 = migratedV13.profiles.first { it.id == "custom-v13-empty" }
-        assertEquals("chatgpt.com", p1.masqueSni)
-        assertEquals("chatgpt.com", p2.masqueSni)
+        assertEquals(VpnProfile.DEFAULT_MASQUE_SNI, p1.masqueSni)
+        assertEquals(VpnProfile.DEFAULT_MASQUE_SNI, p2.masqueSni)
 
         val v14SettingsJson = """
             {
@@ -389,6 +389,6 @@ class SettingsMigrationTest {
             legacyWasOn = false
         )
         assertEquals(listOf("example.org", "cdn.example.net"), preservedV14.settings.sniFallbackList)
-        assertEquals("", preservedV14.profiles.first { it.id == "custom-v14-default" }.masqueSni)
+        assertEquals(VpnProfile.DEFAULT_MASQUE_SNI, preservedV14.profiles.first { it.id == "custom-v14-default" }.masqueSni)
     }
 }

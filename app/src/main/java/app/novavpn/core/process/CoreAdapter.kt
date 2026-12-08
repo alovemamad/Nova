@@ -42,11 +42,34 @@ object AetherCoreAdapter : CoreAdapter {
     override val id: String = "aether"
     override val requiredBinaryNames: List<String> = listOf("libaether.so")
 
+    const val DEFAULT_DISPLAY_VERSION = "Aether 2.4.8"
     private val IPV4_ENDPOINT_REGEX = Regex("""(\d{1,3}(?:\.\d{1,3}){3}:\d{2,5})""")
     private val IPV6_ENDPOINT_REGEX = Regex("""(\[[0-9a-fA-F:]+]:\d{2,5})""")
+    private val AETHER_VERSION_REGEX = Regex("""\bAether\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)""", RegexOption.IGNORE_CASE)
+
+    @Volatile
+    var detectedVersion: String? = null
+        private set
+
+    fun displayVersion(): String = detectedVersion ?: DEFAULT_DISPLAY_VERSION
+
+    fun captureVersionFromLine(line: String): String? {
+        if (detectedVersion != null) return detectedVersion
+        val match = AETHER_VERSION_REGEX.find(line.trim()) ?: return null
+        val formatted = "Aether ${match.groupValues[1]}"
+        detectedVersion = formatted
+        return formatted
+    }
+
+    internal fun resetDetectedVersionForTest() {
+        detectedVersion = null
+    }
 
     fun supportsMasqueSni(routeChain: RouteChain, protocol: AetherProtocol): Boolean {
-        if (routeChain == RouteChain.PSIPHON_ONLY || routeChain == RouteChain.TOR_ONLY) return false
+        if (routeChain == RouteChain.PSIPHON_ONLY ||
+            routeChain == RouteChain.TOR_ONLY ||
+            routeChain == RouteChain.FIREFOX
+        ) return false
         if (routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE) return true
         return protocol == AetherProtocol.MASQUE ||
             protocol == AetherProtocol.WARP_IN_MASQUE ||
@@ -114,11 +137,15 @@ object AetherCoreAdapter : CoreAdapter {
                 return args
             }
 
-            RouteChain.AETHER, RouteChain.SMART_AUTO -> {
+            RouteChain.AETHER, RouteChain.SMART_AUTO, RouteChain.AETHER_FIREFOX -> {
                 args.addAll(listOf("--bind", socksBindAddress))
                 if (httpBindAddress != null) {
                     args.addAll(listOf("--http-proxy", httpBindAddress))
                 }
+            }
+
+            RouteChain.FIREFOX -> {
+                args.addAll(listOf("--bind", socksBindAddress))
             }
 
             RouteChain.AETHER_PSIPHON -> {
@@ -217,9 +244,18 @@ object AetherCoreAdapter : CoreAdapter {
         }
 
         val cleanMasqueSni = profile.masqueSni.trim()
+        val cleanMasqueSniList = InputValidators.normalizeMasqueSniList(profile.masqueSniList)
         val hasExplicitSniArg = extraArgs.any { it == "--masque-sni" || it.startsWith("--masque-sni=") }
-        if (supportsMasqueSni(routeChain, effectiveProtocol) && cleanMasqueSni.isNotEmpty() && !hasExplicitSniArg) {
-            args.addAll(listOf("--masque-sni", cleanMasqueSni))
+        val hasExplicitSniListArg = extraArgs.any { it == "--masque-sni-list" || it.startsWith("--masque-sni-list=") }
+        if (supportsMasqueSni(routeChain, effectiveProtocol)) {
+            val isAutoSni = cleanMasqueSni.isEmpty() || cleanMasqueSni.equals("auto", ignoreCase = true)
+            if (!isAutoSni && !hasExplicitSniArg) {
+                val flagValue = if (cleanMasqueSni.equals("base", ignoreCase = true)) "base" else cleanMasqueSni
+                args.addAll(listOf("--masque-sni", flagValue))
+            }
+            if (isAutoSni && cleanMasqueSniList.isNotEmpty() && !hasExplicitSniListArg) {
+                args.addAll(listOf("--masque-sni-list", cleanMasqueSniList))
+            }
         }
 
         if (profile.tlsFragment && !extraArgs.contains("--fragment")) {

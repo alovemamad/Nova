@@ -42,7 +42,13 @@ object ProfileShareCodec {
         decoded.copy(
             id = UUID.randomUUID().toString(),
             name = decoded.name.ifBlank { "Imported Profile" },
-            masqueSni = decoded.masqueSni.trim(),
+            masqueSni = decoded.masqueSni.trim().ifBlank { VpnProfile.DEFAULT_MASQUE_SNI },
+            masqueSniList = decoded.masqueSniList.trim(),
+            fxMode = decoded.fxMode.trim().ifBlank { VpnProfile.DEFAULT_FX_MODE },
+            fxCountry = decoded.fxCountry.trim(),
+            fxTransport = decoded.fxTransport.trim().ifBlank { VpnProfile.DEFAULT_FX_TRANSPORT },
+            fxIpVersion = decoded.fxIpVersion.trim().ifBlank { VpnProfile.DEFAULT_FX_IP_VERSION },
+            fxAlertPercent = decoded.fxAlertPercent.coerceIn(0, 100),
             updatedAtEpochMs = System.currentTimeMillis()
         )
     }

@@ -202,6 +202,7 @@ fun ProfilesScreen(
                 RouteChain.AETHER -> look.secondaryAccent
                 RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY, RouteChain.PSIPHON_REVERSE -> Color(0xFF0A84FF)
                 RouteChain.AETHER_TOR, RouteChain.TOR_ONLY, RouteChain.TOR_REVERSE -> Color(0xFFBF5AF2)
+                RouteChain.FIREFOX, RouteChain.AETHER_FIREFOX -> Color(0xFFFF5722)
             }
             val iconShape = RoundedCornerShape(13.dp)
             val iconBrush = remember(routeTint) {

@@ -184,7 +184,8 @@ object DropCarrierPolicy {
         if (route == RouteChain.PSIPHON_REVERSE ||
             route == RouteChain.TOR_REVERSE ||
             route == RouteChain.PSIPHON_ONLY ||
-            route == RouteChain.TOR_ONLY
+            route == RouteChain.TOR_ONLY ||
+            route == RouteChain.FIREFOX
         ) {
             return null
         }
@@ -346,10 +347,16 @@ object SettingsReconnectPolicy {
                     oldProfile.obfuscation != newProfile.obfuscation ||
                     oldProfile.masqueOverH2 != newProfile.masqueOverH2 ||
                     oldProfile.masqueSni != newProfile.masqueSni ||
+                    oldProfile.masqueSniList != newProfile.masqueSniList ||
                     oldProfile.tlsFragment != newProfile.tlsFragment ||
                     oldProfile.customEndpoint != newProfile.customEndpoint ||
                     oldProfile.upstreamProxyUri != newProfile.upstreamProxyUri ||
                     oldProfile.psiphonRegion != newProfile.psiphonRegion ||
+                    oldProfile.fxMode != newProfile.fxMode ||
+                    oldProfile.fxCountry != newProfile.fxCountry ||
+                    oldProfile.fxTransport != newProfile.fxTransport ||
+                    oldProfile.fxIpVersion != newProfile.fxIpVersion ||
+                    oldProfile.fxFallback != newProfile.fxFallback ||
                     oldProfile.torUseBridges != newProfile.torUseBridges ||
                     oldProfile.torBridges != newProfile.torBridges ||
                     oldProfile.scanLevel != newProfile.scanLevel ||

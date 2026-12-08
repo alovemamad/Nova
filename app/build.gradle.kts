@@ -7,8 +7,8 @@ val versionProps = Properties().apply {
   }
 }
 val autoBump = providers.gradleProperty("autoBump").orNull == "true"
-var appVersionCode = versionProps.getProperty("VERSION_CODE", "2").toIntOrNull() ?: 2
-var appVersionName = versionProps.getProperty("VERSION_NAME", "1.0.1")
+var appVersionCode = versionProps.getProperty("VERSION_CODE", "42").toIntOrNull() ?: 42
+var appVersionName = versionProps.getProperty("VERSION_NAME", "2.0.0")
 if (autoBump) {
   appVersionCode += 1
   val parts = appVersionName.split(".").toMutableList()
@@ -181,6 +181,7 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
+  implementation(libs.androidx.webkit)
   implementation(libs.zxing.core)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

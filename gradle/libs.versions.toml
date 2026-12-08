@@ -44,6 +44,7 @@ fragmentKtx = "1.8.6"
 zxingCore = "3.5.3"
 kyantBackdrop = "1.0.6"
 coreSplashscreen = "1.0.1"
+webkit = "1.12.1"
 
 
 [libraries]
@@ -104,6 +105,7 @@ androidx-fragment-ktx = { group = "androidx.fragment", name = "fragment-ktx", ve
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 kyant-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "kyantBackdrop" }
 androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "coreSplashscreen" }
+androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
 
 
 [plugins]

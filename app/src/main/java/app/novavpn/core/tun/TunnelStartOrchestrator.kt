@@ -1,7 +1,11 @@
 package app.novavpn.core.tun
 
+import android.content.Context
 import android.os.SystemClock
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.core.firefox.FirefoxCore
+import app.novavpn.core.firefox.Fx
+import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.process.AetherCommandBuilder
 import app.novavpn.core.process.BuiltLaunchPlan
@@ -22,7 +26,11 @@ import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.domain.validation.InputValidators
+import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.security.SecureRandom
 import java.util.Locale
@@ -75,7 +83,8 @@ class TunnelStartOrchestrator(
     private val nowMsProvider: () -> Long = System::currentTimeMillis,
     private val elapsedMsProvider: () -> Long = { SystemClock.elapsedRealtime() },
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
-    private val randomPortProvider: (Set<Int>) -> Int = { excluded -> allocateRandomLocalPort(excluded) }
+    private val randomPortProvider: (Set<Int>) -> Int = { excluded -> allocateRandomLocalPort(excluded) },
+    private val context: Context? = null
 ) {
     internal sealed class SmartCandidateResult {
         data class Success(
@@ -239,6 +248,29 @@ class TunnelStartOrchestrator(
         val nativeDir = coreManager.nativeDir()
         val workDir = coreManager.workDir()
 
+        if (profile.routeChain == RouteChain.FIREFOX || profile.routeChain == RouteChain.AETHER_FIREFOX) {
+            val ctx = context ?: return CoreProbeOutcome.Failure(
+                DropReason.INVALID_CONFIG,
+                "Application context unavailable for Firefox VPN.",
+                SuggestedFixAction.NONE
+            )
+            if (Fx.accountCount(ctx) == 0) {
+                return CoreProbeOutcome.Failure(
+                    DropReason.INVALID_CONFIG,
+                    ctx.getString(R.string.fx_err_no_account),
+                    SuggestedFixAction.NONE
+                )
+            }
+            val fxBin = File(nativeDir, "libfxcore.so")
+            if (!fxBin.exists() || !fxBin.canExecute()) {
+                return CoreProbeOutcome.Failure(
+                    DropReason.MISSING_BINARY,
+                    "Native binary missing: libfxcore.so (${fxBin.absolutePath}).",
+                    SuggestedFixAction.NONE
+                )
+            }
+        }
+
         val singleBackend = object : SingleRouteBackend {
             override suspend fun stopAll(killOrphans: Boolean) {
                 coreManager.stopAll(killOrphans = killOrphans)
@@ -259,6 +291,32 @@ class TunnelStartOrchestrator(
                 )
                 if (isCancelled()) {
                     return SmartCandidateResult.Failed(candidate, "Connection cancelled", DropReason.USER_DISCONNECTED, SuggestedFixAction.NONE)
+                }
+                if (attemptProfile.routeChain == RouteChain.FIREFOX) {
+                    val ctx = context!!
+                    val portAlloc = allocateAttemptPorts(settings, isAutomaticRestart, usedAttemptPorts)
+                    val initialPort = portAlloc.socksPortOverride ?: settings.localSocksPort
+                    val attemptStart = elapsedMsProvider()
+                    return startAndAwaitFirefoxCore(
+                        coreManager = coreManager,
+                        ctx = ctx,
+                        settings = settings,
+                        profile = attemptProfile,
+                        bindHost = bindHost,
+                        requestedSocksPort = initialPort,
+                        requestedHttpPort = if (settings.vpnMode == VpnMode.PROXY_ONLY) initialPort else null,
+                        upstream = null,
+                        candidate = candidate,
+                        route = RouteChain.FIREFOX,
+                        allowAutoReplacePorts = portAlloc.allowAutoReplacePorts,
+                        usedAttemptPorts = usedAttemptPorts,
+                        workDir = workDir,
+                        nativeDir = nativeDir,
+                        stopExistingFirst = true,
+                        isCancelled = isCancelled,
+                        attemptStartMs = attemptStart,
+                        detectedEndpoint = null
+                    )
                 }
                 val forceQuick = !useFreshScan && settings.preferLastGoodGateway && attemptProfile.customEndpoint.isBlank()
                 val portAlloc = allocateAttemptPorts(settings, isAutomaticRestart, usedAttemptPorts)
@@ -313,22 +371,47 @@ class TunnelStartOrchestrator(
                     )
                 ) {
                     is CoreStartResult.Ready -> {
-                        val elapsed = (elapsedMsProvider() - attemptStart).coerceAtLeast(1L)
-                        LogRepository.i("Timing", "Core ready (${attemptProfile.routeChain.name}) in ${elapsed}ms")
-                        SmartCandidateResult.Success(
-                            candidate = candidate,
-                            route = attemptProfile.routeChain,
-                            plan = plan.copy(finalSocksPort = res.socksPort, finalHttpPort = res.httpPort),
-                            socksPort = res.socksPort,
-                            httpPort = res.httpPort,
-                            auth = plan.sessionAuth,
-                            detectedEndpoint = res.detectedEndpoint,
-                            connectElapsedMs = elapsed,
-                            pingMs = null,
-                            usedSavedEndpoint = false,
-                            usedQuickCache = forceQuick,
-                            effectiveProfile = attemptProfile
-                        )
+                        if (attemptProfile.routeChain == RouteChain.AETHER_FIREFOX) {
+                            val ctx = context!!
+                            val aetherPort = res.internalChainPort ?: plan.internalChainPort ?: res.socksPort
+                            startAndAwaitFirefoxCore(
+                                coreManager = coreManager,
+                                ctx = ctx,
+                                settings = settings,
+                                profile = attemptProfile,
+                                bindHost = bindHost,
+                                requestedSocksPort = res.socksPort,
+                                requestedHttpPort = res.httpPort,
+                                upstream = "127.0.0.1:$aetherPort",
+                                candidate = candidate,
+                                route = RouteChain.AETHER_FIREFOX,
+                                allowAutoReplacePorts = portAlloc.allowAutoReplacePorts,
+                                usedAttemptPorts = usedAttemptPorts,
+                                workDir = workDir,
+                                nativeDir = nativeDir,
+                                stopExistingFirst = false,
+                                isCancelled = isCancelled,
+                                attemptStartMs = attemptStart,
+                                detectedEndpoint = res.detectedEndpoint
+                            )
+                        } else {
+                            val elapsed = (elapsedMsProvider() - attemptStart).coerceAtLeast(1L)
+                            LogRepository.i("Timing", "Core ready (${attemptProfile.routeChain.name}) in ${elapsed}ms")
+                            SmartCandidateResult.Success(
+                                candidate = candidate,
+                                route = attemptProfile.routeChain,
+                                plan = plan.copy(finalSocksPort = res.socksPort, finalHttpPort = res.httpPort),
+                                socksPort = res.socksPort,
+                                httpPort = res.httpPort,
+                                auth = plan.sessionAuth,
+                                detectedEndpoint = res.detectedEndpoint,
+                                connectElapsedMs = elapsed,
+                                pingMs = null,
+                                usedSavedEndpoint = false,
+                                usedQuickCache = forceQuick,
+                                effectiveProfile = attemptProfile
+                            )
+                        }
                     }
                     is CoreStartResult.MissingBinary -> SmartCandidateResult.MissingBinary(res.binaryName, res.expectedPath)
                     is CoreStartResult.PortConflict -> SmartCandidateResult.PortConflict(res.port)
@@ -340,6 +423,27 @@ class TunnelStartOrchestrator(
                     is CoreStartResult.Failed -> SmartCandidateResult.Failed(candidate, res.reason)
                 }
             }
+        }
+
+        if (profile.routeChain == RouteChain.FIREFOX) {
+            return runFirefoxWithFallback(
+                backend = singleBackend,
+                profile = profile,
+                networkKey = networkKey,
+                useFreshScan = useFreshScan,
+                hadBeenConnectedOnce = hadBeenConnectedOnce,
+                compiledGeo = compiledGeo,
+                startOverallMs = startOverallMs,
+                isNetworkOnline = isNetworkOnline,
+                waitForOnline = waitForOnline,
+                isCancelled = isCancelled,
+                onProbeProgress = onProbeProgress,
+                settings = settings,
+                networkOperatorKey = networkOperatorKey,
+                hasGlobalIpv6 = hasGlobalIpv6,
+                isAutomaticRestart = isAutomaticRestart,
+                initialAttemptSpec = initialAttemptSpec
+            )
         }
 
         return executeSingleRouteRetry(
@@ -1134,6 +1238,260 @@ class TunnelStartOrchestrator(
         )
     }
 
+    private suspend fun startAndAwaitFirefoxCore(
+        coreManager: CoreProcessManager,
+        ctx: Context,
+        settings: AppSettings,
+        profile: VpnProfile,
+        bindHost: String,
+        requestedSocksPort: Int,
+        requestedHttpPort: Int?,
+        upstream: String?,
+        candidate: SmartAutoCandidate,
+        route: RouteChain,
+        allowAutoReplacePorts: Boolean,
+        usedAttemptPorts: MutableSet<Int>,
+        workDir: File,
+        nativeDir: File,
+        stopExistingFirst: Boolean,
+        isCancelled: () -> Boolean,
+        attemptStartMs: Long,
+        detectedEndpoint: String?
+    ): SmartCandidateResult {
+        Fx.releaseManagement()
+        if (stopExistingFirst) {
+            coreManager.stopAll(killOrphans = true)
+        }
+        var effectivePort = requestedSocksPort
+        if (!CoreProcessManager.checkTcpPortFree(bindHost, effectivePort)) {
+            if (!allowAutoReplacePorts) {
+                if (!stopExistingFirst) coreManager.stopAll(killOrphans = true)
+                return SmartCandidateResult.PortConflict(effectivePort)
+            }
+            effectivePort = randomPortProvider(usedAttemptPorts)
+            usedAttemptPorts += effectivePort
+        }
+        val effectiveHttpPort = if (requestedHttpPort != null) effectivePort else null
+        val probeHost = if (bindHost == "0.0.0.0") "127.0.0.1" else bindHost
+        val fx = FirefoxCore(ctx) { code ->
+            coreManager.notifyExternalUnexpectedExit(code, "libfxcore.so")
+        }
+        val dataDir = Fx.dataDir(ctx).apply { mkdirs() }
+        val fxArgs = FirefoxCore.buildArgs(
+            nativeLibDir = nativeDir.absolutePath,
+            dataDir = dataDir,
+            listenAddress = "$bindHost:$effectivePort",
+            profile = profile,
+            off = false,
+            upstream = upstream
+        )
+        return try {
+            fx.start(
+                profile = profile,
+                settings = settings,
+                off = false,
+                upstream = upstream,
+                listenAddress = "$bindHost:$effectivePort"
+            )
+            Fx.session = fx
+            coreManager.attachExternalHandle(fx)
+
+            if (!fx.awaitApi(20_000L)) {
+                coreManager.stopAll(killOrphans = true)
+                return SmartCandidateResult.Failed(candidate, ctx.getString(R.string.fx_core_failed))
+            }
+
+            val deadline = elapsedMsProvider() + AetherCommandBuilder.FIREFOX_READINESS_TIMEOUT_MS
+            while (elapsedMsProvider() < deadline) {
+                if (isCancelled()) {
+                    coreManager.stopAll(killOrphans = true)
+                    return SmartCandidateResult.Failed(candidate, "Connection cancelled", DropReason.USER_DISCONNECTED, SuggestedFixAction.NONE)
+                }
+                if (!fx.alive) {
+                    coreManager.stopAll(killOrphans = true)
+                    return SmartCandidateResult.Failed(candidate, ctx.getString(R.string.fx_core_failed))
+                }
+                val snap = fx.statusSnapshot()
+                if (snap != null) {
+                    val fatalMsg = FirefoxCore.fatalStatusMessage(ctx, snap)
+                    if (fatalMsg != null) {
+                        coreManager.stopAll(killOrphans = true)
+                        return SmartCandidateResult.Failed(
+                            candidate = candidate,
+                            reason = fatalMsg,
+                            dropReason = DropReason.INVALID_CONFIG,
+                            suggestedFix = SuggestedFixAction.NONE
+                        )
+                    }
+                    if (snap.isConnectedWithoutPortCheck && CoreProcessManager.isTcpPortAccepting(probeHost, effectivePort)) {
+                        val elapsed = (elapsedMsProvider() - attemptStartMs).coerceAtLeast(1L)
+                        LogRepository.i("Timing", "Core ready (${route.name}) in ${elapsed}ms")
+                        CoroutineScope(Dispatchers.IO).launch {
+                            runCatching {
+                                fx.accounts()?.let { list ->
+                                    FxUsage.record(ctx, list, profile.fxAlertPercent, profile.fxAlertPercent > 0)
+                                }
+                            }
+                        }
+                        val plan = BuiltLaunchPlan(
+                            effectiveRoute = route,
+                            stages = listOf(
+                                app.novavpn.core.process.LaunchStage(
+                                    adapter = app.novavpn.core.process.AetherCoreAdapter,
+                                    args = fxArgs,
+                                    preflightBinaries = listOf(File(nativeDir, "libfxcore.so")),
+                                    readinessTimeoutMs = AetherCommandBuilder.FIREFOX_READINESS_TIMEOUT_MS,
+                                    readinessStrategy = app.novavpn.core.process.ReadinessStrategy.FIREFOX
+                                )
+                            ),
+                            finalSocksPort = effectivePort,
+                            finalHttpPort = effectiveHttpPort,
+                            internalChainPort = null,
+                            sessionAuth = null,
+                            generatedConfigFiles = emptyList(),
+                            workDir = workDir
+                        )
+                        return SmartCandidateResult.Success(
+                            candidate = candidate,
+                            route = route,
+                            plan = plan,
+                            socksPort = effectivePort,
+                            httpPort = effectiveHttpPort,
+                            auth = null,
+                            detectedEndpoint = detectedEndpoint,
+                            connectElapsedMs = elapsed,
+                            pingMs = null,
+                            usedSavedEndpoint = false,
+                            usedQuickCache = false,
+                            effectiveProfile = profile
+                        )
+                    }
+                }
+                delayFn(400L)
+            }
+            coreManager.stopAll(killOrphans = true)
+            SmartCandidateResult.Failed(candidate, ctx.getString(R.string.fx_e_timed_out), DropReason.CONNECT_TIMEOUT)
+        } catch (e: Exception) {
+            coreManager.stopAll(killOrphans = true)
+            SmartCandidateResult.Failed(candidate, e.message ?: ctx.getString(R.string.fx_core_failed))
+        }
+    }
+
+    private suspend fun runFirefoxWithFallback(
+        backend: SingleRouteBackend,
+        profile: VpnProfile,
+        networkKey: String,
+        useFreshScan: Boolean,
+        hadBeenConnectedOnce: Boolean,
+        compiledGeo: GeoDatParser.CompiledProfileGeoRules,
+        startOverallMs: Long,
+        isNetworkOnline: () -> Boolean,
+        waitForOnline: suspend () -> Unit,
+        isCancelled: () -> Boolean,
+        onProbeProgress: (String) -> Unit,
+        settings: AppSettings,
+        networkOperatorKey: String,
+        hasGlobalIpv6: Boolean,
+        isAutomaticRestart: Boolean,
+        initialAttemptSpec: MasqueAttemptSpec?
+    ): CoreProbeOutcome {
+        while (true) {
+            if (isCancelled()) {
+                return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
+            }
+            if (!isNetworkOnline()) {
+                onProbeProgress("Waiting for network…")
+                waitForOnline()
+                if (isCancelled()) {
+                    return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
+                }
+            }
+            onProbeProgress("FIREFOX…")
+            when (val res = backend.runAttemptWithSpec(useFreshScan = useFreshScan, attemptProfile = profile)) {
+                is SmartCandidateResult.Success -> {
+                    val carrierDesc = describeCarrier(RouteChain.FIREFOX, profile)
+                    runCatching {
+                        settingsRepo.updateSettings { s ->
+                            s.copy(
+                                lastSuccessfulNetworkKey = networkKey,
+                                lastConnectFailed = false,
+                                lastConnectError = "",
+                                lastCoreReadyMs = res.connectElapsedMs
+                            )
+                        }
+                    }
+                    return CoreProbeOutcome.Ready(
+                        route = RouteChain.FIREFOX,
+                        plan = res.plan,
+                        socksPort = res.socksPort,
+                        httpPort = res.httpPort,
+                        auth = res.auth,
+                        initialPingMs = null,
+                        compiledGeoRules = compiledGeo,
+                        carrierLabel = carrierDesc,
+                        usedSavedEndpoint = false,
+                        usedQuickCache = false,
+                        winningCandidate = RouteChain.FIREFOX.name,
+                        cachedStatus = "skipped",
+                        hedgeStatus = "no",
+                        scanMs = res.connectElapsedMs,
+                        validationMs = 0L,
+                        winnerLabel = "${RouteChain.FIREFOX.name}/$carrierDesc/direct",
+                        sessionProfile = profile,
+                        sessionAttemptSpec = null
+                    )
+                }
+                is SmartCandidateResult.MissingBinary -> {
+                    return CoreProbeOutcome.Failure(
+                        DropReason.MISSING_BINARY,
+                        "Native binary missing: ${res.binaryName} (${res.expectedPath}).",
+                        SuggestedFixAction.NONE
+                    )
+                }
+                is SmartCandidateResult.PortConflict -> {
+                    return CoreProbeOutcome.Failure(
+                        DropReason.PORT_CONFLICT,
+                        "Custom local port ${res.port} is already in use by another process.",
+                        SuggestedFixAction.NONE
+                    )
+                }
+                is SmartCandidateResult.Failed -> {
+                    if (res.dropReason == DropReason.USER_DISCONNECTED || res.dropReason == DropReason.INVALID_CONFIG) {
+                        return CoreProbeOutcome.Failure(res.dropReason, res.reason, res.suggestedFix)
+                    }
+                    if (profile.fxFallback) {
+                        LogRepository.i("TunnelStart", "Firefox direct unreachable (${res.reason}); retrying once via AETHER_FIREFOX")
+                        onProbeProgress(context?.getString(R.string.fx_fallback_trying) ?: "Retrying via Aether…")
+                        val fallbackProfile = profile.copy(routeChain = RouteChain.AETHER_FIREFOX)
+                        return executeSingleRouteRetry(
+                            backend = backend,
+                            profile = fallbackProfile,
+                            networkKey = networkKey,
+                            useFreshScan = useFreshScan,
+                            hadBeenConnectedOnce = hadBeenConnectedOnce,
+                            compiledGeo = compiledGeo,
+                            startOverallMs = startOverallMs,
+                            isNetworkOnline = isNetworkOnline,
+                            waitForOnline = waitForOnline,
+                            isCancelled = isCancelled,
+                            onProbeProgress = onProbeProgress,
+                            settings = settings,
+                            networkOperatorKey = networkOperatorKey,
+                            hasGlobalIpv6 = hasGlobalIpv6,
+                            isAutomaticRestart = isAutomaticRestart,
+                            initialAttemptSpec = initialAttemptSpec
+                        )
+                    }
+                    if (!hadBeenConnectedOnce) {
+                        return CoreProbeOutcome.Failure(res.dropReason, res.reason, res.suggestedFix)
+                    }
+                    onProbeProgress("Retrying in 20s…")
+                    delayFn(KEEP_TRYING_WAIT_MS)
+                }
+            }
+        }
+    }
+
     companion object {
         const val ATTEMPTS_PER_CYCLE = 3
         const val RETRY_PAUSE_MS = 1_000L
@@ -1152,6 +1510,11 @@ class TunnelStartOrchestrator(
         internal fun describeCarrier(route: RouteChain, profile: VpnProfile): String {
             if (route == RouteChain.PSIPHON_ONLY) return "PSIPHON"
             if (route == RouteChain.TOR_ONLY) return "TOR"
+            if (route == RouteChain.FIREFOX) {
+                val tx = profile.fxTransport.trim().ifBlank { "h2" }.uppercase(Locale.US)
+                return "FIREFOX/$tx"
+            }
+            if (route == RouteChain.AETHER_FIREFOX) return "AETHER+FIREFOX/H2"
             if (route == RouteChain.PSIPHON_REVERSE || route == RouteChain.TOR_REVERSE) {
                 return "${route.name}/H2"
             }
@@ -1178,9 +1541,11 @@ class TunnelStartOrchestrator(
             activeProfileId: String = "",
             activeProfileName: String = "",
             isNetworkDerived: Boolean = false,
-            aetherArgs: List<String> = emptyList()
+            aetherArgs: List<String> = emptyList(),
+            aetherVersion: String = ""
         ): String {
-            val base = "route=${route.name}, carrier=$carrier, savedEndpoint=$usedSavedEndpoint, quickCache=$usedQuickCache, winner=$winningCandidate, timeMs=$timeToConnectedMs"
+            val verPart = if (aetherVersion.isNotBlank()) ", aether=$aetherVersion" else ""
+            val base = "route=${route.name}, carrier=$carrier, savedEndpoint=$usedSavedEndpoint, quickCache=$usedQuickCache, winner=$winningCandidate, timeMs=$timeToConnectedMs$verPart"
             if (activeProfileId.isBlank()) return base
             val sanitizedArgs = aetherArgs.map { InputValidators.redactSensitiveForLog(it) }.joinToString(" ")
             return "$base, activeProfileId=$activeProfileId, activeProfileName=$activeProfileName, isNetworkDerived=$isNetworkDerived, aetherArgs=[$sanitizedArgs]"

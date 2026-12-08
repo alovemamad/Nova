@@ -13,7 +13,8 @@ enum class ReadinessStrategy {
     AETHER,
     PSIPHON_ONLY,
     AETHER_PSIPHON_CHAIN,
-    TOR
+    TOR,
+    FIREFOX
 }
 
 data class LaunchStage(
@@ -45,6 +46,7 @@ object AetherCommandBuilder {
     const val AETHER_READINESS_TIMEOUT_MS = 300_000L
     const val PSIPHON_READINESS_TIMEOUT_MS = 420_000L
     const val TOR_READINESS_TIMEOUT_MS = 720_000L
+    const val FIREFOX_READINESS_TIMEOUT_MS = 150_000L
     const val PSIPHON_WAIT_FALLBACK_MS = 60_000L
 
     private val ENV_TOKEN_REGEX = Regex("""^[A-Z][A-Z0-9_]*=.*""")
@@ -53,6 +55,7 @@ object AetherCommandBuilder {
         RouteChain.AETHER, RouteChain.SMART_AUTO -> AETHER_READINESS_TIMEOUT_MS
         RouteChain.PSIPHON_ONLY, RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_REVERSE -> PSIPHON_READINESS_TIMEOUT_MS
         RouteChain.TOR_ONLY, RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE -> TOR_READINESS_TIMEOUT_MS
+        RouteChain.FIREFOX, RouteChain.AETHER_FIREFOX -> FIREFOX_READINESS_TIMEOUT_MS
     }
 
     fun build(
@@ -360,6 +363,8 @@ object AetherCommandBuilder {
                     readinessMatcher = AetherCoreAdapter::isTorReadinessLine
                 )
             }
+
+            RouteChain.FIREFOX, RouteChain.AETHER_FIREFOX -> error("Firefox routes are handled directly by TunnelStartOrchestrator")
         }
 
         BuiltLaunchPlan(

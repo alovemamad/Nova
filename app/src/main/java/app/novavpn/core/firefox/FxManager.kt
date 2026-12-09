@@ -1,0 +1,567 @@
+package app.novavpn.core.firefox
+
+import android.content.Context
+import android.os.SystemClock
+import app.novavpn.ServiceLocator
+import app.novavpn.core.process.AetherCommandBuilder
+import app.novavpn.core.process.AetherCoreAdapter
+import app.novavpn.core.process.CoreProcessManager
+import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.FirefoxSettings
+import app.novavpn.domain.model.RouteChain
+import app.novavpn.domain.validation.InputValidators
+import com.example.R
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
+enum class FxCoreState {
+    IDLE,
+    MANAGEMENT,
+    SESSION,
+    STOPPING
+}
+
+/**
+ * Abstract handle used by [FxCoordinator] so unit tests can exercise the state machine,
+ * single-core ownership, and `STOPPING` wait without spawning native processes.
+ */
+internal interface ManagedFxApiHandle : CoreHandle {
+    val apiReady: Boolean
+    fun awaitApi(timeoutMs: Long): Boolean
+}
+
+internal class LiveFirefoxCoreHandle(
+    val core: FirefoxCore,
+    private val upstreamAether: CoreHandle? = null
+) : ManagedFxApiHandle {
+    override val alive: Boolean get() = core.alive
+    override val apiReady: Boolean get() = core.apiReady
+    override fun awaitApi(timeoutMs: Long): Boolean = core.awaitApi(timeoutMs)
+    override fun stop(graceMs: Long) {
+        core.stop(graceMs)
+        upstreamAether?.stop(graceMs)
+    }
+}
+
+/**
+ * Race-free coordinator enforcing that at most ONE `fxcore` process owns `files/firefox` at a time:
+ * `IDLE -> MANAGEMENT -> SESSION -> IDLE` (waiting up to 20 s if `STOPPING` is in progress).
+ */
+internal class FxCoordinator<H : ManagedFxApiHandle>(
+    private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val delayFn: suspend (Long) -> Unit = { delay(it) }
+) {
+    private val mutex = Mutex()
+    @Volatile var state: FxCoreState = FxCoreState.IDLE
+        private set
+    @Volatile var managementHandle: H? = null
+        private set
+    @Volatile var managementViaAether: Boolean? = null
+        private set
+    @Volatile var sessionHandle: H? = null
+        private set
+    @Volatile private var stoppingWaiter: CompletableDeferred<Unit>? = null
+
+    suspend fun waitWhileStopping(maxWaitMs: Long = 20_000L): Boolean {
+        val deadline = nowMs() + maxWaitMs
+        while (state == FxCoreState.STOPPING) {
+            val remaining = deadline - nowMs()
+            if (remaining <= 0L) return false
+            val w = stoppingWaiter
+            if (w != null && !w.isCompleted) {
+                kotlinx.coroutines.withTimeoutOrNull(minOf(remaining, 250L)) { w.await() }
+            } else {
+                delayFn(minOf(remaining, 100L))
+            }
+        }
+        return state != FxCoreState.STOPPING
+    }
+
+    suspend fun <T> withApi(
+        viaAether: Boolean,
+        startManagement: suspend (viaAether: Boolean) -> H?,
+        runBlock: suspend (H) -> T?
+    ): T? {
+        if (!waitWhileStopping(20_000L)) return null
+        val acquired: H = mutex.withLock {
+            if (!waitWhileStopping(20_000L)) return null
+            val sess = sessionHandle
+            if (state == FxCoreState.SESSION && sess != null && sess.alive) {
+                sess
+            } else {
+                val cur = managementHandle
+                val viaChanged = managementViaAether != null && managementViaAether != viaAether
+                if (cur != null && cur.alive && !viaChanged) {
+                    cur
+                } else {
+                    if (cur != null) {
+                        state = FxCoreState.STOPPING
+                        val waiter = CompletableDeferred<Unit>()
+                        stoppingWaiter = waiter
+                        try {
+                            cur.stop(1200)
+                        } finally {
+                            managementHandle = null
+                            managementViaAether = null
+                            state = FxCoreState.IDLE
+                            waiter.complete(Unit)
+                            stoppingWaiter = null
+                        }
+                    }
+                    val started = startManagement(viaAether) ?: return null
+                    managementHandle = started
+                    managementViaAether = viaAether
+                    state = FxCoreState.MANAGEMENT
+                    started
+                }
+            }
+        }
+        if (!acquired.awaitApi(20_000L)) return null
+        return runBlock(acquired)
+    }
+
+    suspend fun prepareForSession() {
+        mutex.withLock {
+            waitWhileStopping(20_000L)
+            val mgmt = managementHandle
+            if (mgmt != null) {
+                state = FxCoreState.STOPPING
+                val waiter = CompletableDeferred<Unit>()
+                stoppingWaiter = waiter
+                try {
+                    mgmt.stop(1200)
+                } finally {
+                    managementHandle = null
+                    managementViaAether = null
+                    state = FxCoreState.IDLE
+                    waiter.complete(Unit)
+                    stoppingWaiter = null
+                }
+            }
+            val oldSess = sessionHandle
+            if (oldSess != null) {
+                state = FxCoreState.STOPPING
+                val waiter = CompletableDeferred<Unit>()
+                stoppingWaiter = waiter
+                try {
+                    oldSess.stop(1200)
+                } finally {
+                    sessionHandle = null
+                    state = FxCoreState.IDLE
+                    waiter.complete(Unit)
+                    stoppingWaiter = null
+                }
+            }
+            state = FxCoreState.SESSION
+        }
+    }
+
+    fun attachSession(handle: H) {
+        sessionHandle = handle
+        state = FxCoreState.SESSION
+    }
+
+    suspend fun releaseSession() {
+        mutex.withLock {
+            val s = sessionHandle
+            if (s != null) {
+                state = FxCoreState.STOPPING
+                val waiter = CompletableDeferred<Unit>()
+                stoppingWaiter = waiter
+                try {
+                    s.stop(1200)
+                } finally {
+                    sessionHandle = null
+                    state = FxCoreState.IDLE
+                    waiter.complete(Unit)
+                    stoppingWaiter = null
+                }
+            } else if (state == FxCoreState.SESSION) {
+                state = FxCoreState.IDLE
+            }
+        }
+    }
+
+    suspend fun releaseManagement() {
+        mutex.withLock {
+            val mgmt = managementHandle
+            if (mgmt != null) {
+                state = FxCoreState.STOPPING
+                val waiter = CompletableDeferred<Unit>()
+                stoppingWaiter = waiter
+                try {
+                    mgmt.stop(1200)
+                } finally {
+                    managementHandle = null
+                    managementViaAether = null
+                    if (sessionHandle?.alive != true) {
+                        state = FxCoreState.IDLE
+                    } else {
+                        state = FxCoreState.SESSION
+                    }
+                    waiter.complete(Unit)
+                    stoppingWaiter = null
+                }
+            }
+        }
+    }
+}
+
+private class ManagementAetherProcess(
+    private val proc: Process,
+    val socksPort: Int
+) : CoreHandle {
+    private val intentionalStop = AtomicBoolean(false)
+    override val alive: Boolean get() = proc.isAlive
+
+    override fun stop(graceMs: Long) {
+        intentionalStop.set(true)
+        runCatching { proc.destroy() }
+        try {
+            if (!proc.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+                proc.waitFor(600, TimeUnit.MILLISECONDS)
+            }
+        } catch (_: InterruptedException) {
+            runCatching { proc.destroyForcibly() }
+        }
+        runCatching { proc.inputStream.close() }
+        runCatching { proc.errorStream.close() }
+        runCatching { proc.outputStream.close() }
+    }
+
+    companion object {
+        fun start(ctx: Context, fxSettings: FirefoxSettings): ManagementAetherProcess? {
+            val nativeDir = File(ctx.applicationInfo.nativeLibraryDir)
+            val aetherBin = File(nativeDir, "libaether.so")
+            if (!aetherBin.exists() || !aetherBin.canExecute()) {
+                LogRepository.w("FirefoxMgmt", "libaether.so unavailable for Firefox management upstream")
+                return null
+            }
+            val mgmtWorkDir = File(ctx.filesDir, "nova_core/aether_fx_mgmt").apply { mkdirs() }
+            val port = Fx.findFreeLoopbackPort() ?: return null
+            val transientProfile = fxSettings.toTransientProfile().copy(
+                routeChain = RouteChain.AETHER,
+                scanLevel = 2,
+                masqueOverH2 = true
+            )
+            val planResult = AetherCommandBuilder.build(
+                nativeDir = nativeDir,
+                workDir = mgmtWorkDir,
+                profile = transientProfile,
+                settings = AppSettings(),
+                resolvedRoute = RouteChain.AETHER,
+                useFreshScan = false,
+                forceQuickReconnect = true,
+                scanLevelOverride = 2,
+                socksPortOverride = port,
+                httpPortOverride = null,
+                workDirOverride = mgmtWorkDir
+            )
+            if (planResult.isFailure) return null
+            val args = planResult.getOrThrow().stages.firstOrNull()?.args ?: return null
+            LogRepository.i(
+                "FirefoxMgmt",
+                "Starting lightweight management Aether on 127.0.0.1:$port"
+            )
+            val pb = ProcessBuilder(args).directory(mgmtWorkDir).redirectErrorStream(true)
+            pb.environment().apply {
+                put("TMPDIR", ctx.cacheDir.path)
+                put("HOME", mgmtWorkDir.path)
+            }
+            val proc = runCatching { pb.start() }.getOrNull() ?: return null
+            val readyFlag = AtomicBoolean(false)
+            val readerThread = thread(isDaemon = true, name = "fx-mgmt-aether") {
+                runCatching {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        AetherCoreAdapter.captureVersionFromLine(line)
+                        if (AetherCoreAdapter.isReadinessLine(line)) {
+                            readyFlag.set(true)
+                        }
+                        if (line.contains("error", ignoreCase = true) || line.contains("ready", ignoreCase = true)) {
+                            LogRepository.i("fx-mgmt-aether", InputValidators.redactSensitiveForLog(line))
+                        }
+                    }
+                }
+            }
+            val deadline = SystemClock.elapsedRealtime() + 20_000L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (!proc.isAlive) {
+                    readerThread.interrupt()
+                    return null
+                }
+                if (readyFlag.get() && CoreProcessManager.isTcpPortAccepting("127.0.0.1", port)) {
+                    return ManagementAetherProcess(proc, port)
+                }
+                try {
+                    Thread.sleep(150)
+                } catch (_: InterruptedException) {
+                    proc.destroyForcibly()
+                    return null
+                }
+            }
+            LogRepository.w("FirefoxMgmt", "Lightweight management Aether timed out; falling back to direct ping")
+            runCatching { proc.destroyForcibly() }
+            return null
+        }
+    }
+}
+
+/**
+ * Process-wide coordinator for Firefox core lifecycle, data folder ownership, management upstream,
+ * and dedicated port selection.
+ */
+object Fx {
+    @Volatile
+    var session: FirefoxCore? = null
+
+    val hasAccount = MutableStateFlow(false)
+    val lastManagementDirectFallback = MutableStateFlow(false)
+
+    @Volatile
+    var lastApiFailure: String? = null
+        private set
+
+    internal val coordinator = FxCoordinator<LiveFirefoxCoreHandle>()
+
+    fun dataDir(ctx: Context): File = File(ctx.filesDir, "firefox")
+
+    /** A core whose API is up right now (never starts one), or null. */
+    fun peek(): FirefoxCore? {
+        val running = session
+        if (running != null && running.alive && running.apiReady) return running
+        val mgmt = coordinator.managementHandle?.core
+        return if (mgmt != null && mgmt.alive && mgmt.apiReady) mgmt else null
+    }
+
+    /** True while a VPN session's own Firefox core runs. */
+    val sessionRunning: Boolean get() = session?.alive == true
+
+    fun accountCount(ctx: Context): Int =
+        File(dataDir(ctx), "accounts").listFiles()?.count { it.isDirectory } ?: 0
+
+    fun refresh(ctx: Context) {
+        hasAccount.value = accountCount(ctx) > 0
+    }
+
+    /**
+     * Dedicated fixed SOCKS5 port for Firefox VPN sessions, distinct from [appSocksPort],
+     * [appHttpPort], and any excluded ports.
+     */
+    fun resolveDedicatedSessionPort(
+        appSocksPort: Int,
+        appHttpPort: Int,
+        excluded: Set<Int> = emptySet()
+    ): Int {
+        val span = 65535 - 1024
+        val candidate = 1024 + ((appSocksPort + 17 - 1024).mod(span))
+        val forbidden = excluded + setOf(appSocksPort, appHttpPort)
+        if (candidate !in forbidden && CoreProcessManager.checkTcpPortFree("127.0.0.1", candidate)) {
+            return candidate
+        }
+        repeat(24) {
+            val free = findFreeLoopbackPort()
+            if (free != null && free !in forbidden) return free
+        }
+        return (20000..49999).firstOrNull { it !in forbidden && CoreProcessManager.checkTcpPortFree("127.0.0.1", it) }
+            ?: candidate
+    }
+
+    fun findFreeLoopbackPort(): Int? = runCatching {
+        ServerSocket().use { ss ->
+            ss.reuseAddress = true
+            ss.bind(InetSocketAddress("127.0.0.1", 0))
+            ss.localPort.takeIf { it > 0 }
+        }
+    }.getOrNull()
+
+    fun waitUntilPortFree(host: String, port: Int, maxWaitMs: Long = 3_000L): Boolean {
+        val probeHost = if (host == "0.0.0.0") "127.0.0.1" else host
+        val deadline = SystemClock.elapsedRealtime() + maxWaitMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (CoreProcessManager.checkTcpPortFree(probeHost, port)) return true
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return CoreProcessManager.checkTcpPortFree(probeHost, port)
+    }
+
+    suspend fun prepareForSession() {
+        session = null
+        coordinator.prepareForSession()
+        // Allow up to 3s for any lingering previous fxcore process/socket teardown.
+        val deadline = SystemClock.elapsedRealtime() + 3_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (coordinator.managementHandle == null && coordinator.state != FxCoreState.STOPPING) break
+            delay(50)
+        }
+    }
+
+    fun registerSession(core: FirefoxCore, upstream: CoreHandle? = null) {
+        session = core
+        coordinator.attachSession(LiveFirefoxCoreHandle(core, upstream))
+    }
+
+    suspend fun clearSessionAndRelease() {
+        session = null
+        coordinator.releaseSession()
+    }
+
+    /**
+     * Runs [block] against a core whose API answers: the VPN session's own while it runs, else a
+     * management core started for the purpose (never reading [AppSettings] profiles).
+     */
+    suspend fun <T> withApi(
+        ctx: Context,
+        fxSettingsOverride: FirefoxSettings? = null,
+        block: (FirefoxCore) -> T?
+    ): T? = withContext(Dispatchers.IO) {
+        lastApiFailure = null
+        val fxSettings = fxSettingsOverride ?: runCatching {
+            ServiceLocator.firefoxSettingsRepository.getSettings()
+        }.getOrElse { FirefoxSettings() }
+
+        val res = coordinator.withApi(
+            viaAether = fxSettings.viaAether,
+            startManagement = { useAether ->
+                var mgmtAether: ManagementAetherProcess? = null
+                var upstreamUri: String? = null
+                if (useAether) {
+                    mgmtAether = ManagementAetherProcess.start(ctx.applicationContext, fxSettings)
+                    if (mgmtAether != null) {
+                        upstreamUri = "127.0.0.1:${mgmtAether.socksPort}"
+                        lastManagementDirectFallback.value = false
+                    } else {
+                        lastManagementDirectFallback.value = true
+                    }
+                } else {
+                    lastManagementDirectFallback.value = false
+                }
+                val core = FirefoxCore(ctx.applicationContext)
+                try {
+                    core.start(
+                        fxSettings = fxSettings,
+                        off = true,
+                        upstream = upstreamUri,
+                        listenAddress = "127.0.0.1:0"
+                    )
+                    LiveFirefoxCoreHandle(core, mgmtAether)
+                } catch (e: Exception) {
+                    mgmtAether?.stop(800)
+                    lastApiFailure = "management core start failed (${e::class.java.simpleName}: ${e.message})"
+                    LogRepository.e("FirefoxCore", "Could not start management Firefox core: ${e.message}")
+                    null
+                }
+            },
+            runBlock = { handle ->
+                block(handle.core)
+            }
+        )
+        if (res == null && lastApiFailure == null) {
+            lastApiFailure = coordinator.managementHandle?.core?.lastCallFailure
+                ?: session?.lastCallFailure
+                ?: "management core unavailable"
+        }
+        res
+    }
+
+    /** Stops the management core + lightweight management Aether proxy asynchronously. */
+    fun releaseManagement() {
+        coordinator.managementHandle?.let { h ->
+            thread(isDaemon = true, name = "fx-mgmt-stop") {
+                h.stop(1200)
+            }
+        }
+        kotlinx.coroutines.runBlocking {
+            coordinator.releaseManagement()
+        }
+    }
+
+    suspend fun releaseManagementAsync() {
+        coordinator.releaseManagement()
+    }
+}
+
+private fun gb(b: Long): String = String.format(Locale.US, "%.1f GB", b / 1_073_741_824.0)
+
+fun fxQuotaText(unlimited: Boolean, limit: Long, remaining: Long, reset: String): String {
+    if (unlimited) return "Unlimited"
+    if (limit <= 0) return ""
+    return "${gb(remaining.coerceAtLeast(0))} / ${gb(limit)}" + if (reset.isNotBlank()) " · $reset" else ""
+}
+
+/** Localized sign-in error text from `FxSignIn`. */
+fun fxSignInErrorText(ctx: Context, f: FxSignIn): String {
+    if (f.errorCode == "unknown_sign_in" || f.error.contains("unknown sign-in", ignoreCase = true)) {
+        return ctx.getString(R.string.fx_e_failed)
+    }
+    val id = when (f.errorCode) {
+        "no_account" -> R.string.fx_e_no_account
+        "wrong_password" -> R.string.fx_e_wrong_password
+        "no_password" -> R.string.fx_e_no_password
+        "too_many_attempts", "too_many_codes" -> R.string.fx_e_too_many
+        "unblock_code_rejected", "wrong_code", "wrong_totp" -> R.string.fx_e_wrong_code
+        "timed_out" -> R.string.fx_e_timed_out
+        "network" -> R.string.fx_e_network
+        "blocked", "token_blocked" -> R.string.fx_e_blocked
+        else -> 0
+    }
+    return if (id != 0) ctx.getString(id) else f.error.ifBlank { ctx.getString(R.string.fx_e_failed) }
+}
+
+/** Cached location list from `fxcore` so the Locations UI is never blank on slow/offline start. */
+object FxLocationCache {
+    private const val KEY = "locations"
+
+    fun load(ctx: Context): List<FxLocation> = try {
+        val arr = JSONArray(ctx.getSharedPreferences("fx", Context.MODE_PRIVATE).getString(KEY, "[]"))
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            FxLocation(
+                code = o.getString("c"),
+                name = o.optString("n"),
+                city = o.optString("t"),
+                recommended = o.optBoolean("r"),
+                pingMs = o.optLong("p", 0L),
+                pingError = o.optString("e", "")
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    fun save(ctx: Context, list: List<FxLocation>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("c", it.code)
+                    .put("n", it.name)
+                    .put("t", it.city)
+                    .put("r", it.recommended)
+                    .put("p", it.pingMs)
+                    .put("e", it.pingError)
+            )
+        }
+        ctx.getSharedPreferences("fx", Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
+    }
+}

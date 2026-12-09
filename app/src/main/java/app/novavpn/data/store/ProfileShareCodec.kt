@@ -3,6 +3,7 @@ package app.novavpn.data.store
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.util.Base64
+import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnProfile
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -16,6 +17,7 @@ import java.util.UUID
 
 object ProfileShareCodec {
     private const val URI_PREFIX = "novavpn://profile?data="
+    const val FIREFOX_PROFILE_REJECTED_MESSAGE = "پروفایل‌های Firefox اکنون در بخش Firefox هستند"
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -39,16 +41,14 @@ object ProfileShareCodec {
             else -> error("Unrecognized Nova VPN profile format")
         }
         val decoded = json.decodeFromString<VpnProfile>(jsonStr)
+        if (RouteChain.isFirefoxRoute(decoded.routeChain)) {
+            throw IllegalArgumentException(FIREFOX_PROFILE_REJECTED_MESSAGE)
+        }
         decoded.copy(
             id = UUID.randomUUID().toString(),
             name = decoded.name.ifBlank { "Imported Profile" },
             masqueSni = decoded.masqueSni.trim().ifBlank { VpnProfile.DEFAULT_MASQUE_SNI },
             masqueSniList = decoded.masqueSniList.trim(),
-            fxMode = decoded.fxMode.trim().ifBlank { VpnProfile.DEFAULT_FX_MODE },
-            fxCountry = decoded.fxCountry.trim(),
-            fxTransport = decoded.fxTransport.trim().ifBlank { VpnProfile.DEFAULT_FX_TRANSPORT },
-            fxIpVersion = decoded.fxIpVersion.trim().ifBlank { VpnProfile.DEFAULT_FX_IP_VERSION },
-            fxAlertPercent = decoded.fxAlertPercent.coerceIn(0, 100),
             updatedAtEpochMs = System.currentTimeMillis()
         )
     }

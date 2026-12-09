@@ -12,6 +12,7 @@ import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.GlassConnectControl
 import app.novavpn.domain.model.NovaBackupPayload
 import app.novavpn.domain.model.ObfuscationProfile
@@ -27,7 +28,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -55,7 +58,8 @@ object SettingsMigrator {
     data class CombinedMigrationResult(
         val settings: AppSettings,
         val profiles: List<VpnProfile>,
-        val changed: Boolean
+        val changed: Boolean,
+        val migratedFirefoxSettings: FirefoxSettings? = null
     )
 
     fun generateRandomPorts(): Pair<Int, Int> {
@@ -179,7 +183,33 @@ object SettingsMigrator {
         }
     }
 
-    fun migrateProfilesJson(
+    private fun extractFirefoxSettingsFromRawProfile(obj: JsonObject): FirefoxSettings {
+        val routeRaw = obj["routeChain"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val fxMode = obj["fxMode"]?.jsonPrimitive?.contentOrNull
+        val fxCountry = obj["fxCountry"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val fxTransport = obj["fxTransport"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val fxIpVersion = obj["fxIpVersion"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val fxFallback = obj["fxFallback"]?.jsonPrimitive?.booleanOrNull
+        val fxAlertPercent = obj["fxAlertPercent"]?.jsonPrimitive?.intOrNull ?: FirefoxSettings.DEFAULT_ALERT_PERCENT
+        val viaAether = routeRaw == "AETHER_FIREFOX" || (fxFallback ?: true)
+        return FirefoxSettings(
+            mode = FirefoxSettings.normalizeMode(fxMode),
+            country = fxCountry,
+            transport = fxTransport.ifBlank { FirefoxSettings.DEFAULT_TRANSPORT },
+            ipVersion = fxIpVersion.ifBlank { FirefoxSettings.DEFAULT_IP_VERSION },
+            viaAether = viaAether,
+            alertPercent = fxAlertPercent,
+            migratedFromProfile = true
+        ).normalized().copy(migratedFromProfile = true)
+    }
+
+    internal data class ProfileCleanupOutcome(
+        val profiles: List<VpnProfile>,
+        val removedFirefoxProfiles: Boolean,
+        val migratedFirefoxSettings: FirefoxSettings?
+    )
+
+    internal fun migrateProfilesWithFirefoxExtraction(
         rawJson: String?,
         schemaVersion: Int = 12,
         hints: LegacyScanCleanupHints = LegacyScanCleanupHints(
@@ -189,11 +219,34 @@ object SettingsMigrator {
             scanSetNoneProfileIds = emptySet(),
             hasScanArtifacts = false
         )
-    ): List<VpnProfile> {
-        if (rawJson.isNullOrBlank()) return defaultProfiles()
+    ): ProfileCleanupOutcome {
+        if (rawJson.isNullOrBlank()) {
+            return ProfileCleanupOutcome(defaultProfiles(), removedFirefoxProfiles = false, migratedFirefoxSettings = null)
+        }
         return runCatching {
-            val parsed = json.decodeFromString<List<VpnProfile>>(rawJson)
-            if (parsed.isEmpty()) {
+            val rawArray = json.parseToJsonElement(rawJson) as? JsonArray
+                ?: return ProfileCleanupOutcome(defaultProfiles(), removedFirefoxProfiles = false, migratedFirefoxSettings = null)
+            var extractedFirefox: FirefoxSettings? = null
+            var removedFx = false
+            val filteredArray = JsonArray(
+                rawArray.filter { elem ->
+                    val obj = elem as? JsonObject ?: return@filter true
+                    val route = obj["routeChain"]?.jsonPrimitive?.contentOrNull
+                    val isFx = route == "FIREFOX" || route == "AETHER_FIREFOX"
+                    if (isFx) {
+                        removedFx = true
+                        if (extractedFirefox == null) {
+                            extractedFirefox = extractFirefoxSettingsFromRawProfile(obj)
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                }
+            )
+            val parsed = json.decodeFromString<List<VpnProfile>>(filteredArray.toString())
+                .filterNot { RouteChain.isFirefoxRoute(it.routeChain) }
+            val resultProfiles = if (parsed.isEmpty()) {
                 defaultProfiles()
             } else {
                 val protectedIds = setOf(VpnProfile.PRESET_AETHER_ID, AppSettings.DEFAULT_PROFILE_ID)
@@ -208,8 +261,27 @@ object SettingsMigrator {
                 }
                 ensureIndependentAetherPreset(upgraded)
             }
-        }.getOrElse { defaultProfiles() }
+            ProfileCleanupOutcome(
+                profiles = resultProfiles,
+                removedFirefoxProfiles = removedFx,
+                migratedFirefoxSettings = extractedFirefox
+            )
+        }.getOrElse {
+            ProfileCleanupOutcome(defaultProfiles(), removedFirefoxProfiles = false, migratedFirefoxSettings = null)
+        }
     }
+
+    fun migrateProfilesJson(
+        rawJson: String?,
+        schemaVersion: Int = 12,
+        hints: LegacyScanCleanupHints = LegacyScanCleanupHints(
+            schemaVersion = schemaVersion,
+            baseProfileId = null,
+            scanCreatedProfileIds = emptySet(),
+            scanSetNoneProfileIds = emptySet(),
+            hasScanArtifacts = false
+        )
+    ): List<VpnProfile> = migrateProfilesWithFirefoxExtraction(rawJson, schemaVersion, hints).profiles
 
     fun migrateSettingsAndProfiles(
         rawSettingsJson: String?,
@@ -219,11 +291,12 @@ object SettingsMigrator {
     ): CombinedMigrationResult {
         val hints = extractLegacyScanCleanupHints(rawSettingsJson)
         var settings = migrateSettingsJson(rawSettingsJson, legacyVpnMode, legacyWasOn)
-        val profiles = migrateProfilesJson(
+        val profileOutcome = migrateProfilesWithFirefoxExtraction(
             rawJson = rawProfilesJson,
             schemaVersion = hints.schemaVersion,
             hints = hints
         )
+        val profiles = profileOutcome.profiles
 
         val survivingIds = profiles.mapTo(mutableSetOf()) { it.id }
         val activeStillPresent = settings.activeProfileId in survivingIds
@@ -239,12 +312,14 @@ object SettingsMigrator {
         val changed = rawSettingsJson.isNullOrBlank() ||
             hints.schemaVersion < AppSettings.CURRENT_SCHEMA_VERSION ||
             hints.hasScanArtifacts ||
+            profileOutcome.removedFirefoxProfiles ||
             !activeStillPresent
 
         return CombinedMigrationResult(
             settings = settings.copy(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION),
             profiles = profiles,
-            changed = changed
+            changed = changed,
+            migratedFirefoxSettings = profileOutcome.migratedFirefoxSettings
         )
     }
 
@@ -311,12 +386,7 @@ object SettingsMigrator {
             scanLevel = migratedScan,
             obfuscation = migratedObfuscation,
             masqueSni = migratedSni,
-            masqueSniList = profile.masqueSniList.trim(),
-            fxMode = profile.fxMode.trim().ifBlank { VpnProfile.DEFAULT_FX_MODE },
-            fxCountry = profile.fxCountry.trim(),
-            fxTransport = profile.fxTransport.trim().ifBlank { VpnProfile.DEFAULT_FX_TRANSPORT },
-            fxIpVersion = profile.fxIpVersion.trim().ifBlank { VpnProfile.DEFAULT_FX_IP_VERSION },
-            fxAlertPercent = profile.fxAlertPercent.coerceIn(0, 100)
+            masqueSniList = profile.masqueSniList.trim()
         )
     }
 
@@ -459,7 +529,10 @@ object SettingsMigrator {
     )
 }
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(
+    private val context: Context,
+    private val firefoxSettingsRepository: FirefoxSettingsRepository? = null
+) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -518,6 +591,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun runStartupMigrationsIfNeeded() {
         if (startupMigrated) return
+        var migratedFx: FirefoxSettings? = null
         mutex.withLock {
             if (startupMigrated) return
             context.novaDataStore.edit { prefs ->
@@ -527,6 +601,7 @@ class SettingsRepository(private val context: Context) {
                     legacyVpnMode = prefs[Keys.LEGACY_MODE],
                     legacyWasOn = prefs[Keys.WAS_VPN_ACTIVE] ?: false
                 )
+                migratedFx = result.migratedFirefoxSettings
                 if (result.changed || prefs[Keys.PROFILES_JSON].isNullOrBlank()) {
                     prefs[Keys.SCHEMA_VERSION] = AppSettings.CURRENT_SCHEMA_VERSION
                     prefs[Keys.SETTINGS_JSON] = json.encodeToString(result.settings)
@@ -535,6 +610,9 @@ class SettingsRepository(private val context: Context) {
                 }
             }
             startupMigrated = true
+        }
+        migratedFx?.let { fx ->
+            firefoxSettingsRepository?.applyMigratedFromProfileIfNeeded(fx)
         }
     }
 
@@ -613,7 +691,11 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setVpnActiveState(active: Boolean) {
-        updateSettings { it.copy(wasVpnActiveBeforeKill = active) }
+        updateSettings { it.copy(wasVpnActiveBeforeKill = active, wasFirefoxActiveBeforeKill = if (active) false else it.wasFirefoxActiveBeforeKill) }
+    }
+
+    suspend fun setFirefoxActiveState(active: Boolean) {
+        updateSettings { it.copy(wasFirefoxActiveBeforeKill = active, wasVpnActiveBeforeKill = if (active) false else it.wasVpnActiveBeforeKill) }
     }
 
     suspend fun saveProfile(profile: VpnProfile, setActive: Boolean = false) {
@@ -691,7 +773,8 @@ class SettingsRepository(private val context: Context) {
         val payload = json.decodeFromString<NovaBackupPayload>(raw)
         mutex.withLock {
             context.novaDataStore.edit { prefs ->
-                val validProfiles = payload.profiles.ifEmpty { SettingsMigrator.defaultProfiles() }
+                val filtered = payload.profiles.filterNot { RouteChain.isFirefoxRoute(it.routeChain) }
+                val validProfiles = filtered.ifEmpty { SettingsMigrator.defaultProfiles() }
                 val activeId = if (validProfiles.any { it.id == payload.settings.activeProfileId }) {
                     payload.settings.activeProfileId
                 } else {
@@ -700,7 +783,8 @@ class SettingsRepository(private val context: Context) {
                 val cleanSettings = payload.settings.copy(
                     schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION,
                     activeProfileId = activeId,
-                    wasVpnActiveBeforeKill = false
+                    wasVpnActiveBeforeKill = false,
+                    wasFirefoxActiveBeforeKill = false
                 )
                 prefs[Keys.SCHEMA_VERSION] = AppSettings.CURRENT_SCHEMA_VERSION
                 prefs[Keys.SETTINGS_JSON] = json.encodeToString(cleanSettings)

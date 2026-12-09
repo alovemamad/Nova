@@ -9,6 +9,7 @@ import android.util.Log
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
+import app.novavpn.data.store.FirefoxSettingsRepository
 import app.novavpn.data.store.GeoResourceRepository
 import app.novavpn.data.store.SettingsRepository
 import app.novavpn.data.store.StatsRepository
@@ -120,6 +121,8 @@ object ServiceLocator {
     var initError: Throwable? = null
         private set
 
+    lateinit var firefoxSettingsRepository: FirefoxSettingsRepository
+        private set
     lateinit var settingsRepository: SettingsRepository
         private set
     lateinit var statsRepository: StatsRepository
@@ -142,17 +145,19 @@ object ServiceLocator {
         synchronized(this) {
             if (initialized) return
             val appCtx = context.applicationContext
-            settingsRepository = SettingsRepository(appCtx)
+            firefoxSettingsRepository = FirefoxSettingsRepository(appCtx)
+            settingsRepository = SettingsRepository(appCtx, firefoxSettingsRepository)
             statsRepository = StatsRepository(appCtx)
             geoResourceRepository = GeoResourceRepository(appCtx)
             diagnosticsEngine = DiagnosticsEngine()
-            tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository, context = appCtx)
+            tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository, context = appCtx, firefoxSettingsRepo = firefoxSettingsRepository)
             vpnController = VpnController(
                 appCtx,
                 settingsRepository,
                 statsRepository,
                 diagnosticsEngine,
-                tunnelOrchestrator
+                tunnelOrchestrator,
+                firefoxSettingsRepository
             )
             initError = null
             initialized = true

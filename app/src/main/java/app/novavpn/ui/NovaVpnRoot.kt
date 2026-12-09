@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +74,7 @@ import app.novavpn.core.DevicePlatform
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
@@ -94,7 +96,7 @@ import app.novavpn.ui.glass.rememberGlassChromeBackdrops
 import app.novavpn.ui.glass.rememberGlassTilt
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.extensions.ExtensionsScreen
-import app.novavpn.ui.firefox.FirefoxAccountScreen
+import app.novavpn.ui.firefox.FirefoxScreen
 import app.novavpn.ui.home.HomeScreen
 import app.novavpn.ui.onboarding.OnboardingScreen
 import app.novavpn.ui.profiles.ProfilesScreen
@@ -110,7 +112,7 @@ import com.example.R
 private fun destinationIndex(route: String?): Int = when {
     route == null -> 0
     route.contains("Profiles") -> 1
-    route.contains("FirefoxAccount") -> 2
+    route.contains("Firefox") -> 2
     route.contains("Stats") -> 3
     route.contains("Settings") -> 4
     route.contains("Extensions") -> 5
@@ -147,6 +149,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val profiles by viewModel.profiles.collectAsStateWithLifecycle()
         val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
         val status by viewModel.runtimeStatus.collectAsStateWithLifecycle()
+        val firefoxSettings by viewModel.firefoxSettings.collectAsStateWithLifecycle()
         val speedHistory by viewModel.speedHistory.collectAsStateWithLifecycle()
         val testingTelemetry by viewModel.testingTelemetry.collectAsStateWithLifecycle()
         val telemetryUpdatedAtMs by viewModel.telemetryUpdatedAtMs.collectAsStateWithLifecycle()
@@ -177,9 +180,15 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    viewModel.refreshBatteryOptimizationCheckIfPresent()
-                    viewModel.refreshNotificationsCheckIfPresent()
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        viewModel.refreshBatteryOptimizationCheckIfPresent()
+                        viewModel.refreshNotificationsCheckIfPresent()
+                    }
+                    Lifecycle.Event.ON_STOP -> {
+                        viewModel.releaseFirefoxManagementIfIdle()
+                    }
+                    else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -217,6 +226,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
         var pendingStartAfterPermission by remember { mutableStateOf(false) }
         var pendingRegionConnect by remember { mutableStateOf<String?>(null) }
+        var pendingFirefoxConnect by remember { mutableStateOf(false) }
+        var pendingFirefoxReconnectSettings by remember { mutableStateOf<FirefoxSettings?>(null) }
         var showLogsDialog by remember { mutableStateOf(false) }
 
         val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -224,13 +235,18 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         ) { res ->
             val region = pendingRegionConnect
             val shouldStart = pendingStartAfterPermission
+            val shouldFx = pendingFirefoxConnect
+            val fxReconnect = pendingFirefoxReconnectSettings
             pendingRegionConnect = null
             pendingStartAfterPermission = false
+            pendingFirefoxConnect = false
+            pendingFirefoxReconnectSettings = null
             if (res.resultCode == Activity.RESULT_OK) {
-                if (region != null) {
-                    viewModel.selectCountryAndConnect(region)
-                } else if (shouldStart) {
-                    viewModel.toggleConnect()
+                when {
+                    fxReconnect != null -> viewModel.applyAndReconnectFirefox(fxReconnect)
+                    shouldFx -> viewModel.toggleFirefoxConnect()
+                    region != null -> viewModel.selectCountryAndConnect(region)
+                    shouldStart -> viewModel.toggleConnect()
                 }
             }
         }
@@ -245,6 +261,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                 val prep = viewModel.prepareVpnIntent()
                 if (prep != null) {
                     pendingRegionConnect = null
+                    pendingFirefoxConnect = false
+                    pendingFirefoxReconnectSettings = null
                     pendingStartAfterPermission = true
                     runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
                         pendingStartAfterPermission = false
@@ -256,12 +274,50 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             }
         }
 
+        val handleFirefoxToggleConnect: () -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
+            {
+                val prep = viewModel.prepareVpnIntent()
+                if (prep != null) {
+                    pendingRegionConnect = null
+                    pendingStartAfterPermission = false
+                    pendingFirefoxReconnectSettings = null
+                    pendingFirefoxConnect = true
+                    runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
+                        pendingFirefoxConnect = false
+                        viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+                    }
+                } else {
+                    viewModel.toggleFirefoxConnect()
+                }
+            }
+        }
+
+        val handleFirefoxApplyReconnect: (FirefoxSettings) -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
+            { fx ->
+                val prep = viewModel.prepareVpnIntent()
+                if (prep != null) {
+                    pendingRegionConnect = null
+                    pendingStartAfterPermission = false
+                    pendingFirefoxConnect = false
+                    pendingFirefoxReconnectSettings = fx
+                    runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
+                        pendingFirefoxReconnectSettings = null
+                        viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+                    }
+                } else {
+                    viewModel.applyAndReconnectFirefox(fx)
+                }
+            }
+        }
+
         val handleSelectCountryAndConnect: (String) -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
             { regionCode ->
                 val prep = viewModel.prepareVpnIntent()
                 if (prep != null) {
                     pendingRegionConnect = regionCode
                     pendingStartAfterPermission = true
+                    pendingFirefoxConnect = false
+                    pendingFirefoxReconnectSettings = null
                     runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
                         pendingRegionConnect = null
                         pendingStartAfterPermission = false
@@ -385,7 +441,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         val backStack by navController.currentBackStackEntryAsState()
                         val currentDest: NovaDestination = when {
                             backStack?.destination?.hasRoute<NovaDestination.Profiles>() == true -> NovaDestination.Profiles
-                            backStack?.destination?.hasRoute<NovaDestination.FirefoxAccount>() == true -> NovaDestination.FirefoxAccount
+                            backStack?.destination?.hasRoute<NovaDestination.Firefox>() == true -> NovaDestination.Firefox
                             backStack?.destination?.hasRoute<NovaDestination.Stats>() == true -> NovaDestination.Stats
                             backStack?.destination?.hasRoute<NovaDestination.Extensions>() == true -> NovaDestination.Extensions
                             backStack?.destination?.hasRoute<NovaDestination.Settings>() == true -> NovaDestination.Settings
@@ -401,6 +457,12 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         var openDiagnosticsTabNonce by remember { mutableIntStateOf(0) }
                         LaunchedEffect(currentDest, settings.glass.shrinkTabBar) {
                             tabBarShrunk = false
+                        }
+                        LaunchedEffect(currentDest, status.isFirefoxSession) {
+                            if (currentDest != NovaDestination.Firefox && !status.isFirefoxSession) {
+                                kotlinx.coroutines.delay(60_000L)
+                                viewModel.releaseFirefoxManagementIfIdle()
+                            }
                         }
 
                         val navigateTo: (NovaDestination) -> Unit = remember(navController, currentDest) {
@@ -499,8 +561,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onPauseResume = { viewModel.pauseOrResume() },
                                                         onDisconnectCompletely = { viewModel.disconnectCompletely() },
                                                         onSelectProfileClick = { navigateTo(NovaDestination.Profiles) },
-                                                        onOpenFirefoxAccount = { navigateTo(NovaDestination.FirefoxAccount) },
-                                                        onUpdateActiveProfile = { updated -> viewModel.saveProfile(updated, setActive = true) },
                                                         onSelectCountryAndConnect = handleSelectCountryAndConnect,
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {
@@ -536,22 +596,18 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onImportFile = { uri -> viewModel.importProfileFromUri(uri) },
                                                         onImportQrImage = { uri -> viewModel.importProfileFromQrImage(uri) },
                                                         onGenerateQr = { prof -> viewModel.exportProfileQrBitmap(prof) },
-                                                        onOpenFirefoxAccount = { navigateTo(NovaDestination.FirefoxAccount) },
                                                         onNotify = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
                                                 }
-                                                composable<NovaDestination.FirefoxAccount> {
-                                                    val currentAlert = activeProfile?.fxAlertPercent ?: VpnProfile.DEFAULT_FX_ALERT_PERCENT
-                                                    FirefoxAccountScreen(
-                                                        isVpnIdle = status.state == VpnState.DISCONNECTED,
-                                                        fxAlertPercent = currentAlert,
-                                                        onAlertPercentChanged = { pct ->
-                                                            val prof = activeProfile
-                                                            if (prof != null) {
-                                                                viewModel.saveProfile(prof.copy(fxAlertPercent = pct), setActive = true)
-                                                            }
-                                                        },
+                                                composable<NovaDestination.Firefox> {
+                                                    FirefoxScreen(
+                                                        status = status,
+                                                        fxSettings = firefoxSettings,
+                                                        onUpdateFxSettings = { t -> viewModel.updateFirefoxSettings(t) },
+                                                        onToggleConnect = handleFirefoxToggleConnect,
+                                                        onApplyAndReconnect = handleFirefoxApplyReconnect,
+                                                        onDismissError = { viewModel.clearVpnError() },
                                                         onBack = { navigateTo(NovaDestination.Home) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
@@ -649,6 +705,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onUpdateSniFallbackList = { list -> viewModel.updateSniFallbackList(list) },
                                                         onResetLearnedSettings = { viewModel.resetLearnedSettings() },
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
+                                                        onOpenFirefox = { navigateTo(NovaDestination.Firefox) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )

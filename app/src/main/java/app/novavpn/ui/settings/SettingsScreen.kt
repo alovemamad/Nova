@@ -200,6 +200,7 @@ fun SettingsScreen(
         }
     },
     onOpenExtensions: () -> Unit = {},
+    onOpenFirefox: () -> Unit = {},
     onReplayTour: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
@@ -594,6 +595,22 @@ fun SettingsScreen(
                     GlassBadge(
                         text = fmtDigits(stringResource(R.string.settings_extensions_badge, ExtensionCatalog.plugins.size)),
                         color = look.secondaryAccent
+                    )
+                }
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.fx_vpn_title),
+                    subtitle = stringResource(R.string.fx_shortcut_desc),
+                    icon = GlassIcons.PersonCircle,
+                    iconTint = look.accent,
+                    onClick = onOpenFirefox,
+                    modifier = Modifier.testTag("settings_firefox_row")
+                ) {
+                    Icon(
+                        imageVector = GlassIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = look.textMuted,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 GlassDivider()

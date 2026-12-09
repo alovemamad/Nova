@@ -1,23 +1,22 @@
 package app.novavpn.core.firefox
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Base64
-import app.novavpn.ServiceLocator
 import app.novavpn.data.log.LogRepository
-import app.novavpn.domain.model.AppSettings
-import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.model.FirefoxSettings
+import app.novavpn.domain.validation.InputValidators
 import com.example.R
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,7 +60,7 @@ data class FxAccountInfo(
     /** In rotation: a disabled account is kept but never used. */
     val enabled: Boolean = true,
     /** The core keeps this account's password (encrypted), so "sign in again" needs only a code. */
-    val hasPassword: Boolean = false,
+    val hasPassword: Boolean = false
 ) {
     /** "12.3 GB / 50.0 GB · 2026-01-31", or "" when Mozilla has not reported the data yet. */
     fun quotaText(): String = fxQuotaText(unlimited, limitBytes, remainingBytes, resetDate)
@@ -77,7 +76,7 @@ data class FxSignIn(
     val message: String,
     val error: String,
     val errorCode: String,
-    val captcha: String,
+    val captcha: String
 ) {
     val finished: Boolean get() = step == "done" || step == "failed" || step == "cancelled"
     val waitsForPerson: Boolean get() = step.startsWith("need_")
@@ -146,9 +145,25 @@ data class FxStatusSnapshot(
     val stateCode: String,
     val stateReason: String,
     val connectFailure: String,
+    val exitCountry: String = "",
+    val exitCountryName: String = ""
 ) {
     val isConnectedWithoutPortCheck: Boolean
         get() = phase == "running" && !connectPending && hasProxy
+
+    val isReadyForConnect: Boolean
+        get() = (phase == "running" || stateCode.equals("connected", ignoreCase = true)) &&
+            !connectPending &&
+            hasProxy &&
+            (exitCountry.isNotBlank() || stateCode.equals("connected", ignoreCase = true))
+}
+
+/** Incremental NDJSON event streamed from `POST /api/locations/ping` with `stream=true`. */
+sealed class FxPingEvent {
+    data class Start(val codes: List<String>) : FxPingEvent()
+    data class Location(val location: FxLocation) : FxPingEvent()
+    data class Result(val locations: List<FxLocation>) : FxPingEvent()
+    data class Error(val message: String, val code: Int = 0) : FxPingEvent()
 }
 
 /**
@@ -166,31 +181,30 @@ class FirefoxCore(
     @Volatile private var token: String? = null
     @Volatile var lastCallFailure: String? = null
         private set
+    @Volatile var lastHttpCode: Int = 0
+        private set
     private val intentionalStop = AtomicBoolean(false)
 
     override val alive: Boolean get() = proc?.isAlive == true
     val apiReady: Boolean get() = addr != null && token != null
 
     /**
-     * Starts the core using explicit [listenAddress] (or [AppSettings.localSocksPort] when null).
-     * With [off] = true it only manages accounts and locations (`-off`).
+     * Starts `libfxcore.so` using explicit [listenAddress] (e.g. `"127.0.0.1:0"` for management or
+     * a dedicated loopback/LAN port for VPN sessions).
      */
     fun start(
-        profile: VpnProfile,
-        settings: AppSettings = AppSettings(),
+        fxSettings: FirefoxSettings,
         off: Boolean,
         upstream: String? = null,
-        listenAddress: String? = null
+        listenAddress: String
     ) {
         val nl = ctx.applicationInfo.nativeLibraryDir
         val dir = Fx.dataDir(ctx).apply { mkdirs() }
-        val bindHost = if (settings.shareProxyOnLan && !off) "0.0.0.0" else "127.0.0.1"
-        val listen = listenAddress ?: "$bindHost:${settings.localSocksPort}"
         val args = buildArgs(
             nativeLibDir = nl,
             dataDir = dir,
-            listenAddress = listen,
-            profile = profile,
+            listenAddress = listenAddress,
+            settings = fxSettings,
             off = off,
             upstream = upstream
         )
@@ -200,9 +214,9 @@ class FirefoxCore(
             put("TMPDIR", ctx.cacheDir.path)
         }
         intentionalStop.set(false)
-        // A token left by an earlier run must never be mistaken for this run's.
         runCatching { File(dir, "local-api.token").delete() }
-        LogRepository.i("FirefoxCore", "exec: firefox core " + args.drop(1).joinToString(" "))
+        val sanitizedArgs = args.drop(1).joinToString(" ") { InputValidators.redactSensitiveForLog(it) }
+        LogRepository.i("FirefoxCore", "exec: firefox core $sanitizedArgs")
         val p = pb.start()
         proc = p
         thread(isDaemon = true, name = "firefox-log") {
@@ -265,11 +279,11 @@ class FirefoxCore(
         proc = null
         addr = null
         token = null
-        // Closing the pipes ends the core's standard input, which stops it cleanly; SIGTERM does the same.
         runCatching { p.destroy() }
         try {
             if (!p.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
                 p.destroyForcibly()
+                p.waitFor(800, TimeUnit.MILLISECONDS)
             }
         } catch (_: InterruptedException) {
             runCatching { p.destroyForcibly() }
@@ -301,12 +315,14 @@ class FirefoxCore(
         val a = addr
         val t = token
         if (a == null || t == null) {
+            lastHttpCode = 0
             lastCallFailure = "null (api not ready: addr=${a != null}, token=${t != null})"
             return null
         }
         val host = a.substringBeforeLast(':')
         val port = a.substringAfterLast(':').toIntOrNull()
         if (port == null) {
+            lastHttpCode = 0
             lastCallFailure = "null (invalid api address: $a)"
             return null
         }
@@ -333,18 +349,136 @@ class FirefoxCore(
                 val raw = readAll(s.getInputStream(), limit)
                 val resp = parse(raw)
                 if (resp == null) {
+                    lastHttpCode = 0
                     lastCallFailure = "null (malformed HTTP response, bytes=${raw.size})"
-                } else if (!resp.ok) {
-                    lastCallFailure = "HTTP ${resp.code}: ${resp.errorText().ifBlank { resp.body.take(120) }}"
                 } else {
-                    lastCallFailure = null
+                    lastHttpCode = resp.code
+                    lastCallFailure = if (!resp.ok) {
+                        "HTTP ${resp.code}: ${resp.errorText().ifBlank { resp.body.take(120) }}"
+                    } else {
+                        null
+                    }
                 }
                 resp
             }
+        } catch (e: SocketTimeoutException) {
+            lastHttpCode = 0
+            lastCallFailure = ctx.getString(R.string.fx_err_timeout)
+            null
         } catch (e: Exception) {
+            lastHttpCode = 0
             lastCallFailure = "null (${e::class.java.simpleName}: ${e.message})"
             null
         }
+    }
+
+    /**
+     * Streams NDJSON ping updates from `POST /api/locations/ping` (`stream=true`).
+     * Uses a 40 s inter-line socket timeout and a 150 s total cap.
+     */
+    fun pingStream(
+        codes: List<String>? = null,
+        fresh: Boolean = true,
+        onUpdate: (FxPingEvent) -> Unit
+    ): Boolean {
+        val a = addr
+        val t = token
+        if (a == null || t == null) {
+            lastHttpCode = 0
+            lastCallFailure = "null (api not ready)"
+            onUpdate(FxPingEvent.Error(ctx.getString(R.string.fx_core_failed)))
+            return false
+        }
+        val host = a.substringBeforeLast(':')
+        val port = a.substringAfterLast(':').toIntOrNull()
+        if (port == null) {
+            onUpdate(FxPingEvent.Error(ctx.getString(R.string.fx_core_failed)))
+            return false
+        }
+        val reqBody = JSONObject().apply {
+            put("fresh", fresh)
+            put("stream", true)
+            if (!codes.isNullOrEmpty()) {
+                put("codes", JSONArray(codes.map { it.trim().uppercase(Locale.US) }))
+            }
+        }
+        return try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), 3_000)
+                s.soTimeout = 40_000
+                val payload = reqBody.toString().toByteArray(Charsets.UTF_8)
+                val head = StringBuilder()
+                    .append("POST /api/locations/ping HTTP/1.1\r\n")
+                    .append("Host: $a\r\n")
+                    .append("X-Local-Token: $t\r\n")
+                    .append("Accept: application/x-ndjson, application/json\r\n")
+                    .append("Content-Type: application/json\r\n")
+                    .append("Content-Length: ${payload.size}\r\n")
+                    .append("Connection: close\r\n\r\n")
+                val out = s.getOutputStream()
+                out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+                out.write(payload)
+                out.flush()
+
+                val bis = BufferedInputStream(s.getInputStream())
+                val headerText = readHttpHeader(bis)
+                if (headerText == null) {
+                    onUpdate(FxPingEvent.Error(ctx.getString(R.string.fx_err_timeout)))
+                    return false
+                }
+                val code = headerText.lineSequence().firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: 0
+                lastHttpCode = code
+                val isChunked = headerText.contains("transfer-encoding: chunked", ignoreCase = true)
+                if (code !in 200..299) {
+                    val rest = readAll(bis, 64_000)
+                    val decoded = if (isChunked) dechunk(rest) else rest
+                    val bodyStr = String(decoded, Charsets.UTF_8)
+                    val errText = runCatching { JSONObject(bodyStr).optString("error") }.getOrDefault("")
+                    val mapped = mapApiErrorMessage(ctx, code, errText.ifBlank { bodyStr })
+                    lastCallFailure = "HTTP $code: $mapped"
+                    onUpdate(FxPingEvent.Error(mapped, code))
+                    return false
+                }
+
+                val deadlineMs = SystemClock.elapsedRealtime() + 150_000L
+                streamNdjsonBody(
+                    input = bis,
+                    chunked = isChunked,
+                    isPastDeadline = { SystemClock.elapsedRealtime() > deadlineMs },
+                    onEvent = onUpdate
+                )
+                lastCallFailure = null
+                true
+            }
+        } catch (_: SocketTimeoutException) {
+            val msg = ctx.getString(R.string.fx_err_timeout)
+            lastCallFailure = msg
+            onUpdate(FxPingEvent.Error(msg))
+            false
+        } catch (e: Exception) {
+            val msg = mapApiErrorMessage(ctx, lastHttpCode, e.message.orEmpty())
+            lastCallFailure = msg
+            onUpdate(FxPingEvent.Error(msg, lastHttpCode))
+            false
+        }
+    }
+
+    private fun readHttpHeader(input: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        var state = 0
+        while (buf.size() < 32_768) {
+            val b = input.read()
+            if (b < 0) return null
+            buf.write(b)
+            state = when (state) {
+                0 -> if (b == '\r'.code) 1 else 0
+                1 -> if (b == '\n'.code) 2 else if (b == '\r'.code) 1 else 0
+                2 -> if (b == '\r'.code) 3 else 0
+                3 -> if (b == '\n'.code) return String(buf.toByteArray(), Charsets.ISO_8859_1) else if (b == '\r'.code) 1 else 0
+                else -> 0
+            }
+        }
+        return null
     }
 
     private fun readAll(i: InputStream, limit: Int): ByteArray {
@@ -402,14 +536,24 @@ class FirefoxCore(
 
     fun statusSnapshot(): FxStatusSnapshot? = status()?.let(::parseStatusSnapshot)
 
-    fun locations(): List<FxLocation>? {
-        val r = call("GET", "/locations", timeoutMs = 45_000)?.takeIf { it.ok }?.json() ?: return null
-        return parseLocationsJson(r)
+    fun locations(): Pair<List<FxLocation>?, String?> {
+        val r = call("GET", "/locations", timeoutMs = 25_000)
+        if (r == null) {
+            return null to (lastCallFailure ?: ctx.getString(R.string.fx_err_timeout))
+        }
+        if (!r.ok) {
+            val mapped = mapApiErrorMessage(ctx, r.code, r.errorText().ifBlank { r.body })
+            return null to mapped
+        }
+        val j = r.json() ?: return null to ctx.getString(R.string.fx_locations_failed)
+        return parseLocationsJson(j) to null
     }
 
-    /** Measures the delay of every location through the running tunnel (409 when off). */
-    fun pingLocations(): Boolean =
-        call("POST", "/locations/ping", JSONObject().put("fresh", true), timeoutMs = 150_000)?.ok == true
+    /** Triggers a core reconnect when underlying network changed (returns false if unsupported). */
+    fun reconnect(): Op {
+        val r = call("POST", "/reconnect", JSONObject(), timeoutMs = 15_000)
+        return if (r == null) Op(false) else if (r.ok) Op(true) else Op(false, mapApiErrorMessage(ctx, r.code, r.errorText()))
+    }
 
     /** The stored accounts in priority order, and the share of data (percent) after which the next one takes over. */
     class AccountList(val accounts: List<FxAccountInfo>, val thresholdPercent: Double)
@@ -424,14 +568,9 @@ class FirefoxCore(
     fun signInStart(email: String, password: String): FxSignIn? =
         parseSignInResponse(call("POST", "/signin", JSONObject().put("email", email).put("password", password)))
 
-    fun signInGet(id: String): FxSignIn? = signInGetWithDiag(id).first
-
     fun signInGetWithDiag(id: String): Pair<FxSignIn?, String?> {
         val r = call("GET", "/signin/$id") ?: return null to (lastCallFailure ?: "null (call returned null)")
-        val parsed = parseSignInResponse(r)
-        if (parsed == null) {
-            return null to "HTTP ${r.code} (invalid JSON: ${r.body.take(120)})"
-        }
+        val parsed = parseSignInResponse(r) ?: return null to "HTTP ${r.code} (invalid JSON: ${r.body.take(120)})"
         val diag = if (!r.ok) "HTTP ${r.code}: ${r.errorText().ifBlank { r.body.take(120) }}" else null
         return parsed to diag
     }
@@ -444,8 +583,6 @@ class FirefoxCore(
     }
 
     fun removeAccount(id: String): Boolean = call("DELETE", "/accounts/$id")?.ok == true
-
-    // ------------------------------------------------- account management
 
     /** The outcome of a request that answers only "done" or a reason; [error] is "" when the core could not be reached. */
     class Op(val ok: Boolean, val error: String = "")
@@ -476,15 +613,11 @@ class FirefoxCore(
         return op(call("PUT", "/settings", JSONObject().put("config", cfg), timeoutMs = 20_000))
     }
 
-    // ------------------------------------------------------ sign-in again
-
     fun signInAgain(accountId: String): FxSignIn? {
         val r = call("POST", "/signin", JSONObject().put("account_id", accountId)) ?: return null
         if (r.code == 409) return FxSignIn("", "failed", "", "", "need_password", "")
         return parseSignInResponse(r)
     }
-
-    // ------------------------------------------------------ browser sign-in
 
     fun openSignInProxy(): String? =
         call("POST", "/signin/browser/proxy", JSONObject().put("port", 0))
@@ -498,8 +631,6 @@ class FirefoxCore(
         parseSignInResponse(
             call("POST", "/signin/browser", JSONObject().put("email", email).put("session_token", sessionToken))
         )
-
-    // ------------------------------------------------------ backup
 
     class BackupAccount(val email: String, val hasPassword: Boolean, val exists: Boolean)
     class BackupPeek(val ok: Boolean, val accounts: List<BackupAccount> = emptyList(), val error: String = "")
@@ -529,31 +660,32 @@ class FirefoxCore(
     }
 
     companion object {
-        fun countryArg(profile: VpnProfile): String = when (profile.fxMode.lowercase(Locale.ROOT)) {
-            "fast" -> "fastest"
-            "pick" -> profile.fxCountry.trim().uppercase(Locale.ROOT)
-            else -> ""
-        }
+        fun countryArg(settings: FirefoxSettings): String =
+            when (FirefoxSettings.normalizeMode(settings.mode)) {
+                FirefoxSettings.MODE_FAST -> "fastest"
+                FirefoxSettings.MODE_PICK -> settings.country.trim().uppercase(Locale.ROOT)
+                else -> ""
+            }
 
         fun buildArgs(
             nativeLibDir: String,
             dataDir: File,
             listenAddress: String,
-            profile: VpnProfile,
+            settings: FirefoxSettings,
             off: Boolean,
             upstream: String? = null
         ): List<String> {
+            val norm = settings.normalized()
             val cleanUpstream = upstream?.trim()?.takeIf { it.isNotEmpty() }
-            val requestedTransport = profile.fxTransport.trim().lowercase(Locale.ROOT).ifBlank { "h2" }
-            val effectiveTransport = if (cleanUpstream != null) "h2" else requestedTransport
-            val effectiveIpVersion = profile.fxIpVersion.trim().lowercase(Locale.ROOT).ifBlank { "auto" }
+            // When chained behind Aether, SOCKS5 carries TCP only so HTTP/2 is enforced in one place.
+            val effectiveTransport = if (cleanUpstream != null) "h2" else norm.transport
             return buildList {
                 add("$nativeLibDir/libfxcore.so")
                 add("-data-dir"); add(dataDir.path)
                 add("-listen"); add(listenAddress)
-                add("-country"); add(countryArg(profile))
+                add("-country"); add(countryArg(norm))
                 add("-transport"); add(effectiveTransport)
-                add("-ip-version"); add(effectiveIpVersion)
+                add("-ip-version"); add(norm.ipVersion)
                 if (off) add("-off")
                 if (cleanUpstream != null) {
                     add("-upstream")
@@ -570,6 +702,9 @@ class FirefoxCore(
                 .ifBlank { stateObj?.optString("reason").orEmpty() }
             val connectFailure = o.optString("connect_failure")
             val rawProxy = o.opt("proxy")
+            val proxyObj = rawProxy as? JSONObject
+            val exitObj = o.optJSONObject("exit")
+            val locObj = o.optJSONObject("location")
             val hasProxy = when (rawProxy) {
                 is String -> rawProxy.isNotBlank() && !rawProxy.equals("null", ignoreCase = true)
                 is JSONObject -> rawProxy.optString("address").isNotBlank() ||
@@ -577,33 +712,191 @@ class FirefoxCore(
                     rawProxy.length() > 0
                 else -> false
             }
+            val exitCountry = listOf(
+                o.optString("exit_country"),
+                o.optString("country_code"),
+                o.optString("country"),
+                proxyObj?.optString("country_code").orEmpty(),
+                proxyObj?.optString("country").orEmpty(),
+                exitObj?.optString("code").orEmpty(),
+                exitObj?.optString("country").orEmpty(),
+                locObj?.optString("code").orEmpty()
+            ).firstOrNull { it.isNotBlank() }?.trim()?.uppercase(Locale.US).orEmpty()
+            val exitCountryName = listOf(
+                o.optString("exit_country_name"),
+                o.optString("country_name"),
+                proxyObj?.optString("country_name").orEmpty(),
+                exitObj?.optString("name").orEmpty(),
+                locObj?.optString("name").orEmpty()
+            ).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+
             return FxStatusSnapshot(
                 phase = o.optString("phase"),
                 connectPending = o.optBoolean("connect_pending", false),
                 hasProxy = hasProxy,
                 stateCode = stateCode,
                 stateReason = stateReason,
-                connectFailure = connectFailure
+                connectFailure = connectFailure,
+                exitCountry = exitCountry,
+                exitCountryName = exitCountryName
             )
         }
 
         fun parseLocationsJson(r: JSONObject): List<FxLocation>? {
             val arr = r.optJSONArray("locations") ?: return null
-            return (0 until arr.length()).mapNotNull { i ->
+            return parseLocationArray(arr)
+        }
+
+        private fun parseLocationArray(arr: JSONArray): List<FxLocation> =
+            (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val code = o.optString("code").uppercase(Locale.US)
-                if (code.length != 2) {
-                    null
-                } else {
-                    FxLocation(
-                        code = code,
-                        name = o.optString("name", code),
-                        city = o.optString("city"),
-                        recommended = o.optBoolean("recommended"),
-                        pingMs = o.optLong("ping_ms"),
-                        pingError = o.optString("ping_error")
-                    )
+                parseSingleLocation(o)
+            }
+
+        private fun parseSingleLocation(o: JSONObject): FxLocation? {
+            val code = o.optString("code").uppercase(Locale.US)
+            if (code.length != 2) return null
+            return FxLocation(
+                code = code,
+                name = o.optString("name", code),
+                city = o.optString("city"),
+                recommended = o.optBoolean("recommended"),
+                pingMs = o.optLong("ping_ms"),
+                pingError = o.optString("ping_error")
+            )
+        }
+
+        fun parsePingNdjsonLine(rawLine: String): FxPingEvent? {
+            val line = rawLine.trim()
+            if (line.isEmpty()) return null
+            val o = try {
+                JSONObject(line)
+            } catch (_: Exception) {
+                return null
+            }
+            return when (o.optString("type").lowercase(Locale.US)) {
+                "start" -> {
+                    val arr = o.optJSONArray("codes")
+                    val codes = if (arr != null) {
+                        (0 until arr.length()).mapNotNull { i ->
+                            arr.optString(i).trim().uppercase(Locale.US).takeIf { it.isNotEmpty() }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    FxPingEvent.Start(codes)
                 }
+                "location" -> {
+                    val locObj = o.optJSONObject("location") ?: o
+                    val loc = parseSingleLocation(locObj) ?: return null
+                    FxPingEvent.Location(loc)
+                }
+                "result" -> {
+                    val locs = parseLocationsJson(o) ?: emptyList()
+                    FxPingEvent.Result(locs)
+                }
+                "error" -> {
+                    val msg = o.optString("error").ifBlank { o.optString("message") }
+                    FxPingEvent.Error(msg)
+                }
+                else -> null
+            }
+        }
+
+        internal fun streamNdjsonBody(
+            input: InputStream,
+            chunked: Boolean,
+            isPastDeadline: () -> Boolean = { false },
+            onEvent: (FxPingEvent) -> Unit
+        ) {
+            val lineBuf = ByteArrayOutputStream()
+            fun emitAvailableLines() {
+                val raw = lineBuf.toByteArray()
+                var start = 0
+                for (idx in raw.indices) {
+                    if (raw[idx] == '\n'.code.toByte()) {
+                        val line = String(raw, start, idx - start, Charsets.UTF_8).trimEnd('\r')
+                        parsePingNdjsonLine(line)?.let(onEvent)
+                        start = idx + 1
+                    }
+                }
+                if (start > 0) {
+                    lineBuf.reset()
+                    if (start < raw.size) {
+                        lineBuf.write(raw, start, raw.size - start)
+                    }
+                }
+            }
+
+            if (chunked) {
+                while (!isPastDeadline()) {
+                    val sizeLine = readCrLfLine(input) ?: break
+                    val sizeHex = sizeLine.trim().substringBefore(';')
+                    val chunkSize = sizeHex.toIntOrNull(16) ?: break
+                    if (chunkSize == 0) break
+                    var remaining = chunkSize
+                    val buf = ByteArray(minOf(chunkSize, 4096))
+                    while (remaining > 0) {
+                        val n = input.read(buf, 0, minOf(buf.size, remaining))
+                        if (n < 0) break
+                        lineBuf.write(buf, 0, n)
+                        remaining -= n
+                        emitAvailableLines()
+                    }
+                    // Consume trailing CRLF after chunk payload
+                    readCrLfLine(input)
+                }
+            } else {
+                val buf = ByteArray(2048)
+                while (!isPastDeadline()) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    lineBuf.write(buf, 0, n)
+                    emitAvailableLines()
+                }
+            }
+            if (lineBuf.size() > 0) {
+                val tail = String(lineBuf.toByteArray(), Charsets.UTF_8).trimEnd('\r')
+                parsePingNdjsonLine(tail)?.let(onEvent)
+            }
+        }
+
+        private fun readCrLfLine(input: InputStream): String? {
+            val out = ByteArrayOutputStream()
+            while (true) {
+                val b = input.read()
+                if (b < 0) return if (out.size() == 0) null else String(out.toByteArray(), Charsets.ISO_8859_1)
+                if (b == '\n'.code) {
+                    return String(out.toByteArray(), Charsets.ISO_8859_1).trimEnd('\r')
+                }
+                out.write(b)
+            }
+        }
+
+        fun mapApiErrorMessage(ctx: Context, httpCode: Int, rawError: String): String {
+            val lower = rawError.lowercase(Locale.ROOT)
+            return when {
+                httpCode == 409 ||
+                    lower.contains("start the proxy first") ||
+                    lower.contains("no account") ||
+                    lower.contains("no_account") -> ctx.getString(R.string.fx_err_sign_in_first)
+                lower.contains("timeout") || lower.contains("timed out") -> ctx.getString(R.string.fx_err_timeout)
+                rawError.isNotBlank() -> rawError
+                else -> ctx.getString(R.string.fx_err_timeout)
+            }
+        }
+
+        fun stageProgressMessage(ctx: Context, snapshot: FxStatusSnapshot?, hasUpstream: Boolean): String {
+            val code = snapshot?.stateCode?.lowercase(Locale.ROOT).orEmpty()
+            val phase = snapshot?.phase?.lowercase(Locale.ROOT).orEmpty()
+            return when {
+                code.contains("auth") || code.contains("account") || code.contains("token") ||
+                    code.contains("reauth") || phase.contains("auth") ->
+                    ctx.getString(R.string.fx_stage_auth)
+                code.contains("aether") || code.contains("upstream") || code.contains("warp") ||
+                    (hasUpstream && phase != "running") ->
+                    ctx.getString(R.string.fx_stage_aether)
+                else -> ctx.getString(R.string.fx_stage_mozilla)
             }
         }
 
@@ -674,153 +967,5 @@ class FirefoxCore(
                 else -> null
             }
         }
-    }
-}
-
-/**
- * Process-wide helper for everything about the Firefox core that is not the VPN session itself:
- * the data folder, whether an account exists, and a short-lived "management" core (proxy off) that
- * the sign-in screen and the location list talk to while the VPN is not running.
- */
-object Fx {
-    /** The running VPN session's core, set by [TunnelStartOrchestrator] while it runs. */
-    @Volatile
-    var session: FirefoxCore? = null
-
-    /** True when at least one Firefox account is stored on this device. */
-    val hasAccount = MutableStateFlow(false)
-
-    @Volatile
-    var lastApiFailure: String? = null
-        private set
-
-    private var adhoc: FirefoxCore? = null
-
-    fun dataDir(ctx: Context): File = File(ctx.filesDir, "firefox")
-
-    /** A core whose API is up right now (never starts one), or null. */
-    fun peek(): FirefoxCore? {
-        val running = session
-        if (running != null && running.alive && running.apiReady) return running
-        val a = synchronized(this) { adhoc }
-        return if (a != null && a.alive && a.apiReady) a else null
-    }
-
-    /** True while a VPN session's own Firefox core runs. */
-    val sessionRunning: Boolean get() = session?.alive == true
-
-    fun accountCount(ctx: Context): Int =
-        File(dataDir(ctx), "accounts").listFiles()?.count { it.isDirectory } ?: 0
-
-    fun refresh(ctx: Context) {
-        hasAccount.value = accountCount(ctx) > 0
-    }
-
-    /**
-     * Runs [block] against a core whose API answers: the VPN session's own while it runs, else a
-     * management core started for the purpose (and kept until [releaseManagement]). Null when no
-     * core could be reached.
-     */
-    suspend fun <T> withApi(ctx: Context, block: (FirefoxCore) -> T?): T? = withContext(Dispatchers.IO) {
-        lastApiFailure = null
-        // The VPN session owns the data folder while it runs: talk to its core, never start a second one.
-        val running = session
-        if (running != null && running.alive) {
-            if (running.awaitApi(20_000)) return@withContext block(running)
-            lastApiFailure = "session core awaitApi timed out (alive=${running.alive})"
-            return@withContext null
-        }
-        val (settings, profile) = runCatching {
-            val repo = ServiceLocator.settingsRepository
-            repo.getSettings() to repo.getActiveProfile()
-        }.getOrElse { AppSettings() to VpnProfile(id = "default", name = "Default") }
-
-        var startErr: String? = null
-        val c: FirefoxCore? = synchronized(this@Fx) {
-            var cur = adhoc
-            if (cur == null || !cur.alive) {
-                cur = FirefoxCore(ctx.applicationContext)
-                try {
-                    cur.start(profile = profile, settings = settings, off = true)
-                    adhoc = cur
-                } catch (e: Exception) {
-                    startErr = "${e::class.java.simpleName}: ${e.message}"
-                    LogRepository.e("FirefoxCore", "Could not start the Firefox core: ${e.message}")
-                    cur = null
-                }
-            }
-            cur
-        }
-        if (c == null) {
-            lastApiFailure = "management core start failed (${startErr ?: "unknown"})"
-            return@withContext null
-        }
-        if (!c.awaitApi(20_000)) {
-            lastApiFailure = "management core awaitApi timed out (alive=${c.alive}, apiReady=${c.apiReady})"
-            return@withContext null
-        }
-        block(c)
-    }
-
-    /** Stops the management core (the VPN session's core is left alone). */
-    fun releaseManagement() {
-        val c = synchronized(this) { adhoc.also { adhoc = null } }
-        c?.stop()
-    }
-}
-
-private fun gb(b: Long): String = String.format(Locale.US, "%.1f GB", b / 1_073_741_824.0)
-
-fun fxQuotaText(unlimited: Boolean, limit: Long, remaining: Long, reset: String): String {
-    if (unlimited) return "Unlimited"
-    if (limit <= 0) return ""
-    return "${gb(remaining.coerceAtLeast(0))} / ${gb(limit)}" + if (reset.isNotBlank()) " · $reset" else ""
-}
-
-/** Localized sign-in error text from `FxSignIn`. */
-fun fxSignInErrorText(ctx: Context, f: FxSignIn): String {
-    if (f.errorCode == "unknown_sign_in" || f.error.contains("unknown sign-in", ignoreCase = true)) {
-        return ctx.getString(R.string.fx_e_failed)
-    }
-    val id = when (f.errorCode) {
-        "no_account" -> R.string.fx_e_no_account
-        "wrong_password" -> R.string.fx_e_wrong_password
-        "no_password" -> R.string.fx_e_no_password
-        "too_many_attempts", "too_many_codes" -> R.string.fx_e_too_many
-        "unblock_code_rejected", "wrong_code", "wrong_totp" -> R.string.fx_e_wrong_code
-        "timed_out" -> R.string.fx_e_timed_out
-        "network" -> R.string.fx_e_network
-        "blocked", "token_blocked" -> R.string.fx_e_blocked
-        else -> 0
-    }
-    return if (id != 0) ctx.getString(id) else f.error.ifBlank { ctx.getString(R.string.fx_e_failed) }
-}
-
-/** What the Firefox location list holds when no core could be asked: the last list that was fetched. */
-object FxLocationCache {
-    private const val KEY = "locations"
-
-    fun load(ctx: Context): List<FxLocation> = try {
-        val arr = JSONArray(ctx.getSharedPreferences("fx", Context.MODE_PRIVATE).getString(KEY, "[]"))
-        (0 until arr.length()).map {
-            val o = arr.getJSONObject(it)
-            FxLocation(o.getString("c"), o.optString("n"), o.optString("t"), o.optBoolean("r"))
-        }
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    fun save(ctx: Context, list: List<FxLocation>) {
-        val arr = JSONArray()
-        list.forEach {
-            arr.put(
-                JSONObject()
-                    .put("c", it.code)
-                    .put("n", it.name)
-                    .put("t", it.city)
-                    .put("r", it.recommended)
-            )
-        }
-        ctx.getSharedPreferences("fx", Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
     }
 }

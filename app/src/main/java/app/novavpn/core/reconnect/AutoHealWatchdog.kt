@@ -352,11 +352,6 @@ object SettingsReconnectPolicy {
                     oldProfile.customEndpoint != newProfile.customEndpoint ||
                     oldProfile.upstreamProxyUri != newProfile.upstreamProxyUri ||
                     oldProfile.psiphonRegion != newProfile.psiphonRegion ||
-                    oldProfile.fxMode != newProfile.fxMode ||
-                    oldProfile.fxCountry != newProfile.fxCountry ||
-                    oldProfile.fxTransport != newProfile.fxTransport ||
-                    oldProfile.fxIpVersion != newProfile.fxIpVersion ||
-                    oldProfile.fxFallback != newProfile.fxFallback ||
                     oldProfile.torUseBridges != newProfile.torUseBridges ||
                     oldProfile.torBridges != newProfile.torBridges ||
                     oldProfile.scanLevel != newProfile.scanLevel ||

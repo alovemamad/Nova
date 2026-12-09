@@ -1,0 +1,33 @@
+package app.novavpn.data.store
+
+import app.novavpn.domain.model.RouteChain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProfileShareCodecTest {
+
+    @Test
+    fun `decodeFromText rejects FIREFOX and AETHER_FIREFOX shared profiles`() {
+        val directFx = """{"name":"Legacy FX","routeChain":"FIREFOX"}"""
+        val res1 = ProfileShareCodec.decodeFromText(directFx)
+        assertTrue(res1.isFailure)
+        assertEquals(ProfileShareCodec.FIREFOX_PROFILE_REJECTED_MESSAGE, res1.exceptionOrNull()?.message)
+
+        val chainedFx = """{"name":"Legacy Chained FX","routeChain":"AETHER_FIREFOX"}"""
+        val res2 = ProfileShareCodec.decodeFromText(chainedFx)
+        assertTrue(res2.isFailure)
+        assertEquals(ProfileShareCodec.FIREFOX_PROFILE_REJECTED_MESSAGE, res2.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun `decodeFromText accepts standard profiles without Firefox routes`() {
+        val regular = """{"name":"Work Aether","routeChain":"AETHER","mtu":1420}"""
+        val res = ProfileShareCodec.decodeFromText(regular)
+        assertTrue(res.isSuccess)
+        val decoded = res.getOrThrow()
+        assertEquals("Work Aether", decoded.name)
+        assertEquals(RouteChain.AETHER, decoded.routeChain)
+        assertEquals(1420, decoded.mtu)
+    }
+}

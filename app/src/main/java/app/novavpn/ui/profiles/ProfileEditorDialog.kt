@@ -41,8 +41,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.novavpn.core.firefox.Fx
 import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.ObfuscationProfile
@@ -52,8 +50,6 @@ import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.routing.RoutingRuleParser
 import app.novavpn.domain.validation.InputValidators
 import app.novavpn.domain.validation.ValidationResult
-import app.novavpn.ui.firefox.FxNoAccountCard
-import app.novavpn.ui.firefox.FxServerFields
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
 import app.novavpn.ui.glass.GlassDivider
@@ -79,8 +75,7 @@ import java.util.UUID
 fun ProfileEditorDialog(
     initial: VpnProfile?,
     onSave: (VpnProfile) -> Unit,
-    onDismiss: () -> Unit,
-    onOpenFirefoxAccount: () -> Unit = {}
+    onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val look = LocalGlassLook.current
@@ -88,8 +83,6 @@ fun ProfileEditorDialog(
     val faUi = isPersianUi()
     val isNew = initial == null
     val nameFocus = remember { FocusRequester() }
-    val hasFxAccount by Fx.hasAccount.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { Fx.refresh(context) }
 
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var routeChain by remember { mutableStateOf(initial?.routeChain ?: RouteChain.SMART_AUTO) }
@@ -129,13 +122,6 @@ fun ProfileEditorDialog(
     var upstreamProxy by remember { mutableStateOf(initial?.upstreamProxyUri ?: "") }
     var directRules by remember { mutableStateOf(initial?.directRules ?: "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir") }
     var blockRules by remember { mutableStateOf(initial?.blockRules ?: "geosite:category-ads-all") }
-
-    var fxMode by remember { mutableStateOf(initial?.fxMode ?: "auto") }
-    var fxCountry by remember { mutableStateOf(initial?.fxCountry ?: "") }
-    var fxTransport by remember { mutableStateOf(initial?.fxTransport ?: "h2") }
-    var fxIpVersion by remember { mutableStateOf(initial?.fxIpVersion ?: "auto") }
-    var fxFallback by remember { mutableStateOf(initial?.fxFallback ?: false) }
-    val fxAlertPercent by remember { mutableIntStateOf(initial?.fxAlertPercent ?: VpnProfile.DEFAULT_FX_ALERT_PERCENT) }
 
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -231,13 +217,7 @@ fun ProfileEditorDialog(
                 customDnsSecondary = dnsSecondary.trim(),
                 upstreamProxyUri = upstreamProxy.trim(),
                 directRules = directRules,
-                blockRules = blockRules,
-                fxMode = fxMode,
-                fxCountry = fxCountry,
-                fxTransport = fxTransport,
-                fxIpVersion = fxIpVersion,
-                fxFallback = fxFallback,
-                fxAlertPercent = fxAlertPercent
+                blockRules = blockRules
             )
         )
     }
@@ -288,7 +268,7 @@ fun ProfileEditorDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        RouteChain.entries.forEach { r ->
+                        RouteChain.SELECTABLE.forEach { r ->
                             val routeLabel = when (r) {
                                 RouteChain.PSIPHON_REVERSE -> tr("Psiphon → Aether", "سایفون → اتر")
                                 RouteChain.TOR_REVERSE -> tr("Tor → Aether", "تور → اتر")
@@ -306,8 +286,8 @@ fun ProfileEditorDialog(
                                     if (!isPresetAether) {
                                         requiresCountry = when (r) {
                                             RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY, RouteChain.PSIPHON_REVERSE -> true
-                                                                                                                                      RouteChain.AETHER, RouteChain.AETHER_TOR, RouteChain.TOR_ONLY, RouteChain.TOR_REVERSE, RouteChain.FIREFOX, RouteChain.AETHER_FIREFOX -> false
                                             RouteChain.SMART_AUTO -> requiresCountry
+                                            else -> false
                                         }
                                     }
                                 }
@@ -387,46 +367,6 @@ fun ProfileEditorDialog(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            val isFirefoxRoute = routeChain == RouteChain.FIREFOX || routeChain == RouteChain.AETHER_FIREFOX
-            AnimatedVisibility(visible = isFirefoxRoute) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    GlassSectionHeader(title = stringResource(R.string.fx_server))
-                    if (!hasFxAccount) {
-                        FxNoAccountCard(
-                            onOpenAccount = {
-                                onDismiss()
-                                onOpenFirefoxAccount()
-                            }
-                        )
-                    }
-                    GlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            FxServerFields(
-                                profile = VpnProfile(
-                                    id = initial?.id ?: "fx-draft",
-                                    name = name,
-                                    routeChain = routeChain,
-                                    fxMode = fxMode,
-                                    fxCountry = fxCountry,
-                                    fxTransport = fxTransport,
-                                    fxIpVersion = fxIpVersion,
-                                    fxFallback = fxFallback,
-                                    fxAlertPercent = fxAlertPercent
-                                ),
-                                enabled = true,
-                                onUpdateProfile = { updated ->
-                                    fxMode = updated.fxMode
-                                    fxCountry = updated.fxCountry
-                                    fxTransport = updated.fxTransport
-                                    fxIpVersion = updated.fxIpVersion
-                                    fxFallback = updated.fxFallback
-                                }
-                            )
                         }
                     }
                 }

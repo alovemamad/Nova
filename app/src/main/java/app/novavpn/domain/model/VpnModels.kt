@@ -30,7 +30,23 @@ enum class RouteChain {
     PSIPHON_ONLY,
     TOR_ONLY,
     FIREFOX,
-    AETHER_FIREFOX
+    AETHER_FIREFOX;
+
+    companion object {
+        val SELECTABLE: List<RouteChain> = listOf(
+            SMART_AUTO,
+            AETHER,
+            AETHER_PSIPHON,
+            PSIPHON_REVERSE,
+            AETHER_TOR,
+            TOR_REVERSE,
+            PSIPHON_ONLY,
+            TOR_ONLY
+        )
+
+        fun isFirefoxRoute(route: RouteChain): Boolean =
+            route == FIREFOX || route == AETHER_FIREFOX
+    }
 }
 
 @Serializable
@@ -258,12 +274,6 @@ data class VpnProfile(
     val requiresCountry: Boolean = true,
     val torUseBridges: Boolean = false,
     val torBridges: List<String> = emptyList(),
-    val fxMode: String = DEFAULT_FX_MODE,
-    val fxCountry: String = "",
-    val fxTransport: String = DEFAULT_FX_TRANSPORT,
-    val fxIpVersion: String = DEFAULT_FX_IP_VERSION,
-    val fxFallback: Boolean = true,
-    val fxAlertPercent: Int = DEFAULT_FX_ALERT_PERCENT,
     val dnsMode: DnsMode = DnsMode.DOH,
     val customDnsPrimary: String = "https://cloudflare-dns.com/dns-query",
     val customDnsSecondary: String = "1.1.1.1",
@@ -287,10 +297,6 @@ data class VpnProfile(
             ALT_MASQUE_SNI,
             CHATGPT_MASQUE_SNI
         )
-        const val DEFAULT_FX_MODE = "auto"
-        const val DEFAULT_FX_TRANSPORT = "h2"
-        const val DEFAULT_FX_IP_VERSION = "auto"
-        const val DEFAULT_FX_ALERT_PERCENT = 90
         const val DEFAULT_VALIDATE_SECS = 8
         /** Value shipped in v1.0.5 and persisted for existing users; migrated to [DEFAULT_VALIDATE_SECS]. */
         const val LEGACY_VALIDATE_SECS = 5
@@ -366,6 +372,7 @@ data class AppSettings(
     val snoozedUpdateUntilMs: Long = 0L,
     val tvBuildHintDismissed: Boolean = false,
     val wasVpnActiveBeforeKill: Boolean = false,
+    val wasFirefoxActiveBeforeKill: Boolean = false,
     val excludedGeoRules: Set<String> = emptySet(),
     val disableAllGeoDirectRules: Boolean = false,
     val useFullIranDatDirectList: Boolean = true,
@@ -380,7 +387,7 @@ data class AppSettings(
     val tourCompleted: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 15
+        const val CURRENT_SCHEMA_VERSION = 16
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
 }
@@ -431,7 +438,8 @@ data class VpnRuntimeStatus(
     val optimizingConnection: Boolean = false,
     val applyingChanges: Boolean = false,
     val autoHealDecisions: List<AutoHealDecision> = emptyList(),
-    val lastClassifiedExitReason: String? = null
+    val lastClassifiedExitReason: String? = null,
+    val isFirefoxSession: Boolean = false
 )
 
 @Serializable

@@ -105,7 +105,7 @@ import kotlin.math.roundToInt
 sealed interface NovaDestination {
     @Serializable data object Home : NovaDestination
     @Serializable data object Profiles : NovaDestination
-    @Serializable data object FirefoxAccount : NovaDestination
+    @Serializable data object Firefox : NovaDestination
     @Serializable data object Stats : NovaDestination
     @Serializable data object Settings : NovaDestination
     @Serializable data object Extensions : NovaDestination
@@ -122,7 +122,7 @@ data class NovaTabSpec(
 val novaTabs = listOf(
     NovaTabSpec(NovaDestination.Home, "tab_home", R.string.nav_home, GlassIcons.House, GlassIcons.House),
     NovaTabSpec(NovaDestination.Profiles, "tab_profiles", R.string.nav_profiles, GlassIcons.Layers, GlassIcons.Layers),
-    NovaTabSpec(NovaDestination.FirefoxAccount, "tab_fx_account", R.string.nav_fx_account, GlassIcons.PersonCircle, GlassIcons.PersonCircle),
+    NovaTabSpec(NovaDestination.Firefox, "tab_fx", R.string.nav_fx, GlassIcons.PersonCircle, GlassIcons.PersonCircle),
     NovaTabSpec(NovaDestination.Stats, "tab_stats", R.string.nav_stats, GlassIcons.Gauge, GlassIcons.Gauge),
     NovaTabSpec(NovaDestination.Settings, "tab_settings", R.string.nav_settings, GlassIcons.Gear, GlassIcons.Gear)
 )

@@ -13,6 +13,9 @@ import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.core.firefox.FirefoxPhysicalNetworkObserver
+import app.novavpn.core.firefox.FirefoxStuckAction
+import app.novavpn.core.firefox.FirefoxStuckDetector
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.ConnectivityHelper
@@ -24,10 +27,12 @@ import app.novavpn.core.reconnect.SessionDurationTracker
 import app.novavpn.core.tun.CoreProbeOutcome
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
+import app.novavpn.data.store.FirefoxSettingsRepository
 import app.novavpn.data.store.SettingsRepository
 import app.novavpn.data.store.StatsRepository
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
+import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.SuggestedFixAction
@@ -36,6 +41,9 @@ import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
+import com.example.R
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -78,7 +86,8 @@ class VpnController(
     private val settingsRepo: SettingsRepository,
     private val statsRepo: StatsRepository,
     private val diagnostics: DiagnosticsEngine,
-    private val orchestrator: TunnelStartOrchestrator
+    private val orchestrator: TunnelStartOrchestrator,
+    private val firefoxSettingsRepo: FirefoxSettingsRepository? = null
 ) {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         LogRepository.e("VpnController", "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message}")
@@ -149,6 +158,13 @@ class VpnController(
 
     private var proxyMonitorJob: Job? = null
     private var proxyConnectJob: Job? = null
+    private var firefoxProxyNetObserver: FirefoxPhysicalNetworkObserver? = null
+    private val firefoxStuckDetector = FirefoxStuckDetector()
+    @Volatile
+    private var proxyFirefoxSettings: FirefoxSettings? = null
+    @Volatile
+    private var proxyIsFirefoxSession: Boolean = false
+    private val fxJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val proxySessionTracker = SessionDurationTracker(
         elapsedMs = { SystemClock.elapsedRealtime() },
         wallMs = { System.currentTimeMillis() }
@@ -170,6 +186,55 @@ class VpnController(
 
     internal fun updateSessionProxyAuth(auth: SessionProxyAuth?) {
         currentSessionAuth = auth
+    }
+
+    fun toggleFirefoxConnect(fxSettings: FirefoxSettings? = null) {
+        scope.launch {
+            val st = _status.value
+            if (st.isFirefoxSession && st.state != VpnState.DISCONNECTED && st.state != VpnState.ERROR) {
+                proxyUserCancelled = true
+                NovaVpnService.markActiveStopRequested()
+                proxyProcessManager.markIntentionalStop()
+                proxyProcessManager.forceAbort()
+                proxyConnectJob?.cancel()
+                disconnectInternal(DropReason.USER_DISCONNECTED)
+            } else {
+                connectFirefoxInternal(fxSettings = fxSettings, useFreshScan = false)
+            }
+        }
+    }
+
+    fun connectFirefox(fxSettings: FirefoxSettings? = null, useFreshScan: Boolean = false) {
+        scope.launch {
+            connectFirefoxInternal(fxSettings = fxSettings, useFreshScan = useFreshScan)
+        }
+    }
+
+    fun applyAndReconnectFirefox(fxSettings: FirefoxSettings) {
+        scope.launch {
+            val normalized = fxSettings.normalized()
+            val st = _status.value
+            if (!st.isFirefoxSession || st.state == VpnState.DISCONNECTED || st.state == VpnState.ERROR) {
+                connectFirefoxInternal(fxSettings = normalized, useFreshScan = false)
+                return@launch
+            }
+            val settings = settingsRepo.getSettings()
+            if (settings.vpnMode == VpnMode.VPN) {
+                if (needsVpnPermission(settings)) {
+                    connectFirefoxInternal(fxSettings = normalized, useFreshScan = false)
+                } else {
+                    sendServiceAction(
+                        action = NovaVpnService.ACTION_START,
+                        useFreshScan = false,
+                        forceFreshTun = false,
+                        isFirefoxSession = true,
+                        firefoxSettings = normalized
+                    )
+                }
+            } else {
+                restartFirefoxProxySession(normalized)
+            }
+        }
     }
 
     fun toggleConnect(useFreshScan: Boolean = false) {
@@ -255,19 +320,26 @@ class VpnController(
     fun reconnectFreshScan() {
         scope.launch {
             val settings = settingsRepo.getSettings()
+            val isFx = _status.value.isFirefoxSession
+            val fx = if (isFx) (firefoxSettingsRepo?.getSettings() ?: proxyFirefoxSettings ?: FirefoxSettings()) else null
             if (settings.vpnMode == VpnMode.VPN) {
                 if (needsVpnPermission(settings)) {
-                    connectInternal(useFreshScan = true)
+                    if (isFx) connectFirefoxInternal(fx, useFreshScan = true) else connectInternal(useFreshScan = true)
                 } else {
                     // NovaVpnService handles reconnecting directly while honoring keepTunOnReconnect
-                    sendServiceAction(NovaVpnService.ACTION_START, useFreshScan = true)
+                    sendServiceAction(
+                        NovaVpnService.ACTION_START,
+                        useFreshScan = true,
+                        isFirefoxSession = isFx,
+                        firefoxSettings = fx
+                    )
                 }
             } else {
                 if (_status.value.state != VpnState.DISCONNECTED) {
                     disconnectInternal(DropReason.USER_DISCONNECTED)
                     delay(250)
                 }
-                connectInternal(useFreshScan = true)
+                if (isFx) connectFirefoxInternal(fx, useFreshScan = true) else connectInternal(useFreshScan = true)
             }
         }
     }
@@ -276,6 +348,8 @@ class VpnController(
         scope.launch {
             val curState = _status.value.state
             if (curState == VpnState.DISCONNECTED || curState == VpnState.ERROR) return@launch
+            val wasFx = _status.value.isFirefoxSession
+            val fx = if (wasFx) (firefoxSettingsRepo?.getSettings() ?: proxyFirefoxSettings ?: FirefoxSettings()) else null
             if (previousMode == targetMode) {
                 reconnectForSettingsChange(forceFreshTunRebuild = true, useFreshScan = false)
                 return@launch
@@ -298,7 +372,7 @@ class VpnController(
                 }
                 delay(150)
             }
-            connectInternal(useFreshScan = true)
+            if (wasFx) connectFirefoxInternal(fx, useFreshScan = true) else connectInternal(useFreshScan = true)
         }
     }
 
@@ -341,16 +415,20 @@ class VpnController(
     ) {
         _status.update { it.copy(applyingChanges = true) }
         val settings = settingsRepo.getSettings()
+        val isFx = _status.value.isFirefoxSession
+        val fx = if (isFx) (firefoxSettingsRepo?.getSettings() ?: proxyFirefoxSettings ?: FirefoxSettings()) else null
         if (settings.vpnMode == VpnMode.VPN) {
             if (needsVpnPermission(settings)) {
-                connectInternal(useFreshScan = useFreshScan)
+                if (isFx) connectFirefoxInternal(fx, useFreshScan = useFreshScan) else connectInternal(useFreshScan = useFreshScan)
             } else if (tunOnly && _status.value.state == VpnState.CONNECTED) {
                 sendServiceAction(action = NovaVpnService.ACTION_RESTART_TUN_ONLY)
             } else {
                 sendServiceAction(
                     action = NovaVpnService.ACTION_START,
                     useFreshScan = useFreshScan,
-                    forceFreshTun = forceFreshTunRebuild
+                    forceFreshTun = forceFreshTunRebuild,
+                    isFirefoxSession = isFx,
+                    firefoxSettings = fx
                 )
             }
         } else {
@@ -360,7 +438,11 @@ class VpnController(
                 handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE)
             }
             delay(200)
-            connectInternal(useFreshScan = useFreshScan, isAutomaticRestart = true)
+            if (isFx) {
+                connectFirefoxInternal(fx, useFreshScan = useFreshScan, isAutomaticRestart = true)
+            } else {
+                connectInternal(useFreshScan = useFreshScan, isAutomaticRestart = true)
+            }
             _status.update { it.copy(applyingChanges = false) }
         }
     }
@@ -412,66 +494,194 @@ class VpnController(
         return effective.vpnMode == VpnMode.VPN && VpnService.prepare(context) != null
     }
 
+    private suspend fun stopActiveOtherSessionIfNeeded(targetIsFirefox: Boolean) {
+        val current = _status.value
+        val active = current.state != VpnState.DISCONNECTED && current.state != VpnState.ERROR
+        if (!active || current.isFirefoxSession == targetIsFirefox) return
+        LogRepository.i(
+            "VpnController",
+            "Stopping active ${if (current.isFirefoxSession) "Firefox" else "normal"} session before starting ${if (targetIsFirefox) "Firefox" else "normal"} session"
+        )
+        cancelInFlightConnectAndWait(timeoutMs = 5_500L)
+        if (current.isFirefoxSession) {
+            runCatching { Fx.clearSessionAndRelease() }
+        }
+        delay(300L)
+    }
+
     private suspend fun connectInternal(
         useFreshScan: Boolean,
         isAutomaticRestart: Boolean = false
-    ) = stateMutex.withLock {
-        val current = _status.value.state
-        if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
+    ) {
+        stopActiveOtherSessionIfNeeded(targetIsFirefox = false)
+        stateMutex.withLock {
+            val current = _status.value.state
+            if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
 
-        proxyUserCancelled = false
-        val settings = settingsRepo.getSettings()
-        val profile = settingsRepo.getActiveProfile()
+            proxyUserCancelled = false
+            proxyIsFirefoxSession = false
+            proxyFirefoxSettings = null
+            val settings = settingsRepo.getSettings()
+            val profile = settingsRepo.getActiveProfile()
 
-        if (settings.vpnMode == VpnMode.VPN && VpnService.prepare(context) != null) {
+            if (settings.vpnMode == VpnMode.VPN && VpnService.prepare(context) != null) {
+                _status.update {
+                    it.copy(
+                        state = VpnState.ERROR,
+                        activeProfileName = profile.name,
+                        isFirefoxSession = false,
+                        errorMessage = "VPN permission is required before starting tunnel.",
+                        suggestedFix = SuggestedFixAction.GRANT_VPN_PERMISSION
+                    )
+                }
+                notifySystemSurfaces()
+                return@withLock
+            }
+
+            _speedHistory.value = emptyList()
             _status.update {
                 it.copy(
-                    state = VpnState.ERROR,
+                    state = VpnState.CONNECTING,
                     activeProfileName = profile.name,
-                    errorMessage = "VPN permission is required before starting tunnel.",
-                    suggestedFix = SuggestedFixAction.GRANT_VPN_PERMISSION
+                    activeRoute = profile.routeChain,
+                    activeProtocol = profile.aetherProtocol,
+                    activeSni = profile.masqueSni.ifBlank { null },
+                    isFirefoxSession = false,
+                    errorMessage = null,
+                    suggestedFix = SuggestedFixAction.NONE,
+                    smartAutoDecisionReason = null,
+                    lastDropReason = DropReason.NONE,
+                    uptimeSeconds = 0L,
+                    sessionDownBytes = 0L,
+                    sessionUpBytes = 0L,
+                    downSpeedBps = 0L,
+                    upSpeedBps = 0L,
+                    pingMs = null,
+                    exitIp = null,
+                    exitCountryCode = null,
+                    exitCity = null
                 )
             }
             notifySystemSurfaces()
-            return@withLock
-        }
 
-        _speedHistory.value = emptyList()
-        _status.update {
-            it.copy(
-                state = VpnState.CONNECTING,
-                activeProfileName = profile.name,
-                activeRoute = profile.routeChain,
-                activeProtocol = profile.aetherProtocol,
-                activeSni = profile.masqueSni.ifBlank { null },
-                errorMessage = null,
-                suggestedFix = SuggestedFixAction.NONE,
-                smartAutoDecisionReason = null,
-                lastDropReason = DropReason.NONE,
-                uptimeSeconds = 0L,
-                sessionDownBytes = 0L,
-                sessionUpBytes = 0L,
-                downSpeedBps = 0L,
-                upSpeedBps = 0L,
-                pingMs = null,
-                exitIp = null,
-                exitCountryCode = null,
-                exitCity = null
-            )
-        }
-        notifySystemSurfaces()
-
-        if (settings.vpnMode == VpnMode.VPN) {
-            sendServiceAction(NovaVpnService.ACTION_START, useFreshScan)
-        } else {
-            val job = scope.launch {
-                stateMutex.withLock {
-                    if (!proxyUserCancelled) {
-                        startProxyOnlyLocked(settings, profile, useFreshScan, isAutomaticRestart)
+            if (settings.vpnMode == VpnMode.VPN) {
+                sendServiceAction(NovaVpnService.ACTION_START, useFreshScan, isFirefoxSession = false)
+            } else {
+                val job = scope.launch {
+                    stateMutex.withLock {
+                        if (!proxyUserCancelled) {
+                            startProxyOnlyLocked(settings, profile, useFreshScan, isAutomaticRestart)
+                        }
                     }
                 }
+                proxyConnectJob = job
             }
-            proxyConnectJob = job
+        }
+    }
+
+    private suspend fun connectFirefoxInternal(
+        fxSettings: FirefoxSettings? = null,
+        useFreshScan: Boolean = false,
+        isAutomaticRestart: Boolean = false
+    ) {
+        stopActiveOtherSessionIfNeeded(targetIsFirefox = true)
+        stateMutex.withLock {
+            val current = _status.value.state
+            if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
+
+            proxyUserCancelled = false
+            val resolvedFx = (fxSettings ?: firefoxSettingsRepo?.getSettings() ?: FirefoxSettings()).normalized()
+            val settings = settingsRepo.getSettings()
+            val fxProfile = resolvedFx.toTransientProfile()
+            proxyIsFirefoxSession = true
+            proxyFirefoxSettings = resolvedFx
+            if (!isAutomaticRestart) {
+                firefoxStuckDetector.resetAll()
+            }
+
+            if (settings.vpnMode == VpnMode.VPN && VpnService.prepare(context) != null) {
+                _status.update {
+                    it.copy(
+                        state = VpnState.ERROR,
+                        activeProfileName = FirefoxSettings.TRANSIENT_PROFILE_NAME,
+                        activeRoute = fxProfile.routeChain,
+                        isFirefoxSession = true,
+                        errorMessage = "VPN permission is required before starting tunnel.",
+                        suggestedFix = SuggestedFixAction.GRANT_VPN_PERMISSION
+                    )
+                }
+                notifySystemSurfaces()
+                return@withLock
+            }
+
+            _speedHistory.value = emptyList()
+            _status.update {
+                it.copy(
+                    state = VpnState.CONNECTING,
+                    activeProfileName = FirefoxSettings.TRANSIENT_PROFILE_NAME,
+                    activeRoute = fxProfile.routeChain,
+                    activeProtocol = fxProfile.aetherProtocol,
+                    activeSni = null,
+                    isFirefoxSession = true,
+                    errorMessage = null,
+                    suggestedFix = SuggestedFixAction.NONE,
+                    smartAutoDecisionReason = null,
+                    lastDropReason = DropReason.NONE,
+                    uptimeSeconds = 0L,
+                    sessionDownBytes = 0L,
+                    sessionUpBytes = 0L,
+                    downSpeedBps = 0L,
+                    upSpeedBps = 0L,
+                    pingMs = null,
+                    exitIp = null,
+                    exitCountryCode = null,
+                    exitCity = null
+                )
+            }
+            notifySystemSurfaces()
+
+            if (settings.vpnMode == VpnMode.VPN) {
+                sendServiceAction(
+                    action = NovaVpnService.ACTION_START,
+                    useFreshScan = useFreshScan,
+                    forceFreshTun = false,
+                    isFirefoxSession = true,
+                    firefoxSettings = resolvedFx
+                )
+            } else {
+                val job = scope.launch {
+                    stateMutex.withLock {
+                        if (!proxyUserCancelled) {
+                            startProxyOnlyLocked(
+                                settings = settings,
+                                profile = fxProfile,
+                                useFreshScan = useFreshScan,
+                                isAutomaticRestart = isAutomaticRestart,
+                                fxSettingsOverride = resolvedFx
+                            )
+                        }
+                    }
+                }
+                proxyConnectJob = job
+            }
+        }
+    }
+
+    private suspend fun restartFirefoxProxySession(
+        fxSettings: FirefoxSettings,
+        onSecondStuckError: Boolean = false
+    ) {
+        LogRepository.i("FirefoxProxy", "Restarting Firefox proxy session (viaAether=${fxSettings.viaAether})")
+        proxyUserCancelled = true
+        proxyProcessManager.markIntentionalStop()
+        proxyProcessManager.forceAbort()
+        proxyConnectJob?.cancel()
+        stateMutex.withLock {
+            handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE, keepFirefoxStuckCount = true)
+        }
+        delay(300L)
+        if (!onSecondStuckError) {
+            connectFirefoxInternal(fxSettings = fxSettings, useFreshScan = false, isAutomaticRestart = true)
         }
     }
 
@@ -498,7 +708,8 @@ class VpnController(
         settings: AppSettings,
         profile: VpnProfile,
         useFreshScan: Boolean,
-        isAutomaticRestart: Boolean = false
+        isAutomaticRestart: Boolean = false,
+        fxSettingsOverride: FirefoxSettings? = null
     ) {
         val connectStartMs = SystemClock.elapsedRealtime()
         val networkKey = ConnectivityHelper.currentNetworkKey(context)
@@ -516,7 +727,8 @@ class VpnController(
                 verifyHttpsAfterCoreStart = false,
                 networkOperatorKey = networkOperatorKey,
                 hasGlobalIpv6 = hasGlobalIpv6,
-                isAutomaticRestart = isAutomaticRestart || useFreshScan
+                isAutomaticRestart = isAutomaticRestart || useFreshScan,
+                firefoxSettingsOverride = fxSettingsOverride
             )
         } catch (ce: CancellationException) {
             withContext(NonCancellable) {
@@ -529,10 +741,11 @@ class VpnController(
             is CoreProbeOutcome.Ready -> {
                 val elapsedMs = SystemClock.elapsedRealtime() - connectStartMs
                 val winningProfile = outcome.sessionProfile ?: profile
+                val isFxSession = fxSettingsOverride != null || RouteChain.isFirefoxRoute(outcome.route)
                 val effectiveCarrier = outcome.carrierLabel.ifBlank { winningProfile.aetherProtocol.name }
                 val activeSniValue = (outcome.sessionAttemptSpec?.sni ?: winningProfile.masqueSni).ifBlank { null }
-                val settings = settingsRepo.getSettings()
-                val activeProf = settingsRepo.getActiveProfile()
+                val latestSettings = settingsRepo.getSettings()
+                val activeProf = if (isFxSession) null else settingsRepo.getActiveProfile()
                 val isDerived = false
                 val aetherArgs = outcome.plan.stages.flatMap { it.args }
                 val aetherVer = if (outcome.route != RouteChain.FIREFOX &&
@@ -552,8 +765,8 @@ class VpnController(
                         usedQuickCache = outcome.usedQuickCache,
                         winningCandidate = outcome.winningCandidate,
                         timeToConnectedMs = elapsedMs,
-                        activeProfileId = activeProf.id,
-                        activeProfileName = activeProf.name,
+                        activeProfileId = activeProf?.id ?: FirefoxSettings.TRANSIENT_PROFILE_ID,
+                        activeProfileName = activeProf?.name ?: FirefoxSettings.TRANSIENT_PROFILE_NAME,
                         isNetworkDerived = isDerived,
                         aetherArgs = aetherArgs,
                         aetherVersion = aetherVer
@@ -572,14 +785,18 @@ class VpnController(
                 )
                 currentSessionAuth = outcome.auth
                 proxySessionTracker.onConnected(outcome.route, TunEngineType.NONE)
+                if (isFxSession) {
+                    firefoxStuckDetector.onSessionReady()
+                }
                 _status.update {
                     it.copy(
                         state = VpnState.CONNECTED,
-                        activeProfileName = profile.name,
+                        activeProfileName = if (isFxSession) FirefoxSettings.TRANSIENT_PROFILE_NAME else profile.name,
                         activeRoute = outcome.route,
                         activeProtocol = winningProfile.aetherProtocol,
                         activeSni = activeSniValue,
                         activeTunEngine = TunEngineType.NONE,
+                        isFirefoxSession = isFxSession,
                         pingMs = outcome.initialPingMs,
                         smartProbeStatus = null,
                         smartAutoDecisionReason = outcome.smartAutoDecisionReason,
@@ -587,13 +804,13 @@ class VpnController(
                         waitingForNetwork = false,
                         socksPort = outcome.socksPort,
                         httpPort = outcome.httpPort,
-                        lanShareActive = settings.shareProxyOnLan,
+                        lanShareActive = latestSettings.shareProxyOnLan,
                         sessionProxyUser = outcome.auth?.username,
                         sessionProxyPass = outcome.auth?.password
                     )
                 }
                 notifySystemSurfaces()
-                startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, winningProfile)
+                startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, winningProfile, fxSettingsOverride)
             }
             is CoreProbeOutcome.Failure -> {
                 handleProxyStopLocked(outcome.dropReason, outcome.errorMessage, outcome.suggestedFix)
@@ -601,7 +818,36 @@ class VpnController(
         }
     }
 
-    private fun startProxyOnlyTelemetry(socksPort: Int, auth: SessionProxyAuth?, profile: VpnProfile) {
+    private fun startProxyOnlyTelemetry(
+        socksPort: Int,
+        auth: SessionProxyAuth?,
+        profile: VpnProfile,
+        fxSettings: FirefoxSettings? = null
+    ) {
+        if (fxSettings != null) {
+            firefoxProxyNetObserver?.stop()
+            firefoxProxyNetObserver = FirefoxPhysicalNetworkObserver(
+                context = context,
+                scope = scope,
+                debounceMs = 2_000L,
+                onPhysicalNetworkChanged = {
+                    if (_status.value.state == VpnState.CONNECTED && _status.value.isFirefoxSession && !proxyUserCancelled) {
+                        if (fxSettings.viaAether) {
+                            LogRepository.i("FirefoxNet", "Physical network changed (viaAether=true); restarting Aether + fxcore")
+                            restartFirefoxProxySession(fxSettings)
+                        } else {
+                            val reconnected = Fx.session?.reconnect()?.ok == true
+                            if (!reconnected) {
+                                LogRepository.i("FirefoxNet", "fxcore /reconnect unavailable or failed; restarting fxcore")
+                                restartFirefoxProxySession(fxSettings)
+                            } else {
+                                LogRepository.i("FirefoxNet", "fxcore /reconnect succeeded after network change")
+                            }
+                        }
+                    }
+                }
+            ).also { it.start() }
+        }
         proxyMonitorJob?.cancel()
         proxyMonitorJob = scope.launch {
             var lastRx = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
@@ -645,29 +891,74 @@ class VpnController(
                     )
                 }
 
-                if ((profile.routeChain == RouteChain.FIREFOX || profile.routeChain == RouteChain.AETHER_FIREFOX) &&
-                    (tick == 8 || tick % 60 == 0)
-                ) {
+                if (fxSettings != null && (tick == 8 || tick % 60 == 0)) {
+                    val alertPct = fxSettings.alertPercent
                     launch {
                         runCatching {
                             Fx.session?.accounts()?.let { list ->
-                                FxUsage.record(context, list, profile.fxAlertPercent, profile.fxAlertPercent > 0)
+                                FxUsage.record(context, list, alertPct, alertPct > 0)
                             }
                         }
                     }
                 }
 
+                if (fxSettings != null && tick % 5 == 0) {
+                    val snap = Fx.session?.statusSnapshot()
+                    when (firefoxStuckDetector.onStatusPoll(snap?.exitCountry.orEmpty())) {
+                        FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                            launch { restartFirefoxProxySession(fxSettings) }
+                            return@launch
+                        }
+                        FirefoxStuckAction.STOP_WITH_ERROR -> {
+                            launch {
+                                stateMutex.withLock {
+                                    handleProxyStopLocked(
+                                        DropReason.PING_TIMEOUT,
+                                        context.getString(R.string.fx_stuck_failed),
+                                        SuggestedFixAction.FRESH_SCAN
+                                    )
+                                }
+                            }
+                            return@launch
+                        }
+                        FirefoxStuckAction.OK -> Unit
+                    }
+                }
+
                 val probeTimeoutMs = AutoHealPolicy.monitorProbeTimeoutMs(profile.routeChain)
                 val minIntervalSec = if (probeTimeoutMs > 8_000L) 8 else 1
-                if (!pingProbeInFlight && tick % profile.pingIntervalSec.coerceIn(minIntervalSec, 120) == 0) {
+                val effectiveTickInterval = if (fxSettings != null) 15 else profile.pingIntervalSec.coerceIn(minIntervalSec, 120)
+                if (!pingProbeInFlight && tick % effectiveTickInterval == 0) {
                     pingProbeInFlight = true
                     launch {
                         try {
-                            val ping = diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs).getOrNull()
+                            val probeRes = if (fxSettings != null) {
+                                FirefoxStuckDetector.probeCloudflare204(diagnostics, socksPort)
+                            } else {
+                                diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs)
+                            }
+                            val ping = probeRes.getOrNull()
                             if (_status.value.state == VpnState.CONNECTED) {
                                 _status.update { it.copy(pingMs = ping) }
                                 if (ping != null) {
                                     _telemetryUpdatedAtMs.value = System.currentTimeMillis()
+                                }
+                            }
+                            if (fxSettings != null) {
+                                when (firefoxStuckDetector.onProbeResult(probeRes.isSuccess)) {
+                                    FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                                        restartFirefoxProxySession(fxSettings)
+                                    }
+                                    FirefoxStuckAction.STOP_WITH_ERROR -> {
+                                        stateMutex.withLock {
+                                            handleProxyStopLocked(
+                                                DropReason.PING_TIMEOUT,
+                                                context.getString(R.string.fx_stuck_failed),
+                                                SuggestedFixAction.FRESH_SCAN
+                                            )
+                                        }
+                                    }
+                                    FirefoxStuckAction.OK -> Unit
                                 }
                             }
                         } finally {
@@ -682,11 +973,23 @@ class VpnController(
     private suspend fun handleProxyStopLocked(
         reason: DropReason,
         errorMsg: String?,
-        suggestedFix: SuggestedFixAction
+        suggestedFix: SuggestedFixAction,
+        keepFirefoxStuckCount: Boolean = false
     ): Unit = withContext(NonCancellable) {
+        firefoxProxyNetObserver?.stop()
+        firefoxProxyNetObserver = null
         proxyMonitorJob?.cancel()
         proxyMonitorJob = null
+        val wasFx = proxyIsFirefoxSession
+        proxyIsFirefoxSession = false
+        if (!keepFirefoxStuckCount) {
+            firefoxStuckDetector.resetAll()
+            proxyFirefoxSettings = null
+        }
         proxyProcessManager.stopAll()
+        if (wasFx) {
+            runCatching { Fx.clearSessionAndRelease() }
+        }
         currentSessionAuth = null
 
         val prev = _status.value
@@ -713,6 +1016,7 @@ class VpnController(
             it.copy(
                 state = finalState,
                 activeTunEngine = TunEngineType.NONE,
+                isFirefoxSession = false,
                 downSpeedBps = 0L,
                 upSpeedBps = 0L,
                 smartProbeStatus = null,
@@ -788,12 +1092,18 @@ class VpnController(
     private fun sendServiceAction(
         action: String,
         useFreshScan: Boolean = false,
-        forceFreshTun: Boolean = false
+        forceFreshTun: Boolean = false,
+        isFirefoxSession: Boolean = false,
+        firefoxSettings: FirefoxSettings? = null
     ) {
         val intent = Intent(context, NovaVpnService::class.java).apply {
             this.action = action
             putExtra(NovaVpnService.EXTRA_FRESH_SCAN, useFreshScan)
             putExtra(NovaVpnService.EXTRA_FORCE_FRESH_TUN, forceFreshTun)
+            putExtra(NovaVpnService.EXTRA_FIREFOX_SESSION, isFirefoxSession)
+            if (isFirefoxSession && firefoxSettings != null) {
+                putExtra(NovaVpnService.EXTRA_FIREFOX_SETTINGS_JSON, fxJson.encodeToString(firefoxSettings))
+            }
         }
         if (action == NovaVpnService.ACTION_STOP) {
             runCatching {

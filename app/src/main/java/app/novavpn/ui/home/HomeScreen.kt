@@ -67,8 +67,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.novavpn.core.firefox.Fx
 import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.domain.model.AppSettings
@@ -83,9 +81,6 @@ import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
-import app.novavpn.ui.firefox.FxLocationButton
-import app.novavpn.ui.firefox.FxLocationDialog
-import app.novavpn.ui.firefox.FxNoAccountCard
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -135,8 +130,6 @@ fun HomeScreen(
     onPauseResume: () -> Unit,
     onDisconnectCompletely: () -> Unit = onToggleConnect,
     onSelectProfileClick: () -> Unit,
-    onOpenFirefoxAccount: () -> Unit = {},
-    onUpdateActiveProfile: (VpnProfile) -> Unit = {},
     onSelectCountryAndConnect: (String) -> Unit,
     onSuggestedFixClick: (SuggestedFixAction) -> Unit,
     onDismissError: () -> Unit,
@@ -149,11 +142,6 @@ fun HomeScreen(
     val contentMaxWidth = if (isTv) 960.dp else 600.dp
     val faUi = isPersianUi()
     var showCountrySheet by remember { mutableStateOf(false) }
-    var showFxLocationDialog by remember { mutableStateOf(false) }
-    val hasFxAccount by Fx.hasAccount.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { Fx.refresh(context) }
-    val isFxRoute = activeProfile?.routeChain == RouteChain.FIREFOX ||
-        activeProfile?.routeChain == RouteChain.AETHER_FIREFOX
 
     val connectFocusRequester = remember { FocusRequester() }
     LaunchedEffect(isTv) {
@@ -658,14 +646,6 @@ fun HomeScreen(
             }
         }
 
-        if (isFxRoute && !hasFxAccount) {
-            item {
-                Box(modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth()) {
-                    FxNoAccountCard(onOpenAccount = onOpenFirefoxAccount)
-                }
-            }
-        }
-
         // Zone 3A: Unified Live Telemetry & Active Route Card
         if (settings.glass.homeSpeed || settings.glass.homeCard) {
             item {
@@ -835,99 +815,22 @@ fun HomeScreen(
             }
         }
 
-        // Zone 3B: Quick Country / Firefox Location Selector
+        // Zone 3B: Quick Country Selector
         item {
-            if (isFxRoute && activeProfile != null) {
-                val fxEnabled = status.state == VpnState.DISCONNECTED
-                GlassCard(
-                    modifier = Modifier
-                        .widthIn(max = contentMaxWidth)
-                        .fillMaxWidth()
-                        .testTag("home_fx_location_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stringResource(R.string.fx_server),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = look.textPrimary
-                            )
-                            Text(
-                                text = if (activeProfile.fxTransport.equals("h3", ignoreCase = true)) "HTTP/3" else "HTTP/2",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = look.accent
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                "auto" to stringResource(R.string.fx_mode_auto),
-                                "fast" to stringResource(R.string.fx_mode_fast),
-                                "pick" to stringResource(R.string.fx_mode_pick)
-                            ).forEach { (value, label) ->
-                                GlassOptionPill(
-                                    label = label,
-                                    selected = activeProfile.fxMode == value,
-                                    onClick = {
-                                        if (fxEnabled) {
-                                            onUpdateActiveProfile(activeProfile.copy(fxMode = value))
-                                            if (value == "pick" && activeProfile.fxCountry.isBlank()) {
-                                                showFxLocationDialog = true
-                                            }
-                                        } else {
-                                            onPostMessage(context.getString(R.string.status_connected))
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        Text(
-                            text = stringResource(
-                                when (activeProfile.fxMode) {
-                                    "fast" -> R.string.fx_mode_fast_hint
-                                    "pick" -> R.string.fx_mode_pick_hint
-                                    else -> R.string.fx_mode_auto_hint
-                                }
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.textSecondary
-                        )
-                        if (activeProfile.fxMode == "pick") {
-                            FxLocationButton(
-                                countryCode = activeProfile.fxCountry,
-                                enabled = fxEnabled,
-                                onClick = { showFxLocationDialog = true }
-                            )
-                        }
-                    }
-                }
+            val isIndependent = activeProfile?.isCountryIndependent == true
+            val currentCode = if (isIndependent) {
+                ""
             } else {
-                val isIndependent = activeProfile?.isCountryIndependent == true
-                val currentCode = if (isIndependent) {
-                    ""
-                } else {
-                    activeProfile?.psiphonRegion?.uppercase()?.ifBlank { "AUTO" } ?: "AUTO"
-                }
-                val currentRegion = PsiphonRegions.find(currentCode.ifBlank { "AUTO" })
-                val routeUsesPsiphon = activeProfile?.routeChain == RouteChain.AETHER_PSIPHON ||
-                    activeProfile?.routeChain == RouteChain.PSIPHON_ONLY ||
-                    activeProfile?.routeChain == RouteChain.PSIPHON_REVERSE
+                activeProfile?.psiphonRegion?.uppercase()?.ifBlank { "AUTO" } ?: "AUTO"
+            }
+            val currentRegion = PsiphonRegions.find(currentCode.ifBlank { "AUTO" })
+            val routeUsesPsiphon = activeProfile?.routeChain == RouteChain.AETHER_PSIPHON ||
+                activeProfile?.routeChain == RouteChain.PSIPHON_ONLY ||
+                activeProfile?.routeChain == RouteChain.PSIPHON_REVERSE
 
-                GlassCard(
-                    modifier = Modifier
-                        .widthIn(max = contentMaxWidth)
+            GlassCard(
+                modifier = Modifier
+                    .widthIn(max = contentMaxWidth)
                         .fillMaxWidth()
                         .testTag("home_country_picker_card")
                 ) {
@@ -1024,19 +927,7 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
         }
-    }
-
-    if (showFxLocationDialog && activeProfile != null) {
-        FxLocationDialog(
-            current = activeProfile.fxCountry,
-            onPick = { cc ->
-                onUpdateActiveProfile(activeProfile.copy(fxMode = "pick", fxCountry = cc))
-                showFxLocationDialog = false
-            },
-            onDismiss = { showFxLocationDialog = false }
-        )
     }
 
     if (showCountrySheet) {

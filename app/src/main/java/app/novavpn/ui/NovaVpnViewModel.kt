@@ -37,11 +37,13 @@ import app.novavpn.domain.model.DiagnosticCheckRow
 import app.novavpn.domain.model.DiagnosticCheckStatus
 import app.novavpn.domain.model.DiagnosticFixAction
 import app.novavpn.domain.model.DiagnosticReport
+import app.novavpn.core.firefox.Fx
 import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.DomainTestResult
 import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.ExtensionCatalog
 import app.novavpn.domain.model.ExtensionPlugin
+import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
@@ -103,6 +105,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val settingsRepo = ServiceLocator.settingsRepository
     private val statsRepo = ServiceLocator.statsRepository
     private val geoResourceRepo = ServiceLocator.geoResourceRepository
+    private val firefoxSettingsRepo = ServiceLocator.firefoxSettingsRepository
     private val diagnosticsEngine = ServiceLocator.diagnosticsEngine
     private val vpnController = ServiceLocator.vpnController
 
@@ -116,6 +119,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     val settings: StateFlow<AppSettings> = loadedSettings
         .filterNotNull()
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val firefoxSettings: StateFlow<FirefoxSettings> = firefoxSettingsRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, FirefoxSettings())
 
     val profiles: StateFlow<List<VpnProfile>> = settingsRepo.profilesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -163,11 +169,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         runtimeStatus.map {
             val connecting = it.state == VpnState.CONNECTING || it.state == VpnState.RECONNECTING
             val connectedRoute = if (it.state == VpnState.CONNECTED) it.activeRoute else null
-            connectedRoute to connecting
-        }.distinctUntilChanged()
-    ) { _, _, _, (connectedRoute, connecting) ->
+            Triple(connectedRoute, connecting, it.isFirefoxSession)
+        }.distinctUntilChanged(),
+        firefoxSettings.map { listOf(it.viaAether, it.mode, it.country) }.distinctUntilChanged()
+    ) { _, _, _, (connectedRoute, connecting, isFx), _ ->
         val currentSettings = settings.value
-        val profile = activeProfile.value ?: settingsRepo.getActiveProfile()
+        val profile = if (isFx) {
+            firefoxSettings.value.toTransientProfile()
+        } else {
+            activeProfile.value ?: settingsRepo.getActiveProfile()
+        }
         val effectiveRoute = connectedRoute ?: profile.routeChain
         geoResourceRepo.compileRulesForProfile(
             profile = profile,
@@ -389,6 +400,35 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleConnect() {
         vpnController.toggleConnect(useFreshScan = false)
+    }
+
+    fun updateFirefoxSettings(transform: (FirefoxSettings) -> FirefoxSettings) {
+        viewModelScope.launch {
+            firefoxSettingsRepo.updateSettings { current ->
+                transform(current).normalized()
+            }
+        }
+    }
+
+    fun toggleFirefoxConnect() {
+        vpnController.toggleFirefoxConnect(firefoxSettings.value)
+    }
+
+    fun applyAndReconnectFirefox(fx: FirefoxSettings = firefoxSettings.value) {
+        viewModelScope.launch {
+            val normalized = fx.normalized()
+            firefoxSettingsRepo.updateSettings { normalized }
+            vpnController.applyAndReconnectFirefox(normalized)
+        }
+    }
+
+    fun releaseFirefoxManagementIfIdle() {
+        val st = runtimeStatus.value
+        if (!st.isFirefoxSession || st.state == VpnState.DISCONNECTED || st.state == VpnState.ERROR) {
+            viewModelScope.launch(Dispatchers.IO) {
+                Fx.releaseManagementAsync()
+            }
+        }
     }
 
     fun connectWithFreshScan() {
@@ -966,9 +1006,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         domainTestJob = viewModelScope.launch {
             _domainTestRunning.value = true
             try {
-                val prof = settingsRepo.getActiveProfile()
-                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
                 val status = runtimeStatus.value
+                val prof = if (status.isFirefoxSession && status.state != VpnState.DISCONNECTED) {
+                    firefoxSettings.value.toTransientProfile()
+                } else {
+                    settingsRepo.getActiveProfile()
+                }
+                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
                 val isConnected = status.state == VpnState.CONNECTED
                 val effectiveRoute = if (isConnected) status.activeRoute else prof.routeChain
                 val port = if (isConnected) status.socksPort else null
@@ -1033,9 +1077,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 speedTestProgress = prev.speedTestProgress,
                 speedTestError = prev.speedTestError
             )
-            val prof = settingsRepo.getActiveProfile()
-            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
             val status = runtimeStatus.value
+            val prof = if (status.isFirefoxSession && status.state != VpnState.DISCONNECTED) {
+                firefoxSettings.value.toTransientProfile()
+            } else {
+                settingsRepo.getActiveProfile()
+            }
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
             val isConnected = status.state == VpnState.CONNECTED
             val port = if (isConnected) status.socksPort else null
             val auth = if (isConnected) vpnController.currentProxyAuth() else null
@@ -1084,9 +1132,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 cancelled = false,
                 safeFixAppliedNote = null
             )
-            val prof = settingsRepo.getActiveProfile()
-            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
             val status = runtimeStatus.value
+            val prof = if (status.isFirefoxSession && status.state != VpnState.DISCONNECTED) {
+                firefoxSettings.value.toTransientProfile()
+            } else {
+                settingsRepo.getActiveProfile()
+            }
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
             val isConnected = status.state == VpnState.CONNECTED
             val port = if (isConnected) status.socksPort else null
             val auth = if (isConnected) vpnController.currentProxyAuth() else null
@@ -1250,9 +1302,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         checkId: DiagnosticCheckId,
         markFixedIfOk: Boolean = true
     ) {
-        val prof = settingsRepo.getActiveProfile()
-        val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
         val status = runtimeStatus.value
+        val prof = if (status.isFirefoxSession && status.state != VpnState.DISCONNECTED) {
+            firefoxSettings.value.toTransientProfile()
+        } else {
+            settingsRepo.getActiveProfile()
+        }
+        val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
         val isConnected = status.state == VpnState.CONNECTED
         val port = if (isConnected) status.socksPort else null
         val auth = if (isConnected) vpnController.currentProxyAuth() else null
@@ -1409,6 +1465,14 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 SingleFixApplyOutcome(true, msg)
             }
             else -> {
+                if (prof.id == FirefoxSettings.TRANSIENT_PROFILE_ID) {
+                    val msg = if (isFa) {
+                        "تغییرات پروفایل روی نشست Firefox اعمال نمی‌شود."
+                    } else {
+                        "Profile fixes do not apply to an active Firefox session."
+                    }
+                    return SingleFixApplyOutcome(false, msg)
+                }
                 val (updated, desc) = applyProfileFixForFinding(prof, action, fixValue, isFa)
                     ?: return SingleFixApplyOutcome(false, "")
                 if (_undoDiagnosticProfile.value == null) {

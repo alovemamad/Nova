@@ -701,6 +701,9 @@
     <string name="fx_err_sign_in_first">ابتدا وارد حساب Firefox شوید</string>
     <string name="fx_err_timeout">پاسخی از سرور نیامد</string>
     <string name="fx_stage_mozilla">در حال اتصال به Mozilla…</string>
+    <string name="fx_stage_starting">در حال راه‌اندازی هسته Firefox…</string>
+    <string name="fx_stage_waiting">در انتظار شبکه/حساب…</string>
+    <string name="fx_stage_connecting">در حال اتصال به Mozilla…</string>
     <string name="fx_stage_aether">عبور از Aether…</string>
     <string name="fx_stage_auth">تأیید حساب…</string>
     <string name="fx_recommended_badge">پیشنهادی</string>

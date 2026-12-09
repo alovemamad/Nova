@@ -1,0 +1,24 @@
+FIX: Firefox VPN never becomes "connected" in Nova (alovemamad/Nova, branch main). Make minimal, targeted changes and add tests.
+
+EVIDENCE (device log): fxcore prints "connected to Mozilla upstream=... location=BE" and "connection test passed" every time, but Nova never logs "Timing: Core ready (...)" nor "NovaVpnService: VPN connected via ...". The user waits, then taps Disconnect: "Stop: fd closed (hadFd=false)" = the TUN interface was never even created. So Nova's readiness loop (TunnelStartOrchestrator.startAndAwaitFirefoxCore) never sees the core as ready.
+
+ROOT CAUSE: FirefoxCore.parseStatusSnapshot() reads `phase = o.optString("phase")` (top-level). In the real GET /status JSON of the core (arman-vpn-client core/internal/service/dashboard_api.go, StatusView + daemon.go engineState) the phase is NESTED: {"state":{"phase":"running","message":"...","code":"" (empty for ordinary states)}, "proxy":{...}, "connect_pending":false, "connect_failure":""...}. So phase is always "" and state.code is empty for ordinary states, therefore FxStatusSnapshot.isReadyForConnect (phase=="running" || stateCode=="connected") is ALWAYS false and the loop runs until the 150 s timeout. 8VPN reads it correctly (TunnelService.kt: state?.optString("phase")).
+
+CHANGES
+1. app/src/main/java/app/novavpn/core/firefox/FirefoxCore.kt, parseStatusSnapshot: set
+     phase = stateObj?.optString("phase").orEmpty().ifBlank { o.optString("phase") }
+   (keep the top-level fallback). Check every other place that reads snapshot.phase (isConnectedWithoutPortCheck, stage progress messages, FirefoxStuckDetector at ~line 891, NovaVpnService) so they work with the real values: "starting", "waiting", "running", "error", "off".
+2. FxStatusSnapshot.isReadyForConnect: match 8VPN exactly: phase == "running" && !connectPending && hasProxy (proxy object present). Do NOT require exitCountry (the "exit" object only appears after the first connection test; proxy.country_code is enough and is optional). Keep the TCP port check in the orchestrator.
+3. Fatal states: keep fatalStatusMessage, and additionally treat state.phase == "error" with a non-empty state.code (e.g. "proxy_port_in_use", "start_failed") as a fast failure with a Persian message and the core's state.message in the log, instead of waiting 150 s. Any non-empty connect_failure not in the known list must also fail fast (8VPN does this).
+4. While waiting, show Persian progress from the REAL phases: starting → "در حال راه‌اندازی هسته Firefox…", waiting → "در انتظار شبکه/حساب…", running+connect_pending → "در حال اتصال به Mozilla…".
+5. Logging: log every distinct snapshot trace (phase/code/pending/hasProxy) once per change, and on timeout log the last raw /status JSON (token-free) so future logs show exactly why.
+6. Unit tests (JVM, org.json): parseStatusSnapshot on
+   {"state":{"phase":"running","message":"Running"},"proxy":{"listen":"127.0.0.1:20137","country_code":"BE"},"connect_pending":false}  => isReadyForConnect true
+   same with "connect_pending":true => false; without "proxy" => false; {"state":{"phase":"waiting","code":"no_accounts"}} => fatalStatusMessage non-null; {"state":{"phase":"error","code":"proxy_port_in_use"}} => fast failure.
+
+SECOND PROBLEM seen in the same log (fix too, small):
+A. "Lightweight management Aether timed out; falling back to direct ping" every time (20 s). The management Aether runs with its own fresh identity and no cached gateway, so it must scan and cannot finish in 20 s. Make it reuse the main Aether config/identity/cached-gateway files (same --config dir as the Firefox session's Aether, i.e. nova_core/aether.toml + aether-masque.toml, same args incl. --masque-sni handling and --quick-reconnect), wait for the log line "socks5 server listening" (not a fixed delay) with a 60 s limit, and if a Firefox session's Aether is already running, reuse that SOCKS port instead of starting another.
+B. Several management fxcore processes were started and killed within 100 ms of each other (exit code 143 x3 at 22:15:41–22:16:01) just before the session core started: serialize all fxcore starts through one mutex/state machine (IDLE → MANAGEMENT → SESSION), and make withApi() wait for a stopping core instead of spawning another.
+C. When the "direct" Firefox attempt cannot reach Mozilla (log: "Guardian answered on no route: direct=timeout ..." for ~60 s) fall back to the Aether chain after at most 25 s, and when FirefoxSettings.viaAether is true do not try direct at all.
+
+DONE WHEN: ./gradlew :app:testDebugUnitTest :app:compileDebugKotlin pass; summarize the diff and note what could not be verified on a real device.

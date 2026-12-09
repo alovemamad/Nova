@@ -152,10 +152,7 @@ data class FxStatusSnapshot(
         get() = phase == "running" && !connectPending && hasProxy
 
     val isReadyForConnect: Boolean
-        get() = (phase == "running" || stateCode.equals("connected", ignoreCase = true)) &&
-            !connectPending &&
-            hasProxy &&
-            (exitCountry.isNotBlank() || stateCode.equals("connected", ignoreCase = true))
+        get() = phase == "running" && !connectPending && hasProxy
 }
 
 /** Incremental NDJSON event streamed from `POST /api/locations/ping` with `stream=true`. */
@@ -696,6 +693,7 @@ class FirefoxCore(
 
         fun parseStatusSnapshot(o: JSONObject): FxStatusSnapshot {
             val stateObj = o.optJSONObject("state")
+            val phase = stateObj?.optString("phase").orEmpty().ifBlank { o.optString("phase") }
             val stateCode = stateObj?.optString("code").orEmpty()
             val stateReason = stateObj?.optString("message").orEmpty()
                 .ifBlank { stateObj?.optString("detail").orEmpty() }
@@ -731,7 +729,7 @@ class FirefoxCore(
             ).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
             return FxStatusSnapshot(
-                phase = o.optString("phase"),
+                phase = phase,
                 connectPending = o.optBoolean("connect_pending", false),
                 hasProxy = hasProxy,
                 stateCode = stateCode,
@@ -889,7 +887,11 @@ class FirefoxCore(
         fun stageProgressMessage(ctx: Context, snapshot: FxStatusSnapshot?, hasUpstream: Boolean): String {
             val code = snapshot?.stateCode?.lowercase(Locale.ROOT).orEmpty()
             val phase = snapshot?.phase?.lowercase(Locale.ROOT).orEmpty()
+            val connectPending = snapshot?.connectPending == true
             return when {
+                phase == "starting" -> ctx.getString(R.string.fx_stage_starting)
+                phase == "waiting" -> ctx.getString(R.string.fx_stage_waiting)
+                phase == "running" && connectPending -> ctx.getString(R.string.fx_stage_connecting)
                 code.contains("auth") || code.contains("account") || code.contains("token") ||
                     code.contains("reauth") || phase.contains("auth") ->
                     ctx.getString(R.string.fx_stage_auth)
@@ -955,16 +957,18 @@ class FirefoxCore(
         }
 
         /** Maps fatal `/status` states (`state.code` or `connect_failure`) to user-facing localized messages. */
-        fun fatalStatusMessage(ctx: Context, status: FxStatusSnapshot): String? = when (status.stateCode) {
-            "no_accounts" -> ctx.getString(R.string.fx_err_no_account)
-            "no_usable_account" -> ctx.getString(R.string.fx_err_no_usable, status.stateReason.ifBlank { "" }).trim()
+        fun fatalStatusMessage(ctx: Context, status: FxStatusSnapshot): String? = when {
+            status.phase.equals("error", ignoreCase = true) && status.stateCode.isNotBlank() ->
+                status.stateReason.ifBlank { "Error: ${status.stateCode}" }
+            status.stateCode == "no_accounts" -> ctx.getString(R.string.fx_err_no_account)
+            status.stateCode == "no_usable_account" -> ctx.getString(R.string.fx_err_no_usable, status.stateReason.ifBlank { "" }).trim()
             else -> when (status.connectFailure) {
                 "sign_in" -> ctx.getString(R.string.fx_err_sign_in)
                 "quota" -> ctx.getString(R.string.fx_err_quota)
                 "not_entitled" -> ctx.getString(R.string.fx_err_not_entitled)
                 "region" -> ctx.getString(R.string.fx_err_region)
                 "location_refused" -> ctx.getString(R.string.fx_err_location)
-                else -> null
+                else -> status.connectFailure.takeIf { it.isNotBlank() }
             }
         }
     }

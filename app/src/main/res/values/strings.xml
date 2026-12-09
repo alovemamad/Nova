@@ -701,6 +701,9 @@
     <string name="fx_err_sign_in_first">Please sign in to your Firefox account first.</string>
     <string name="fx_err_timeout">No response from server.</string>
     <string name="fx_stage_mozilla">Connecting to Mozilla…</string>
+    <string name="fx_stage_starting">Starting Firefox core…</string>
+    <string name="fx_stage_waiting">Waiting for network/account…</string>
+    <string name="fx_stage_connecting">Connecting to Mozilla…</string>
     <string name="fx_stage_aether">Going through Aether…</string>
     <string name="fx_stage_auth">Verifying account…</string>
     <string name="fx_recommended_badge">Recommended</string>

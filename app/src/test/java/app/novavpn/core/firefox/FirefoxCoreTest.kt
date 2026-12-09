@@ -93,4 +93,28 @@ class FirefoxCoreTest {
         assertTrue(events[1] is FxPingEvent.Location)
         assertEquals(88L, (events[1] as FxPingEvent.Location).location.pingMs)
     }
+
+    @Test
+    fun `parseStatusSnapshot readiness and fatal states`() {
+        val jsonReady = org.json.JSONObject("""{"state":{"phase":"running","message":"Running"},"proxy":{"listen":"127.0.0.1:20137","country_code":"BE"},"connect_pending":false}""")
+        val snapReady = FirefoxCore.parseStatusSnapshot(jsonReady)
+        assertTrue(snapReady.isReadyForConnect)
+
+        val jsonPending = org.json.JSONObject("""{"state":{"phase":"running","message":"Running"},"proxy":{"listen":"127.0.0.1:20137","country_code":"BE"},"connect_pending":true}""")
+        val snapPending = FirefoxCore.parseStatusSnapshot(jsonPending)
+        assertTrue(!snapPending.isReadyForConnect)
+
+        val jsonNoProxy = org.json.JSONObject("""{"state":{"phase":"running","message":"Running"},"connect_pending":false}""")
+        val snapNoProxy = FirefoxCore.parseStatusSnapshot(jsonNoProxy)
+        assertTrue(!snapNoProxy.isReadyForConnect)
+
+        val jsonWaiting = org.json.JSONObject("""{"state":{"phase":"waiting","code":"no_accounts"}}""")
+        val snapWaiting = FirefoxCore.parseStatusSnapshot(jsonWaiting)
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        org.junit.Assert.assertNotNull(FirefoxCore.fatalStatusMessage(ctx, snapWaiting))
+
+        val jsonError = org.json.JSONObject("""{"state":{"phase":"error","code":"proxy_port_in_use","message":"port busy"}}""")
+        val snapError = FirefoxCore.parseStatusSnapshot(jsonError)
+        org.junit.Assert.assertNotNull(FirefoxCore.fatalStatusMessage(ctx, snapError))
+    }
 }

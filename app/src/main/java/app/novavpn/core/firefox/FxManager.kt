@@ -254,7 +254,7 @@ private class ManagementAetherProcess(
                 LogRepository.w("FirefoxMgmt", "libaether.so unavailable for Firefox management upstream")
                 return null
             }
-            val mgmtWorkDir = File(ctx.filesDir, "nova_core/aether_fx_mgmt").apply { mkdirs() }
+            val mgmtWorkDir = File(ctx.filesDir, "nova_core").apply { mkdirs() }
             val port = Fx.findFreeLoopbackPort() ?: return null
             val transientProfile = fxSettings.toTransientProfile().copy(
                 routeChain = RouteChain.AETHER,
@@ -291,16 +291,16 @@ private class ManagementAetherProcess(
                 runCatching {
                     proc.inputStream.bufferedReader().forEachLine { line ->
                         AetherCoreAdapter.captureVersionFromLine(line)
-                        if (AetherCoreAdapter.isReadinessLine(line)) {
+                        if (line.contains("socks5 server listening", ignoreCase = true) || AetherCoreAdapter.isReadinessLine(line)) {
                             readyFlag.set(true)
                         }
-                        if (line.contains("error", ignoreCase = true) || line.contains("ready", ignoreCase = true)) {
+                        if (line.contains("error", ignoreCase = true) || line.contains("ready", ignoreCase = true) || line.contains("socks5 server listening", ignoreCase = true)) {
                             LogRepository.i("fx-mgmt-aether", InputValidators.redactSensitiveForLog(line))
                         }
                     }
                 }
             }
-            val deadline = SystemClock.elapsedRealtime() + 20_000L
+            val deadline = SystemClock.elapsedRealtime() + 60_000L
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (!proc.isAlive) {
                     readerThread.interrupt()

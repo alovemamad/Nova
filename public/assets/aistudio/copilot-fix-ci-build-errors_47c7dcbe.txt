@@ -1,0 +1,18 @@
+FIX TWO CI FAILURES in alovemamad/Nova (branch main, after commit c2b3f13). Make minimal changes only.
+
+(1) Kotlin compile error (":app:compileDebugKotlin FAILED")
+Cause: the three functions below are defined TWICE in package app.novavpn.ui.firefox:
+  - private copies at the end of app/src/main/java/app/novavpn/ui/firefox/FirefoxAccountScreen.kt (FxAccountItem ~line 1228, FxStepCard ~line 1408, fxBrowserMayHelp ~line 1554)
+  - public copies in app/src/main/java/app/novavpn/ui/firefox/FxAccountSection.kt
+The bodies are byte-for-byte identical (verified), so this produced "Conflicting overloads" / "Overload resolution ambiguity" and the follow-up errors ("Cannot infer type for value parameter 'enabled'", "Unresolved reference 'it'").
+Fix: DELETE the three private definitions (with their @Composable annotations and any KDoc directly above them) from FirefoxAccountScreen.kt. Keep the public ones in FxAccountSection.kt. Then remove imports in FirefoxAccountScreen.kt that became unused (do not remove ones still used). Do not change any call sites.
+After that run: ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest and fix any remaining error. Also check there are no other duplicate top-level declarations in that package.
+
+(2) GitHub Actions error: "Key Validation Error: ... cannot contain commas."
+File .github/workflows/android-ci.yml, job build-libbox, step "Cache Go modules & compiled libbox.aar". The cache key contains ${{ env.LIBBOX_BUILD_TAGS }}, which is "with_gvisor,with_quic,...". Commas are not allowed in cache keys.
+Fix: keep LIBBOX_BUILD_TAGS as is for the build, and put a hash in the key instead of the raw tags:
+  key: ${{ runner.os }}-libbox-${{ env.SING_BOX_REF }}-${{ env.GOMOBILE_REF }}-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-libbox.sh') }}-${{ hashFiles('.github/workflows/android-ci.yml') }}
+(workflow-file hash changes whenever the tag list changes). Do not touch BUILD_TAGS passed to the build step.
+Also check that no other cache key in the workflow contains a comma.
+
+Report the diff summary and the result of the compile/test run.

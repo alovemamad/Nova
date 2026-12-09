@@ -224,7 +224,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             app/libs/libbox.aar
-          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_REF }}-${{ env.GOMOBILE_REF }}-${{ env.NDK_VERSION }}-${{ env.LIBBOX_BUILD_TAGS }}-${{ hashFiles('scripts/build-libbox.sh') }}
+          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_REF }}-${{ env.GOMOBILE_REF }}-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-libbox.sh') }}-${{ hashFiles('.github/workflows/android-ci.yml') }}
 
       - name: Build sing-box libbox.aar
         id: build

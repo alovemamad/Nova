@@ -1,0 +1,29 @@
+Fix for Nova (Android, Kotlin/Compose), repository alovemamad/Nova, file app/src/main/java/app/novavpn/ui/firefox/FirefoxAccountScreen.kt (and FirefoxCore.kt if needed). Bug: signing in to a Firefox Account only shows a spinner forever; the captcha image, the email code and the other steps never appear.
+
+Cause (found by comparing with the working 8VPN app, github.com/clubapp8/8vpn, FirefoxUi.kt lines ~333-343): the polling of the sign-in is a single request, not a loop. In FirefoxAccountScreen the block `LaunchedEffect(flow?.id, flow?.step)` waits 1 s, calls signInGet ONCE, and stops. While Mozilla/the core is still working, the core keeps answering step = "working", so the effect keys (id, step) do not change, the effect never runs again, and the UI spins forever. Steps like need_captcha / need_email_code / need_totp / need_unblock_code / need_email_link / done / failed are therefore never seen unless the very first poll happens to return a new step.
+
+Do this:
+1) Replace that LaunchedEffect with a real loop, like 8VPN:
+   LaunchedEffect(flow?.id, flow?.step) {
+       val f = flow ?: return@LaunchedEffect
+       if (f.id.isEmpty() || f.finished || f.waitsForPerson) return@LaunchedEffect
+       var nulls = 0
+       val deadline = SystemClock.elapsedRealtime() + 180_000
+       while (SystemClock.elapsedRealtime() < deadline) {
+           delay(1000)
+           val n = Fx.withApi(ctx) { it.signInGet(f.id) }
+           if (n == null) { if (++nulls >= 15) break else continue }
+           nulls = 0
+           flow = n
+           if (n.finished || n.waitsForPerson) break
+       }
+       // timeout or the core cannot be reached
+       if (flow?.let { !it.finished && !it.waitsForPerson } == true) { err = fx_e_timed_out text; flow = null }
+   }
+   Then handle the result of the new step in a separate `LaunchedEffect(flow?.step)`: "done" -> clear flow/email/password/answer, addMore=false, reload accounts; "failed" -> err = fxSignInErrorText(ctx, flow), browserOffered = fxBrowserMayHelp(flow), flow = null; "cancelled" -> flow = null (this step is currently ignored); need_* steps stay in `flow` and show the prompt.
+2) The first click (signInStart) may already return need_* / done / failed: keep that handling, and when it returns "working" set flow so the loop above starts.
+3) The Firefox core used for the sign-in must stay alive from signInStart to the end of the flow: do not call Fx.releaseManagement() while `flow` is not null; the 8VPN code only releases it in onDispose when the VPN is idle. The management core must also not be restarted between calls (a new core does not know the sign-in id): if signInGet returns "unknown sign-in" treat it as failed with fx_e_failed.
+4) Each need_* step must show the right input and a Send button that calls signInAnswer(flow.id, value) and then continues the polling loop (after a signInAnswer the step is "working" again). need_captcha: show the image from flow.captcha (data:image/...;base64,...), a text field for the characters and a Send button; a wrong answer makes the core return need_captcha again with a new image: show it. need_email_code / need_unblock_code / need_totp: a numeric code field; show the message text of the step. need_email_link: text "open the link in the email" and keep polling. Always show a Cancel button (signInCancel) during every step including "working".
+5) Add log lines through LogRepository for each step transition ("firefox sign-in: working -> need_captcha"), so a log shows where it stops. Log the first 3 failed polls with the HTTP code / null reason from FirefoxCore.call.
+6) Unit test (pure Kotlin): a small function pollSignIn(get: suspend () -> FxSignIn?, ...) that implements the loop, tested with a fake that returns working, working, need_captcha / done / failed / null x15 and checks the outcome. Keep UI code calling that function.
+Do not change other features. Commit: "fix: Firefox sign-in polling loop (spinner never ended)".

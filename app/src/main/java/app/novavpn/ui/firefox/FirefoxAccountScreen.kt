@@ -1,6 +1,7 @@
 package app.novavpn.ui.firefox
 
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,6 +44,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -65,6 +68,8 @@ import app.novavpn.core.firefox.FxAccountInfo
 import app.novavpn.core.firefox.FxBackupCrypto
 import app.novavpn.core.firefox.FxSignIn
 import app.novavpn.core.firefox.fxSignInErrorText
+import app.novavpn.core.firefox.pollSignIn
+import app.novavpn.data.log.LogRepository
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -80,7 +85,6 @@ import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.theme.fmtDigits
 import com.example.R
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -146,33 +150,83 @@ fun FirefoxAccountScreen(
         load()
     }
 
-    DisposableEffect(isVpnIdle) {
+    val currentVpnIdle by rememberUpdatedState(isVpnIdle)
+    val currentFlow by rememberUpdatedState(flow)
+    DisposableEffect(Unit) {
         onDispose {
-            if (isVpnIdle) Fx.releaseManagement()
+            if (currentVpnIdle && currentFlow == null) {
+                Fx.releaseManagement()
+            }
         }
     }
 
-    // 1-second polling during interactive sign-in steps (email link confirmation, background verify)
+    // Continuous 1-second polling while the sign-in flow is working or waiting on email link
     LaunchedEffect(flow?.id, flow?.step) {
         val f = flow ?: return@LaunchedEffect
-        if (f.finished) return@LaunchedEffect
-        if (f.step == "working" || f.step == "need_email_link") {
-            delay(1000L)
-            val next = Fx.withApi(ctx) { it.signInGet(f.id) }
-            if (next != null) {
+        if (!f.shouldPoll) return@LaunchedEffect
+        var lastPollFailure: String? = null
+        val result = pollSignIn(
+            initial = f,
+            timeoutMs = 180_000L,
+            pollIntervalMs = 1_000L,
+            maxNullPolls = 15,
+            nowMs = { SystemClock.elapsedRealtime() },
+            onStep = { next ->
                 flow = next
-                if (next.step == "done") {
-                    flow = null
-                    email = ""
-                    password = ""
-                    answer = ""
-                    addMore = false
-                    load()
-                } else if (next.step == "failed") {
-                    err = fxSignInErrorText(ctx, next)
-                    browserOffered = fxBrowserMayHelp(next)
-                    flow = null
+            },
+            onTransition = { from, to ->
+                LogRepository.i("FirefoxSignIn", "firefox sign-in: $from -> $to")
+            },
+            onNullPoll = { attempt ->
+                if (attempt <= 3) {
+                    LogRepository.w(
+                        "FirefoxSignIn",
+                        "firefox sign-in poll #$attempt failed: ${lastPollFailure ?: "unknown"}"
+                    )
                 }
+            }
+        ) {
+            lastPollFailure = null
+            var diag: String? = null
+            val res = Fx.withApi(ctx) { core ->
+                val pair = core.signInGetWithDiag(f.id)
+                diag = pair.second
+                pair.first
+            }
+            if (res == null) {
+                lastPollFailure = diag ?: Fx.lastApiFailure ?: "Fx.withApi returned null"
+            }
+            res
+        }
+        if (result.timedOutOrUnreachable && flow?.shouldPoll == true) {
+            LogRepository.w("FirefoxSignIn", "firefox sign-in: ${f.step} -> timed_out")
+            err = ctx.getString(R.string.fx_e_timed_out)
+            flow = null
+            answer = ""
+        }
+    }
+
+    // Handle terminal sign-in step transitions
+    LaunchedEffect(flow?.step) {
+        val f = flow ?: return@LaunchedEffect
+        when (f.step) {
+            "done" -> {
+                flow = null
+                email = ""
+                password = ""
+                answer = ""
+                addMore = false
+                load()
+            }
+            "failed" -> {
+                err = fxSignInErrorText(ctx, f)
+                browserOffered = fxBrowserMayHelp(f)
+                flow = null
+                answer = ""
+            }
+            "cancelled" -> {
+                flow = null
+                answer = ""
             }
         }
     }
@@ -472,19 +526,38 @@ fun FirefoxAccountScreen(
                                 val next = Fx.withApi(ctx) { it.signInAgain(account.id) }
                                 busy = false
                                 when {
-                                    next == null -> err = ctx.getString(R.string.fx_e_failed)
+                                    next == null -> {
+                                        LogRepository.w(
+                                            "FirefoxSignIn",
+                                            "firefox sign-in: reauth -> null (${Fx.lastApiFailure ?: "unknown"})"
+                                        )
+                                        err = ctx.getString(R.string.fx_e_failed)
+                                    }
                                     next.errorCode == "need_password" -> {
+                                        LogRepository.i("FirefoxSignIn", "firefox sign-in: reauth -> need_password")
                                         email = account.email
                                         password = ""
                                         addMore = true
                                         err = ctx.getString(R.string.fx_e_no_password)
                                     }
-                                    next.step == "done" -> load()
+                                    next.step == "done" -> {
+                                        LogRepository.i("FirefoxSignIn", "firefox sign-in: reauth -> done")
+                                        load()
+                                    }
                                     next.step == "failed" -> {
+                                        LogRepository.w(
+                                            "FirefoxSignIn",
+                                            "firefox sign-in: reauth -> failed (${next.errorCode.ifBlank { next.error }})"
+                                        )
                                         err = fxSignInErrorText(ctx, next)
                                         browserOffered = fxBrowserMayHelp(next)
                                     }
+                                    next.step == "cancelled" -> {
+                                        LogRepository.i("FirefoxSignIn", "firefox sign-in: reauth -> cancelled")
+                                        flow = null
+                                    }
                                     else -> {
+                                        LogRepository.i("FirefoxSignIn", "firefox sign-in: reauth -> ${next.step}")
                                         email = account.email
                                         flow = next
                                     }
@@ -597,39 +670,37 @@ fun FirefoxAccountScreen(
                             flow = activeFlow,
                             answer = answer,
                             busy = busy,
-                            onAnswerChange = { answer = it },
+                            errorText = err,
+                            onAnswerChange = { answer = it; err = null },
                             onSubmit = {
                                 if (answer.isBlank()) return@FxStepCard
                                 busy = true
                                 err = null
                                 scope.launch {
+                                    val submittedStep = activeFlow.step
                                     val next = Fx.withApi(ctx) { it.signInAnswer(activeFlow.id, answer.trim()) }
                                     busy = false
                                     answer = ""
-                                    when {
-                                        next == null -> err = ctx.getString(R.string.fx_e_failed)
-                                        next.step == "done" -> {
-                                            flow = null
-                                            email = ""
-                                            password = ""
-                                            addMore = false
-                                            load()
-                                        }
-                                        next.step == "failed" -> {
-                                            err = fxSignInErrorText(ctx, next)
-                                            browserOffered = fxBrowserMayHelp(next)
-                                            flow = null
-                                        }
-                                        else -> flow = next
+                                    if (next == null) {
+                                        LogRepository.w(
+                                            "FirefoxSignIn",
+                                            "firefox sign-in: $submittedStep -> null (${Fx.lastApiFailure ?: "unknown"})"
+                                        )
+                                        err = ctx.getString(R.string.fx_e_failed)
+                                    } else {
+                                        LogRepository.i("FirefoxSignIn", "firefox sign-in: $submittedStep -> ${next.step}")
+                                        flow = next
                                     }
                                 }
                             },
                             onCancel = {
+                                LogRepository.i("FirefoxSignIn", "firefox sign-in: ${activeFlow.step} -> cancelled")
                                 scope.launch {
                                     Fx.withApi(ctx) { it.signInCancel(activeFlow.id) }
                                 }
                                 flow = null
                                 answer = ""
+                                err = null
                             }
                         )
                     } else {
@@ -725,22 +796,39 @@ fun FirefoxAccountScreen(
                                             busy = false
                                             when {
                                                 next == null -> {
+                                                    LogRepository.w(
+                                                        "FirefoxSignIn",
+                                                        "firefox sign-in: start -> null (${Fx.lastApiFailure ?: "unknown"})"
+                                                    )
                                                     err = ctx.getString(R.string.fx_e_failed)
                                                     browserOffered = true
                                                 }
                                                 next.step == "done" -> {
+                                                    LogRepository.i("FirefoxSignIn", "firefox sign-in: start -> done")
                                                     flow = null
                                                     email = ""
                                                     password = ""
+                                                    answer = ""
                                                     addMore = false
                                                     load()
                                                 }
                                                 next.step == "failed" -> {
+                                                    LogRepository.w(
+                                                        "FirefoxSignIn",
+                                                        "firefox sign-in: start -> failed (${next.errorCode.ifBlank { next.error }})"
+                                                    )
                                                     err = fxSignInErrorText(ctx, next)
                                                     browserOffered = fxBrowserMayHelp(next)
                                                     flow = null
                                                 }
-                                                else -> flow = next
+                                                next.step == "cancelled" -> {
+                                                    LogRepository.i("FirefoxSignIn", "firefox sign-in: start -> cancelled")
+                                                    flow = null
+                                                }
+                                                else -> {
+                                                    LogRepository.i("FirefoxSignIn", "firefox sign-in: start -> ${next.step}")
+                                                    flow = next
+                                                }
                                             }
                                         }
                                     },
@@ -1321,6 +1409,7 @@ private fun FxStepCard(
     flow: FxSignIn,
     answer: String,
     busy: Boolean,
+    errorText: String? = null,
     onAnswerChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onCancel: () -> Unit
@@ -1355,6 +1444,16 @@ private fun FxStepCard(
                 )
             }
 
+            val shownErr = errorText?.takeIf { it.isNotBlank() } ?: flow.error.takeIf { it.isNotBlank() }
+            if (shownErr != null) {
+                Text(
+                    text = shownErr,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = look.danger,
+                    modifier = Modifier.testTag("fx_step_error_text")
+                )
+            }
+
             if (flow.step == "need_email_link") {
                 Text(
                     text = stringResource(R.string.fx_step_link_hint),
@@ -1378,7 +1477,7 @@ private fun FxStepCard(
                 if (flow.step == "need_captcha" && flow.captcha.isNotBlank()) {
                     val bmp = remember(flow.captcha) {
                         runCatching {
-                            val clean = flow.captcha.substringAfter("base64,", flow.captcha)
+                            val clean = flow.captcha.substringAfter("base64,", flow.captcha).trim()
                             val bytes = Base64.decode(clean, Base64.DEFAULT)
                             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                         }.getOrNull()
@@ -1387,19 +1486,28 @@ private fun FxStepCard(
                         Image(
                             bitmap = bmp,
                             contentDescription = "Captcha",
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(110.dp)
                                 .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .padding(4.dp)
                         )
                     }
                 }
 
+                val isNumericStep = flow.step == "need_email_code" ||
+                    flow.step == "need_unblock_code" ||
+                    flow.step == "need_totp"
                 OutlinedTextField(
                     value = answer,
                     onValueChange = onAnswerChange,
                     label = { Text(stringResource(R.string.fx_code)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isNumericStep) KeyboardType.Number else KeyboardType.Text
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     colors = novaOutlinedTextFieldColors(),
                     modifier = Modifier
@@ -1414,7 +1522,9 @@ private fun FxStepCard(
                     GlassCapsuleButton(
                         text = stringResource(R.string.common_cancel),
                         onClick = onCancel,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("fx_step_cancel_button")
                     )
                     GlassCapsuleButton(
                         text = stringResource(if (busy) R.string.fx_step_working else R.string.fx_send),
@@ -1432,7 +1542,9 @@ private fun FxStepCard(
                 GlassCapsuleButton(
                     text = stringResource(R.string.common_cancel),
                     onClick = onCancel,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fx_step_cancel_button")
                 )
             }
         }

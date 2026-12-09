@@ -8,6 +8,7 @@ import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.VpnProfile
 import com.example.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -80,6 +81,61 @@ data class FxSignIn(
 ) {
     val finished: Boolean get() = step == "done" || step == "failed" || step == "cancelled"
     val waitsForPerson: Boolean get() = step.startsWith("need_")
+    val shouldPoll: Boolean get() = id.isNotEmpty() && !finished && (!waitsForPerson || step == "need_email_link")
+}
+
+data class SignInPollResult(
+    val flow: FxSignIn?,
+    val timedOutOrUnreachable: Boolean = false
+)
+
+/**
+ * Polls [get] every [pollIntervalMs] until the sign-in finishes, pauses for user input
+ * (`need_captcha`, `need_email_code`, `need_unblock_code`, `need_totp`), hits [maxNullPolls]
+ * consecutive null responses, or exceeds [timeoutMs]. `need_email_link` keeps polling.
+ */
+suspend fun pollSignIn(
+    initial: FxSignIn,
+    timeoutMs: Long = 180_000L,
+    pollIntervalMs: Long = 1_000L,
+    maxNullPolls: Int = 15,
+    nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    sleep: suspend (Long) -> Unit = { delay(it) },
+    onStep: (FxSignIn) -> Unit = {},
+    onTransition: (from: String, to: String) -> Unit = { _, _ -> },
+    onNullPoll: (attempt: Int) -> Unit = {},
+    get: suspend () -> FxSignIn?
+): SignInPollResult {
+    if (!initial.shouldPoll) {
+        return SignInPollResult(flow = initial, timedOutOrUnreachable = false)
+    }
+    var current = initial
+    var lastStep = initial.step
+    var nulls = 0
+    val deadline = nowMs() + timeoutMs
+    while (nowMs() < deadline) {
+        sleep(pollIntervalMs)
+        val next = get()
+        if (next == null) {
+            nulls++
+            onNullPoll(nulls)
+            if (nulls >= maxNullPolls) {
+                return SignInPollResult(flow = current, timedOutOrUnreachable = true)
+            }
+            continue
+        }
+        nulls = 0
+        if (next.step != lastStep) {
+            onTransition(lastStep, next.step)
+            lastStep = next.step
+        }
+        current = next
+        onStep(next)
+        if (!next.shouldPoll) {
+            return SignInPollResult(flow = next, timedOutOrUnreachable = false)
+        }
+    }
+    return SignInPollResult(flow = current, timedOutOrUnreachable = true)
 }
 
 /** Parsed snapshot of `/status` from `libfxcore.so`. */
@@ -108,6 +164,8 @@ class FirefoxCore(
     private var proc: Process? = null
     @Volatile private var addr: String? = null
     @Volatile private var token: String? = null
+    @Volatile var lastCallFailure: String? = null
+        private set
     private val intentionalStop = AtomicBoolean(false)
 
     override val alive: Boolean get() = proc?.isAlive == true
@@ -240,10 +298,18 @@ class FirefoxCore(
         timeoutMs: Int = 15_000,
         limit: Int = 4_000_000
     ): Resp? {
-        val a = addr ?: return null
-        val t = token ?: return null
+        val a = addr
+        val t = token
+        if (a == null || t == null) {
+            lastCallFailure = "null (api not ready: addr=${a != null}, token=${t != null})"
+            return null
+        }
         val host = a.substringBeforeLast(':')
-        val port = a.substringAfterLast(':').toIntOrNull() ?: return null
+        val port = a.substringAfterLast(':').toIntOrNull()
+        if (port == null) {
+            lastCallFailure = "null (invalid api address: $a)"
+            return null
+        }
         return try {
             Socket().use { s ->
                 s.connect(InetSocketAddress(host, port), 3000)
@@ -264,9 +330,19 @@ class FirefoxCore(
                 o.write(head.toString().toByteArray(Charsets.ISO_8859_1))
                 o.write(payload)
                 o.flush()
-                parse(readAll(s.getInputStream(), limit))
+                val raw = readAll(s.getInputStream(), limit)
+                val resp = parse(raw)
+                if (resp == null) {
+                    lastCallFailure = "null (malformed HTTP response, bytes=${raw.size})"
+                } else if (!resp.ok) {
+                    lastCallFailure = "HTTP ${resp.code}: ${resp.errorText().ifBlank { resp.body.take(120) }}"
+                } else {
+                    lastCallFailure = null
+                }
+                resp
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastCallFailure = "null (${e::class.java.simpleName}: ${e.message})"
             null
         }
     }
@@ -348,7 +424,17 @@ class FirefoxCore(
     fun signInStart(email: String, password: String): FxSignIn? =
         parseSignInResponse(call("POST", "/signin", JSONObject().put("email", email).put("password", password)))
 
-    fun signInGet(id: String): FxSignIn? = parseSignInResponse(call("GET", "/signin/$id"))
+    fun signInGet(id: String): FxSignIn? = signInGetWithDiag(id).first
+
+    fun signInGetWithDiag(id: String): Pair<FxSignIn?, String?> {
+        val r = call("GET", "/signin/$id") ?: return null to (lastCallFailure ?: "null (call returned null)")
+        val parsed = parseSignInResponse(r)
+        if (parsed == null) {
+            return null to "HTTP ${r.code} (invalid JSON: ${r.body.take(120)})"
+        }
+        val diag = if (!r.ok) "HTTP ${r.code}: ${r.errorText().ifBlank { r.body.take(120) }}" else null
+        return parsed to diag
+    }
 
     fun signInAnswer(id: String, value: String): FxSignIn? =
         parseSignInResponse(call("POST", "/signin/$id", JSONObject().put("value", value)))
@@ -549,7 +635,11 @@ class FirefoxCore(
 
         fun parseSignInJson(o: JSONObject, httpOk: Boolean = true): FxSignIn {
             if (!httpOk) {
-                return FxSignIn("", "failed", "", o.optString("error", "error"), o.optString("error_code"), "")
+                val err = o.optString("error", "error")
+                if (err.contains("unknown sign-in", ignoreCase = true)) {
+                    return FxSignIn("", "failed", "", "", "unknown_sign_in", "")
+                }
+                return FxSignIn("", "failed", "", err, o.optString("error_code"), "")
             }
             return FxSignIn(
                 id = o.optString("id"),
@@ -562,8 +652,13 @@ class FirefoxCore(
         }
 
         private fun parseSignInResponse(r: Resp?): FxSignIn? {
-            val o = r?.json() ?: return null
-            return parseSignInJson(o, httpOk = r.ok)
+            if (r == null) return null
+            val o = r.json()
+            if (o != null) return parseSignInJson(o, httpOk = r.ok)
+            if (!r.ok && (r.code == 404 || r.body.contains("unknown sign-in", ignoreCase = true))) {
+                return FxSignIn("", "failed", "", "", "unknown_sign_in", "")
+            }
+            return null
         }
 
         /** Maps fatal `/status` states (`state.code` or `connect_failure`) to user-facing localized messages. */
@@ -595,6 +690,10 @@ object Fx {
     /** True when at least one Firefox account is stored on this device. */
     val hasAccount = MutableStateFlow(false)
 
+    @Volatile
+    var lastApiFailure: String? = null
+        private set
+
     private var adhoc: FirefoxCore? = null
 
     fun dataDir(ctx: Context): File = File(ctx.filesDir, "firefox")
@@ -623,16 +722,20 @@ object Fx {
      * core could be reached.
      */
     suspend fun <T> withApi(ctx: Context, block: (FirefoxCore) -> T?): T? = withContext(Dispatchers.IO) {
+        lastApiFailure = null
         // The VPN session owns the data folder while it runs: talk to its core, never start a second one.
         val running = session
         if (running != null && running.alive) {
-            return@withContext if (running.awaitApi(20_000)) block(running) else null
+            if (running.awaitApi(20_000)) return@withContext block(running)
+            lastApiFailure = "session core awaitApi timed out (alive=${running.alive})"
+            return@withContext null
         }
         val (settings, profile) = runCatching {
             val repo = ServiceLocator.settingsRepository
             repo.getSettings() to repo.getActiveProfile()
         }.getOrElse { AppSettings() to VpnProfile(id = "default", name = "Default") }
 
+        var startErr: String? = null
         val c: FirefoxCore? = synchronized(this@Fx) {
             var cur = adhoc
             if (cur == null || !cur.alive) {
@@ -641,13 +744,21 @@ object Fx {
                     cur.start(profile = profile, settings = settings, off = true)
                     adhoc = cur
                 } catch (e: Exception) {
+                    startErr = "${e::class.java.simpleName}: ${e.message}"
                     LogRepository.e("FirefoxCore", "Could not start the Firefox core: ${e.message}")
                     cur = null
                 }
             }
             cur
         }
-        if (c == null || !c.awaitApi(20_000)) return@withContext null
+        if (c == null) {
+            lastApiFailure = "management core start failed (${startErr ?: "unknown"})"
+            return@withContext null
+        }
+        if (!c.awaitApi(20_000)) {
+            lastApiFailure = "management core awaitApi timed out (alive=${c.alive}, apiReady=${c.apiReady})"
+            return@withContext null
+        }
         block(c)
     }
 
@@ -668,6 +779,9 @@ fun fxQuotaText(unlimited: Boolean, limit: Long, remaining: Long, reset: String)
 
 /** Localized sign-in error text from `FxSignIn`. */
 fun fxSignInErrorText(ctx: Context, f: FxSignIn): String {
+    if (f.errorCode == "unknown_sign_in" || f.error.contains("unknown sign-in", ignoreCase = true)) {
+        return ctx.getString(R.string.fx_e_failed)
+    }
     val id = when (f.errorCode) {
         "no_account" -> R.string.fx_e_no_account
         "wrong_password" -> R.string.fx_e_wrong_password

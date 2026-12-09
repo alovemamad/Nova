@@ -724,7 +724,7 @@ private fun FxHeroConnectionCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val countryLabel = status.exitCountryCode?.takeIf { it.isNotBlank() }?.let {
-                        "${countryCodeToFlag(it)} ${status.exitCountry ?: it}"
+                        "${countryCodeToFlag(it)} $it"
                     } ?: stringResource(R.string.home_exit_ip_unknown)
                     Text(text = countryLabel, style = MaterialTheme.typography.bodyMedium, color = look.textPrimary)
                     Text(
@@ -735,14 +735,14 @@ private fun FxHeroConnectionCard(
                 }
             }
 
-            if (!status.lastError.isNullOrBlank() && (status.isFirefoxSession || status.state == VpnState.ERROR)) {
+            if (!status.errorMessage.isNullOrBlank() && (status.isFirefoxSession || status.state == VpnState.ERROR)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = status.lastError.orEmpty(),
+                        text = status.errorMessage.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = look.danger,
                         modifier = Modifier.weight(1f)

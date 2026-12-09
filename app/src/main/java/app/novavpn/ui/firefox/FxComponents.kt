@@ -62,13 +62,14 @@ const val TEMP_MAIL_URL = "https://boomlify.com/"
 @Composable
 fun FxServerSettingsCard(
     fxSettings: FirefoxSettings,
+    modifier: Modifier = Modifier,
     onUpdate: ((FirefoxSettings) -> FirefoxSettings) -> Unit
 ) {
     val look = LocalGlassLook.current
     val norm = fxSettings.normalized()
 
     GlassCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("fx_server_settings_card")
     ) {

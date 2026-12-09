@@ -1598,10 +1598,11 @@ class NovaVpnService : VpnService() {
                     pingProbeJob?.isActive != true
                 ) {
                     pingProbeJob = launch {
-                        val snap = Fx.session?.status()
+                        val snap = Fx.session?.statusSnapshot()
                         var stuckAction = firefoxStuckDetector.onStatusPoll(snap?.exitCountry.orEmpty())
-                        if (stuckAction == FirefoxStuckAction.NONE) {
-                            val probeOk = FirefoxStuckDetector.probeCloudflare204(diagnostics, socksPort)
+                        if (stuckAction == FirefoxStuckAction.OK) {
+                            val probeRes = FirefoxStuckDetector.probeCloudflare204(diagnostics, socksPort)
+                            val probeOk = probeRes.isSuccess
                             stuckAction = firefoxStuckDetector.onProbeResult(probeOk)
                             if (probeOk) {
                                 reconnectMachine.onPingSucceeded()
@@ -1611,6 +1612,7 @@ class NovaVpnService : VpnService() {
                             return@launch
                         }
                         when (stuckAction) {
+                            FirefoxStuckAction.OK -> Unit
                             FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
                                 LogRepository.w("FirefoxStuck", "Firefox tunnel stuck; restarting chain once")
                                 isAutomaticRestartInFlight = true
@@ -1635,7 +1637,6 @@ class NovaVpnService : VpnService() {
                                     stopService = true
                                 )
                             }
-                            FirefoxStuckAction.NONE -> Unit
                         }
                     }
                 } else if (!isFxSession &&

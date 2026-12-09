@@ -232,7 +232,7 @@ fun FxBrowserPage(
         val id = followKey ?: return@LaunchedEffect
         while (true) {
             delay(1000)
-            val n = Fx.withApi(ctx) { it.signInGet(id) } ?: continue
+            val n = Fx.withApi(ctx) { it.signInGetWithDiag(id).first } ?: continue
             if (id != state.followId) return@LaunchedEffect
             if (n.step == "done") {
                 state.followFinished = true

@@ -251,7 +251,7 @@ data class LearnedMasqueCombo(
 
 @Serializable
 data class VpnProfile(
-    val id: String,
+    val id: String = "",
     val name: String,
     val routeChain: RouteChain = RouteChain.SMART_AUTO,
     val aetherProtocol: AetherProtocol = AetherProtocol.MASQUE,

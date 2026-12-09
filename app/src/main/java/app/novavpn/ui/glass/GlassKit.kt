@@ -1193,12 +1193,13 @@ fun novaOutlinedTextFieldColors(): TextFieldColors {
 fun GlassOptionPill(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val look = LocalGlassLook.current
     val shape = RoundedCornerShape(50)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .defaultMinSize(minHeight = 36.dp)
             .clip(shape)
             .background(if (selected) look.accent.copy(alpha = 0.24f) else look.fill2)

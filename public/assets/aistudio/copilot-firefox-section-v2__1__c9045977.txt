@@ -1,0 +1,66 @@
+You are continuing an unfinished feature in the repository alovemamad/Nova (Android, Kotlin, Jetpack Compose). Work directly in the repo and make it compile: `./gradlew assembleDebug testDebugUnitTest` must pass and CI must stay green. Do not rewrite finished parts. This prompt replaces the earlier "copilot-continue-firefox-ui" prompt.
+
+STATE (default branch, commit 6e39386): another tool did the first part and ran out of quota without compiling anything. DONE (verify it compiles, do not redo): version 2.0.0 (VERSION_CODE=42), NOTICE.md, CHANGELOG, release-notes/v2.0.0.md; CI jobs `native` (Aether 2.4.8 from clubapp8/Aether @ d80921a279c44706eb8aaa16bede0809f09e3119, plus libpsiphon/liblyrebird) and `fxcore` (libfxcore.so from fxcore/main.go + armanlife/arman-vpn-client @ 984fcea2a2380bb9f591a52d60accb70f5726a7d); Kotlin core: core/firefox/FirefoxCore.kt (process, token, local API client: status, locations, pingLocations, accounts, sign-in steps, browser sign-in proxy, backup), FxBackupCrypto.kt, FxUsage.kt; RouteChain.FIREFOX and AETHER_FIREFOX; profile fields fxMode/fxCountry/fxTransport/fxIpVersion/fxFallback/fxAlertPercent; Firefox readiness, TunEngine DoH rules, fallback logic; 25 fx_* strings.
+MISSING (your job): the whole user interface of the Firefox part, a bug in fxcore/extra-roots.pem, the visible core version, and a review of uncompiled code.
+
+0) BUG: fxcore/extra-roots.pem is EMPTY (0 bytes). Write the exact PEM text found at the end of this prompt into it.
+
+1) New top-level section "Firefox Account" (the user wants it as its own section of the app, NOT inside the profile list). Add NovaDestination.FirefoxAccount as a 5th bottom-bar item with a neutral generic icon (no Mozilla/Firefox logo), screen package app.novavpn.ui.firefox. Port and adapt the 8VPN UI: github.com/clubapp8/8vpn, files app/src/main/java/app/vpn8/FirefoxUi.kt, FirefoxBrowser.kt, FirefoxCore.kt (FxLocationCache), strings fx_* in app/src/main/res/values/strings.xml and values-fa/strings.xml. Raw URLs, e.g. https://raw.githubusercontent.com/clubapp8/8vpn/main/app/src/main/java/app/vpn8/FirefoxUi.kt (the owner can also attach 8vpn-firefox-reference-source.txt). Use Nova's theme, components, RTL-safe, light/dark, small phones. The screen must contain, top to bottom:
+   a) Header card "Firefox VPN": status, the selected location, a big Connect / Disconnect button that works from this screen. Behind it a managed profile: on first use create a normal VpnProfile named "Firefox VPN" (fixed id, RouteChain.FIREFOX, or AETHER_FIREFOX when fxFallback is on and Mozilla is unreachable directly), keep its fx* fields in sync with the choices made on this screen, activate it and connect through the normal VpnController flow. The user does not have to touch the profile list; the profile may still show there as a normal profile, and the profile editor may show the Firefox fields for these two routes (fxMode, fxCountry, fxTransport, fxIpVersion, fxFallback, fxAlertPercent) in a compact group. Smart Auto must not use Firefox.
+   b) Accounts (login): list of accounts with email, status, data-usage bar and text (FxAccountInfo.quotaText), enabled switch, refresh, "sign in again", remove (confirm), move up/down, activate; slider "switch to the next account when usage reaches N%". "Add account" opens the sign-in dialog: email + password -> signInStart; then follow the steps returned by the core (FxSignIn.step): need_email_code, need_totp, need_unblock_code, need_email_link, need_captcha. For need_captcha show the captcha image from FxSignIn.captcha (a data:image/...;base64 string, decode and show it) with a text field to type the characters, a "new image" button if the core offers it, then signInAnswer. Show errors with the existing fx_e_* messages, a cancel button (signInCancel), and keep polling signInGet until the step finishes. Also a "Sign in with the browser" button (WebView flow in FirefoxBrowser.kt, using openSignInProxy/signInBrowser, androidx.webkit is already a dependency, trusted hosts only) for cases the direct flow cannot pass (captcha/challenge refused). Empty state card "no account yet" with an Add account button.
+   c) Locations: a country list taken from Mozilla's server list (locations()), with flag, country name (Persian names when the app language is fa; reuse PsiphonRegions names if present), city, and the delay in ms next to each entry (loc.pingMs; "✕" when pingError). Search field. Entries: "Recommended (Auto)", "Fastest", then countries sorted by delay. Tapping selects the location (fxMode auto/fast/pick + fxCountry). The delay test (pingLocations) in the core only works while a Firefox session is connected: show a "Test delay of all locations" button that is enabled when connected; when not connected show a button "Connect and test delay" that connects the Firefox VPN profile and then runs the test, and always show the last stored delays from FxLocationCache (store pingMs in the cache with a timestamp). Show a spinner while testing and update rows as results arrive.
+   d) Backup: export / import accounts file with the Storage Access Framework (backupExport / backupInspect / backupImport, show added and updated counts, FxBackupCrypto if the core requires it).
+   e) Footer: "Unofficial; not affiliated with Mozilla." (fa: "غیررسمی؛ وابسته به Mozilla نیست.") on this screen and in About.
+2) Management API lifecycle: when the screen is open and no Firefox VPN session is active, start the core with -off (management only), stop it when the screen closes; when a session is active use that session's core (as Fx.withApi / releaseManagement in 8VPN). Never leave libfxcore.so running; add libfxcore.so to the helper kill list. Alerts: notification when an account reaches fxAlertPercent (FxUsage.kt), once per account per month.
+3) Show the core versions. The Aether core prints "Aether v2.4.8" as its first log line; keep that line in ConnectSummary (already there) AND add in Settings -> About two lines "Aether 2.4.8" and "Firefox VPN core" read once from the bundled binaries (run `libaether.so --version` with a 3 s timeout, fall back to the first log line; for libfxcore.so use its FXCORE_READY / status version if available, else hide the line). If libaether.so reports anything other than 2.4.x >= 2.4.8, show the text "Core is outdated" in red in About. Also add a Gradle verification that fails any CI build when app/src/main/jniLibs/arm64-v8a/libaether.so does not contain the string "masque-sni-list" (the CI native job already stages the new binaries before Gradle; keep that order).
+4) Strings: all new UI strings in values/strings.xml and values-fa/strings.xml (also values-v31/values-fa-v31 if they duplicate strings), prefix fx_. Persian rule: natural Persian, technical terms stay English (Firefox Account, VPN, SOCKS5, HTTP/2, HTTP/3, IPv4, IPv6, DNS, DoH, GB, token, Aether, TOTP, captcha is written "کپچا"). Review the 25 existing fx_* strings and fix poor Persian.
+5) Review the code written without compiling: FirefoxCore.kt, TunnelStartOrchestrator.kt, CoreProcessManager.kt, TunEngine.kt, CoreAdapter.kt, AetherCommandBuilder.kt, ProfileShareCodec.kt, SettingsDataStore.kt (migration of new fields), MasqueFallbackLadder.kt. Make every `when` over RouteChain exhaustive (UI, diagnostics, watchdog, labels). Confirm FIREFOX routes never reach the Aether command builder's error(...) path.
+6) Unit tests: parseStatusSnapshot / parseLocationsJson / parseAccountListJson / parseSignInJson with sample JSON (including a captcha step with a tiny data:image), fxQuotaText, libfxcore argument list for auto/fast/pick and h2/h3 (upstream set forces h2), profile migration and share code with the fx fields, managed "Firefox VPN" profile creation and update, route labels exhaustive.
+7) Do not change version, release notes or CI except to fix real errors. Do not add a LICENSE file.
+Commit: "feat: Firefox Account section (login with captcha, locations with delay, connect) and core version display".
+
+===== extra-roots.pem (write exactly this into fxcore/extra-roots.pem) =====
+# CN=GlobalSign Root R46, O=GlobalSign nv-sa, C=BE
+# SHA-1 53A2B04BCA6BD645E6398A8EC40DD2BF77C3A290, valid until 2046-03-20
+-----BEGIN CERTIFICATE-----
+MIIFWjCCA0KgAwIBAgISEdK7udcjGJ5AXwqdLdDfJWfRMA0GCSqGSIb3DQEBDAUAMEYxCzAJBgNV
+BAYTAkJFMRkwFwYDVQQKExBHbG9iYWxTaWduIG52LXNhMRwwGgYDVQQDExNHbG9iYWxTaWduIFJv
+b3QgUjQ2MB4XDTE5MDMyMDAwMDAwMFoXDTQ2MDMyMDAwMDAwMFowRjELMAkGA1UEBhMCQkUxGTAX
+BgNVBAoTEEdsb2JhbFNpZ24gbnYtc2ExHDAaBgNVBAMTE0dsb2JhbFNpZ24gUm9vdCBSNDYwggIi
+MA0GCSqGSIb3DQEBAQUAA4ICDwAwggIKAoICAQCsrHQy6LNl5brtQyYdpokNRbopiLKkHWPd08Es
+CVeJOaFV6Wc0dwxu5FUdUiXSE2te4R2pt32JMl8Nnp8semNgQB+msLZ4j5lUlghYruQGvGIFAha/
+r6gjA7aUD7xubMLL1aa7DOn2wQL7Id5m3RerdELv8HQvJfTqa1VbkNud316HCkD7rRlr+/fKYIje
+2sGP1q7Vf9Q8g+7XFkyDRTNrJ9CG0Bwta/OrffGFqfUo0q3v84RLHIf8E6M6cqJaESvWJ3En7YEt
+bWaBkoe0G1h6zD8K+kZPTXhc+CtI4wSEy132tGqzZfxCnlEmIyDLPRT5ge1lFgBPGmSXZgjPjHvj
+K8Cd+RTyG/FWaha/LIWFzXg4mutCagI0GIMXTpRW+LaCtfOW3T3zvn8gdz57GSNrLNRyc0NXfeD4
+12lPFzYE+cCQYDdF3uYM2HSNrpyibXRdQr4G9dlkbgIQrImwTDsHTUB+JMWKmIJ5jqSngiCNI/on
+ccnfxkF0oE32kRbcRoxfKWMxWXEM2G/CtjJ9++ZdU6Z+Ffy7dXxd7Pj2Fxzsx2sZy/N78CsHpdls
+eVR2bJ0cpm4O6XkMqCNqo98bMDGfsVR7/mrLZqrcZdCinkqaByFrgY/bxFn63iLABJzjqls2k+g9
+vXqhnQt2sQvHnf3PmKgGwvgqo6GDoLclcqUC4wIDAQABo0IwQDAOBgNVHQ8BAf8EBAMCAYYwDwYD
+VR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUA1yrc4GHqMywptWU4jaWSf8FmSwwDQYJKoZIhvcNAQEM
+BQADggIBAHx47PYCLLtbfpIrXTncvtgdokIzTfnvpCo7RGkerNlFo048p9gkUbJUHJNOxO97k4Vg
+JuoJSOD1u8fpaNK7ajFxzHmuEajwmf3lH7wvqMxX63bEIaZHU1VNaL8FpO7XJqti2kM3S+LGteWy
+gxk6x9PbTZ4IevPuzz5i+6zoYMzRx6Fcg0XERczzF2sUyQQCPtIkpnnpHs6i58FZFZ8d4kuaPp92
+CC1r2LpXFNqD6v6MVenQTqnMdzGxRBF6XLE+0xRFFRhiJBPSy03OXIPBNvIQtQ6IbbjhVp+J3pZm
+OUdkLG5NrmJ7v2B0GbhWrJKsFjLtrWhV/pi60zTe9Mlhww6G9kuEYO4Ne7UyWHmRVSyBQ7N0H3qq
+JZ4d16GLuc1CLgSkZoNNiTW2bKg2SnkheCLQQrzRQDGQob4Ez8pn7fXwgNNgyYMqIgXQBztSvwye
+qiv5u+YfjyW6hY0XHgL+XVAEV8/+LbzvXMAaq7afJMbfc2hIkCwU9D9SGuTSyxTDYWnP4vkYxboz
+nxSjBF25cfe1lNj2M8FawTSLfJvdkzrnE6JwYZ+vj+vYxXX4M2bUdGc6N3ec592kD3ZDZopD8p/7
+DEJ4Y9HiD2971KE9dJeFt0g5QdYg/NA6s/rob8SKunE3vouXsXgxT7PntgMTzlSdriVZzH81Xwj3
+QEUxeCp6
+-----END CERTIFICATE-----
+# CN=GlobalSign Root E46, O=GlobalSign nv-sa, C=BE
+# SHA-1 39B46CD5FE8006EBE22F4ABB0833A0AFDBB9DD84, valid until 2046-03-20
+-----BEGIN CERTIFICATE-----
+MIICCzCCAZGgAwIBAgISEdK7ujNu1LzmJGjFDYQdmOhDMAoGCCqGSM49BAMDMEYxCzAJBgNVBAYT
+AkJFMRkwFwYDVQQKExBHbG9iYWxTaWduIG52LXNhMRwwGgYDVQQDExNHbG9iYWxTaWduIFJvb3Qg
+RTQ2MB4XDTE5MDMyMDAwMDAwMFoXDTQ2MDMyMDAwMDAwMFowRjELMAkGA1UEBhMCQkUxGTAXBgNV
+BAoTEEdsb2JhbFNpZ24gbnYtc2ExHDAaBgNVBAMTE0dsb2JhbFNpZ24gUm9vdCBFNDYwdjAQBgcq
+hkjOPQIBBgUrgQQAIgNiAAScDrHPt+ieUnd1NPqlRqetMhkytAepJ8qUuwzSChDH2omwlwxwEwkB
+jtjqR+q+soArzfwoDdusvKSGN+1wCAB16pMLey5SnCNoIwZD7JIvU4Tb+0cUB+hflGddyXqBPCCj
+QjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBQxCpCPtsad0kRL
+gLWi5h+xEk8blTAKBggqhkjOPQQDAwNoADBlAjEA31SQ7Zvvi5QCkxeCmb6zniz2C5GMn0oUsfZk
+vLtoURMMA/cVi4RguYv/Uo7njLwcAjA8+RHUjE7AwWHCFUyqqx0LMV87HOIAl0Qx5v5zli/altP+
+CAezNIm8BZ/3Hobui3A=
+-----END CERTIFICATE-----
+===== end of extra-roots.pem =====

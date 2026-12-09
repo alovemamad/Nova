@@ -1188,3 +1188,36 @@ fun novaOutlinedTextFieldColors(): TextFieldColors {
         unfocusedTrailingIconColor = look.textSecondary
     )
 }
+
+@Composable
+fun GlassOptionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val look = LocalGlassLook.current
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(shape)
+            .background(if (selected) look.accent.copy(alpha = 0.24f) else look.fill2)
+            .border(
+                width = 1.dp,
+                color = if (selected) look.accent.copy(alpha = 0.65f) else look.separator,
+                shape = shape
+            )
+            .tvFocusable(shape = shape, scaleOnFocus = 1.05f, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) look.textPrimary else look.textSecondary,
+            maxLines = 1
+        )
+    }
+}
+

@@ -70,9 +70,11 @@ import androidx.navigation.compose.rememberNavController
 import app.novavpn.core.BatteryExemptResolution
 import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.firefox.Fx
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.SuggestedFixAction
+import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassIcons
@@ -92,6 +94,7 @@ import app.novavpn.ui.glass.rememberGlassChromeBackdrops
 import app.novavpn.ui.glass.rememberGlassTilt
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.extensions.ExtensionsScreen
+import app.novavpn.ui.firefox.FirefoxAccountScreen
 import app.novavpn.ui.home.HomeScreen
 import app.novavpn.ui.onboarding.OnboardingScreen
 import app.novavpn.ui.profiles.ProfilesScreen
@@ -107,9 +110,10 @@ import com.example.R
 private fun destinationIndex(route: String?): Int = when {
     route == null -> 0
     route.contains("Profiles") -> 1
-    route.contains("Stats") -> 2
-    route.contains("Extensions") -> 4
-    route.contains("Settings") -> 3
+    route.contains("FirefoxAccount") -> 2
+    route.contains("Stats") -> 3
+    route.contains("Settings") -> 4
+    route.contains("Extensions") -> 5
     else -> 0
 }
 
@@ -232,6 +236,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         }
 
         LaunchedEffect(Unit) {
+            Fx.refresh(context)
             viewModel.maybeAutoCheckUpdates3Days(BuildConfig.VERSION_NAME)
         }
 
@@ -380,6 +385,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         val backStack by navController.currentBackStackEntryAsState()
                         val currentDest: NovaDestination = when {
                             backStack?.destination?.hasRoute<NovaDestination.Profiles>() == true -> NovaDestination.Profiles
+                            backStack?.destination?.hasRoute<NovaDestination.FirefoxAccount>() == true -> NovaDestination.FirefoxAccount
                             backStack?.destination?.hasRoute<NovaDestination.Stats>() == true -> NovaDestination.Stats
                             backStack?.destination?.hasRoute<NovaDestination.Extensions>() == true -> NovaDestination.Extensions
                             backStack?.destination?.hasRoute<NovaDestination.Settings>() == true -> NovaDestination.Settings
@@ -493,6 +499,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onPauseResume = { viewModel.pauseOrResume() },
                                                         onDisconnectCompletely = { viewModel.disconnectCompletely() },
                                                         onSelectProfileClick = { navigateTo(NovaDestination.Profiles) },
+                                                        onOpenFirefoxAccount = { navigateTo(NovaDestination.FirefoxAccount) },
+                                                        onUpdateActiveProfile = { updated -> viewModel.saveProfile(updated, setActive = true) },
                                                         onSelectCountryAndConnect = handleSelectCountryAndConnect,
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {
@@ -528,7 +536,23 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onImportFile = { uri -> viewModel.importProfileFromUri(uri) },
                                                         onImportQrImage = { uri -> viewModel.importProfileFromQrImage(uri) },
                                                         onGenerateQr = { prof -> viewModel.exportProfileQrBitmap(prof) },
+                                                        onOpenFirefoxAccount = { navigateTo(NovaDestination.FirefoxAccount) },
                                                         onNotify = { msg -> viewModel.postMessage(msg) },
+                                                        onTabBarShrinkChanged = { tabBarShrunk = it }
+                                                    )
+                                                }
+                                                composable<NovaDestination.FirefoxAccount> {
+                                                    val currentAlert = activeProfile?.fxAlertPercent ?: VpnProfile.DEFAULT_FX_ALERT_PERCENT
+                                                    FirefoxAccountScreen(
+                                                        isVpnIdle = status.state == VpnState.DISCONNECTED,
+                                                        fxAlertPercent = currentAlert,
+                                                        onAlertPercentChanged = { pct ->
+                                                            val prof = activeProfile
+                                                            if (prof != null) {
+                                                                viewModel.saveProfile(prof.copy(fxAlertPercent = pct), setActive = true)
+                                                            }
+                                                        },
+                                                        onBack = { navigateTo(NovaDestination.Home) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
                                                 }

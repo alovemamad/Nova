@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,11 +35,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.novavpn.core.firefox.Fx
 import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.DnsMode
 import app.novavpn.domain.model.ObfuscationProfile
@@ -48,10 +52,13 @@ import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.routing.RoutingRuleParser
 import app.novavpn.domain.validation.InputValidators
 import app.novavpn.domain.validation.ValidationResult
+import app.novavpn.ui.firefox.FxNoAccountCard
+import app.novavpn.ui.firefox.FxServerFields
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
+import app.novavpn.ui.glass.GlassOptionPill
 import app.novavpn.ui.glass.GlassSectionHeader
 import app.novavpn.ui.glass.GlassSegmented
 import app.novavpn.ui.glass.GlassSheet
@@ -72,13 +79,17 @@ import java.util.UUID
 fun ProfileEditorDialog(
     initial: VpnProfile?,
     onSave: (VpnProfile) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenFirefoxAccount: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
     val faUi = isPersianUi()
     val isNew = initial == null
     val nameFocus = remember { FocusRequester() }
+    val hasFxAccount by Fx.hasAccount.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { Fx.refresh(context) }
 
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var routeChain by remember { mutableStateOf(initial?.routeChain ?: RouteChain.SMART_AUTO) }
@@ -118,6 +129,13 @@ fun ProfileEditorDialog(
     var upstreamProxy by remember { mutableStateOf(initial?.upstreamProxyUri ?: "") }
     var directRules by remember { mutableStateOf(initial?.directRules ?: "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir") }
     var blockRules by remember { mutableStateOf(initial?.blockRules ?: "geosite:category-ads-all") }
+
+    var fxMode by remember { mutableStateOf(initial?.fxMode ?: "auto") }
+    var fxCountry by remember { mutableStateOf(initial?.fxCountry ?: "") }
+    var fxTransport by remember { mutableStateOf(initial?.fxTransport ?: "h2") }
+    var fxIpVersion by remember { mutableStateOf(initial?.fxIpVersion ?: "auto") }
+    var fxFallback by remember { mutableStateOf(initial?.fxFallback ?: false) }
+    val fxAlertPercent by remember { mutableIntStateOf(initial?.fxAlertPercent ?: VpnProfile.DEFAULT_FX_ALERT_PERCENT) }
 
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -213,7 +231,13 @@ fun ProfileEditorDialog(
                 customDnsSecondary = dnsSecondary.trim(),
                 upstreamProxyUri = upstreamProxy.trim(),
                 directRules = directRules,
-                blockRules = blockRules
+                blockRules = blockRules,
+                fxMode = fxMode,
+                fxCountry = fxCountry,
+                fxTransport = fxTransport,
+                fxIpVersion = fxIpVersion,
+                fxFallback = fxFallback,
+                fxAlertPercent = fxAlertPercent
             )
         )
     }
@@ -363,6 +387,46 @@ fun ProfileEditorDialog(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            val isFirefoxRoute = routeChain == RouteChain.FIREFOX || routeChain == RouteChain.AETHER_FIREFOX
+            AnimatedVisibility(visible = isFirefoxRoute) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    GlassSectionHeader(title = stringResource(R.string.fx_server))
+                    if (!hasFxAccount) {
+                        FxNoAccountCard(
+                            onOpenAccount = {
+                                onDismiss()
+                                onOpenFirefoxAccount()
+                            }
+                        )
+                    }
+                    GlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            FxServerFields(
+                                profile = VpnProfile(
+                                    id = initial?.id ?: "fx-draft",
+                                    name = name,
+                                    routeChain = routeChain,
+                                    fxMode = fxMode,
+                                    fxCountry = fxCountry,
+                                    fxTransport = fxTransport,
+                                    fxIpVersion = fxIpVersion,
+                                    fxFallback = fxFallback,
+                                    fxAlertPercent = fxAlertPercent
+                                ),
+                                enabled = true,
+                                onUpdateProfile = { updated ->
+                                    fxMode = updated.fxMode
+                                    fxCountry = updated.fxCountry
+                                    fxTransport = updated.fxTransport
+                                    fxIpVersion = updated.fxIpVersion
+                                    fxFallback = updated.fxFallback
+                                }
+                            )
                         }
                     }
                 }
@@ -816,37 +880,5 @@ fun ProfileEditorDialog(
                 modifier = Modifier.testTag("save_profile_button")
             )
         }
-    }
-}
-
-@Composable
-private fun GlassOptionPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val look = LocalGlassLook.current
-    val shape = RoundedCornerShape(50)
-    Row(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clip(shape)
-            .background(if (selected) look.accent.copy(alpha = 0.24f) else look.fill2)
-            .border(
-                width = 1.dp,
-                color = if (selected) look.accent.copy(alpha = 0.65f) else look.separator,
-                shape = shape
-            )
-            .tvFocusable(shape = shape, scaleOnFocus = 1.05f, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) look.textPrimary else look.textSecondary,
-            maxLines = 1
-        )
     }
 }

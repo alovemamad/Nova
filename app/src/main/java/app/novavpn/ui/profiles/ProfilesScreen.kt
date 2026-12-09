@@ -88,6 +88,7 @@ fun ProfilesScreen(
     onImportFile: (Uri) -> Unit = {},
     onImportQrImage: (Uri) -> Unit,
     onGenerateQr: suspend (VpnProfile) -> Pair<String, android.graphics.Bitmap?>,
+    onOpenFirefoxAccount: () -> Unit = {},
     onNotify: (String) -> Unit,
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
 ) {
@@ -290,7 +291,27 @@ fun ProfilesScreen(
                                         tint = look.accent
                                     )
                                 }
-                                if (profile.isCountryIndependent) {
+                                val isFx = profile.routeChain == RouteChain.FIREFOX ||
+                                    profile.routeChain == RouteChain.AETHER_FIREFOX
+                                if (isFx) {
+                                    val fxExit = when (profile.fxMode) {
+                                        "pick" -> if (profile.fxCountry.length == 2) {
+                                            "${countryCodeToFlag(profile.fxCountry)} ${profile.fxCountry.uppercase()}"
+                                        } else {
+                                            stringResource(R.string.fx_mode_pick)
+                                        }
+                                        "fast" -> stringResource(R.string.fx_mode_fast)
+                                        else -> stringResource(R.string.fx_mode_auto)
+                                    }
+                                    ProfileMetaChip(
+                                        text = fxExit,
+                                        tint = look.secondaryAccent
+                                    )
+                                    ProfileMetaChip(
+                                        text = if (profile.fxTransport.equals("h3", ignoreCase = true)) "FX HTTP/3" else "FX HTTP/2",
+                                        tint = look.accent
+                                    )
+                                } else if (profile.isCountryIndependent) {
                                     ProfileMetaChip(
                                         text = stringResource(R.string.profile_independent_badge),
                                         tint = look.success
@@ -389,7 +410,8 @@ fun ProfilesScreen(
             onDismiss = {
                 editingProfile = null
                 showCreateDialog = false
-            }
+            },
+            onOpenFirefoxAccount = onOpenFirefoxAccount
         )
     }
 

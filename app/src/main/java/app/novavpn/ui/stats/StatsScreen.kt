@@ -1032,6 +1032,10 @@ private fun fixButtonLabel(check: DiagnosticCheckRow): String? = when (check.fix
         fmtDigits(stringResource(R.string.diag_fix_set_mtu, mtu))
     }
     DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT -> stringResource(R.string.diag_fix_clear_gateway)
+    DiagnosticFixAction.REPLACE_BLOCKED_SNI -> stringResource(
+        R.string.diag_fix_replace_sni,
+        check.fixValue?.takeIf { it.isNotBlank() } ?: app.novavpn.domain.model.VpnProfile.DEFAULT_MASQUE_SNI
+    )
     DiagnosticFixAction.REQUEST_BATTERY_EXEMPT -> stringResource(R.string.diag_fix_battery)
     DiagnosticFixAction.REQUEST_NOTIFICATIONS -> stringResource(R.string.diag_fix_notifications)
     DiagnosticFixAction.OPEN_VPN_SETTINGS -> stringResource(R.string.diag_fix_open_vpn_settings)

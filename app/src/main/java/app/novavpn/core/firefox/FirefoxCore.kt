@@ -66,7 +66,10 @@ data class FxAccountInfo(
     fun quotaText(): String = fxQuotaText(unlimited, limitBytes, remainingBytes, resetDate)
 
     /** The stored sign-in no longer works: the person has to sign in again. */
-    val needsSignIn: Boolean get() = status.contains("reauth", ignoreCase = true)
+    val needsSignIn: Boolean
+        get() = status.contains("reauth", ignoreCase = true) ||
+            status.contains("needs_login", ignoreCase = true) ||
+            status.equals("sign_in", ignoreCase = true)
 }
 
 /** One sign-in as the core reports it; [step] is working, need_*, done, failed or cancelled. */
@@ -154,6 +157,21 @@ data class FxStatusSnapshot(
     val isReadyForConnect: Boolean
         get() = phase == "running" && !connectPending && hasProxy
 }
+
+/** Daily VPN & direct byte totals reported by `GET /api/usage`. */
+data class FxDailyUsageDay(
+    val dayKey: String, // yyyyMMdd
+    val vpnUpBytes: Long,
+    val vpnDownBytes: Long,
+    val directUpBytes: Long = 0L,
+    val directDownBytes: Long = 0L
+) {
+    val vpnTotalBytes: Long get() = (vpnUpBytes + vpnDownBytes).coerceAtLeast(0L)
+}
+
+data class FxDailyUsageReport(
+    val days: List<FxDailyUsageDay>
+)
 
 /** Incremental NDJSON event streamed from `POST /api/locations/ping` with `stream=true`. */
 sealed class FxPingEvent {
@@ -562,6 +580,11 @@ class FirefoxCore(
 
     fun accounts(): List<FxAccountInfo>? = accountList()?.accounts
 
+    fun usage(): FxDailyUsageReport? {
+        val r = call("GET", "/usage", timeoutMs = 10_000)?.takeIf { it.ok }?.json() ?: return null
+        return parseUsageJson(r)
+    }
+
     fun signInStart(email: String, password: String): FxSignIn? =
         parseSignInResponse(call("POST", "/signin", JSONObject().put("email", email).put("password", password)))
 
@@ -910,12 +933,27 @@ class FirefoxCore(
                 val usage = o.optJSONObject("usage")
                 val rawReset = usage?.optString("reset_at").orEmpty().take(10)
                 val cleanReset = rawReset.takeIf { it.isNotEmpty() && !it.startsWith("0001") } ?: ""
+                val topUsed = if (o.has("used_percent")) o.optDouble("used_percent", Double.NaN) else Double.NaN
+                val nestedUsed = if (usage != null && usage.has("used_percent")) {
+                    usage.optDouble("used_percent", Double.NaN)
+                } else {
+                    Double.NaN
+                }
+                val resolvedUsed = when {
+                    !topUsed.isNaN() -> topUsed
+                    !nestedUsed.isNaN() -> nestedUsed
+                    else -> {
+                        val limit = usage?.optLong("limit_bytes") ?: 0L
+                        val rem = usage?.optLong("remaining_bytes") ?: 0L
+                        if (limit > 0L) ((limit - rem).coerceAtLeast(0L) * 100.0 / limit) else 0.0
+                    }
+                }.coerceIn(0.0, 100.0)
                 FxAccountInfo(
                     id = o.optString("id"),
                     email = o.optString("email"),
                     status = o.optString("status"),
                     reason = o.optString("reason"),
-                    usedPercent = o.optDouble("used_percent", 0.0),
+                    usedPercent = resolvedUsed,
                     active = o.optBoolean("active"),
                     unlimited = usage?.optBoolean("unlimited") ?: false,
                     limitBytes = usage?.optLong("limit_bytes") ?: 0L,
@@ -926,6 +964,64 @@ class FirefoxCore(
                 )
             }
             return AccountList(list, threshold)
+        }
+
+        private fun normalizeUsageDayKey(raw: String): String {
+            val digits = raw.filter { it.isDigit() }
+            return if (digits.length >= 8) digits.substring(0, 8) else ""
+        }
+
+        private fun parseUsageDayObject(dayKey: String, obj: JSONObject): FxDailyUsageDay {
+            val vpn = obj.optJSONObject("vpn")
+            val direct = obj.optJSONObject("direct")
+            val vpnUp = (vpn?.optLong("up") ?: obj.optLong("vpn_up", obj.optLong("up", 0L))).coerceAtLeast(0L)
+            val vpnDown = (vpn?.optLong("down") ?: obj.optLong("vpn_down", obj.optLong("down", 0L))).coerceAtLeast(0L)
+            val dirUp = (direct?.optLong("up") ?: obj.optLong("direct_up", 0L)).coerceAtLeast(0L)
+            val dirDown = (direct?.optLong("down") ?: obj.optLong("direct_down", 0L)).coerceAtLeast(0L)
+            return FxDailyUsageDay(
+                dayKey = dayKey,
+                vpnUpBytes = vpnUp,
+                vpnDownBytes = vpnDown,
+                directUpBytes = dirUp,
+                directDownBytes = dirDown
+            )
+        }
+
+        fun parseUsageJson(r: JSONObject): FxDailyUsageReport {
+            val merged = linkedMapOf<String, FxDailyUsageDay>()
+            val daysObj = r.optJSONObject("days")
+            if (daysObj != null) {
+                daysObj.keys().forEach { key ->
+                    val norm = normalizeUsageDayKey(key)
+                    val entry = daysObj.optJSONObject(key)
+                    if (norm.isNotEmpty() && entry != null) {
+                        merged[norm] = parseUsageDayObject(norm, entry)
+                    }
+                }
+            }
+            val daysArr = r.optJSONArray("days") ?: r.optJSONArray("history")
+            if (daysArr != null) {
+                for (i in 0 until daysArr.length()) {
+                    val entry = daysArr.optJSONObject(i) ?: continue
+                    val rawDay = entry.optString("day").ifBlank {
+                        entry.optString("date").ifBlank { entry.optString("day_key") }
+                    }
+                    val norm = normalizeUsageDayKey(rawDay)
+                    if (norm.isNotEmpty()) {
+                        merged[norm] = parseUsageDayObject(norm, entry)
+                    }
+                }
+            }
+            if (merged.isEmpty()) {
+                r.keys().forEach { key ->
+                    val norm = normalizeUsageDayKey(key)
+                    val entry = r.optJSONObject(key)
+                    if (norm.isNotEmpty() && entry != null) {
+                        merged[norm] = parseUsageDayObject(norm, entry)
+                    }
+                }
+            }
+            return FxDailyUsageReport(days = merged.values.sortedBy { it.dayKey })
         }
 
         fun parseSignInJson(o: JSONObject, httpOk: Boolean = true): FxSignIn {

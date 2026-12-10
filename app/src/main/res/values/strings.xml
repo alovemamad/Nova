@@ -418,6 +418,7 @@
     <string name="diag_fix_enforce_ipv6_drop">Enforce IPv6 drop</string>
     <string name="diag_fix_set_mtu">Set MTU to %1$d</string>
     <string name="diag_fix_clear_gateway">Clear cache &amp; reconnect</string>
+    <string name="diag_fix_replace_sni">Replace SNI with %1$s</string>
     <string name="diag_fix_battery">Request exemption</string>
     <string name="diag_fix_notifications">Allow notifications</string>
     <string name="diag_fix_open_vpn_settings">Open VPN Settings</string>
@@ -712,7 +713,6 @@
     <string name="fx_ping_row">Ping</string>
     <string name="fx_locations_title">Server locations</string>
     <string name="fx_shortcut_desc">Manage Firefox VPN connection, server locations, and accounts</string>
-    <string name="fx_core_credit">Core: arman-vpn-client by armanlife (GPL-3.0)</string>
     <string name="fx_server">Server</string>
     <string name="fx_mode_auto">Auto</string>
     <string name="fx_mode_fast">Fast</string>
@@ -820,5 +820,16 @@
     <string name="fx_usage_peak">Peak %1$s</string>
     <string name="fx_usage_empty">No use recorded yet. It is counted while Nova is connected through Firefox VPN.</string>
     <string name="fx_usage_note">Counted from the data left on each account, so use from other devices shows up too once Nova sees the change.</string>
+    <string name="fx_profile_open_desc">Firefox accounts &amp; settings</string>
+    <string name="fx_screen_back">Back</string>
+    <string name="fx_acc_section_accounts">Accounts</string>
+    <string name="fx_acc_section_signin">Sign in / Add account</string>
+    <string name="fx_acc_section_connection">Connection settings</string>
+    <string name="fx_acc_section_usage_alert">Usage &amp; alerts</string>
+    <string name="fx_acc_section_backup">Backup</string>
+    <string name="fx_last_ping_just_now">Last ping: just now</string>
+    <string name="fx_last_ping_minutes_ago">Last ping: %1$d min ago</string>
+    <string name="fx_last_ping_hours_ago">Last ping: %1$d hr ago</string>
+    <string name="fx_accounts_cached_notice">Could not reach Mozilla right now; showing saved accounts.</string>
     <string name="prof_ip_version">IP Version</string>
 </resources>

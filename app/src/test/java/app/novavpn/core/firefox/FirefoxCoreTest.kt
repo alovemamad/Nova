@@ -11,7 +11,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE)
+@Config(manifest = Config.NONE, sdk = [33])
 class FirefoxCoreTest {
 
     @Test

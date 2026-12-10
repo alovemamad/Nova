@@ -68,8 +68,10 @@ object FxUsage {
     /**
      * Takes one sample of every account: adds the day's use, then raises the low-data alert and the
      * account-changed notice when they are due. Cheap: one JSON read and write.
+     * Does NOT erase prior accounts if [list] is empty or omits accounts transiently.
      */
     fun record(ctx: Context, list: List<FxAccountInfo>, alertPercent: Int, notifySwitch: Boolean) {
+        if (list.isEmpty()) return
         val alerts = ArrayList<FxAccountInfo>()
         var switchedTo: FxAccountInfo? = null
         synchronized(lock) {
@@ -77,16 +79,20 @@ object FxUsage {
             val accs = root.optJSONObject("acc") ?: JSONObject().also { root.put("acc", it) }
             val today = dayKey(Calendar.getInstance())
             val oldest = Calendar.getInstance().also { it.add(Calendar.DAY_OF_YEAR, -KEEP_DAYS) }.let { dayKey(it) }
-            val ids = list.map { it.id }.toSet()
-            // Accounts that were removed take their history with them.
-            val gone = ArrayList<String>()
-            accs.keys().forEach { if (it !in ids) gone.add(it) }
-            gone.forEach { accs.remove(it) }
 
             for (a in list) {
                 val e = accs.optJSONObject(a.id) ?: JSONObject().also { accs.put(a.id, it) }
                 e.put("email", a.email)
-                if (a.needsSignIn || a.unlimited || a.limitBytes <= 0) continue
+                if (a.needsSignIn || a.unlimited || a.limitBytes <= 0) {
+                    if (alertPercent > 0 && a.enabled && !a.unlimited && a.usedPercent >= alertPercent) {
+                        val key = a.resetDate + "#" + alertPercent
+                        if (e.optString("alert") != key) {
+                            e.put("alert", key)
+                            alerts.add(a)
+                        }
+                    }
+                    continue
+                }
                 val days = e.optJSONObject("days") ?: JSONObject().also { e.put("days", it) }
                 val prev = e.optLong("last", -1L)
                 val now = a.remainingBytes.coerceAtLeast(0)
@@ -105,7 +111,7 @@ object FxUsage {
                 old.forEach { days.remove(it) }
 
                 if (alertPercent > 0 && a.enabled) {
-                    val used = (a.limitBytes - now) * 100.0 / a.limitBytes
+                    val used = maxOf(a.usedPercent, (a.limitBytes - now) * 100.0 / a.limitBytes)
                     val key = a.resetDate + "#" + alertPercent
                     if (used >= alertPercent && e.optString("alert") != key) {
                         e.put("alert", key)
@@ -128,19 +134,55 @@ object FxUsage {
         switchedTo?.let { FxAlerts.switched(ctx, it) }
     }
 
+    /** Removes a single account's usage record only upon explicit user-confirmed deletion. */
+    fun removeAccount(ctx: Context, accountId: String) {
+        synchronized(lock) {
+            val root = load(ctx)
+            val accs = root.optJSONObject("acc") ?: return
+            accs.remove(accountId)
+            if (root.optString("active") == accountId) {
+                root.remove("active")
+            }
+            save(ctx, root)
+        }
+    }
+
+    /** Stores per-day byte counters reported directly by `GET /api/usage`. */
+    fun syncCoreUsage(ctx: Context, report: FxDailyUsageReport) {
+        if (report.days.isEmpty()) return
+        synchronized(lock) {
+            val root = load(ctx)
+            val coreDays = root.optJSONObject("core_days") ?: JSONObject().also { root.put("core_days", it) }
+            val oldest = Calendar.getInstance().also { it.add(Calendar.DAY_OF_YEAR, -KEEP_DAYS) }.let { dayKey(it) }
+            for (d in report.days) {
+                if (d.dayKey.isNotEmpty() && d.vpnTotalBytes >= 0L) {
+                    val prev = coreDays.optLong(d.dayKey, 0L)
+                    coreDays.put(d.dayKey, maxOf(prev, d.vpnTotalBytes))
+                }
+            }
+            val old = ArrayList<String>()
+            coreDays.keys().forEach { if (it < oldest) old.add(it) }
+            old.forEach { coreDays.remove(it) }
+            save(ctx, root)
+        }
+    }
+
     /** Last [days] days, oldest first, zeros included. [id] null = all accounts together. */
     fun daily(ctx: Context, id: String?, days: Int): List<DayUsage> {
-        val accs = synchronized(lock) { load(ctx).optJSONObject("acc") } ?: JSONObject()
+        val root = synchronized(lock) { load(ctx) }
+        val accs = root.optJSONObject("acc") ?: JSONObject()
+        val coreDays = root.optJSONObject("core_days") ?: JSONObject()
         val out = ArrayList<DayUsage>()
         val cal = Calendar.getInstance()
         cal.add(Calendar.DAY_OF_YEAR, -(days - 1))
         repeat(days) {
             val k = dayKey(cal)
-            var sum = 0L
-            if (id != null) {
-                sum = accs.optJSONObject(id)?.optJSONObject("days")?.optLong(k, 0L) ?: 0L
+            val sum = if (id != null) {
+                accs.optJSONObject(id)?.optJSONObject("days")?.optLong(k, 0L) ?: 0L
             } else {
-                accs.keys().forEach { sum += accs.optJSONObject(it)?.optJSONObject("days")?.optLong(k, 0L) ?: 0L }
+                var accSum = 0L
+                accs.keys().forEach { accSum += accs.optJSONObject(it)?.optJSONObject("days")?.optLong(k, 0L) ?: 0L }
+                maxOf(accSum, coreDays.optLong(k, 0L))
             }
             out.add(DayUsage(k, sum))
             cal.add(Calendar.DAY_OF_YEAR, 1)
@@ -159,11 +201,14 @@ object FxUsage {
 
     /** True once any use has been recorded. */
     fun hasData(ctx: Context): Boolean {
-        val accs = synchronized(lock) { load(ctx).optJSONObject("acc") } ?: return false
-        accs.keys().forEach { id ->
+        val root = synchronized(lock) { load(ctx) }
+        val accs = root.optJSONObject("acc")
+        accs?.keys()?.forEach { id ->
             val days = accs.optJSONObject(id)?.optJSONObject("days") ?: return@forEach
             days.keys().forEach { k -> if (days.optLong(k, 0L) > 0L) return true }
         }
+        val coreDays = root.optJSONObject("core_days")
+        coreDays?.keys()?.forEach { k -> if (coreDays.optLong(k, 0L) > 0L) return true }
         return false
     }
 

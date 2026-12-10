@@ -106,6 +106,7 @@ sealed interface NovaDestination {
     @Serializable data object Home : NovaDestination
     @Serializable data object Profiles : NovaDestination
     @Serializable data object Firefox : NovaDestination
+    @Serializable data object FirefoxAccount : NovaDestination
     @Serializable data object Stats : NovaDestination
     @Serializable data object Settings : NovaDestination
     @Serializable data object Extensions : NovaDestination

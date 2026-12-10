@@ -1373,6 +1373,9 @@ class NovaVpnService : VpnService() {
                 firefoxNetObserver = null
                 firefoxStuckDetector.resetAll()
                 if (activeSessionIsFirefox) {
+                    runCatching {
+                        Fx.session?.usage()?.let { FxUsage.syncCoreUsage(applicationContext, it) }
+                    }
                     Fx.clearSessionAndRelease()
                 }
                 activeSessionIsFirefox = false
@@ -1584,8 +1587,12 @@ class NovaVpnService : VpnService() {
                     val alertPct = activeSessionFirefoxSettings?.alertPercent ?: FirefoxSettings.DEFAULT_ALERT_PERCENT
                     launch {
                         runCatching {
-                            Fx.session?.accounts()?.let { list ->
+                            val sess = Fx.session
+                            sess?.accounts()?.let { list ->
                                 FxUsage.record(applicationContext, list, alertPct, alertPct > 0)
+                            }
+                            sess?.usage()?.let { report ->
+                                FxUsage.syncCoreUsage(applicationContext, report)
                             }
                         }
                     }

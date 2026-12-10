@@ -475,7 +475,7 @@ fun ProfileEditorDialog(
                                     VpnProfile.DEFAULT_MASQUE_SNI to VpnProfile.DEFAULT_MASQUE_SNI,
                                     VpnProfile.LEGACY_DEFAULT_SNI to VpnProfile.LEGACY_DEFAULT_SNI,
                                     VpnProfile.ALT_MASQUE_SNI to VpnProfile.ALT_MASQUE_SNI,
-                                    "" to stringResource(R.string.profile_masque_sni_default_chip)
+                                    VpnProfile.AUTO_MASQUE_SNI to stringResource(R.string.profile_masque_sni_default_chip)
                                 )
                                 presets.forEach { (value, label) ->
                                     GlassOptionPill(

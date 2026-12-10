@@ -16,6 +16,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,6 +28,7 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -473,6 +477,7 @@ object Fx {
                 }
             },
             runBlock = { handle ->
+                FxAutoBackup.restoreIfNeeded(ctx, handle.core)
                 block(handle.core)
             }
         )
@@ -528,7 +533,139 @@ fun fxSignInErrorText(ctx: Context, f: FxSignIn): String {
     return if (id != 0) ctx.getString(id) else f.error.ifBlank { ctx.getString(R.string.fx_e_failed) }
 }
 
-/** Cached location list from `fxcore` so the Locations UI is never blank on slow/offline start. */
+/** Process-wide in-memory store for Firefox location pings (survives navigation and tab switches). */
+data class FxPingEntry(
+    val pingMs: Long = 0L,
+    val pingError: String = ""
+)
+
+object FxPingStore {
+    private val _pings = MutableStateFlow<Map<String, FxPingEntry>>(emptyMap())
+    val pings: StateFlow<Map<String, FxPingEntry>> = _pings.asStateFlow()
+
+    private val _lastTestedAtMs = MutableStateFlow<Long?>(null)
+    val lastTestedAtMs: StateFlow<Long?> = _lastTestedAtMs.asStateFlow()
+
+    fun applyToLocations(list: List<FxLocation>): List<FxLocation> {
+        val snapshot = _pings.value
+        return list.map { loc ->
+            val entry = snapshot[loc.code.uppercase(Locale.US)]
+            if (entry != null) {
+                loc.copy(pingMs = entry.pingMs, pingError = entry.pingError)
+            } else {
+                loc.copy(pingMs = 0L, pingError = "")
+            }
+        }
+    }
+
+    fun recordLocationResult(location: FxLocation, nowMs: Long = System.currentTimeMillis()) {
+        val code = location.code.uppercase(Locale.US)
+        if (code.isBlank()) return
+        if (location.pingMs > 0L || location.pingError.isNotBlank()) {
+            _pings.update { cur -> cur + (code to FxPingEntry(location.pingMs, location.pingError)) }
+            _lastTestedAtMs.value = nowMs
+        }
+    }
+
+    fun recordBatch(list: List<FxLocation>, nowMs: Long = System.currentTimeMillis()) {
+        var updatedAny = false
+        val next = _pings.value.toMutableMap()
+        for (loc in list) {
+            val code = loc.code.uppercase(Locale.US)
+            if (code.isNotBlank() && (loc.pingMs > 0L || loc.pingError.isNotBlank())) {
+                next[code] = FxPingEntry(loc.pingMs, loc.pingError)
+                updatedAny = true
+            }
+        }
+        if (updatedAny) {
+            _pings.value = next
+            _lastTestedAtMs.value = nowMs
+        }
+    }
+
+    fun clearAll() {
+        _pings.value = emptyMap()
+        _lastTestedAtMs.value = null
+    }
+}
+
+/** Encrypted local auto-backup so Firefox accounts are restored if core state is lost unexpectedly. */
+object FxAutoBackup {
+    private const val BACKUP_FILE = "fx_accounts_autobackup.8vbk"
+    private const val KEY_FILE = ".fx_autobackup.key"
+    private val lock = Any()
+    private val restoreAttemptedInProcess = AtomicBoolean(false)
+
+    private fun backupFile(ctx: Context): File = File(ctx.filesDir, BACKUP_FILE)
+    private fun keyFile(ctx: Context): File = File(ctx.filesDir, KEY_FILE)
+
+    private fun getOrCreateKey(ctx: Context): String {
+        val kf = keyFile(ctx)
+        val existing = runCatching { kf.readText(Charsets.UTF_8).trim() }.getOrNull()
+        if (!existing.isNullOrBlank()) return existing
+        val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+        val generated = bytes.joinToString("") { "%02x".format(it) }
+        runCatching {
+            kf.parentFile?.mkdirs()
+            kf.writeText(generated, Charsets.UTF_8)
+        }
+        return generated
+    }
+
+    fun hasBackup(ctx: Context): Boolean = synchronized(lock) {
+        val f = backupFile(ctx)
+        f.exists() && f.length() > 0L
+    }
+
+    fun saveZipBytes(ctx: Context, zip: ByteArray): Boolean = synchronized(lock) {
+        if (!FxBackupCrypto.isZip(zip)) return@synchronized false
+        val enc = FxBackupCrypto.encrypt(zip, getOrCreateKey(ctx))
+        val target = backupFile(ctx)
+        val tmp = File(target.parentFile, "$BACKUP_FILE.tmp")
+        return@synchronized runCatching {
+            target.parentFile?.mkdirs()
+            tmp.writeBytes(enc)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun saveFromCore(ctx: Context, core: FirefoxCore): Boolean {
+        val zip = core.backupExport() ?: return false
+        return saveZipBytes(ctx, zip)
+    }
+
+    fun restoreZipBytes(ctx: Context): ByteArray? = synchronized(lock) {
+        val f = backupFile(ctx)
+        if (!f.exists() || f.length() <= 0L) return@synchronized null
+        val blob = runCatching { f.readBytes() }.getOrNull() ?: return@synchronized null
+        FxBackupCrypto.decrypt(blob, getOrCreateKey(ctx))
+    }
+
+    fun restoreIfNeeded(ctx: Context, core: FirefoxCore): Boolean {
+        if (Fx.accountCount(ctx) > 0) return false
+        if (!hasBackup(ctx)) return false
+        if (!restoreAttemptedInProcess.compareAndSet(false, true)) return false
+        val zip = restoreZipBytes(ctx) ?: return false
+        val done = core.backupImport(zip)
+        if (done.ok) {
+            Fx.refresh(ctx)
+        }
+        return done.ok
+    }
+
+    /** Clears local auto-backup ONLY when the user explicitly removes the last Firefox account. */
+    fun clear(ctx: Context) = synchronized(lock) {
+        restoreAttemptedInProcess.set(false)
+        runCatching { backupFile(ctx).delete() }
+        Unit
+    }
+}
+
+/** Cached location list from `fxcore` so the Locations UI is never blank on slow/offline start (metadata only; no ping persistence). */
 object FxLocationCache {
     private const val KEY = "locations"
 
@@ -541,8 +678,8 @@ object FxLocationCache {
                 name = o.optString("n"),
                 city = o.optString("t"),
                 recommended = o.optBoolean("r"),
-                pingMs = o.optLong("p", 0L),
-                pingError = o.optString("e", "")
+                pingMs = 0L,
+                pingError = ""
             )
         }
     } catch (_: Exception) {
@@ -558,8 +695,6 @@ object FxLocationCache {
                     .put("n", it.name)
                     .put("t", it.city)
                     .put("r", it.recommended)
-                    .put("p", it.pingMs)
-                    .put("e", it.pingError)
             )
         }
         ctx.getSharedPreferences("fx", Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()

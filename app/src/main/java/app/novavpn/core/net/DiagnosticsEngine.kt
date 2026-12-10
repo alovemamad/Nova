@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.runCatchingCancellable
+import app.novavpn.core.tun.MasqueFallbackLadder
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.SplitTunnelPlanner
 import app.novavpn.core.tun.TunEngineManager
@@ -61,6 +62,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -88,11 +90,15 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.system.measureTimeMillis
@@ -271,6 +277,7 @@ internal fun createProxiedHttpClient(
 class DiagnosticsEngine {
     private val json = Json { ignoreUnknownKeys = true }
     private val activeDiagnosticCalls = Collections.synchronizedSet(mutableSetOf<Call>())
+    private val activeDiagnosticSockets = Collections.synchronizedSet(mutableSetOf<Socket>())
     private val activeSpeedCalls = Collections.synchronizedSet(mutableSetOf<Call>())
     private val blockedSpeedHosts = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -339,6 +346,9 @@ class DiagnosticsEngine {
         synchronized(activeDiagnosticCalls) {
             activeDiagnosticCalls.toList()
         }.forEach { runCatching { it.cancel() } }
+        synchronized(activeDiagnosticSockets) {
+            activeDiagnosticSockets.toList()
+        }.forEach { runCatching { it.close() } }
     }
 
     fun cancelSpeedTest() {
@@ -552,6 +562,7 @@ class DiagnosticsEngine {
 
         val baseCheckOrder = buildList {
             add(DiagnosticCheckId.CORE_HEALTH)
+            add(DiagnosticCheckId.MASQUE_SNI)
             add(DiagnosticCheckId.ROUTING_GEO)
             add(DiagnosticCheckId.DNS_LEAK)
             add(DiagnosticCheckId.IPV6_LEAK)
@@ -692,6 +703,11 @@ class DiagnosticsEngine {
                         runCheck(DiagnosticCheckId.ROUTING_GEO) {
                             val effectiveRoute = if (vpnConnected) runtimeStatus.activeRoute else profile.routeChain
                             runRoutingGeoCheck(profile, appSettings, effectiveRoute, geoRepo, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
+                        }
+                    },
+                    async {
+                        runCheck(DiagnosticCheckId.MASQUE_SNI) {
+                            runMasqueSniCheck(profile, runtimeStatus, vpnConnected, isFa)
                         }
                     },
                     async {
@@ -883,6 +899,7 @@ class DiagnosticsEngine {
                 val effectiveRoute = if (vpnConnected) runtimeStatus.activeRoute else profile.routeChain
                 runRoutingGeoCheck(profile, appSettings, effectiveRoute, geoRepo, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
             }
+            DiagnosticCheckId.MASQUE_SNI -> runMasqueSniCheck(profile, runtimeStatus, vpnConnected, isFa)
             DiagnosticCheckId.DNS_LEAK -> {
                 val (row, safe, summary) = runDnsCheckRow(profile, effectiveProxyPort, effectiveAuth, vpnConnected, isFa)
                 dnsSafe = safe
@@ -1205,6 +1222,88 @@ class DiagnosticsEngine {
             group = DiagnosticGroup.DEVICE,
             fixAction = if (granted) DiagnosticFixAction.NONE else DiagnosticFixAction.MANUAL
         )
+    }
+
+    private suspend fun runMasqueSniCheck(
+        profile: VpnProfile,
+        runtimeStatus: VpnRuntimeStatus,
+        vpnConnected: Boolean,
+        isFa: Boolean
+    ): DiagnosticCheckRow {
+        val t0 = System.currentTimeMillis()
+        if (!MasqueFallbackLadder.usesMasqueLadder(profile.routeChain, profile.aetherProtocol)) {
+            return DiagnosticCheckRow(
+                id = DiagnosticCheckId.MASQUE_SNI,
+                title = checkTitle(DiagnosticCheckId.MASQUE_SNI, isFa),
+                status = DiagnosticCheckStatus.OK,
+                summary = if (isFa) "این پروفایل از MASQUE استفاده نمی‌کند" else "Profile does not use MASQUE",
+                durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                group = DiagnosticGroup.CONNECTION
+            )
+        }
+        val activeMasqueRunning = vpnConnected &&
+            MasqueFallbackLadder.usesMasqueLadder(runtimeStatus.activeRoute, runtimeStatus.activeProtocol)
+        if (activeMasqueRunning) {
+            val activeSni = runtimeStatus.activeSni?.takeIf { it.isNotBlank() }
+                ?: normalizeProfileSniForCheck(profile.masqueSni)
+            return DiagnosticCheckRow(
+                id = DiagnosticCheckId.MASQUE_SNI,
+                title = checkTitle(DiagnosticCheckId.MASQUE_SNI, isFa),
+                status = DiagnosticCheckStatus.OK,
+                summary = if (isFa) "SNI فعال روی اتصال فعلی: $activeSni" else "Active SNI on tunnel: $activeSni",
+                durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                group = DiagnosticGroup.CONNECTION
+            )
+        }
+        if (vpnConnected) {
+            return DiagnosticCheckRow(
+                id = DiagnosticCheckId.MASQUE_SNI,
+                title = checkTitle(DiagnosticCheckId.MASQUE_SNI, isFa),
+                status = DiagnosticCheckStatus.OK,
+                summary = if (isFa) "برای بررسی SNI شبکه، تست را هنگام قطع بودن VPN اجرا کنید" else "Disconnect VPN to test ISP SNI blocking directly",
+                durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                group = DiagnosticGroup.CONNECTION
+            )
+        }
+        val eval = evaluateSniCandidates(
+            currentSni = profile.masqueSni,
+            candidates = VpnProfile.DIAGNOSTIC_SNI_CANDIDATES,
+            perCandidateTimeoutMs = SNI_CANDIDATE_TIMEOUT_MS,
+            totalBudgetMs = SNI_TOTAL_BUDGET_MS,
+            maxConcurrency = SNI_PROBE_CONCURRENCY
+        ) { candidate ->
+            probeTlsSniCandidate(candidate, SNI_CANDIDATE_TIMEOUT_MS.toInt())
+        }
+        val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        return buildSniDiagnosticRow(eval, elapsed, isFa)
+    }
+
+    private suspend fun probeTlsSniCandidate(sni: String, timeoutMs: Int): Boolean = withContext(Dispatchers.IO) {
+        val rawSocket = Socket()
+        activeDiagnosticSockets.add(rawSocket)
+        var sslSocket: SSLSocket? = null
+        try {
+            rawSocket.soTimeout = timeoutMs
+            rawSocket.connect(InetSocketAddress("162.159.193.1", 443), timeoutMs)
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val wrapped = factory.createSocket(rawSocket, sni, 443, true) as SSLSocket
+            sslSocket = wrapped
+            wrapped.soTimeout = timeoutMs
+            val params = wrapped.sslParameters
+            params.serverNames = listOf(SNIHostName(sni))
+            params.applicationProtocols = arrayOf("h2", "http/1.1")
+            wrapped.sslParameters = params
+            wrapped.startHandshake()
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        } finally {
+            activeDiagnosticSockets.remove(rawSocket)
+            runCatching { sslSocket?.close() }
+            runCatching { rawSocket.close() }
+        }
     }
 
     private fun runNotificationsCheck(context: Context?, isFa: Boolean): DiagnosticCheckRow {
@@ -2531,9 +2630,162 @@ class DiagnosticsEngine {
             "https://httpbin.org/post"
         )
 
+        const val SNI_CANDIDATE_TIMEOUT_MS = 4_000L
+        const val SNI_TOTAL_BUDGET_MS = 25_000L
+        const val SNI_PROBE_CONCURRENCY = 3
+
+        internal fun normalizeProfileSniForCheck(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            return if (trimmed.isEmpty() || trimmed.equals(VpnProfile.AUTO_MASQUE_SNI, ignoreCase = true)) {
+                VpnProfile.DEFAULT_MASQUE_SNI
+            } else {
+                trimmed
+            }
+        }
+
+        internal data class SniCandidateProbeOutcome(
+            val sni: String,
+            val reachable: Boolean,
+            val durationMs: Long
+        )
+
+        internal data class SniEvaluationResult(
+            val currentSni: String,
+            val currentReachable: Boolean,
+            val workingFallbackSni: String?,
+            val testedOutcomes: List<SniCandidateProbeOutcome>
+        )
+
+        internal suspend fun evaluateSniCandidates(
+            currentSni: String?,
+            candidates: List<String> = VpnProfile.DIAGNOSTIC_SNI_CANDIDATES,
+            perCandidateTimeoutMs: Long = SNI_CANDIDATE_TIMEOUT_MS,
+            totalBudgetMs: Long = SNI_TOTAL_BUDGET_MS,
+            maxConcurrency: Int = SNI_PROBE_CONCURRENCY,
+            probeCandidate: suspend (String) -> Boolean
+        ): SniEvaluationResult {
+            val normalizedCurrent = normalizeProfileSniForCheck(currentSni)
+            val ordered = buildList {
+                add(normalizedCurrent)
+                candidates.forEach { candidate ->
+                    val trimmed = candidate.trim()
+                    if (trimmed.isNotEmpty() && none { it.equals(trimmed, ignoreCase = true) }) {
+                        add(trimmed)
+                    }
+                }
+            }
+            val outcomes = ConcurrentHashMap<String, SniCandidateProbeOutcome>()
+            val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+            withTimeoutOrNull(totalBudgetMs) {
+                coroutineScope {
+                    ordered.map { sni ->
+                        async {
+                            semaphore.withPermit {
+                                val t0 = System.currentTimeMillis()
+                                val ok = withTimeoutOrNull(perCandidateTimeoutMs) {
+                                    probeCandidate(sni)
+                                } ?: false
+                                val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                outcomes[sni] = SniCandidateProbeOutcome(sni, ok, ms)
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            val orderedOutcomes = ordered.map { sni ->
+                outcomes[sni] ?: SniCandidateProbeOutcome(sni, reachable = false, durationMs = perCandidateTimeoutMs)
+            }
+            val currentReachable = orderedOutcomes.firstOrNull {
+                it.sni.equals(normalizedCurrent, ignoreCase = true)
+            }?.reachable == true
+            val workingFallback = if (currentReachable) {
+                null
+            } else {
+                orderedOutcomes.firstOrNull {
+                    !it.sni.equals(normalizedCurrent, ignoreCase = true) && it.reachable
+                }?.sni
+            }
+            return SniEvaluationResult(
+                currentSni = normalizedCurrent,
+                currentReachable = currentReachable,
+                workingFallbackSni = workingFallback,
+                testedOutcomes = orderedOutcomes
+            )
+        }
+
+        internal fun buildSniDiagnosticRow(
+            evaluation: SniEvaluationResult,
+            totalDurationMs: Long,
+            isFa: Boolean
+        ): DiagnosticCheckRow {
+            val detailLines = evaluation.testedOutcomes.joinToString("\n") { item ->
+                val stateLabel = if (item.reachable) "OK" else "BLOCKED"
+                "• ${item.sni}: $stateLabel (${item.durationMs}ms)"
+            }
+            return when {
+                evaluation.currentReachable -> DiagnosticCheckRow(
+                    id = DiagnosticCheckId.MASQUE_SNI,
+                    title = checkTitle(DiagnosticCheckId.MASQUE_SNI, isFa),
+                    status = DiagnosticCheckStatus.OK,
+                    summary = if (isFa) {
+                        "SNI فعلی (${evaluation.currentSni}) روی این شبکه باز است"
+                    } else {
+                        "Current SNI (${evaluation.currentSni}) is reachable"
+                    },
+                    durationMs = totalDurationMs,
+                    details = detailLines,
+                    group = DiagnosticGroup.CONNECTION,
+                    fixAction = DiagnosticFixAction.NONE
+                )
+                evaluation.workingFallbackSni != null -> DiagnosticCheckRow(
+                    id = DiagnosticCheckId.MASQUE_SNI,
+                    title = checkTitle(DiagnosticCheckId.MASQUE_SNI, isFa),
+                    status = DiagnosticCheckStatus.FAIL,
+                    summary = if (isFa) "SNI روی این شبکه مسدود است" else "SNI is blocked on this network",
+                    explanation = if (isFa) {
+                        "بررسی TLS نشان داد «${evaluation.currentSni}» مسدود است، اما «${evaluation.workingFallbackSni}» روی این شبکه بدون خطا برقرار شد."
+                    } else {
+                        "TLS SNI probe with '${evaluation.currentSni}' failed, while '${evaluation.workingFallbackSni}' works on this network."
+                    },
+                    suggestedFix = if (isFa) {
+                        "SNI پروفایل به ${evaluation.workingFallbackSni} تغییر داده شود."
+                    } else {
+                        "Replace blocked SNI with ${evaluation.workingFallbackSni}."
+                    },
+                    durationMs = totalDurationMs,
+                    details = detailLines,
+                    group = DiagnosticGroup.CONNECTION,
+                    fixAction = DiagnosticFixAction.REPLACE_BLOCKED_SNI,
+                    fixValue = evaluation.workingFallbackSni
+                )
+                else -> DiagnosticCheckRow(
+                    id = DiagnosticCheckId.MASQUE_SNI,
+                    title = checkTitle(DiagnosticCheckId.MASQUE_SNI, isFa),
+                    status = DiagnosticCheckStatus.FAIL,
+                    summary = if (isFa) "نیاز به اقدام دستی" else "Manual action needed",
+                    explanation = if (isFa) {
+                        "هیچ‌یک از SNIهای کاندیدا روی این شبکه پاسخ ندادند. مقدار پیش‌فرض (${VpnProfile.DEFAULT_MASQUE_SNI}) حفظ می‌شود."
+                    } else {
+                        "None of the SNI candidates responded on this network. Keeping default SNI (${VpnProfile.DEFAULT_MASQUE_SNI})."
+                    },
+                    suggestedFix = if (isFa) {
+                        "SNI سفارشی دیگری در پروفایل وارد کنید یا از مسیرهای Psiphon / Tor استفاده کنید."
+                    } else {
+                        "Enter a different custom SNI or switch to Psiphon / Tor routes."
+                    },
+                    durationMs = totalDurationMs,
+                    details = detailLines,
+                    group = DiagnosticGroup.CONNECTION,
+                    fixAction = DiagnosticFixAction.MANUAL,
+                    fixValue = null
+                )
+            }
+        }
+
         internal fun groupForCheck(id: DiagnosticCheckId): DiagnosticGroup = when (id) {
             DiagnosticCheckId.ENVIRONMENT,
             DiagnosticCheckId.CORE_HEALTH,
+            DiagnosticCheckId.MASQUE_SNI,
             DiagnosticCheckId.EXIT_IP,
             DiagnosticCheckId.MTU_PROBE -> DiagnosticGroup.CONNECTION
             DiagnosticCheckId.ROUTING_GEO -> DiagnosticGroup.ROUTING_GEO
@@ -2645,6 +2897,7 @@ class DiagnosticsEngine {
         internal fun checkTitle(id: DiagnosticCheckId, isFa: Boolean): String = when (id) {
             DiagnosticCheckId.ENVIRONMENT -> if (isFa) "محیط و مجوزها" else "Environment & Permissions"
             DiagnosticCheckId.CORE_HEALTH -> if (isFa) "اتصال و هسته" else "Connection & Core"
+            DiagnosticCheckId.MASQUE_SNI -> if (isFa) "بررسی مسدودیت SNI" else "MASQUE SNI Reachability"
             DiagnosticCheckId.ROUTING_GEO -> if (isFa) "مسیریابی و فایل Geo" else "Routing & Geo Rules"
             DiagnosticCheckId.EXIT_IP -> if (isFa) "آی‌پی و کشور خروجی" else "Exit IP & Location"
             DiagnosticCheckId.DNS_LEAK -> if (isFa) "بررسی نشت و سرعت DNS" else "DNS Leak & Timing"

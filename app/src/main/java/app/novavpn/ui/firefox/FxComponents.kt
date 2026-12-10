@@ -313,13 +313,16 @@ fun UrlButton(title: String, host: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun FxUsageCard(list: List<FxAccountInfo>) {
+fun FxUsageCard(
+    list: List<FxAccountInfo>,
+    refreshKey: Int = 0
+) {
     val ctx = LocalContext.current
     val look = LocalGlassLook.current
     var daysCount by remember { mutableIntStateOf(7) }
     var selectedAccId by remember { mutableStateOf<String?>(null) }
 
-    val usageList = remember(daysCount, selectedAccId) {
+    val usageList = remember(daysCount, selectedAccId, refreshKey) {
         FxUsage.daily(ctx, selectedAccId, daysCount)
     }
     val totalBytes = remember(usageList) { usageList.sumOf { it.bytes } }

@@ -418,6 +418,7 @@
     <string name="diag_fix_enforce_ipv6_drop">مسدودسازی IPv6 در TUN</string>
     <string name="diag_fix_set_mtu">تنظیم MTU روی %1$d</string>
     <string name="diag_fix_clear_gateway">پاکسازی کش و اتصال مجدد</string>
+    <string name="diag_fix_replace_sni">جایگزینی SNI با %1$s</string>
     <string name="diag_fix_battery">درخواست معافیت باتری</string>
     <string name="diag_fix_notifications">فعال‌سازی اعلان</string>
     <string name="diag_fix_open_vpn_settings">تنظیمات VPN</string>
@@ -712,7 +713,6 @@
     <string name="fx_ping_row">Ping</string>
     <string name="fx_locations_title">لوکیشن سرورها</string>
     <string name="fx_shortcut_desc">مدیریت اتصال Firefox VPN، لوکیشن سرورها و اکانت‌ها</string>
-    <string name="fx_core_credit">هسته: arman-vpn-client از armanlife (GPL-3.0)</string>
     <string name="fx_server">سرور</string>
     <string name="fx_mode_auto">خودکار</string>
     <string name="fx_mode_fast">سریع</string>
@@ -820,5 +820,16 @@
     <string name="fx_usage_peak">بیشترین %1$s</string>
     <string name="fx_usage_empty">هنوز مصرفی ثبت نشده. مصرف وقتی شمرده می‌شود که Nova با Firefox VPN وصل است.</string>
     <string name="fx_usage_note">مصرف از روی حجم باقی‌مانده هر اکانت حساب می‌شود؛ مصرف دستگاه‌های دیگر هم وقتی Nova تغییر را ببیند در نمودار می‌آید.</string>
+    <string name="fx_profile_open_desc">حساب‌ها و تنظیمات فایرفاکس</string>
+    <string name="fx_screen_back">بازگشت</string>
+    <string name="fx_acc_section_accounts">حساب‌ها</string>
+    <string name="fx_acc_section_signin">ورود / افزودن حساب</string>
+    <string name="fx_acc_section_connection">تنظیمات اتصال</string>
+    <string name="fx_acc_section_usage_alert">مصرف و هشدار</string>
+    <string name="fx_acc_section_backup">پشتیبان‌گیری</string>
+    <string name="fx_last_ping_just_now">آخرین تست: همین الان</string>
+    <string name="fx_last_ping_minutes_ago">آخرین تست: %1$d دقیقه پیش</string>
+    <string name="fx_last_ping_hours_ago">آخرین تست: %1$d ساعت پیش</string>
+    <string name="fx_accounts_cached_notice">فعلاً دسترسی به سرور موزیلا برقرار نشد؛ حساب‌های ذخیره‌شده نمایش داده می‌شوند.</string>
     <string name="prof_ip_version">نسخه IP</string>
 </resources>

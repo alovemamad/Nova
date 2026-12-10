@@ -16,10 +16,14 @@ import app.novavpn.ServiceLocator
 import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.net.SharedHttpClient
+import app.novavpn.core.tun.LearnedComboPolicy
+import app.novavpn.core.tun.MasqueAttemptSpec
+import app.novavpn.core.tun.MasqueFallbackLadder
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.GeoDiagnosticsState
 import app.novavpn.data.store.GeoResourceRepository
@@ -1420,6 +1424,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             _diagnosticReport.value = _diagnosticReport.value.copy(safeFixAppliedNote = note)
             _uiMessage.value = note
             val idsToRefresh = listOf(
+                DiagnosticCheckId.MASQUE_SNI,
                 DiagnosticCheckId.ROUTING_GEO,
                 DiagnosticCheckId.DNS_LEAK,
                 DiagnosticCheckId.IPV6_LEAK,
@@ -1481,6 +1486,24 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 settingsRepo.saveProfile(updated, setActive = true)
                 if (action == DiagnosticFixAction.APPLY_IRAN_DAT_PRESET) {
                     runCatching { geoResourceRepo.compileRulesForProfile(updated) }
+                }
+                if (action == DiagnosticFixAction.REPLACE_BLOCKED_SNI) {
+                    val networkOpKey = runCatching { ConnectivityHelper.currentNetworkOperatorKey(appCtx) }.getOrNull().orEmpty()
+                    if (networkOpKey.isNotBlank()) {
+                        settingsRepo.updateSettings { s ->
+                            val nextCombos = LearnedComboPolicy.recordSuccess(
+                                existing = s.learnedMasqueCombos,
+                                networkOperatorKey = networkOpKey,
+                                spec = MasqueAttemptSpec(
+                                    sni = updated.masqueSni,
+                                    masqueOverH2 = updated.masqueOverH2,
+                                    ipVersion = MasqueFallbackLadder.baseIpVersion(updated)
+                                ),
+                                nowMs = System.currentTimeMillis()
+                            )
+                            s.copy(learnedMasqueCombos = nextCombos)
+                        }
+                    }
                 }
                 LogRepository.i("DiagnosticsFix", desc)
                 SingleFixApplyOutcome(true, desc)
@@ -1793,7 +1816,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 DiagnosticFixAction.ENFORCE_IPV6_DROP,
                 DiagnosticFixAction.SWITCH_DNS_DOH,
                 DiagnosticFixAction.APPLY_PROBED_MTU,
-                DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT
+                DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT,
+                DiagnosticFixAction.REPLACE_BLOCKED_SNI
             )
 
         internal fun applyProfileFixForFinding(
@@ -1840,6 +1864,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     "مقدار MTU پروفایل به $parsedMtu تغییر یافت."
                 } else {
                     "Updated profile MTU to $parsedMtu."
+                }
+                updated to msg
+            }
+            DiagnosticFixAction.REPLACE_BLOCKED_SNI -> {
+                val newSni = fixValue?.trim()?.takeIf { it.isNotEmpty() } ?: VpnProfile.DEFAULT_MASQUE_SNI
+                val updated = profile.copy(masqueSni = newSni)
+                val msg = if (isFa) {
+                    "SNI فعال برای این شبکه: $newSni — جایگزین شد"
+                } else {
+                    "Active SNI for this network: $newSni — replaced"
                 }
                 updated to msg
             }

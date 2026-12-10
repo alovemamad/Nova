@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +45,7 @@ import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxLocation
 import app.novavpn.core.firefox.FxLocationCache
 import app.novavpn.core.firefox.FxPingEvent
+import app.novavpn.core.firefox.FxPingStore
 import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
@@ -54,6 +58,7 @@ import app.novavpn.ui.theme.countryCodeToFlag
 import app.novavpn.ui.theme.fmtDigits
 import com.example.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -62,12 +67,15 @@ fun FxLocationsSection(
     fxSettings: FirefoxSettings,
     isFirefoxActive: Boolean,
     onUpdate: ((FirefoxSettings) -> FirefoxSettings) -> Unit,
-    onApplyAndReconnect: (FirefoxSettings) -> Unit
+    onApplyAndReconnect: (FirefoxSettings) -> Unit,
+    embeddedInModal: Boolean = false
 ) {
     val ctx = LocalContext.current
     val look = LocalGlassLook.current
     val scope = rememberCoroutineScope()
     val directFallback by Fx.lastManagementDirectFallback.collectAsStateWithLifecycle()
+    val pingsMap by FxPingStore.pings.collectAsStateWithLifecycle()
+    val lastTestedAtMs by FxPingStore.lastTestedAtMs.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
     var locations by remember { mutableStateOf(FxLocationCache.load(ctx)) }
@@ -75,7 +83,17 @@ fun FxLocationsSection(
     var errorText by remember { mutableStateOf<String?>(null) }
     var pingingAll by remember { mutableStateOf(false) }
     var pingingCode by remember { mutableStateOf<String?>(null) }
-    var reloadNonce by remember { mutableStateOf(0) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(lastTestedAtMs) {
+        if (lastTestedAtMs == null) return@LaunchedEffect
+        nowMs = System.currentTimeMillis()
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     LaunchedEffect(fxSettings.viaAether, reloadNonce) {
         loading = true
@@ -92,8 +110,12 @@ fun FxLocationsSection(
         loading = false
     }
 
-    val filtered = remember(locations, query) {
-        locations
+    val displayLocations = remember(locations, pingsMap) {
+        FxPingStore.applyToLocations(locations)
+    }
+
+    val filtered = remember(displayLocations, query) {
+        displayLocations
             .sortedWith(
                 compareBy<FxLocation>(
                     { if (it.recommended) 0 else 1 },
@@ -108,17 +130,6 @@ fun FxLocationsSection(
                     it.code.contains(query, ignoreCase = true) ||
                     it.city.contains(query, ignoreCase = true)
             }
-    }
-
-    fun applyLivePingLocation(updatedLoc: FxLocation) {
-        val current = locations.toMutableList()
-        val idx = current.indexOfFirst { it.code.equals(updatedLoc.code, ignoreCase = true) }
-        if (idx >= 0) {
-            current[idx] = updatedLoc
-        } else {
-            current.add(updatedLoc)
-        }
-        locations = current
     }
 
     fun startPing(codes: List<String>?) {
@@ -136,16 +147,13 @@ fun FxLocationsSection(
                     when (ev) {
                         is FxPingEvent.Start -> Unit
                         is FxPingEvent.Location -> {
-                            scope.launch(Dispatchers.Main) {
-                                applyLivePingLocation(ev.location)
-                            }
+                            FxPingStore.recordLocationResult(ev.location)
+                            nowMs = System.currentTimeMillis()
                         }
                         is FxPingEvent.Result -> {
-                            scope.launch(Dispatchers.Main) {
-                                if (ev.locations.isNotEmpty()) {
-                                    locations = mergeLocationResults(locations, ev.locations)
-                                    FxLocationCache.save(ctx, locations)
-                                }
+                            if (ev.locations.isNotEmpty()) {
+                                FxPingStore.recordBatch(ev.locations)
+                                nowMs = System.currentTimeMillis()
                             }
                         }
                         is FxPingEvent.Error -> {
@@ -159,20 +167,16 @@ fun FxLocationsSection(
                 pingingCode = null
                 if (!ok && !streamErr.isNullOrBlank()) {
                     errorText = streamErr
-                } else if (ok) {
-                    FxLocationCache.save(ctx, locations)
                 }
             }
         }
     }
 
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("fx_locations_card")
-    ) {
+    val contentColumn: @Composable () -> Unit = {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .then(if (embeddedInModal) Modifier.fillMaxWidth() else Modifier.padding(16.dp))
+                .testTag("fx_locations_content"),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -180,12 +184,40 @@ fun FxLocationsSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(R.string.fx_locations_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = look.accent
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    if (!embeddedInModal) {
+                        Text(
+                            text = stringResource(R.string.fx_locations_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = look.accent
+                        )
+                    }
+                    lastTestedAtMs?.let { testedAt ->
+                        val diffMs = (nowMs - testedAt).coerceAtLeast(0L)
+                        val label = when {
+                            diffMs < 60_000L -> stringResource(R.string.fx_last_ping_just_now)
+                            diffMs < 3_600_000L -> fmtDigits(
+                                stringResource(
+                                    R.string.fx_last_ping_minutes_ago,
+                                    (diffMs / 60_000L).toInt().coerceAtLeast(1)
+                                )
+                            )
+                            else -> fmtDigits(
+                                stringResource(
+                                    R.string.fx_last_ping_hours_ago,
+                                    (diffMs / 3_600_000L).toInt().coerceAtLeast(1)
+                                )
+                            )
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = look.textMuted,
+                            modifier = Modifier.testTag("fx_last_ping_timestamp")
+                        )
+                    }
+                }
                 GlassCapsuleButton(
                     text = stringResource(if (pingingAll) R.string.fx_step_working else R.string.fx_ping_all),
                     icon = GlassIcons.Bolt,
@@ -267,7 +299,7 @@ fun FxLocationsSection(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp),
+                        .heightIn(max = if (embeddedInModal) 360.dp else 320.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(filtered, key = { it.code }) { loc ->
@@ -305,6 +337,18 @@ fun FxLocationsSection(
             }
         }
     }
+
+    if (embeddedInModal) {
+        contentColumn()
+    } else {
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("fx_locations_card")
+        ) {
+            contentColumn()
+        }
+    }
 }
 
 @Composable
@@ -326,6 +370,7 @@ private fun FxLocationRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) look.accent.copy(alpha = 0.16f) else Color.Transparent)
             .clickable(onClick = onSelect)
@@ -387,7 +432,7 @@ private fun FxLocationRow(
             GlassCircleButton(
                 icon = GlassIcons.Speed,
                 contentDescription = stringResource(R.string.fx_ping_row),
-                size = 36.dp,
+                size = 48.dp,
                 onClick = onPing,
                 modifier = Modifier.testTag("fx_ping_row_${location.code}")
             )
@@ -402,16 +447,4 @@ private fun FxLocationRow(
             )
         }
     }
-}
-
-private fun mergeLocationResults(
-    existing: List<FxLocation>,
-    updates: List<FxLocation>
-): List<FxLocation> {
-    if (existing.isEmpty()) return updates
-    val byCode = existing.associateBy { it.code.uppercase() }.toMutableMap()
-    updates.forEach { loc ->
-        byCode[loc.code.uppercase()] = loc
-    }
-    return byCode.values.toList()
 }

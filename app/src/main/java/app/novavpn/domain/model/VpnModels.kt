@@ -286,17 +286,22 @@ data class VpnProfile(
         get() = !requiresCountry || id == PRESET_AETHER_ID
 
     companion object {
-        const val DEFAULT_MASQUE_SNI = "auto"
+        const val CHATGPT_MASQUE_SNI = "chatgpt.com"
+        const val DEFAULT_MASQUE_SNI = CHATGPT_MASQUE_SNI
+        const val AUTO_MASQUE_SNI = "auto"
         const val BASE_MASQUE_SNI = "base"
         const val LEGACY_DEFAULT_SNI = "www.cloudflare.com"
-        const val CHATGPT_MASQUE_SNI = "chatgpt.com"
         const val ALT_MASQUE_SNI = "consumer-masque.cloudflareclient.com"
-        val DEFAULT_SNI_FALLBACK_LIST = listOf(
-            DEFAULT_MASQUE_SNI,
-            BASE_MASQUE_SNI,
-            ALT_MASQUE_SNI,
-            CHATGPT_MASQUE_SNI
+        val DIAGNOSTIC_SNI_CANDIDATES = listOf(
+            "chatgpt.com",
+            "www.cloudflare.com",
+            "discord.com",
+            "spotify.com",
+            "cloudflare.com",
+            "cloudflareaccess.com",
+            "one.one.one.one"
         )
+        val DEFAULT_SNI_FALLBACK_LIST = DIAGNOSTIC_SNI_CANDIDATES
         const val DEFAULT_VALIDATE_SECS = 8
         /** Value shipped in v1.0.5 and persisted for existing users; migrated to [DEFAULT_VALIDATE_SECS]. */
         const val LEGACY_VALIDATE_SECS = 5
@@ -497,6 +502,7 @@ enum class DiagnosticFixAction {
     EXPLAIN_MISSING_BINARY,
     APPLY_PROBED_MTU,
     CLEAR_STALE_GATEWAY_RECONNECT,
+    REPLACE_BLOCKED_SNI,
     MANUAL
 }
 
@@ -509,6 +515,7 @@ enum class BufferbloatGrade {
 enum class DiagnosticCheckId {
     ENVIRONMENT,
     CORE_HEALTH,
+    MASQUE_SNI,
     ROUTING_GEO,
     EXIT_IP,
     DNS_LEAK,

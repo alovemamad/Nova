@@ -1,0 +1,54 @@
+PROMPT FOR GOOGLE AI STUDIO (Gemini) — Nova VPN (alovemamad/Nova), PART 1 of 2: code changes.
+HOW YOU (Gemini) MUST WORK in this repository:
+ - You cannot run Gradle. So be extra careful that every edit compiles: check imports, names, signatures and every call site of anything you rename; read the files first. Do not leave duplicate top-level declarations (an earlier build failed because the same private/public function existed in two files of the same package).
+ - You cannot delete files. If something must go away, remove its content/usages and leave an empty/neutral file (a file with only a package line or a comment), never leave broken references.
+ - Do not touch binaries (.so, .aar, .png, .jar). Do not touch app/version.properties and CI unless told.
+ - Output complete changed files (no "..." placeholders). Keep changes minimal and focused on the items below.
+ - Where the text below says "run tests" or "build", just reason carefully instead; write the unit tests anyway.
+RULES: UI text Persian (+English strings.xml), technical terms stay English (SNI, ping, SOCKS5, Aether, Firefox, MASQUE, HTTP/2). Do not invent personal names. Keep the "unofficial, not affiliated with Mozilla" notice.
+
+=====================================================================
+1) DIAGNOSTICS: repair a blocked SNI automatically
+=====================================================================
+In the Diagnostics screen (DiagnosticsEngine + its "fix" actions) add an SNI check:
+ - Probe MASQUE/Aether reachability with the profile's current SNI. If it fails while another SNI works on the CURRENT network, the check reports "SNI روی این شبکه مسدود است" and the Fix action replaces the profile's masque SNI with the best working one.
+ - Candidates, in this order: chatgpt.com, www.cloudflare.com, discord.com, spotify.com, cloudflare.com, cloudflareaccess.com, one.one.one.one (the same list Aether 2.4.8 tests with --masque-sni-list). Reuse AetherCommandBuilder / the Aether `--masque-sni auto` mechanism if it can report the winner (run Aether with `--masque-sni-list` and read the "[sni] ... using: <name>" log line); otherwise run a short real HTTP/2 probe per candidate through the existing probe helpers. Limit: 4 s per candidate, 3 in parallel, total <= 25 s, cancellable.
+ - Save the winner into the profile (or a per-network "last good SNI" cache keyed by the existing network identity) and show a Persian result: "SNI فعال برای این شبکه: <name> — جایگزین شد".
+ - DEFAULT SNI for every new profile and for "auto" fallback when nothing passes: chatgpt.com (make sure AetherCommandBuilder, profile defaults, import codec and settings all agree; keep --masque-sni auto as the runtime mode, chatgpt.com as the fixed default value).
+ - Unit-test the candidate selection with fake probe results (first working wins; none works -> chatgpt.com kept and "نیاز به اقدام دستی" shown).
+
+=====================================================================
+2) FIREFOX SCREEN REORGANIZATION
+=====================================================================
+Main Firefox screen (bottom-bar tab) must be clean and minimal:
+ - A big Connect / Disconnect button (state text in Persian below it).
+ - Under it a "Location" button/card showing the CURRENTLY CONNECTED country (flag emoji or flag image + country name; if not connected show the selected country/mode, e.g. "سریع‌ترین") with the flag displayed under/next to the button as the user described: "دکمه لوکیشن با کشوری که وصلم بهش و پرچم اون کشور زیرش". Tapping it opens the locations list (with ping).
+ - A small profile-style icon (person icon) in the TOP-RIGHT (top-start in RTL layouts: keep it visually top-right in Persian UI as the user asked; use the existing RTL handling) of the screen. Tapping it opens the "حساب Firefox" screen.
+ - Everything about login and accounts moves to that account screen: sign-in (e-mail, captcha, code flows), accounts list (enable/disable, order, refresh, remove, sign in again), backup export/import, AND all Firefox settings (mode, country default, transport, IP version, "via Aether", usage alert percent, account switch threshold, quota/usage). Organize the account screen in compact, titled, collapsible cards: «حساب‌ها», «ورود / افزودن حساب», «تنظیمات اتصال», «مصرف و هشدار», «پشتیبان‌گیری». Compact spacing, no giant cards. Back arrow returns to the Firefox main screen.
+ - Remove those sections from the main Firefox screen (no duplicates).
+ - The last section at the bottom of the account/settings UI shows the text from string `fx_core_credit` ("هسته: arman-vpn-client از armanlife (GPL-3.0)" / "Core: arman-vpn-client by armanlife (GPL-3.0)"). DELETE this text (the string and every usage) from the app UI, both languages. (Attribution stays in README / NOTICE.md / THIRD_PARTY_LICENSES, see item 6.)
+
+=====================================================================
+3) FIREFOX ACCOUNTS MUST NOT BE FORGOTTEN
+=====================================================================
+Problem: sometimes the account drops out and the user has to log in again. Required behavior:
+ - An account is removed ONLY when the user taps Remove. Never auto-delete on sign-in errors, token expiry, quota errors, network errors, core restarts, app updates or data-dir hand-off between management/session cores.
+ - Persist the Firefox data dir (accounts, local-api token) in a place that survives app updates and process death (filesDir/firefox is fine; make sure nothing wipes it: check Fx.prepareForSession, Fx.clearSessionAndRelease, migration code, "clear data" helpers, the old profile-migration code from the separate-section refactor, and any `deleteRecursively` on that folder). Add a small encrypted backup copy (existing backup export format) auto-written after each successful sign-in or account change, and auto-restored if the data dir is found empty while the backup exists.
+ - When the core reports an account as signed out / needs re-auth (status "sign_in" or account status needs_login), keep the account in the list with a badge «نیاز به ورود مجدد» and a one-tap "ورود مجدد" action which opens the sign-in flow prefilled with that e-mail (password prompt only if the core asks for it). Try silent re-login first via the core's "sign in again" API (the arman core already logs "account signed in again"); only ask the user when the core says so (password / email code / captcha / totp).
+ - Add a unit/instrumentation-free test for the repository/state logic: a failed refresh never removes the account.
+
+=====================================================================
+4) DAILY USAGE DOES NOT WORK
+=====================================================================
+The "مصرف روزانه" (daily usage) in the Firefox section shows nothing/zero (FxUsage + FxComponents todayBytes). Fix:
+ - Use the core's own daily counters: GET /api/usage (usage.json, per local day, {up,down} for VPN and direct; see arman-vpn-client core/internal/service/usage.go) while a Firefox session or management core is running; show today's VPN bytes (up+down) and the last 7 days list.
+ - Also count the Firefox session's bytes in Nova's own StatsRepository daily usage, so the main Stats screen includes Firefox sessions (check that the Firefox session feeds the same traffic sampler as normal profiles).
+ - FxUsage.record(...) must be called on a timer (every 60 s while connected, and when the account screen opens) not only once at "core ready"; handle quota fields correctly (see parseAccounts / FirefoxCore.kt ~line 908 `usage` object; verify field names against the real /api/accounts JSON of the core, don't guess).
+ - Low-data alert uses alertPercent from FirefoxSettings. Persian formatting via fmtDigits.
+ - Test the usage parsing with sample JSON.
+
+=====================================================================
+5) PING RESULTS MUST NOT DISAPPEAR
+=====================================================================
+Now, leaving the locations screen clears the pings. Required: keep the last ping results (per country code: ms, error, timestamp) in a process-wide holder (e.g. `object FxPingStore` with StateFlow, or in the existing Fx/ServiceLocator singleton) that survives navigation and screen recreation. They are replaced only when the user taps "تست مجدد" (all or single row) and are lost only when the app process is closed. Show a subtle "آخرین تست: X دقیقه پیش" label. Do not persist to disk. Do not auto-clear on tab changes, sign-in, or connect/disconnect (but a new full test replaces them). If locations are refetched, merge: keep old ping values for codes that still exist.
+

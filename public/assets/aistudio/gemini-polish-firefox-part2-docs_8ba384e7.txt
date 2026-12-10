@@ -1,0 +1,42 @@
+PROMPT FOR GOOGLE AI STUDIO (Gemini) — Nova VPN (alovemamad/Nova), PART 2 of 2: README + NOTICE (documentation only, no Kotlin changes).
+HOW YOU (Gemini) MUST WORK:
+ - You cannot download files and must NEVER write license texts from memory. So you do NOT create LICENSE or THIRD_PARTY_LICENSES/*: the owner adds the official texts himself with a script (scripts/fetch-licenses.sh, which you DO create, see 6b).
+ - You cannot delete files. Edit README.md and NOTICE.md in place (full new content).
+ - Do not invent personal or organization names.
+
+=====================================================================
+6) README, LICENSES (GitHub page)
+=====================================================================
+6a) README.md — rewrite, SHORT, Persian (technical terms English), following this document-style structure (use plain Markdown; the "═" lines can be `---` separators; keep it compact, no giant paragraphs):
+   - Cover block: project name (Nova VPN), subtitle (کلاینت VPN اندروید), "عنوان: Nova VPN — کلاینت VPN و پروکسی محلی اندروید", "تهیه‌کننده: alovemamad", "نسخه: <read from app/version.properties>", "وضعیت: نهایی", "تاریخ: use the date of the latest release/commit, Persian calendar optional". Do NOT make up an organization or person names; omit "سازمان/واحد" fields that have no real value.
+   - فهرست مطالب (a short real table of contents with links to the section anchors; no page numbers).
+   - ۱. مقدمه
+   - ۲. معرفی / کلیات: ۲-۱ هدف، ۲-۲ دامنه کاربرد، ۲-۳ تعاریف و اصطلاحات (a few lines each)
+   - ۳. بخش اصلی: ۳-۱ ویژگی‌ها، ۳-۲ مسیرها و پروتکل‌ها (Aether, Psiphon, Tor, Firefox), ۳-۳ نصب و دانلود
+   - ۴. جزئیات فنی: ۴-۱ معماری (keep the short ASCII traffic-flow diagram, update: Firefox is its own section, no longer a profile route; remove FIREFOX/AETHER_FIREFOX from the routes list), ۴-۲ موتورهای TUN، ۴-۳ ساخت از سورس
+   - ۵. نتایج / یافته‌ها (status/limits as brief bullets, can be merged into 6 if empty)
+   - ۶. نتیجه‌گیری: ۶-۱ جمع‌بندی، ۶-۲ پیشنهادات، ۶-۳ محدودیت‌ها (include "غیررسمی و غیروابسته به Mozilla" notice)
+   - پیوست‌ها (changelog link, NOTICE link)
+   - منابع و مراجع: a real Markdown TABLE, exactly these columns: ردیف | نام جزء | نقش | پیوند | مجوز, with these 7 rows (these licenses are given by the owner; keep them as listed, and add a note "مجوزها را مطابق مخزن اصلی هر پروژه بررسی کنید"):
+       ۱ Aether (CluvexStudio; Nova builds the clubapp8/Aether fork) | موتور اصلی مورد استفاده در تمام مسیرها | https://github.com/CluvexStudio/Aether | AGPL-3.0
+       ۲ sing-box (libbox) | موتور پیش‌فرض TUN (پشته gVisor) | https://github.com/SagerNet/sing-box | GPL-3.0 با شرایط تکمیلی
+       ۳ Psiphon (psiphon-tunnel-core) | مسیر دور زدن سانسور | https://github.com/Psiphon-Labs/psiphon-tunnel-core | GPL-3.0
+       ۴ Tor | مسیر مسیریابی پیازی (Onion) | https://www.torproject.org | BSD-3-Clause
+       ۵ Lyrebird | انتقال‌دهنده‌های قابل اتصال Tor (obfs4، webtunnel) | https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird | BSD-3-Clause
+       ۶ Firefox VPN core (arman-vpn-client توسط armanlife، با استفاده از سرورهای Mozilla) | مسیر Firefox VPN | https://github.com/armanlife/arman-vpn-client | GPL-3.0
+       ۷ hev-socks5-tunnel | موتور جایگزین TUN → SOCKS5 | https://github.com/heiher/hev-socks5-tunnel | MIT
+     Keep also (shorter) credit for the Extensions Store rule sources and fonts/UI libs if they exist in the current README (one extra table "سایر مراجع").
+   - At the TOP of the README (directly under the title) add a one-line license badge/notice: «مجوز: AGPL-3.0-or-later — شامل کل برنامه Nova (جزئیات در LICENSE و بخش منابع)».
+   - Remove any "Generated from google-gemini/aistudio-repository-template" text from README/docs if present (grep the whole repo for "aistudio-repository-template" and "google-gemini"). NOTE: the "Generated from ..." line under the repo name is GitHub's own UI banner for repos created from a template; it cannot be removed by a commit. Do not try. Just tell me in the final message.
+6b) Licenses (Gemini version):
+   - Create scripts/fetch-licenses.sh (bash, `set -euo pipefail`): downloads with curl the OFFICIAL license texts into LICENSE (https://www.gnu.org/licenses/agpl-3.0.txt) and into THIRD_PARTY_LICENSES/ (one file per component: Aether fork clubapp8/Aether, sing-box, psiphon-tunnel-core, Tor, Lyrebird, hev-socks5-tunnel, arman-vpn-client core, kyant0 backdrop, Vazirmatn, Plus Jakarta Sans, JetBrains Mono — use the raw LICENSE/COPYING URLs of each upstream repo on its default branch; print a clear message for any URL that fails instead of writing anything). The script must not paraphrase or generate text. Mention in README (section پیوست‌ها) that LICENSE and THIRD_PARTY_LICENSES are produced by this script and the README header license line (AGPL-3.0-or-later) refers to LICENSE.
+   - Rationale (put in NOTICE.md): Nova bundles/links AGPL-3.0 (Aether) and GPL-3.0 (psiphon-tunnel-core, arman-vpn-client core, sing-box with additional terms) components, so the combined app is distributed under AGPL-3.0-or-later; source = this repository.
+   - Update NOTICE.md: list the components with license + link + "source: <repo URL>" (AGPL/GPL source-offer pointers: our fork repos/commits used for builds), keep the Mozilla non-affiliation statement.
+   - Add an in-app "About → Open-source licenses" entry only if one already exists; otherwise just link to NOTICE.md from the About screen. (Optional; skip if it needs big UI work.)
+   - sing-box's license has extra terms (name/branding restriction): read it and confirm Nova's use of the name "sing-box" in docs is as an attribution only; mention anything risky in the final message.
+6c) Final message: list files changed and mention that LICENSE/THIRD_PARTY_LICENSES must be generated by running scripts/fetch-licenses.sh.
+
+=====================================================================
+DONE WHEN
+=====================================================================
+- README.md short and in the structure above, NOTICE.md updated, scripts/fetch-licenses.sh present, no Kotlin touched.

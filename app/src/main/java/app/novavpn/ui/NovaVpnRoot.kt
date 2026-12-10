@@ -96,6 +96,7 @@ import app.novavpn.ui.glass.rememberGlassChromeBackdrops
 import app.novavpn.ui.glass.rememberGlassTilt
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.extensions.ExtensionsScreen
+import app.novavpn.ui.firefox.FirefoxAccountScreen
 import app.novavpn.ui.firefox.FirefoxScreen
 import app.novavpn.ui.home.HomeScreen
 import app.novavpn.ui.onboarding.OnboardingScreen
@@ -112,10 +113,11 @@ import com.example.R
 private fun destinationIndex(route: String?): Int = when {
     route == null -> 0
     route.contains("Profiles") -> 1
+    route.contains("FirefoxAccount") -> 3
     route.contains("Firefox") -> 2
-    route.contains("Stats") -> 3
-    route.contains("Settings") -> 4
-    route.contains("Extensions") -> 5
+    route.contains("Stats") -> 4
+    route.contains("Settings") -> 5
+    route.contains("Extensions") -> 6
     else -> 0
 }
 
@@ -441,16 +443,17 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         val backStack by navController.currentBackStackEntryAsState()
                         val currentDest: NovaDestination = when {
                             backStack?.destination?.hasRoute<NovaDestination.Profiles>() == true -> NovaDestination.Profiles
+                            backStack?.destination?.hasRoute<NovaDestination.FirefoxAccount>() == true -> NovaDestination.FirefoxAccount
                             backStack?.destination?.hasRoute<NovaDestination.Firefox>() == true -> NovaDestination.Firefox
                             backStack?.destination?.hasRoute<NovaDestination.Stats>() == true -> NovaDestination.Stats
                             backStack?.destination?.hasRoute<NovaDestination.Extensions>() == true -> NovaDestination.Extensions
                             backStack?.destination?.hasRoute<NovaDestination.Settings>() == true -> NovaDestination.Settings
                             else -> NovaDestination.Home
                         }
-                        val barDest: NovaDestination = if (currentDest == NovaDestination.Extensions) {
-                            NovaDestination.Settings
-                        } else {
-                            currentDest
+                        val barDest: NovaDestination = when (currentDest) {
+                            NovaDestination.Extensions -> NovaDestination.Settings
+                            NovaDestination.FirefoxAccount -> NovaDestination.Firefox
+                            else -> currentDest
                         }
 
                         var tabBarShrunk by remember { mutableStateOf(false) }
@@ -459,7 +462,11 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                             tabBarShrunk = false
                         }
                         LaunchedEffect(currentDest, status.isFirefoxSession) {
-                            if (currentDest != NovaDestination.Firefox && !status.isFirefoxSession) {
+                            if (
+                                currentDest != NovaDestination.Firefox &&
+                                currentDest != NovaDestination.FirefoxAccount &&
+                                !status.isFirefoxSession
+                            ) {
                                 kotlinx.coroutines.delay(60_000L)
                                 viewModel.releaseFirefoxManagementIfIdle()
                             }
@@ -467,15 +474,24 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
                         val navigateTo: (NovaDestination) -> Unit = remember(navController, currentDest) {
                             { target ->
-                                if (currentDest == NovaDestination.Extensions && target == NovaDestination.Settings) {
-                                    navController.popBackStack<NovaDestination.Settings>(inclusive = false)
-                                } else {
-                                    navController.navigate(target) {
-                                        popUpTo<NovaDestination.Home> {
-                                            saveState = currentDest != NovaDestination.Extensions
+                                when {
+                                    currentDest == NovaDestination.Extensions && target == NovaDestination.Settings -> {
+                                        navController.popBackStack<NovaDestination.Settings>(inclusive = false)
+                                    }
+                                    currentDest == NovaDestination.FirefoxAccount && target == NovaDestination.Firefox -> {
+                                        navController.popBackStack<NovaDestination.Firefox>(inclusive = false)
+                                    }
+                                    else -> {
+                                        val leavingSubScreen = currentDest == NovaDestination.Extensions ||
+                                            currentDest == NovaDestination.FirefoxAccount
+                                        navController.navigate(target) {
+                                            popUpTo<NovaDestination.Home> {
+                                                saveState = !leavingSubScreen
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = !leavingSubScreen ||
+                                                (target != NovaDestination.Settings && target != NovaDestination.Firefox)
                                         }
-                                        launchSingleTop = true
-                                        restoreState = currentDest != NovaDestination.Extensions || target != NovaDestination.Settings
                                     }
                                 }
                             }
@@ -604,11 +620,23 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                     FirefoxScreen(
                                                         status = status,
                                                         fxSettings = firefoxSettings,
+                                                        connectControl = settings.glass.connectControl,
                                                         onUpdateFxSettings = { t -> viewModel.updateFirefoxSettings(t) },
                                                         onToggleConnect = handleFirefoxToggleConnect,
                                                         onApplyAndReconnect = handleFirefoxApplyReconnect,
                                                         onDismissError = { viewModel.clearVpnError() },
+                                                        onOpenAccount = { navController.navigate(NovaDestination.FirefoxAccount) },
                                                         onBack = { navigateTo(NovaDestination.Home) },
+                                                        onTabBarShrinkChanged = { tabBarShrunk = it }
+                                                    )
+                                                }
+                                                composable<NovaDestination.FirefoxAccount> {
+                                                    FirefoxAccountScreen(
+                                                        status = status,
+                                                        fxSettings = firefoxSettings,
+                                                        onUpdateFxSettings = { t -> viewModel.updateFirefoxSettings(t) },
+                                                        onApplyAndReconnect = handleFirefoxApplyReconnect,
+                                                        onBack = { navController.popBackStack() },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
                                                 }

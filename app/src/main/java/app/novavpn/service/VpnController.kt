@@ -895,8 +895,12 @@ class VpnController(
                     val alertPct = fxSettings.alertPercent
                     launch {
                         runCatching {
-                            Fx.session?.accounts()?.let { list ->
+                            val sess = Fx.session
+                            sess?.accounts()?.let { list ->
                                 FxUsage.record(context, list, alertPct, alertPct > 0)
+                            }
+                            sess?.usage()?.let { report ->
+                                FxUsage.syncCoreUsage(context, report)
                             }
                         }
                     }
@@ -988,6 +992,9 @@ class VpnController(
         }
         proxyProcessManager.stopAll()
         if (wasFx) {
+            runCatching {
+                Fx.session?.usage()?.let { FxUsage.syncCoreUsage(context, it) }
+            }
             runCatching { Fx.clearSessionAndRelease() }
         }
         currentSessionAuth = null

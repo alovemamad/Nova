@@ -1,0 +1,16 @@
+PROMPT FOR GOOGLE AI STUDIO (Gemini) — Nova VPN (alovemamad/Nova): clear Firefox sign-in error messages. Small change; you cannot run Gradle, so check imports/names carefully; do not delete files; output complete changed files; no duplicate top-level declarations.
+
+PROBLEM (from a device log): after the captcha is solved the Mozilla server answers "FxA API retry returned HTTP 400 ... /v1/account/login" and the core logs "dashboard sign-in failed ... err=Unknown account". Nova (FirefoxSignIn state "failed") only shows a generic failure, so the user does not know the e-mail is wrong / not a Mozilla account.
+
+DO:
+1. Find where the sign-in "failed" state is turned into text (FxSignIn / FirefoxCore.kt around the `fx_err_*` mapping and ui/firefox/FirefoxAccountScreen.kt where the failed step is shown). Read the core's error string (field `error`/`message` of the sign-in status JSON) and map it, case-insensitively:
+   - contains "unknown account" -> «این ایمیل حساب Mozilla ندارد. املای ایمیل را بررسی کنید (همان ایمیلی که با آن Firefox Account ساخته‌اید) یا ابتدا در accounts.firefox.com حساب بسازید.»
+   - contains "incorrect password" / "invalid password" -> «رمز عبور اشتباه است.»
+   - contains "too many" / "throttl" / "rate" -> «تعداد تلاش‌ها زیاد است؛ چند دقیقه بعد دوباره امتحان کنید.»
+   - contains "unblock" -> «Mozilla کد تأیید ایمیل خواسته است؛ کد را وارد کنید.»
+   - anything else -> show «ورود ناموفق بود: <core message>» (the real core text, never hide it).
+   Add the strings in values/ (English) and values-fa/ (Persian), technical terms stay English.
+2. Before sending the sign-in request: trim spaces from the e-mail, remove invisible characters (zero-width, RTL marks, Persian/Arabic digits are NOT allowed to be converted), and do NOT change letter case. If the e-mail has no "@" or no dot after it show the Persian text «ایمیل نامعتبر است» without calling the core.
+3. After "failed", keep the typed e-mail in the field (do not clear it) so the user can fix one letter and retry; the password field may be cleared.
+4. Log the mapped error category (not the e-mail, not the password) with LogRepository tag "FirefoxSignIn".
+5. Add a JVM unit test for the mapping function (pure function: String -> error category).

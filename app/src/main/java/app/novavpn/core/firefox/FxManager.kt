@@ -514,23 +514,124 @@ fun fxQuotaText(unlimited: Boolean, limit: Long, remaining: Long, reset: String)
     return "${gb(remaining.coerceAtLeast(0))} / ${gb(limit)}" + if (reset.isNotBlank()) " · $reset" else ""
 }
 
-/** Localized sign-in error text from `FxSignIn`. */
+enum class FxSignInErrorCategory {
+    UNKNOWN_ACCOUNT,
+    INCORRECT_PASSWORD,
+    RATE_LIMITED,
+    UNBLOCK_REQUIRED,
+    NO_PASSWORD,
+    WRONG_CODE,
+    TIMED_OUT,
+    NETWORK,
+    BLOCKED,
+    OTHER
+}
+
+/**
+ * Maps a raw sign-in error/message string from the Firefox core case-insensitively to an error category.
+ */
+fun classifySignInError(rawError: String): FxSignInErrorCategory {
+    val msg = rawError.trim().lowercase(Locale.ROOT)
+    if (msg.isEmpty()) return FxSignInErrorCategory.OTHER
+    return when {
+        msg.contains("unknown account") -> FxSignInErrorCategory.UNKNOWN_ACCOUNT
+        msg.contains("incorrect password") || msg.contains("invalid password") ->
+            FxSignInErrorCategory.INCORRECT_PASSWORD
+        msg.contains("too many") || msg.contains("throttl") || msg.contains("rate") ->
+            FxSignInErrorCategory.RATE_LIMITED
+        msg.contains("unblock") -> FxSignInErrorCategory.UNBLOCK_REQUIRED
+        else -> FxSignInErrorCategory.OTHER
+    }
+}
+
+fun fxSignInCoreMessage(f: FxSignIn): String {
+    val err = f.error.trim()
+    val msg = f.message.trim()
+    return when {
+        err.isNotEmpty() && !err.equals("error", ignoreCase = true) -> err
+        msg.isNotEmpty() -> msg
+        else -> err
+    }
+}
+
+fun fxSignInErrorCategory(f: FxSignIn): FxSignInErrorCategory {
+    val combined = listOf(f.error, f.message)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+    val byMessage = classifySignInError(combined)
+    if (byMessage != FxSignInErrorCategory.OTHER) {
+        return byMessage
+    }
+    return when (f.errorCode.trim().lowercase(Locale.ROOT)) {
+        "no_account" -> FxSignInErrorCategory.UNKNOWN_ACCOUNT
+        "wrong_password" -> FxSignInErrorCategory.INCORRECT_PASSWORD
+        "no_password" -> FxSignInErrorCategory.NO_PASSWORD
+        "too_many_attempts", "too_many_codes" -> FxSignInErrorCategory.RATE_LIMITED
+        "unblock_code_rejected", "wrong_code", "wrong_totp" -> FxSignInErrorCategory.WRONG_CODE
+        "timed_out" -> FxSignInErrorCategory.TIMED_OUT
+        "network" -> FxSignInErrorCategory.NETWORK
+        "blocked", "token_blocked" -> FxSignInErrorCategory.BLOCKED
+        else -> FxSignInErrorCategory.OTHER
+    }
+}
+
+/**
+ * Trims surrounding spaces and strips invisible Unicode formatting/zero-width/RTL characters
+ * without altering letter case or converting Persian/Arabic digits.
+ */
+fun sanitizeFirefoxEmail(raw: String): String {
+    val cleaned = buildString(raw.length) {
+        for (ch in raw) {
+            val isInvisible = ch == '\u00AD' ||
+                ch == '\u061C' ||
+                ch in '\u200B'..'\u200F' ||
+                ch in '\u202A'..'\u202E' ||
+                ch == '\u2060' ||
+                ch in '\u2066'..'\u2069' ||
+                ch == '\uFEFF' ||
+                Character.getType(ch.code) == Character.FORMAT.toInt()
+            if (!isInvisible) {
+                append(ch)
+            }
+        }
+    }
+    return cleaned.trim { it.isWhitespace() || it == '\u00A0' }
+}
+
+/** Basic email format check: non-empty, no spaces, '@' followed by a domain containing '.'. */
+fun isValidFirefoxEmail(sanitizedEmail: String): Boolean {
+    if (sanitizedEmail.isEmpty()) return false
+    if (sanitizedEmail.any { it.isWhitespace() || it == '\u00A0' }) return false
+    val atIdx = sanitizedEmail.indexOf('@')
+    if (atIdx <= 0 || sanitizedEmail.indexOf('@', atIdx + 1) != -1) return false
+    val domain = sanitizedEmail.substring(atIdx + 1)
+    val dotIdx = domain.indexOf('.')
+    return dotIdx > 0 && dotIdx < domain.length - 1
+}
+
+/** Localized sign-in error text from `FxSignIn`, preserving the core's real error for unmapped cases. */
 fun fxSignInErrorText(ctx: Context, f: FxSignIn): String {
-    if (f.errorCode == "unknown_sign_in" || f.error.contains("unknown sign-in", ignoreCase = true)) {
-        return ctx.getString(R.string.fx_e_failed)
+    val category = fxSignInErrorCategory(f)
+    val resId = when (category) {
+        FxSignInErrorCategory.UNKNOWN_ACCOUNT -> R.string.fx_e_no_account
+        FxSignInErrorCategory.INCORRECT_PASSWORD -> R.string.fx_e_wrong_password
+        FxSignInErrorCategory.NO_PASSWORD -> R.string.fx_e_no_password
+        FxSignInErrorCategory.RATE_LIMITED -> R.string.fx_e_too_many
+        FxSignInErrorCategory.UNBLOCK_REQUIRED -> R.string.fx_e_unblock
+        FxSignInErrorCategory.WRONG_CODE -> R.string.fx_e_wrong_code
+        FxSignInErrorCategory.TIMED_OUT -> R.string.fx_e_timed_out
+        FxSignInErrorCategory.NETWORK -> R.string.fx_e_network
+        FxSignInErrorCategory.BLOCKED -> R.string.fx_e_blocked
+        FxSignInErrorCategory.OTHER -> 0
     }
-    val id = when (f.errorCode) {
-        "no_account" -> R.string.fx_e_no_account
-        "wrong_password" -> R.string.fx_e_wrong_password
-        "no_password" -> R.string.fx_e_no_password
-        "too_many_attempts", "too_many_codes" -> R.string.fx_e_too_many
-        "unblock_code_rejected", "wrong_code", "wrong_totp" -> R.string.fx_e_wrong_code
-        "timed_out" -> R.string.fx_e_timed_out
-        "network" -> R.string.fx_e_network
-        "blocked", "token_blocked" -> R.string.fx_e_blocked
-        else -> 0
+    if (resId != 0) return ctx.getString(resId)
+    val coreMessage = fxSignInCoreMessage(f)
+    return if (coreMessage.isNotBlank() && !coreMessage.equals("error", ignoreCase = true)) {
+        ctx.getString(R.string.fx_e_failed_with_reason, coreMessage)
+    } else {
+        ctx.getString(R.string.fx_e_failed)
     }
-    return if (id != 0) ctx.getString(id) else f.error.ifBlank { ctx.getString(R.string.fx_e_failed) }
 }
 
 /** Process-wide in-memory store for Firefox location pings (survives navigation and tab switches). */

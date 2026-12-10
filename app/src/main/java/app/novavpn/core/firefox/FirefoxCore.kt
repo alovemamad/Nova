@@ -1026,11 +1026,12 @@ class FirefoxCore(
 
         fun parseSignInJson(o: JSONObject, httpOk: Boolean = true): FxSignIn {
             if (!httpOk) {
-                val err = o.optString("error", "error")
+                val msg = o.optString("message")
+                val err = o.optString("error").ifBlank { msg }.ifBlank { "error" }
                 if (err.contains("unknown sign-in", ignoreCase = true)) {
-                    return FxSignIn("", "failed", "", "", "unknown_sign_in", "")
+                    return FxSignIn("", "failed", msg, err, "unknown_sign_in", "")
                 }
-                return FxSignIn("", "failed", "", err, o.optString("error_code"), "")
+                return FxSignIn("", "failed", msg, err, o.optString("error_code"), "")
             }
             return FxSignIn(
                 id = o.optString("id"),

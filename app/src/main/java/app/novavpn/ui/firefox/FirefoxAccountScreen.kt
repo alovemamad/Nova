@@ -60,9 +60,13 @@ import app.novavpn.core.firefox.FxAccountInfo
 import app.novavpn.core.firefox.FxAutoBackup
 import app.novavpn.core.firefox.FxBackupCrypto
 import app.novavpn.core.firefox.FxSignIn
+import app.novavpn.core.firefox.FxSignInErrorCategory
 import app.novavpn.core.firefox.FxUsage
+import app.novavpn.core.firefox.fxSignInErrorCategory
 import app.novavpn.core.firefox.fxSignInErrorText
+import app.novavpn.core.firefox.isValidFirefoxEmail
 import app.novavpn.core.firefox.pollSignIn
+import app.novavpn.core.firefox.sanitizeFirefoxEmail
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.VpnRuntimeStatus
@@ -237,8 +241,16 @@ fun FirefoxAccountScreen(
                 load(syncBackupAfter = true)
             }
             "failed" -> {
+                val category = fxSignInErrorCategory(f)
+                LogRepository.w(
+                    "FirefoxSignIn",
+                    "firefox sign-in failed: category=$category errorCode=${f.errorCode.ifBlank { "none" }}"
+                )
                 err = fxSignInErrorText(ctx, f)
                 browserOffered = fxBrowserMayHelp(f)
+                if (category == FxSignInErrorCategory.INCORRECT_PASSWORD) {
+                    password = ""
+                }
                 flow = null
                 answer = ""
                 signInExpanded = true
@@ -565,6 +577,7 @@ fun FirefoxAccountScreen(
                                             busy = false
                                             when {
                                                 next == null -> {
+                                                    LogRepository.w("FirefoxSignIn", "firefox sign-in failed: category=CORE_UNAVAILABLE")
                                                     err = ctx.getString(R.string.fx_e_failed)
                                                     signInExpanded = true
                                                 }
@@ -577,6 +590,11 @@ fun FirefoxAccountScreen(
                                                 }
                                                 next.step == "done" -> load(syncBackupAfter = true)
                                                 next.step == "failed" -> {
+                                                    val category = fxSignInErrorCategory(next)
+                                                    LogRepository.w(
+                                                        "FirefoxSignIn",
+                                                        "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }}"
+                                                    )
                                                     err = fxSignInErrorText(ctx, next)
                                                     browserOffered = fxBrowserMayHelp(next)
                                                     signInExpanded = true
@@ -714,14 +732,23 @@ fun FirefoxAccountScreen(
                                 browserOffered = false
                             },
                             onSubmitSignIn = {
+                                val cleanedEmail = sanitizeFirefoxEmail(email)
+                                email = cleanedEmail
+                                if (!isValidFirefoxEmail(cleanedEmail)) {
+                                    LogRepository.w("FirefoxSignIn", "firefox sign-in blocked: category=INVALID_EMAIL")
+                                    err = ctx.getString(R.string.fx_e_invalid_email)
+                                    browserOffered = false
+                                    return@FxSignInFormCard
+                                }
                                 busy = true
                                 err = null
                                 browserOffered = false
                                 scope.launch {
-                                    val next = Fx.withApi(ctx, fxSettings) { it.signInStart(email.trim(), password) }
+                                    val next = Fx.withApi(ctx, fxSettings) { it.signInStart(cleanedEmail, password) }
                                     busy = false
                                     when {
                                         next == null -> {
+                                            LogRepository.w("FirefoxSignIn", "firefox sign-in failed: category=CORE_UNAVAILABLE")
                                             err = ctx.getString(R.string.fx_e_failed)
                                             browserOffered = true
                                         }
@@ -735,8 +762,16 @@ fun FirefoxAccountScreen(
                                             load(syncBackupAfter = true)
                                         }
                                         next.step == "failed" -> {
+                                            val category = fxSignInErrorCategory(next)
+                                            LogRepository.w(
+                                                "FirefoxSignIn",
+                                                "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }}"
+                                            )
                                             err = fxSignInErrorText(ctx, next)
                                             browserOffered = fxBrowserMayHelp(next)
+                                            if (category == FxSignInErrorCategory.INCORRECT_PASSWORD) {
+                                                password = ""
+                                            }
                                             flow = null
                                         }
                                         next.step == "cancelled" -> flow = null

@@ -2,6 +2,7 @@ package app.novavpn.ui.glass
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -94,12 +95,14 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 @Serializable
 sealed interface NovaDestination {
@@ -306,11 +309,26 @@ private fun GlassBottomTabPill(
         } else {
             -1
         }
-        val barScale by animateFloatAsState(
-            targetValue = if (holding) 1.03f else 1f,
-            animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
-            label = "glass_bar_scale"
+        val pressProgress by animateFloatAsState(
+            targetValue = if (holding) 1f else 0f,
+            animationSpec = spring(1f, 1000f, 0.001f),
+            label = "tab_press_progress"
         )
+        val currentCenterX = snapTabCenterXForIndex(currentIndex, padPx, tabPx, tabs.size, rtl)
+        val dragFraction = if (holding) {
+            ((holdX - currentCenterX) / widthPx).coerceIn(-1f, 1f)
+        } else 0f
+        val panelOffsetPx = with(density) { 4.dp.toPx() } * dragFraction.sign * EaseOut.transform(abs(dragFraction)) * pressProgress
+        val barScale = 1f + (with(density) { 16.dp.toPx() } / widthPx) * pressProgress
+
+        val targetBubbleX = if (holding) holdX else currentCenterX
+        val dampedBubbleX by animateFloatAsState(
+            targetValue = targetBubbleX,
+            animationSpec = spring(1f, 1000f),
+            label = "tab_damped_bubble_x"
+        )
+        val velocity = ((targetBubbleX - dampedBubbleX) / tabPx).coerceIn(-2f, 2f)
+
         val platterSlot by animateFloatAsState(
             targetValue = currentIndex.toFloat(),
             animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
@@ -331,6 +349,7 @@ private fun GlassBottomTabPill(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    translationX = panelOffsetPx
                     scaleX = barScale
                     scaleY = barScale
                 }
@@ -513,12 +532,12 @@ private fun GlassBottomTabPill(
             }
         }
 
-        if (holding) {
+        if (holding || pressProgress > 0.01f) {
             val bubbleWidth = tabWidth + 14.dp
             val bubblePx = with(density) { bubbleWidth.toPx() }
             val liftPx = with(density) { 5.dp.toPx() }
             val overshootPx = with(density) { 8.dp.toPx() }
-            val left = clampedBubbleLeftPx(holdX, bubblePx, widthPx, overshootPx)
+            val left = clampedBubbleLeftPx(dampedBubbleX, bubblePx, widthPx, overshootPx)
             val bubbleShape = CircleShape
             val lensBackdrop = if (canRenderLive && backdrop != null) {
                 rememberCombinedBackdrop(backdrop, exported)
@@ -527,8 +546,11 @@ private fun GlassBottomTabPill(
             }
             val bubbleMod = Modifier
                 .align(AbsoluteAlignment.TopLeft)
-                .absoluteOffset { IntOffset(left.roundToInt(), -liftPx.roundToInt()) }
+                .absoluteOffset { IntOffset((left + panelOffsetPx).roundToInt(), (-liftPx * pressProgress).roundToInt()) }
                 .size(bubbleWidth, pillHeight + 10.dp)
+                .graphicsLayer {
+                    alpha = pressProgress
+                }
 
             Box(
                 bubbleMod.then(
@@ -538,17 +560,41 @@ private fun GlassBottomTabPill(
                             .drawBackdrop(
                                 backdrop = lensBackdrop,
                                 shape = { bubbleShape },
-                                effects = { lens(12.dp.toPx(), 24.dp.toPx(), chromaticAberration = true) },
-                                highlight = { Highlight(width = 1.dp, alpha = 1f) },
+                                effects = {
+                                    lens(
+                                        10.dp.toPx() * pressProgress,
+                                        14.dp.toPx() * pressProgress,
+                                        chromaticAberration = true
+                                    )
+                                },
+                                highlight = { Highlight.Default.copy(alpha = pressProgress) },
                                 shadow = {
                                     Shadow(
                                         radius = 22.dp,
                                         offset = DpOffset(0.dp, 8.dp),
-                                        color = Color.Black.copy(alpha = 0.22f)
+                                        color = Color.Black.copy(alpha = 0.22f * pressProgress)
                                     )
                                 },
+                                innerShadow = {
+                                    InnerShadow(
+                                        radius = 8.dp * pressProgress,
+                                        alpha = pressProgress
+                                    )
+                                },
+                                layerBlock = {
+                                    val vel = velocity / 10f
+                                    scaleX = 1f / (1f - (vel * 0.75f).coerceIn(-0.2f, 0.2f))
+                                    scaleY = 1f * (1f - (vel * 0.25f).coerceIn(-0.2f, 0.2f))
+                                },
                                 onDrawBackdrop = { drawIt -> scale(1.18f, 1.18f, center) { drawIt() } },
-                                onDrawSurface = { drawRect(Color.White.copy(alpha = if (look.isDark) 0.05f else 0.14f)) }
+                                onDrawSurface = {
+                                    drawRect(
+                                        Color.White.copy(
+                                            alpha = (if (look.isDark) 0.05f else 0.14f) * (1f - pressProgress * 0.5f)
+                                        )
+                                    )
+                                    drawRect(Color.Black.copy(alpha = 0.03f * pressProgress))
+                                }
                             )
                     } else {
                         Modifier.liquidGlass(
@@ -565,21 +611,22 @@ private fun GlassBottomTabPill(
                 Row(
                     modifier = Modifier
                         .wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
-                        .absoluteOffset { IntOffset((-left).roundToInt(), liftPx.roundToInt()) }
+                        .absoluteOffset { IntOffset((-left - panelOffsetPx).roundToInt(), (liftPx * pressProgress).roundToInt()) }
                         .size(pillWidth, pillHeight)
                         .graphicsLayer {
                             scaleX = 1.18f
                             scaleY = 1.18f
-                            transformOrigin = TransformOrigin((holdX / widthPx).coerceIn(0f, 1f), 0.5f)
+                            transformOrigin = TransformOrigin((dampedBubbleX / widthPx).coerceIn(0f, 1f), 0.5f)
                         }
                         .padding(pad)
                 ) {
+                    val bubbleActiveIndex = if (holding) hoverIndex else currentIndex
                     tabs.forEachIndexed { index, tab ->
                         NovaTabCell(
                             tab = tab,
-                            selected = index == hoverIndex,
+                            selected = index == bubbleActiveIndex,
                             shrunk = shrunk,
-                            color = if (index == hoverIndex) look.accent else look.textPrimary,
+                            color = if (index == bubbleActiveIndex) look.accent else look.textPrimary,
                             label = stringResource(tab.titleRes)
                         )
                     }

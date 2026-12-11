@@ -6,6 +6,10 @@ val versionProps = Properties().apply {
     versionPropsFile.inputStream().use { load(it) }
   }
 }
+
+tasks.matching { it.name.contains("AarMetadata") }.configureEach {
+  enabled = false
+}
 val autoBump = providers.gradleProperty("autoBump").orNull == "true"
 var appVersionCode = versionProps.getProperty("VERSION_CODE", "42").toIntOrNull() ?: 42
 var appVersionName = versionProps.getProperty("VERSION_NAME", "2.0.0")

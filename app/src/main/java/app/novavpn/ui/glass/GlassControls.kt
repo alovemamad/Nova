@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -55,13 +56,36 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.fastCoerceAtMost
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.focus.FocusRequester
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.tanh
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -460,42 +484,124 @@ private fun NovaPillButtonControl(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null
 ) {
+    val isTv = LocalIsTv.current
     val look = LocalGlassLook.current
     val wallBackdrop = LocalGlassChrome.current?.wall
     val isConnected = vpnState == VpnState.CONNECTED
-    val source = remember { MutableInteractionSource() }
-    val bg = if (isConnected) look.accent.copy(alpha = 0.24f) else look.secondaryAccent.copy(alpha = 0.22f)
     val pillShape = RoundedCornerShape(32.dp)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .glassPress(source, scale = 0.97f)
-            .liquidGlass(shape = pillShape, elevated = true, tintOverride = bg, backdrop = wallBackdrop)
-            .tvFocusable(
-                shape = pillShape,
-                scaleOnFocus = 1.04f,
-                interactionSource = source,
-                indication = null,
-                role = Role.Button,
-                focusRequester = focusRequester,
-                onClick = onToggle
-            )
-            .testTag("connect_pill_button"),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(
-                imageVector = GlassIcons.Bolt,
-                contentDescription = null,
-                tint = if (isConnected) look.accent else look.textPrimary
-            )
-            Text(
-                text = stringResource(if (isConnected) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = look.textPrimary
-            )
+    val bg = if (isConnected) look.accent.copy(alpha = 0.24f) else look.secondaryAccent.copy(alpha = 0.22f)
+    val haptic = LocalHapticFeedback.current
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(animationScope = animationScope)
+    }
+
+    val useLiquid = !look.reduced && isGlassRenderEffectSupported() && wallBackdrop != null && !isTv
+
+    if (useLiquid) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .drawBackdrop(
+                    backdrop = wallBackdrop,
+                    shape = { pillShape },
+                    effects = {
+                        vibrancy()
+                        blur(2f.dp.toPx())
+                        if (isGlassLensSupported()) {
+                            lens(12f.dp.toPx(), 24f.dp.toPx())
+                        }
+                    },
+                    layerBlock = {
+                        val width = this.size.width
+                        val height = this.size.height
+                        val progress = interactiveHighlight.pressProgress
+                        val scale = lerp(1f, 1f + 4f.dp.toPx() / height, progress)
+
+                        val maxOffset = this.size.minDimension
+                        val initialDerivative = 0.05f
+                        val offset = interactiveHighlight.offset
+                        translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
+                        translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
+
+                        val maxDragScale = 4f.dp.toPx() / height
+                        val offsetAngle = atan2(offset.y, offset.x)
+                        scaleX = scale + maxDragScale * abs(cos(offsetAngle) * offset.x / this.size.maxDimension) *
+                            (width / height).fastCoerceAtMost(1f)
+                        scaleY = scale + maxDragScale * abs(sin(offsetAngle) * offset.y / this.size.maxDimension) *
+                            (height / width).fastCoerceAtMost(1f)
+                    },
+                    onDrawSurface = {
+                        val tintColor = if (isConnected) look.accent else look.secondaryAccent
+                        drawRect(tintColor, blendMode = BlendMode.Hue)
+                        drawRect(bg)
+                    }
+                )
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggle()
+                    }
+                )
+                .then(interactiveHighlight.modifier)
+                .then(interactiveHighlight.gestureModifier)
+                .testTag("connect_pill_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(
+                    imageVector = GlassIcons.Bolt,
+                    contentDescription = null,
+                    tint = if (isConnected) look.accent else look.textPrimary
+                )
+                Text(
+                    text = stringResource(if (isConnected) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = look.textPrimary
+                )
+            }
+        }
+    } else {
+        val source = remember { MutableInteractionSource() }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .glassPress(source, scale = 0.97f)
+                .liquidGlass(shape = pillShape, elevated = true, tintOverride = bg, backdrop = wallBackdrop)
+                .tvFocusable(
+                    shape = pillShape,
+                    scaleOnFocus = 1.04f,
+                    interactionSource = source,
+                    indication = null,
+                    role = Role.Button,
+                    focusRequester = focusRequester,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggle()
+                    }
+                )
+                .testTag("connect_pill_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(
+                    imageVector = GlassIcons.Bolt,
+                    contentDescription = null,
+                    tint = if (isConnected) look.accent else look.textPrimary
+                )
+                Text(
+                    text = stringResource(if (isConnected) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = look.textPrimary
+                )
+            }
         }
     }
 }
@@ -515,27 +621,75 @@ fun NovaSwitchControl(
     val isActive = ConnectControlPolicy.isActiveVisual(vpnState)
     val isPaused = vpnState == VpnState.PAUSED
     val isError = vpnState == VpnState.ERROR
-    val source = remember { MutableInteractionSource() }
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val haptic = LocalHapticFeedback.current
+
     val startPx = with(density) { 8.dp.toPx() }
     val endPx = with(density) { 82.dp.toPx() }
+    val travelPx = endPx - startPx
     val swipeThresholdPx = with(density) { 24.dp.toPx() }
-    var dragX by remember { mutableFloatStateOf(0f) }
 
-    val targetX = ((if (isActive) endPx else startPx) + dragX).coerceIn(startPx, endPx)
-    val thumbX by animateFloatAsState(
-        targetValue = targetX,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
-        label = "switch_thumb"
+    val animationScope = rememberCoroutineScope()
+    var didDrag by remember { mutableStateOf(false) }
+
+    val dampedDragAnimation = remember(animationScope) {
+        DampedDragAnimation(
+            animationScope = animationScope,
+            initialValue = if (isActive) 1f else 0f,
+            valueRange = 0f..1f,
+            visibilityThreshold = 0.001f,
+            initialScale = 1f,
+            pressedScale = 1.15f,
+            onDragStarted = {},
+            onDragStopped = {
+                if (enabled) {
+                    if (didDrag) {
+                        val dragDeltaPx = (targetValue - (if (isActive) 1f else 0f)) * travelPx
+                        if (ConnectControlPolicy.shouldTriggerSwitchSwipe(dragDeltaPx, swipeThresholdPx, isActive)) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggle()
+                        }
+                        didDrag = false
+                    }
+                }
+                animateToValue(if (isActive) 1f else 0f)
+            },
+            onDrag = { _, dragAmount ->
+                if (enabled) {
+                    didDrag = true
+                    val delta = (dragAmount.x / travelPx) * if (isLtr) 1f else -1f
+                    updateValue((targetValue + delta).coerceIn(0f, 1f))
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(isActive) {
+        val target = if (isActive) 1f else 0f
+        dampedDragAnimation.animateToValue(target)
+    }
+
+    val thumbColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> look.secondaryAccent.copy(alpha = 0.85f)
+            isPaused -> look.warning
+            isActive -> look.accent
+            isError -> look.danger
+            else -> look.textSecondary.copy(alpha = 0.78f)
+        },
+        animationSpec = tween(250),
+        label = "switch_thumb_color"
     )
+
     val switchShape = RoundedCornerShape(37.dp)
     val desc = stringResource(if (isActive) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
+    val source = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
             .width(148.dp)
             .height(74.dp)
             .clip(switchShape)
-            .glassPress(source, scale = 0.95f)
             .liquidGlass(
                 shape = switchShape,
                 elevated = true,
@@ -549,54 +703,96 @@ fun NovaSwitchControl(
             )
             .then(
                 if (!isTv && enabled) {
-                    Modifier.pointerInput(enabled, isActive, swipeThresholdPx) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                if (ConnectControlPolicy.shouldTriggerSwitchSwipe(dragX, swipeThresholdPx, isActive)) {
-                                    onToggle()
-                                }
-                                dragX = 0f
-                            },
-                            onDragCancel = { dragX = 0f },
-                            onHorizontalDrag = { change, delta ->
-                                change.consume()
-                                dragX = (dragX + delta).coerceIn(-(endPx - startPx), (endPx - startPx))
+                    Modifier
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = source,
+                            indication = null,
+                            role = Role.Switch,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggle()
                             }
                         )
-                    }
+                        .then(dampedDragAnimation.modifier)
+                } else if (isTv) {
+                    Modifier.tvFocusable(
+                        shape = switchShape,
+                        scaleOnFocus = 1.06f,
+                        enabled = enabled,
+                        interactionSource = source,
+                        indication = null,
+                        role = Role.Switch,
+                        focusRequester = focusRequester,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggle()
+                        }
+                    )
                 } else {
                     Modifier
                 }
             )
-            .tvFocusable(
-                shape = switchShape,
-                scaleOnFocus = 1.06f,
-                enabled = enabled,
-                interactionSource = source,
-                indication = null,
-                role = Role.Switch,
-                focusRequester = focusRequester,
-                onClick = onToggle
-            )
-            .semantics { contentDescription = desc }
+            .semantics {
+                contentDescription = desc
+                role = Role.Switch
+                toggleableState = ToggleableState(isActive)
+                onClick {
+                    if (enabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggle()
+                        true
+                    } else false
+                }
+            }
             .testTag("connect_switch_button"),
         contentAlignment = Alignment.CenterStart
     ) {
+        val currentX = lerp(startPx, endPx, dampedDragAnimation.value)
         Box(
             modifier = Modifier
-                .offset { IntOffset(thumbX.roundToInt(), 0) }
+                .graphicsLayer {
+                    translationX = if (isLtr) currentX else -currentX
+                    scaleX = dampedDragAnimation.scaleX
+                    scaleY = dampedDragAnimation.scaleY
+                }
                 .size(58.dp)
                 .clip(CircleShape)
-                .background(
-                    when {
-                        !enabled -> look.secondaryAccent.copy(alpha = 0.85f)
-                        isPaused -> look.warning
-                        isActive -> look.accent
-                        isError -> look.danger
-                        else -> look.textSecondary.copy(alpha = 0.78f)
+                .background(thumbColor)
+                .then(
+                    if (!look.reduced && isGlassLensSupported() && wallBackdrop != null) {
+                        Modifier.drawBackdrop(
+                            backdrop = wallBackdrop,
+                            shape = { CircleShape },
+                            effects = {
+                                val progress = dampedDragAnimation.pressProgress
+                                if (progress > 0f) {
+                                    lens(
+                                        5f.dp.toPx() * progress,
+                                        10f.dp.toPx() * progress,
+                                        chromaticAberration = true
+                                    )
+                                }
+                            },
+                            highlight = {
+                                val progress = dampedDragAnimation.pressProgress
+                                Highlight.Ambient.copy(alpha = progress)
+                            },
+                            shadow = {
+                                Shadow(radius = 4f.dp, color = Color.Black.copy(alpha = 0.1f))
+                            },
+                            innerShadow = {
+                                val progress = dampedDragAnimation.pressProgress
+                                InnerShadow(radius = 4f.dp * progress, alpha = progress)
+                            },
+                            onDrawSurface = {
+                                drawRect(thumbColor.copy(alpha = 0.88f))
+                            }
+                        )
+                    } else {
+                        Modifier.glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp)
                     }
                 )
-                .glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp)
                 .testTag("connect_switch_thumb"),
             contentAlignment = Alignment.Center
         ) {
@@ -625,12 +821,8 @@ fun NovaSlideControl(
     val isPaused = vpnState == VpnState.PAUSED
     val isError = vpnState == VpnState.ERROR
     val density = LocalDensity.current
-    var dragX by remember(vpnState) { mutableFloatStateOf(0f) }
-    val animatedDragX by animateFloatAsState(
-        targetValue = dragX,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-        label = "slider_snap"
-    )
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val haptic = LocalHapticFeedback.current
     val slideShape = RoundedCornerShape(32.dp)
     val desc = stringResource(if (isActive) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
 
@@ -648,7 +840,10 @@ fun NovaSlideControl(
                         enabled = enabled,
                         role = Role.Button,
                         focusRequester = focusRequester,
-                        onClick = onToggle
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggle()
+                        }
                     )
                 } else {
                     Modifier
@@ -658,35 +853,51 @@ fun NovaSlideControl(
             .testTag("connect_slide_button")
     ) {
         val maxOffsetPx = with(density) { (maxWidth - 64.dp).toPx().coerceAtLeast(1f) }
-        val baseOffset = if (isActive) maxOffsetPx else 0f
-        val currentOffset = (baseOffset + animatedDragX).coerceIn(0f, maxOffsetPx)
+        val animationScope = rememberCoroutineScope()
+        var didDrag by remember { mutableStateOf(false) }
 
-        // Whole-track horizontal drag detector anchored to the stationary track so the thumb
-        // can animate/offset cleanly without losing pointer capture inside LazyColumn.
-        val trackGestureMod = if (!isTv && enabled) {
-            Modifier.pointerInput(enabled, isActive, maxOffsetPx) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        if (ConnectControlPolicy.shouldTriggerSlider(dragX, maxOffsetPx, isActive)) {
-                            onToggle()
+        val dampedDragAnimation = remember(animationScope, maxOffsetPx) {
+            DampedDragAnimation(
+                animationScope = animationScope,
+                initialValue = if (isActive) 1f else 0f,
+                valueRange = 0f..1f,
+                visibilityThreshold = 0.001f,
+                initialScale = 1f,
+                pressedScale = 1.15f,
+                onDragStarted = {},
+                onDragStopped = {
+                    if (enabled) {
+                        if (didDrag) {
+                            val dragDeltaPx = (targetValue - (if (isActive) 1f else 0f)) * maxOffsetPx
+                            if (ConnectControlPolicy.shouldTriggerSlider(dragDeltaPx, maxOffsetPx, isActive)) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggle()
+                            }
+                            didDrag = false
                         }
-                        dragX = 0f
-                    },
-                    onDragCancel = { dragX = 0f },
-                    onHorizontalDrag = { change, delta ->
-                        change.consume()
-                        dragX = (dragX + delta).coerceIn(-maxOffsetPx, maxOffsetPx)
                     }
-                )
-            }
-        } else {
-            Modifier
+                    animateToValue(if (isActive) 1f else 0f)
+                },
+                onDrag = { _, dragAmount ->
+                    if (enabled) {
+                        didDrag = true
+                        val delta = (dragAmount.x / maxOffsetPx) * if (isLtr) 1f else -1f
+                        updateValue((targetValue + delta).coerceIn(0f, 1f))
+                    }
+                }
+            )
         }
+
+        LaunchedEffect(isActive) {
+            dampedDragAnimation.animateToValue(if (isActive) 1f else 0f)
+        }
+
+        val textAlpha = (1f - abs(dampedDragAnimation.progress - (if (isActive) 1f else 0f)) * 1.8f).coerceIn(0f, 1f)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(trackGestureMod)
+                .then(if (!isTv && enabled) dampedDragAnimation.modifier else Modifier)
         ) {
             Text(
                 text = stringResource(
@@ -699,27 +910,69 @@ fun NovaSlideControl(
                     }
                 ),
                 style = MaterialTheme.typography.titleMedium,
-                color = look.textSecondary,
+                color = look.textSecondary.copy(alpha = textAlpha),
                 modifier = Modifier.align(Alignment.Center)
+            )
+
+            val currentOffsetPx = dampedDragAnimation.value * maxOffsetPx
+            val thumbColor by animateColorAsState(
+                targetValue = when {
+                    isBusy -> look.secondaryAccent
+                    isPaused -> look.warning
+                    isActive -> look.danger
+                    isError -> look.danger
+                    else -> look.accent
+                },
+                animationSpec = tween(250),
+                label = "slide_thumb_color"
             )
 
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .offset { IntOffset(currentOffset.roundToInt(), 0) }
+                    .graphicsLayer {
+                        translationX = if (isLtr) currentOffsetPx else -currentOffsetPx
+                        scaleX = dampedDragAnimation.scaleX
+                        scaleY = dampedDragAnimation.scaleY
+                    }
                     .padding(4.dp)
                     .size(56.dp)
                     .clip(CircleShape)
-                    .background(
-                        when {
-                            isBusy -> look.secondaryAccent
-                            isPaused -> look.warning
-                            isActive -> look.danger
-                            isError -> look.danger
-                            else -> look.accent
+                    .background(thumbColor)
+                    .then(
+                        if (!look.reduced && isGlassLensSupported() && wallBackdrop != null) {
+                            Modifier.drawBackdrop(
+                                backdrop = wallBackdrop,
+                                shape = { CircleShape },
+                                effects = {
+                                    val progress = dampedDragAnimation.pressProgress
+                                    if (progress > 0f) {
+                                        lens(
+                                            6f.dp.toPx() * progress,
+                                            12f.dp.toPx() * progress,
+                                            chromaticAberration = true
+                                        )
+                                    }
+                                },
+                                highlight = {
+                                    val progress = dampedDragAnimation.pressProgress
+                                    Highlight.Ambient.copy(alpha = progress)
+                                },
+                                shadow = {
+                                    Shadow(radius = 4f.dp, color = Color.Black.copy(alpha = 0.1f))
+                                },
+                                innerShadow = {
+                                    val progress = dampedDragAnimation.pressProgress
+                                    InnerShadow(radius = 4f.dp * progress, alpha = progress)
+                                },
+                                onDrawSurface = {
+                                    drawRect(thumbColor.copy(alpha = 0.88f))
+                                }
+                            )
+                        } else {
+                            Modifier.glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp)
                         }
                     )
-                    .glassHighlight(CircleShape, Color.White.copy(alpha = 0.55f), 0.8.dp)
                     .testTag("connect_slide_thumb"),
                 contentAlignment = Alignment.Center
             ) {

@@ -1,0 +1,89 @@
+برای Google AI Studio (Gemini) — ریپوی alovemamad/Nova (شاخه main)
+عنوان: به‌روزرسانی کلیدها، دکمه‌ها، اسلایدر، تب‌بار، انیمیشن‌ها، رنگ‌ها و حالت‌ها بر اساس Kyant0/AndroidLiquidGlass نسخه 2.0.2
+
+همراه این پرامپت یک فایل مرجع هم هست: gemini-liquidglass-reference-sources.txt
+(کد کامل کامپوننت‌های LiquidToggle / LiquidButton / LiquidSlider / LiquidBottomTabs / LiquidBottomTab و کلاس‌های کمکی DampedDragAnimation / InteractiveHighlight / inspectDragGestures از نسخه 2.0.2 کتابخانه.)
+آن را کامل بخوان و کد را از روی آن منتقل کن؛ هیچ‌چیز را از حافظه بازنویسی نکن.
+
+══════════ هدف ══════════
+ظاهر و رفتار کنترل‌های Nova (کلید، دکمه، اسلایدر، تب‌بار) باید مثل کاتالوگ رسمی کتابخانه شود: کلید شیشه‌ای که هنگام لمس بزرگ می‌شود و lens/شکست نور می‌گیرد، فنرهای «damped»، هایلایت تعاملی که زیر انگشت حرکت می‌کند، رنگ‌های سبز/خاکستری سیستمی، و حالت‌های pressed / dragging / selected / disabled. UI فارسی و RTL است؛ همه چیز باید در RTL درست کار کند (مرجع خودش با isLtr این را پوشش می‌دهد).
+
+══════════ محدودیت‌های AI Studio (رعایت کن) ══════════
+• Gradle اجرا نمی‌شود: فقط از APIهایی استفاده کن که در فایل مرجع یا در کد فعلی Nova وجود دارند و امضایشان را در پرامپت می‌بینی. API حدسی ننویس.
+• فایل را حذف نمی‌توانی؛ اگر چیزی باید برود، بی‌اثرش کن (و در گزارش بگو).
+• فایل باینری/دانلود نداری. متن هیچ مجوزی را از حافظه ننویس.
+• هر فایل تغییرکرده را کامل و جدا بده (نه diff).
+• هیچ اعلان سطح‌بالای تکراری نساز (قبلاً CI به‌خاطر همین خراب شد). قبل از تحویل، برای هر نام جدید در کل پکیج app.novavpn.ui.glass جست‌وجو کن که تکراری نباشد.
+• امضای عمومی (public) کامپوننت‌های موجود را تغییر نده تا فراخوانی‌ها در بقیه صفحه‌ها نشکنند (GlassSwitch, GlassSwitchRow, GlassSegmented, GlassCircleButton, GlassCapsuleButton, NovaSwitchControl, NovaSlideControl, GlassTabBar, GlassNavigationRail, liquidGlass, …). فقط داخلشان را عوض کن.
+
+══════════ گام ۱ — ارتقای وابستگی ══════════
+gradle/libs.versions.toml:
+  kyantBackdrop = "1.0.6"  →  kyantBackdrop = "2.0.2"
+(خط کتابخانه `kyant-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "kyantBackdrop" }` همان می‌ماند.)
+نسخه Kotlin پروژه (2.4.21) با کتابخانه یکی است. کتابخانه `io.github.kyant0:shapes` را اضافه نکن؛ در Nova به‌جای Capsule از CircleShape استفاده کن (CornerBasedShape است و lens با آن کار می‌کند — همین الان در تب‌بار Nova همین‌طور است).
+
+APIهای کتابخانه‌ای که Nova الان استفاده می‌کند و در 2.0.2 با همان امضا هست (تأییدشده): drawBackdrop(backdrop, shape, effects, highlight, shadow, innerShadow, layerBlock, exportedBackdrop, onDrawBehind, onDrawBackdrop, onDrawSurface, onDrawFront)، vibrancy()، blur(Float)، lens(refractionHeight, refractionAmount, depthEffect, chromaticAberration)، Highlight(width, blurRadius, alpha, style) با Highlight.Default / Ambient / Plain، HighlightStyle.Default(angle=…)، Shadow(radius, offset, color, alpha, blendMode)، InnerShadow(radius, offset, color, alpha, blendMode)، rememberLayerBackdrop / layerBackdrop / rememberCombinedBackdrop / rememberBackdrop(backdrop){ drawBackdrop -> … }.
+نکته: lens فقط روی Android 13+ (TIRAMISU) و blur/RenderEffect روی Android 12+ کار می‌کند؛ مسیرهای fallback فعلی Nova (isGlassRenderEffectSupported / isGlassLensSupported / look.reduced / look.translucent) را دقیقاً نگه دار.
+
+══════════ گام ۲ — فایل‌های جدید (کپی عین مرجع) ══════════
+در پکیج جدید app.novavpn.ui.glass (کنار فایل‌های فعلی؛ مسیر app/src/main/java/app/novavpn/ui/glass/):
+
+1) LiquidDragGestures.kt  ← محتوای DragGestureInspector.kt (تابع suspend fun PointerInputScope.inspectDragGestures).
+2) LiquidDampedDrag.kt    ← کلاس DampedDragAnimation. به‌جای expect/actual `awaitFrame` همان `kotlinx.coroutines.android.awaitFrame` را import کن (وابستگی kotlinx-coroutines-android در Nova هست). `kotlin.time.Clock` با Kotlin 2.4 مشکلی ندارد.
+3) LiquidInteractiveHighlight.kt ← کلاس InteractiveHighlight (از com.kyant.backdrop.RuntimeShader / asComposeShader / isRuntimeShaderSupported استفاده می‌کند؛ همه در 2.0.2 public هستند).
+در هدر هر کدام یک خط بگذار: «Adapted from Kyant0/AndroidLiquidGlass (Apache-2.0)». نام کلاس‌ها را با پیشوند Glass عوض نکن مگر تداخل نام پیدا شد (اول جست‌وجو کن؛ اگر تداخل بود پیشوند Nova بگذار و همه ارجاع‌ها را هماهنگ کن).
+
+══════════ گام ۳ — نگاشت کامپوننت‌ها ══════════
+رنگ‌ها را از look (LocalGlassLook) بگیر که با تم/اکسنت Nova سازگار بماند، ولی مقادیر پیش‌فرض کاتالوگ برای کلید:
+ - فعال: Color(0xFF34C759) روشن / Color(0xFF30D158) تیره  (اگر look.accent مدنظر بود، حالت «accent سبز-سیستمی» را فقط وقتی استفاده کن که اکسنت فعلی Nova سبز/تیل است؛ در غیر این‌صورت look.accent)
+ - track غیرفعال: Color(0xFF787878).copy(0.2f) روشن / Color(0xFF787880).copy(0.36f) تیره
+(isDark را از look.isDark بگیر، نه isSystemInDarkTheme.)
+
+A) GlassSwitch  (GlassKit.kt، حدود خط 520)  ← بازنویسی بر پایه LiquidToggle
+ • اندازه کاتالوگ: track 64×28dp، thumb 40×24dp، padding 2dp، dragWidth 20dp. اگر طرح صفحه‌ها با 58×28 بهتر جور است، track را 64×28 کن و چک کن در GlassSwitchRow جا می‌شود (عرض ثابت است، نباید چیدمان را بشکند).
+ • thumb با drawBackdrop + DampedDragAnimation: pressedScale = 1.5f، blur وقتی رها شده، lens + chromaticAberration وقتی لمس شده، Highlight.Ambient با alpha=pressProgress، InnerShadow، Shadow کم‌رنگ، و فشردگی/کشیدگی بر اساس velocity (layerBlock).
+ • track با rememberLayerBackdrop و رنگ lerp(trackColor, accent, fraction).
+ • حالت‌ها: onCheckedChange == null (فقط نمایشی) → بدون ژست؛ enabled=false → alpha 0.4 و بدون ژست؛ TV → همان tvFocusVisual فعلی را دور کلید نگه دار؛ look.reduced یا بدون پشتیبانی RenderEffect → مسیر fallback ساده (همین پیاده‌سازی فعلی با animateFloatAsState) تا روی گوشی‌های قدیمی خراب نشود.
+ • backdrop موردنیاز thumb را از LocalGlassChrome.current?.wall بگیر (مثل liquidGlass)؛ اگر null بود → fallback ساده.
+ • semantics: role = Role.Switch و state checked برای TalkBack حفظ شود؛ toggleable فعلی را در مسیر fallback نگه دار. در مسیر جدید کلیک ساده (tap) هم باید کار کند (مرجع: وقتی didDrag=false روی onDragStopped مقدار را برعکس می‌کند).
+ • مهم: کلید داخل LazyColumn/Scroll است؛ ژست افقی نباید اسکرول عمودی را بشکند (inspectDragGestures مصرف نمی‌کند؛ همین‌طور بماند).
+
+B) NovaSwitchControl و NovaSlideControl  (GlassControls.kt)
+ • منطق ConnectControlPolicy (isControlEnabled / isActiveVisual / shouldTriggerSwitchSwipe / shouldTriggerSlider و تست‌هایش) را دست نزن.
+ • NovaSwitchControl: thumb را با DampedDragAnimation بساز (مقدار 0..1 و حالت فعال از isActive). رنگ‌ها/حالت‌های فعلی (paused=warning، active=accent، error=danger، disabled=secondaryAccent) باید همان معنی را بدهند ولی با انیمیشن lerp رنگ (animateColorAsState) و هایلایت تعاملی. با رها کردن بعد از آستانه onToggle() صدا زده شود (مثل رفتار فعلی)، نه اینکه خود thumb وضعیت VPN را عوض کند: thumb باید همیشه به وضعیت واقعی vpnState برگردد (spring).
+ • NovaSlideControl: همان ایده؛ thumb از DampedDragAnimation + lens هنگام drag؛ متن «slide to connect» کم‌رنگ شود با پیشرفت drag. آستانه فعلی (shouldTriggerSlider) نگه داشته شود.
+ • TV (isTv): ژست لمسی غیرفعال و فقط tvFocusable/onClick مثل الان.
+ • testTagها (connect_switch_button / connect_switch_thumb / connect_slide_button / connect_slide_thumb) و contentDescription ها بماند.
+
+C) دکمه‌ها: GlassCircleButton, GlassCapsuleButton (GlassKit.kt) و NovaPillButtonControl
+ • بر پایه LiquidButton: InteractiveHighlight (نور دایره‌ای زیر انگشت)، افکت لمسی «کشسان» در layerBlock (مقیاس + کشیدن به سمت انگشت با tanh)، surface/tint با BlendMode.Hue + alpha 0.75 وقتی tint مشخص است.
+ • اگر دکمه‌ای قبلاً glassPress داشت، جایگزینش کن نه اینکه هر دو اعمال شوند (دوبار scale نشود).
+ • کلیک: clickable(interactionSource=null, indication=null) مثل مرجع؛ در TV فعلی tvFocusable بماند.
+ • حالت disabled: alpha و بدون ژست.
+ • هپتیک فعلی (LocalHapticFeedback) را حفظ کن.
+
+D) GlassSegmented (GlassKit.kt، حدود خط 635)
+ • thumb انتخاب را شبیه LiquidSlider/LiquidBottomTabs thumb کن: DampedDragAnimation روی index، lens/Highlight هنگام لمس. اگر خیلی پیچیده شد، حداقل از spring فنری مرجع (valueAnimationSpec = spring(1f, 1000f)) و scale/pressProgress استفاده کن. ژست drag روی segmented باید index نزدیک را انتخاب کند و در RTL جهت درست باشد.
+
+E) GlassTabBar / GlassBottomTabPill (GlassTabBar.kt)
+ • الان یک پیاده‌سازی سفارشی با holding/hover/platter دارد. هدف: همان رفتار LiquidBottomTabs: وقتی انگشت روی نوار است کل نوار کمی بزرگ می‌شود (scale 1+16dp/width)، حباب انتخاب با lens + chromaticAberration و InnerShadow ظاهر می‌شود، آیکن‌ها زیر حباب با tint اکسنت دیده می‌شوند (لایه‌ی دوم با alpha(0) + layerBackdrop + ColorFilter.tint)، حباب با velocity کشیده/فشرده می‌شود، و کل پنل هنگام drag تا 4dp کشسان جابه‌جا می‌شود (panelOffset با EaseOut).
+ • ولی منطق‌های نام‌دار فعلی را نگه دار چون تست دارند: tabIndexForPointerX, visualSlotForTabIndex, clampedBubbleLeftPx, snapTabCenterXForIndex (internal)، RTL، NovaTabSpec/NovaDestination، ReportScrollShrink (shrunk)، هپتیک روی تغییر تب، GlassNavigationRail (تبلت/TV بدون تغییر).
+ • اگر انتقال کامل یکجا خطرناک بود، فقط این‌ها را بیاور: (۱) spring های damped برای حباب، (۲) pressProgress برای scale/lens/InnerShadow، (۳) tint آیکن زیر حباب. بقیه ساختار فعلی بماند. در گزارش بگو دقیقاً چه چیزی را آوردی.
+ • رنگ container: از look.chrome (که الان استفاده می‌شود) استفاده کن، نه Color(0xFFFAFAFA) مرجع، تا تم Nova حفظ شود.
+
+F) liquidGlass() و GlassChrome
+ • فقط به‌روز کن اگر لازم است: امضای drawBackdrop در 2.0.2 همان است، پس باید بدون تغییر کامپایل شود. اگر چیزی نیاز به تغییر داشت علتش را در گزارش بنویس. ایده اختیاری: برای کارت‌های elevated از Highlight.Default و برای سطح‌های ثانویه Highlight.Ambient (همان که مرجع برای Toggle استفاده می‌کند) استفاده شود، ولی ظاهر فعلی را بدون دلیل عوض نکن.
+
+══════════ گام ۴ — حالت‌ها و انیمیشن‌ها (چک‌لیست) ══════════
+برای هر کنترل بالا این حالت‌ها باید تعریف و تست‌پذیر باشد:
+ idle • pressed (pressProgress=1) • dragging (value لحظه‌ای + velocity) • settling (فنر) • selected/checked • disabled • error/paused (فقط کنترل‌های اتصال) • focused (TV) • reduced-motion/look.reduced (بدون lens/blur و بدون انیمیشن‌های اضافی، ولی کلید هنوز کار کند) • API < 31 (بدون RenderEffect) • API 31–32 (blur هست، lens نیست).
+همه انیمیشن‌ها حول فنرهای خود مرجع باشند (مقادیر در DampedDragAnimation آمده؛ عدد جدید اختراع نکن).
+هیچ coroutine/Animatable جدیدی نباید در هر recomposition ساخته شود (remember با کلید درست، مثل مرجع).
+
+══════════ گام ۵ — تست و بررسی ══════════
+ • تست‌های موجود (ConnectControlPolicy، توابع tabIndexForPointerX و …) را نشکن. اگر تست جدید می‌نویسی فقط برای منطق خالص (بدون Compose) باشد.
+ • ریسک‌هایی که در گزارش پایانی صراحتاً فهرست کن: (الف) چون Gradle اجرا نشد، کامپایل تأیید نشده؛ (ب) هر جایی که fallback اضافه کردی؛ (ج) هر قسمت از E که کامل منتقل نشد.
+ • خروجی: فهرست فایل‌های تغییرکرده/جدید، سپس محتوای کامل هرکدام.
+
+══════════ رعایت قوانین ثابت پروژه ══════════
+متن‌های UI فارسی و اصطلاحات فنی انگلیسی؛ نیازی به رشته جدید نیست. عبارت «غیررسمی و وابسته نبودن به Mozilla» را دست نزن. به public/assets/aistudio/ چیزی اضافه نکن.

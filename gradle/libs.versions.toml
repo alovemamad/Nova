@@ -42,7 +42,7 @@ kotlinxSerializationJson = "1.8.0"
 biometric = "1.1.0"
 fragmentKtx = "1.8.6"
 zxingCore = "3.5.3"
-kyantBackdrop = "1.0.6"
+kyantBackdrop = "2.0.2"
 coreSplashscreen = "1.0.1"
 webkit = "1.12.1"
 

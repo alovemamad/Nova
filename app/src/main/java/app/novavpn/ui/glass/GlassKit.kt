@@ -62,12 +62,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
@@ -78,8 +82,10 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.node.DelegatableNode
@@ -101,15 +107,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.util.fastCoerceAtMost
+import androidx.compose.ui.util.fastCoerceIn
 import com.example.R
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.tanh
 
 /**
  * Top inner specular bevel highlight clipped cleanly to [shape].
@@ -448,9 +475,9 @@ fun GlassRow(
     val iconShape = RoundedCornerShape(10.dp)
     val iconBrush = remember(effectiveTint) {
         Brush.verticalGradient(
-            0f to lerp(effectiveTint, Color.White, 0.22f),
+            0f to lerpColor(effectiveTint, Color.White, 0.22f),
             0.65f to effectiveTint,
-            1f to lerp(effectiveTint, Color.Black, 0.12f)
+            1f to lerpColor(effectiveTint, Color.Black, 0.12f)
         )
     }
 
@@ -525,71 +552,257 @@ fun GlassSwitch(
     interactionSource: MutableInteractionSource? = null
 ) {
     val look = LocalGlassLook.current
-    val density = LocalDensity.current
-    val source = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val track by animateColorAsState(
-        targetValue = if (checked) look.accent else look.fill,
-        animationSpec = tween(220),
-        label = "glass_switch_track"
-    )
-    val endPx = with(density) { 24.dp.toPx() }
-    val startPx = with(density) { 2.dp.toPx() }
-    val topPadPx = with(density) { 2.dp.toPx() }.roundToInt()
-    val thumbX by animateFloatAsState(
-        targetValue = if (checked) endPx else startPx,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
-        label = "glass_switch_knob"
-    )
-    val squash by animateFloatAsState(
-        targetValue = if (pressed && enabled) 1f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "glass_switch_press"
-    )
-
-    val capsule = CircleShape
     val isTv = LocalIsTv.current
+    val capsule = CircleShape
+    val density = LocalDensity.current
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val wall = LocalGlassChrome.current?.wall
+    val useLiquid = !look.reduced && isGlassRenderEffectSupported() && wall != null
+
+    if (!useLiquid) {
+        val source = interactionSource ?: remember { MutableInteractionSource() }
+        val pressed by source.collectIsPressedAsState()
+        val track by animateColorAsState(
+            targetValue = if (checked) look.accent else look.fill,
+            animationSpec = tween(220),
+            label = "glass_switch_track"
+        )
+        val endPx = with(density) { 34.dp.toPx() }
+        val startPx = with(density) { 2.dp.toPx() }
+        val topPadPx = with(density) { 2.dp.toPx() }.roundToInt()
+        val thumbX by animateFloatAsState(
+            targetValue = if (checked) endPx else startPx,
+            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+            label = "glass_switch_knob"
+        )
+        val squash by animateFloatAsState(
+            targetValue = if (pressed && enabled) 1f else 0f,
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            label = "glass_switch_press"
+        )
+        Box(
+            modifier = modifier
+                .size(width = 64.dp, height = 28.dp)
+                .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
+                .then(
+                    if (isTv && onCheckedChange != null) {
+                        Modifier.tvFocusVisual(shape = capsule, scaleOnFocus = 1.08f)
+                    } else {
+                        Modifier
+                    }
+                )
+                .clip(capsule)
+                .background(track)
+                .border(0.6.dp, if (checked) look.accent else look.separator, capsule)
+                .then(
+                    if (onCheckedChange != null) {
+                        Modifier.toggleable(
+                            value = checked,
+                            interactionSource = source,
+                            indication = null,
+                            enabled = enabled,
+                            role = Role.Switch,
+                            onValueChange = onCheckedChange
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(thumbX.roundToInt(), topPadPx) }
+                    .size(width = 28.dp, height = 24.dp)
+                    .graphicsLayer {
+                        scaleX = 1f + 0.18f * squash
+                        scaleY = 1f + 0.10f * squash
+                    }
+                    .clip(capsule)
+                    .background(lerpColor(Color.White, Color.White.copy(alpha = 0.78f), squash))
+                    .border(0.5.dp, Color.Black.copy(alpha = 0.08f), capsule)
+                    .glassHighlight(capsule, Color.White, 0.8.dp)
+            )
+        }
+        return
+    }
+
+    val isDark = look.isDark
+    val systemGreen = if (isDark) Color(0xFF30D158) else Color(0xFF34C759)
+    val isGreenAccent = (look.accent.green > 0.6f && look.accent.red < 0.4f)
+    val accentColor = if (isGreenAccent) systemGreen else look.accent
+    val trackColor = if (isDark) Color(0xFF787880).copy(alpha = 0.36f) else Color(0xFF787878).copy(alpha = 0.20f)
+
+    val dragWidth = with(density) { 20f.dp.toPx() }
+    val animationScope = rememberCoroutineScope()
+    var didDrag by remember { mutableStateOf(false) }
+    var fraction by remember { mutableFloatStateOf(if (checked) 1f else 0f) }
+
+    val dampedDragAnimation = remember(animationScope) {
+        DampedDragAnimation(
+            animationScope = animationScope,
+            initialValue = fraction,
+            valueRange = 0f..1f,
+            visibilityThreshold = 0.001f,
+            initialScale = 1f,
+            pressedScale = 1.5f,
+            onDragStarted = {},
+            onDragStopped = {
+                if (enabled && onCheckedChange != null) {
+                    if (didDrag) {
+                        val newChecked = targetValue >= 0.5f
+                        fraction = if (newChecked) 1f else 0f
+                        onCheckedChange(newChecked)
+                        didDrag = false
+                    } else {
+                        val newChecked = !checked
+                        fraction = if (newChecked) 1f else 0f
+                        onCheckedChange(newChecked)
+                    }
+                }
+            },
+            onDrag = { _, dragAmount ->
+                if (enabled && onCheckedChange != null) {
+                    if (!didDrag) {
+                        didDrag = dragAmount.x != 0f
+                    }
+                    val delta = dragAmount.x / dragWidth
+                    fraction =
+                        if (isLtr) (fraction + delta).fastCoerceIn(0f, 1f)
+                        else (fraction - delta).fastCoerceIn(0f, 1f)
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(dampedDragAnimation) {
+        snapshotFlow { fraction }
+            .collectLatest { f ->
+                dampedDragAnimation.updateValue(f)
+            }
+    }
+    LaunchedEffect(checked) {
+        val target = if (checked) 1f else 0f
+        if (target != fraction) {
+            fraction = target
+            dampedDragAnimation.animateToValue(target)
+        }
+    }
+
+    val trackBackdrop = rememberLayerBackdrop()
+
     Box(
         modifier = modifier
-            .size(width = 58.dp, height = 28.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .then(
                 if (isTv && onCheckedChange != null) {
-                    Modifier.tvFocusVisual(shape = capsule, scaleOnFocus = 1.08f)
+                    Modifier
+                        .tvFocusVisual(shape = capsule, scaleOnFocus = 1.08f)
+                        .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
                 } else {
                     Modifier
                 }
-            )
-            .clip(capsule)
-            .background(track)
-            .border(0.6.dp, if (checked) look.accent else look.separator, capsule)
-            .then(
-                if (onCheckedChange != null) {
-                    Modifier.toggleable(
-                        value = checked,
-                        interactionSource = source,
-                        indication = null,
-                        enabled = enabled,
-                        role = Role.Switch,
-                        onValueChange = onCheckedChange
-                    )
-                } else {
-                    Modifier
-                }
-            )
+            ),
+        contentAlignment = Alignment.CenterStart
     ) {
         Box(
-            modifier = Modifier
-                .offset { IntOffset(thumbX.roundToInt(), topPadPx) }
-                .size(width = 32.dp, height = 24.dp)
-                .graphicsLayer {
-                    scaleX = 1f + 0.18f * squash
-                    scaleY = 1f + 0.10f * squash
-                }
+            Modifier
+                .layerBackdrop(trackBackdrop)
                 .clip(capsule)
-                .background(lerp(Color.White, Color.White.copy(alpha = 0.78f), squash))
-                .border(0.5.dp, Color.Black.copy(alpha = 0.08f), capsule)
-                .glassHighlight(capsule, Color.White, 0.8.dp)
+                .drawBehind {
+                    val f = dampedDragAnimation.value
+                    drawRect(lerpColor(trackColor, accentColor, f))
+                }
+                .size(64f.dp, 28f.dp)
+        )
+
+        Box(
+            Modifier
+                .graphicsLayer {
+                    val f = dampedDragAnimation.value
+                    val padding = 2f.dp.toPx()
+                    translationX =
+                        if (isLtr) lerpFloat(padding, padding + dragWidth, f)
+                        else lerpFloat(-padding, -(padding + dragWidth), f)
+                }
+                .semantics {
+                    role = Role.Switch
+                    toggleableState = ToggleableState(checked)
+                    if (onCheckedChange != null) {
+                        onClick {
+                            if (enabled) {
+                                onCheckedChange(!checked)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                }
+                .then(
+                    if (enabled && onCheckedChange != null && !isTv) {
+                        dampedDragAnimation.modifier
+                    } else {
+                        Modifier
+                    }
+                )
+                .drawBackdrop(
+                    backdrop = rememberCombinedBackdrop(
+                        wall,
+                        rememberBackdrop(trackBackdrop) { drawBackdrop ->
+                            val progress = dampedDragAnimation.pressProgress
+                            val scaleX = lerpFloat(2f / 3f, 0.75f, progress)
+                            val scaleY = lerpFloat(0f, 0.75f, progress)
+                            scale(scaleX, scaleY) {
+                                drawBackdrop()
+                            }
+                        }
+                    ),
+                    shape = { capsule },
+                    effects = {
+                        val progress = dampedDragAnimation.pressProgress
+                        blur(8f.dp.toPx() * (1f - progress))
+                        if (isGlassLensSupported()) {
+                            lens(
+                                5f.dp.toPx() * progress,
+                                10f.dp.toPx() * progress,
+                                chromaticAberration = true
+                            )
+                        }
+                    },
+                    highlight = {
+                        val progress = dampedDragAnimation.pressProgress
+                        Highlight.Ambient.copy(
+                            width = Highlight.Ambient.width / 1.5f,
+                            blurRadius = Highlight.Ambient.blurRadius / 1.5f,
+                            alpha = progress
+                        )
+                    },
+                    shadow = {
+                        Shadow(
+                            radius = 4f.dp,
+                            color = Color.Black.copy(alpha = 0.05f)
+                        )
+                    },
+                    innerShadow = {
+                        val progress = dampedDragAnimation.pressProgress
+                        InnerShadow(
+                            radius = 4f.dp * progress,
+                            alpha = progress
+                        )
+                    },
+                    layerBlock = {
+                        scaleX = dampedDragAnimation.scaleX
+                        scaleY = dampedDragAnimation.scaleY
+                        val velocity = dampedDragAnimation.velocity / 50f
+                        scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                        scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                    },
+                    onDrawSurface = {
+                        val progress = dampedDragAnimation.pressProgress
+                        drawRect(Color.White.copy(alpha = 1f - progress))
+                    }
+                )
+                .size(40f.dp, 24f.dp)
         )
     }
 }
@@ -648,6 +861,7 @@ fun <T> GlassSegmented(
     val capsule = RoundedCornerShape(22.dp)
     val thumbShape = RoundedCornerShape(19.dp)
     val selectedIdx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val animationScope = rememberCoroutineScope()
 
     BoxWithConstraints(
         modifier = modifier
@@ -660,43 +874,110 @@ fun <T> GlassSegmented(
     ) {
         val slotWidth = maxWidth / options.size
         val slotWidthPx = with(density) { slotWidth.toPx() }
-        val sliderPx by animateFloatAsState(
-            targetValue = slotWidthPx * selectedIdx,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-            label = "glass_segment_x"
-        )
+
+        var didDrag by remember { mutableStateOf(false) }
+        val dampedDragAnimation = remember(animationScope, options.size) {
+            DampedDragAnimation(
+                animationScope = animationScope,
+                initialValue = selectedIdx.toFloat(),
+                valueRange = 0f..(options.size - 1).toFloat(),
+                visibilityThreshold = 0.001f,
+                initialScale = 1f,
+                pressedScale = 1.05f,
+                onDragStarted = {},
+                onDragStopped = {
+                    if (didDrag) {
+                        val targetIdx = targetValue.roundToInt().coerceIn(0, options.size - 1)
+                        if (targetIdx != selectedIdx) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(options[targetIdx].first)
+                        }
+                        animateToValue(targetIdx.toFloat())
+                        didDrag = false
+                    }
+                },
+                onDrag = { _, dragAmount ->
+                    didDrag = true
+                    val delta = (dragAmount.x / slotWidthPx) * if (isRtl) -1f else 1f
+                    updateValue((targetValue + delta).coerceIn(0f, (options.size - 1).toFloat()))
+                }
+            )
+        }
+
+        LaunchedEffect(selectedIdx) {
+            dampedDragAnimation.animateToValue(selectedIdx.toFloat())
+        }
+
         val thumbBrush = remember(look.isDark, look.accent, look.secondaryAccent, look.thumb) {
             if (look.isDark) {
                 Brush.horizontalGradient(
                     listOf(look.accent.copy(alpha = 0.30f), look.secondaryAccent.copy(alpha = 0.24f))
                 )
             } else {
-                val base = lerp(look.thumb, look.accent, 0.14f)
-                Brush.horizontalGradient(listOf(base, lerp(base, look.secondaryAccent, 0.08f)))
+                val base = lerpColor(look.thumb, look.accent, 0.14f)
+                Brush.horizontalGradient(listOf(base, lerpColor(base, look.secondaryAccent, 0.08f)))
             }
         }
+
+        val wall = LocalGlassChrome.current?.wall
+        val useThumbBackdrop = !look.reduced && isGlassRenderEffectSupported() && wall != null && !isTv
 
         Box(
             modifier = Modifier
                 .width(slotWidth)
                 .fillMaxHeight()
                 .graphicsLayer {
-                    translationX = if (isRtl) -sliderPx else sliderPx
+                    val frac = dampedDragAnimation.value
+                    translationX = if (isRtl) -frac * slotWidthPx else frac * slotWidthPx
+                    scaleX = dampedDragAnimation.scaleX
+                    scaleY = dampedDragAnimation.scaleY
                 }
                 .clip(thumbShape)
                 .background(thumbBrush)
+                .then(
+                    if (useThumbBackdrop && wall != null) {
+                        Modifier.drawBackdrop(
+                            backdrop = wall,
+                            shape = { thumbShape },
+                            effects = {
+                                val progress = dampedDragAnimation.pressProgress
+                                if (progress > 0f && isGlassLensSupported()) {
+                                    lens(
+                                        6f.dp.toPx() * progress,
+                                        12f.dp.toPx() * progress,
+                                        chromaticAberration = true
+                                    )
+                                }
+                            },
+                            highlight = {
+                                val progress = dampedDragAnimation.pressProgress
+                                Highlight.Ambient.copy(alpha = 0.35f + 0.65f * progress)
+                            },
+                            innerShadow = {
+                                val progress = dampedDragAnimation.pressProgress
+                                if (progress > 0f) {
+                                    InnerShadow(radius = 4f.dp * progress, alpha = progress)
+                                } else {
+                                    null
+                                }
+                            }
+                        )
+                    } else {
+                        Modifier.glassHighlight(thumbShape, look.highlight, 0.75.dp)
+                    }
+                )
                 .border(
                     width = 0.8.dp,
                     color = look.accent.copy(alpha = if (look.isDark) 0.62f else 0.44f),
                     shape = thumbShape
                 )
-                .glassHighlight(thumbShape, look.highlight, 0.75.dp)
         )
 
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (isTv) Modifier.focusGroup() else Modifier)
+                .then(if (!isTv) dampedDragAnimation.modifier else Modifier)
                 .selectableGroup()
         ) {
             options.forEachIndexed { index, (value, label) ->
@@ -720,6 +1001,7 @@ fun <T> GlassSegmented(
                                 if (!isSelected) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(value)
+                                    dampedDragAnimation.animateToValue(index.toFloat())
                                 }
                             }
                         )
@@ -753,33 +1035,106 @@ fun GlassCircleButton(
     focusRequester: FocusRequester? = null
 ) {
     val look = LocalGlassLook.current
-    val source = remember { MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
-    Box(
-        modifier = modifier
-            .glassPress(source, scale = 0.92f)
-            .size(size)
-            .liquidGlass(shape = CircleShape, elevated = true, backdrop = backdrop)
-            .tvFocusable(
-                shape = CircleShape,
-                scaleOnFocus = 1.08f,
-                interactionSource = source,
-                indication = ripple(bounded = true, color = look.accent),
-                role = Role.Button,
-                focusRequester = focusRequester,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint ?: look.textPrimary,
-            modifier = Modifier.size(21.dp)
-        )
+    val isTv = LocalIsTv.current
+    val capsule = CircleShape
+    val wall = backdrop ?: LocalGlassChrome.current?.wall
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(animationScope = animationScope)
+    }
+
+    val useLiquid = !look.reduced && isGlassRenderEffectSupported() && wall != null && !isTv
+
+    if (useLiquid) {
+        val buttonTint = tint ?: Color.Unspecified
+        Box(
+            modifier = modifier
+                .size(size)
+                .drawBackdrop(
+                    backdrop = wall,
+                    shape = { capsule },
+                    effects = {
+                        vibrancy()
+                        blur(2f.dp.toPx())
+                        if (isGlassLensSupported()) {
+                            lens(12f.dp.toPx(), 24f.dp.toPx())
+                        }
+                    },
+                    layerBlock = {
+                        val width = this.size.width
+                        val height = this.size.height
+                        val progress = interactiveHighlight.pressProgress
+                        val scale = lerpFloat(1f, 1f + 4f.dp.toPx() / height, progress)
+
+                        val maxOffset = this.size.minDimension
+                        val initialDerivative = 0.05f
+                        val offset = interactiveHighlight.offset
+                        translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
+                        translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
+
+                        val maxDragScale = 4f.dp.toPx() / height
+                        val offsetAngle = atan2(offset.y, offset.x)
+                        scaleX = scale + maxDragScale * abs(cos(offsetAngle) * offset.x / this.size.maxDimension) *
+                            (width / height).fastCoerceAtMost(1f)
+                        scaleY = scale + maxDragScale * abs(sin(offsetAngle) * offset.y / this.size.maxDimension) *
+                            (height / width).fastCoerceAtMost(1f)
+                    },
+                    onDrawSurface = {
+                        if (buttonTint.isSpecified) {
+                            drawRect(buttonTint, blendMode = BlendMode.Hue)
+                            drawRect(buttonTint.copy(alpha = 0.75f))
+                        }
+                    }
+                )
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                )
+                .then(interactiveHighlight.modifier)
+                .then(interactiveHighlight.gestureModifier),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint ?: look.textPrimary,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    } else {
+        val source = remember { MutableInteractionSource() }
+        Box(
+            modifier = modifier
+                .glassPress(source, scale = 0.92f)
+                .size(size)
+                .liquidGlass(shape = capsule, elevated = true, backdrop = backdrop)
+                .tvFocusable(
+                    shape = capsule,
+                    scaleOnFocus = 1.08f,
+                    interactionSource = source,
+                    indication = ripple(bounded = true, color = look.accent),
+                    role = Role.Button,
+                    focusRequester = focusRequester,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint ?: look.textPrimary,
+                modifier = Modifier.size(21.dp)
+            )
+        }
     }
 }
 
@@ -796,52 +1151,146 @@ fun GlassCapsuleButton(
     focusRequester: FocusRequester? = null
 ) {
     val look = LocalGlassLook.current
-    val source = remember { MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
+    val isTv = LocalIsTv.current
     val capsule = CircleShape
     val accent = tint ?: look.accent
     val bgOverride = if (prominent) accent.copy(alpha = 0.24f) else null
+    val wall = backdrop ?: LocalGlassChrome.current?.wall
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(animationScope = animationScope)
+    }
 
-    Row(
-        modifier = modifier
-            .glassPress(source, scale = 0.96f)
-            .defaultMinSize(minHeight = 48.dp)
-            .liquidGlass(shape = capsule, elevated = prominent, tintOverride = bgOverride, backdrop = backdrop)
-            .tvFocusable(
-                shape = capsule,
-                scaleOnFocus = 1.05f,
-                enabled = enabled,
-                role = Role.Button,
-                interactionSource = source,
-                indication = ripple(bounded = true, color = accent),
-                focusRequester = focusRequester,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
+    val useLiquid = !look.reduced && isGlassRenderEffectSupported() && wall != null && !isTv
+
+    if (useLiquid) {
+        Row(
+            modifier = modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .drawBackdrop(
+                    backdrop = wall,
+                    shape = { capsule },
+                    effects = {
+                        vibrancy()
+                        blur(2f.dp.toPx())
+                        if (prominent && isGlassLensSupported()) {
+                            lens(12f.dp.toPx(), 24f.dp.toPx())
+                        }
+                    },
+                    layerBlock = if (enabled) {
+                        {
+                            val width = this.size.width
+                            val height = this.size.height
+                            val progress = interactiveHighlight.pressProgress
+                            val scale = lerpFloat(1f, 1f + 4f.dp.toPx() / height, progress)
+
+                            val maxOffset = this.size.minDimension
+                            val initialDerivative = 0.05f
+                            val offset = interactiveHighlight.offset
+                            translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
+                            translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
+
+                            val maxDragScale = 4f.dp.toPx() / height
+                            val offsetAngle = atan2(offset.y, offset.x)
+                            scaleX = scale + maxDragScale * abs(cos(offsetAngle) * offset.x / this.size.maxDimension) *
+                                (width / height).fastCoerceAtMost(1f)
+                            scaleY = scale + maxDragScale * abs(sin(offsetAngle) * offset.y / this.size.maxDimension) *
+                                (height / width).fastCoerceAtMost(1f)
+                        }
+                    } else null,
+                    onDrawSurface = {
+                        if (bgOverride != null) {
+                            drawRect(bgOverride)
+                        } else if (tint != null && tint.isSpecified) {
+                            drawRect(tint, blendMode = BlendMode.Hue)
+                            drawRect(tint.copy(alpha = 0.75f))
+                        }
+                    }
+                )
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                )
+                .then(
+                    if (enabled) {
+                        Modifier
+                            .then(interactiveHighlight.modifier)
+                            .then(interactiveHighlight.gestureModifier)
+                    } else Modifier
+                )
+                .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (prominent) accent else look.textPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = look.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (prominent) accent else look.textPrimary,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = look.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    } else {
+        val source = remember { MutableInteractionSource() }
+        Row(
+            modifier = modifier
+                .glassPress(source, scale = 0.96f)
+                .defaultMinSize(minHeight = 48.dp)
+                .liquidGlass(shape = capsule, elevated = prominent, tintOverride = bgOverride, backdrop = backdrop)
+                .tvFocusable(
+                    shape = capsule,
+                    scaleOnFocus = 1.05f,
+                    enabled = enabled,
+                    role = Role.Button,
+                    interactionSource = source,
+                    indication = ripple(bounded = true, color = accent),
+                    focusRequester = focusRequester,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                )
+                .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (prominent) accent else look.textPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = look.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

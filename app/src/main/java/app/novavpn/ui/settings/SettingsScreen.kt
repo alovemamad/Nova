@@ -10,6 +10,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -57,8 +60,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -69,6 +75,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,7 +119,11 @@ import app.novavpn.ui.glass.GlassSwitchRow
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
+import app.novavpn.ui.glass.WallpaperCatalog
+import app.novavpn.ui.glass.loadWallpaperThumbnail
+import app.novavpn.ui.glass.peekCachedWallpaperThumbnail
 import app.novavpn.ui.glass.resolveGlassTintColor
+import app.novavpn.ui.glass.selectOnAccentColor
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.theme.fmtDigits
@@ -707,6 +719,168 @@ fun SettingsScreen(
                         }
                     }
 
+                    val wallpaperIds = remember(context) { WallpaperCatalog.listIds(context) }
+                    if (wallpaperIds.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.settings_wallpaper_photo),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.textSecondary
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp)
+                        ) {
+                            item(key = "wallpaper_none") {
+                                val selected = settings.glass.wallpaperImage.isBlank()
+                                val itemShape = RoundedCornerShape(14.dp)
+                                val noneDesc = stringResource(R.string.settings_wallpaper_none)
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 72.dp, height = 112.dp)
+                                        .clip(itemShape)
+                                        .background(look.pillSurface)
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) look.accent else look.rimLo,
+                                            shape = itemShape
+                                        )
+                                        .semantics {
+                                            contentDescription = noneDesc
+                                            this.selected = selected
+                                        }
+                                        .tvFocusable(shape = itemShape, scaleOnFocus = 1.04f) {
+                                            onUpdateSettings {
+                                                it.copy(glass = it.glass.copy(wallpaperImage = ""))
+                                            }
+                                        }
+                                        .testTag("settings_wallpaper_photo_none"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = GlassIcons.Layers,
+                                            contentDescription = null,
+                                            tint = if (selected) look.accent else look.textSecondary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = noneDesc,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) look.textPrimary else look.textSecondary,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(look.accent),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = GlassIcons.Check,
+                                                contentDescription = null,
+                                                tint = selectOnAccentColor(look.accent),
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            itemsIndexed(wallpaperIds, key = { _, id -> id }) { index, id ->
+                                val selected = settings.glass.wallpaperImage == id
+                                val itemShape = RoundedCornerShape(14.dp)
+                                val itemDesc = stringResource(R.string.settings_wallpaper_item_desc, index + 1)
+                                var thumb by remember(id) {
+                                    mutableStateOf<ImageBitmap?>(peekCachedWallpaperThumbnail(id))
+                                }
+                                var loading by remember(id) { mutableStateOf(thumb == null) }
+
+                                LaunchedEffect(id) {
+                                    if (thumb == null) {
+                                        loading = true
+                                        thumb = loadWallpaperThumbnail(context, id)
+                                        loading = false
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 72.dp, height = 112.dp)
+                                        .clip(itemShape)
+                                        .background(look.pillSurface)
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) look.accent else look.rimLo,
+                                            shape = itemShape
+                                        )
+                                        .semantics {
+                                            contentDescription = itemDesc
+                                            this.selected = selected
+                                        }
+                                        .tvFocusable(shape = itemShape, scaleOnFocus = 1.04f) {
+                                            onUpdateSettings {
+                                                it.copy(glass = it.glass.copy(wallpaperImage = id))
+                                            }
+                                        }
+                                        .testTag("settings_wallpaper_photo_$id"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val bitmap = thumb
+                                    if (bitmap != null) {
+                                        Image(
+                                            bitmap = bitmap,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else if (loading) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = look.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(look.accent),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = GlassIcons.Check,
+                                                contentDescription = null,
+                                                tint = selectOnAccentColor(look.accent),
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (settings.glass.reduceTransparency) {
+                            Text(
+                                text = stringResource(R.string.settings_wallpaper_reduce_transparency_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textMuted
+                            )
+                        }
+                    }
+
                     Text(stringResource(R.string.settings_connect_control), style = MaterialTheme.typography.labelLarge, color = look.textSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -723,6 +897,27 @@ fun SettingsScreen(
 
                 }
 
+                val hasBundledPhotos = remember(context) { WallpaperCatalog.listIds(context).isNotEmpty() }
+                val photoSyncActive = hasBundledPhotos &&
+                    settings.glass.wallpaperImage.isNotBlank() &&
+                    settings.glass.wallpaperSyncTheme &&
+                    look.wallpaperTheme?.isActive == true &&
+                    look.wallpaperTheme.accent.isSpecified
+
+                if (hasBundledPhotos) {
+                    GlassDivider()
+                    GlassSwitchRow(
+                        title = stringResource(R.string.settings_wallpaper_sync_theme),
+                        subtitle = stringResource(R.string.settings_wallpaper_sync_theme_desc),
+                        icon = GlassIcons.Palette,
+                        checked = settings.glass.wallpaperSyncTheme,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(glass = it.glass.copy(wallpaperSyncTheme = checked)) }
+                        },
+                        modifier = Modifier.testTag("settings_wallpaper_sync_switch")
+                    )
+                }
+
                 GlassDivider()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     GlassSwitchRow(
@@ -736,6 +931,16 @@ fun SettingsScreen(
                         onCheckedChange = { checked -> onUpdateSettings { it.copy(dynamicColor = checked) } },
                         modifier = Modifier.testTag("settings_dynamic_color_switch")
                     )
+                    if (settings.dynamicColor && photoSyncActive) {
+                        Text(
+                            text = stringResource(R.string.settings_dynamic_color_photo_override_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textMuted,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 54.dp, end = 16.dp, bottom = 8.dp)
+                        )
+                    }
                     if (settings.dynamicColor) {
                         val scheme = MaterialTheme.colorScheme
                         Row(
@@ -784,14 +989,17 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val photoOverride = look.wallpaperTheme?.isActive == true &&
+                            look.wallpaperTheme.accent.isSpecified &&
+                            settings.glass.wallpaperSyncTheme
                         GlassTint.entries.forEach { tint ->
                             val (primaryTint, _) = resolveGlassTintColor(tint, look.isDark)
-                            val selected = settings.glass.tint == tint && !look.dynamicColor
+                            val selected = settings.glass.tint == tint && !look.dynamicColor && !photoOverride
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(primaryTint.copy(alpha = if (look.dynamicColor) 0.55f else 1f))
+                                    .background(primaryTint.copy(alpha = if (look.dynamicColor || photoOverride) 0.55f else 1f))
                                     .border(
                                         width = if (selected) 3.dp else 1.dp,
                                         color = if (selected) look.textPrimary else Color.Transparent,
@@ -801,7 +1009,10 @@ fun SettingsScreen(
                                         onUpdateSettings {
                                             it.copy(
                                                 dynamicColor = false,
-                                                glass = it.glass.copy(tint = tint)
+                                                glass = it.glass.copy(
+                                                    tint = tint,
+                                                    wallpaperSyncTheme = if (photoOverride) false else it.glass.wallpaperSyncTheme
+                                                )
                                             )
                                         }
                                     }

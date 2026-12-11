@@ -186,6 +186,8 @@ enum class GlassConnectControl {
 data class GlassPrefs(
     val material: GlassMaterial = GlassMaterial.CLEAR,
     val wallpaper: GlassWallpaper = GlassWallpaper.LAGOON,
+    val wallpaperImage: String = "",
+    val wallpaperSyncTheme: Boolean = true,
     val tint: GlassTint = GlassTint.TEAL,
     val connectControl: GlassConnectControl = GlassConnectControl.ZED_GLASS,
     val glassLists: Boolean = true,

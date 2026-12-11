@@ -1,0 +1,111 @@
+برای Google AI Studio (Gemini) — ریپوی alovemamad/Nova (شاخه main)
+عنوان: پس‌زمینهٔ عکس برای برنامه + همگام‌سازی خودکار رنگ تم با عکس + تضمین خوانایی متن‌ها
+
+══════════ هدف ══════════
+۱) چند عکس داخل برنامه (bundle در APK) به‌عنوان پس‌زمینه انتخاب‌شدنی باشد.
+۲) رنگ اکسنت/تم برنامه از خود عکس استخراج شود و با آن هماهنگ شود.
+۳) در هیچ حالتی خوانایی متن‌ها و کنترل‌ها از بین نرود: روی عکس روشن، عکس تیره، عکس شلوغ، تم روشن/تیره، و حالت‌های reduceTransparency / dynamicColor.
+UI فارسی (RTL) است؛ متن‌های UI فارسی و اصطلاحات فنی انگلیسی. عبارت «غیررسمی و وابسته نبودن به Mozilla» را دست نزن.
+
+══════════ محدودیت‌های AI Studio (رعایت کن) ══════════
+• Gradle اجرا نمی‌شود → فقط APIهای شناخته‌شدهٔ Android/Compose/Kotlin و کدهای موجود در Nova را استفاده کن؛ وابستگی جدید اضافه نکن (androidx.palette هم نه؛ استخراج رنگ را خودت به‌صورت Kotlin خالص بنویس).
+• باینری/عکس نمی‌توانی ایجاد کنی و فایل را حذف نمی‌توانی. عکس‌ها را کاربر دستی داخل ریپو می‌گذارد (بخش «کار دستی کاربر»).
+• ⚠ به R.drawable.<عکس> یا هر مرجع کامپایلی به عکس‌ها ارجاع نده! اگر عکسی در ریپو نباشد بیلد می‌شکند. عکس‌ها را فقط در زمان اجرا از پوشهٔ assets بخوان (AssetManager.list("wallpapers")). اگر پوشه خالی/ناموجود بود، گزینهٔ عکس در تنظیمات نشان داده نشود و برنامه مثل الان کار کند.
+• متن هیچ مجوزی را از حافظه ننویس. فایل‌های کامل تحویل بده (نه diff). هیچ اعلان سطح‌بالای تکراری نساز (قبلاً CI به‌خاطر همین خراب شد؛ برای هر نام جدید در کل پروژه جست‌وجو کن).
+• به public/assets/aistudio/ چیزی اضافه نکن.
+
+══════════ وضعیت فعلی کد (خوانده‌شده، تکیه کن) ══════════
+• domain/model/VpnModels.kt: enum GlassWallpaper { MIST, LAGOON, DUSK, GRAPHITE, PLAIN }؛ data class GlassPrefs(material, wallpaper = LAGOON, tint = TEAL, connectControl, glassLists, shrinkTabBar, motionHighlights, reduceTransparency, homeSpeed, homeTimer, homeCard)؛ AppSettings.glass: GlassPrefs، AppSettings.dynamicColor، AppSettings.themeMode.
+• ui/glass/GlassChrome.kt: GlassWallpaperLayer(backdrop, modifier) یک Box با layerBackdrop(wall) + Brush.verticalGradient(wallpaperStops(...)) + دو ellipseGlow می‌کشد. همین Box «wall» backdrop است که همهٔ کارت‌ها/تب‌بار (drawBackdrop/blur/lens) از آن blur می‌گیرند → اگر عکس را داخل همین Box بکشی، شیشه‌ها خودکار روی عکس blur می‌شوند.
+• ui/glass/GlassTheme.kt: GlassLook (accent, secondaryAccent, textPrimary/Secondary/Muted, cardSurface, solidSurface, pillSurface, chrome, page, dim, …)؛ computeGlassLook(...) اکسنت را از resolveGlassTintColor(tint, isDark) یا از colorScheme دینامیک (dynamicColor) می‌گیرد؛ wallpaperStops / wallpaperGlowPair؛ wcagContrastRatio(fg, bg) موجود است (از آن استفاده کن، دوباره ننویس).
+• ui/theme/NovaTheme.kt: colorScheme از nativeDynamicScheme یا NovaDarkColorScheme/NovaLightColorScheme ساخته می‌شود و به MaterialTheme و GlassThemeProvider(colorScheme=…, dynamicColor=…) می‌رود.
+• ui/NovaVpnRoot.kt (حدود خط 439): GlassWallpaperLayer(backdrop = chrome.wall).
+• ui/settings/SettingsScreen.kt (حدود خط 698): انتخاب GlassWallpaper با FlowRow + SettingsOptionPill؛ رشته‌ها: settings_wallpaper و … در res/values و res/values-fa (و گاهی -v31 / -fa-v31: اگر کلیدی در آن‌ها override شده، همان‌جا هم اضافه کن؛ وگرنه فقط values و values-fa).
+• minSdk = 26. Coil در پروژه فعال نیست (خط کامنت‌شده) — از آن استفاده نکن؛ با BitmapFactory + ImageBitmap کار کن.
+
+══════════ طراحی ══════════
+۱) مدل داده (بدون شکستن تنظیمات قدیمی)
+در GlassPrefs دو فیلد با مقدار پیش‌فرض اضافه کن (kotlinx.serialization با مقدار پیش‌فرض سازگار است و schemaVersion را بالا نبر):
+   val wallpaperImage: String = ""            // نام فایل (بدون پسوند) در assets/wallpapers؛ خالی = بدون عکس
+   val wallpaperSyncTheme: Boolean = true     // همگام‌سازی رنگ تم با عکس
+enum GlassWallpaper را تغییر نده (when های exhaustive نشکنند). وقتی wallpaperImage غیرخالی و فایلش وجود داشت و بارگذاری موفق بود → «حالت عکس» فعال است؛ در غیر این‌صورت دقیقاً همان رفتار فعلی (گرادیان).
+
+۲) بارگذاری عکس (فایل جدید ui/glass/WallpaperImages.kt)
+ • object/کلاس WallpaperCatalog: لیست idها از context.assets.list("wallpapers") با فیلتر پسوند webp/jpg/jpeg/png، مرتب‌شده بر اساس نام. اگر null/خالی → لیست خالی.
+ • تابع suspend loadWallpaper(context, id, targetWidthPx, targetHeightPx): ImageBitmap — روی Dispatchers.IO، با BitmapFactory.Options(inJustDecodeBounds) و inSampleSize مناسب (حداکثر ضلع بلند ≈ 1600px)، نه بیشتر؛ در صورت OutOfMemory/خطا null برگردان (crash نکند).
+ • کش حافظه کوچک (LruCache با سقف مثلاً 24MB) برای ImageBitmap و جدا برای thumbnail (inSampleSize بزرگ، ≈ 240px).
+ • هرگز روی main thread decode نکن.
+
+۳) استخراج رنگ و روشنایی (فایل جدید ui/glass/WallpaperPalette.kt — Kotlin خالص، بدون وابستگی به android.graphics در منطق اصلی تا با JUnit ساده تست شود)
+ ورودی: IntArray پیکسل‌های ARGB از نسخهٔ کوچک‌شدهٔ عکس (≈ 64×64 با Bitmap.createScaledBitmap فقط در لایهٔ آداپتر).
+ خروجی data class WallpaperPalette(
+     val accent: Color, val secondary: Color,
+     val avgLuminance: Float,            // میانگین روشنایی نسبی (0..1)
+     val brightLuminance: Float,         // صدک ۹۰ روشنایی (برای بدترین حالت متن سفید)
+     val darkLuminance: Float,           // صدک ۱۰ (برای بدترین حالت متن تیره)
+     val avgColor: Color,                // میانگین رنگ
+     val colorfulness: Float             // 0..1 (میانگین saturation وزن‌دار)
+ )
+ الگوریتم:
+  a) پیکسل‌های تقریباً شفاف را رد کن.
+  b) هر پیکسل را به HSV ببر؛ سطل‌بندی hue در ۳۶ سطل (۱۰°)؛ برای هر سطل score = جمعیت × saturation^1.5 × وزن روشنایی (پیکسل‌های با V<0.15 یا V>0.97 یا S<0.12 وزن تقریباً صفر).
+  c) accent = میانگین رنگ بهترین سطل؛ secondary = بهترین سطلی که hue آن حداقل 40° با accent فاصله دارد، وگرنه accent با hue + 30° و کمی روشن‌تر/تیره‌تر.
+  d) اگر colorfulness < 0.10 (عکس تقریباً سیاه‌وسفید/خاکستری) → accent/secondary را برابر null/Unspecified بگذار تا لایهٔ بالا از tint فعلی کاربر استفاده کند.
+  e) صدک‌های روشنایی را با luminance نسبی WCAG (linearize sRGB) حساب کن.
+ همهٔ این‌ها در یک تابع خالص computeWallpaperPalette(pixels: IntArray): WallpaperPalette. نتیجه را برای هر id کش کن (حافظه + ذخیره در DataStore/SharedPreferences ساده با کلید id+نسخهٔ الگوریتم) تا هر بار باز کردن برنامه دوباره decode نشود؛ اگر ذخیره‌شده بود، حتی بدون decode تم همان لحظهٔ اول درست باشد (جلوگیری از «پرش رنگ» هنگام اجرا).
+
+۴) تضمین خوانایی (فایل جدید ui/glass/WallpaperLegibility.kt — توابع خالص)
+ الف) scrim (لایهٔ تیره/روشن‌کننده روی عکس):
+   • تم تیره: scrimColor = سیاه (کمی مایل به page)؛ تم روشن: scrimColor = سفید مایل به page.
+   • alpha پایه 0.35؛ سپس حلقه: alpha را با گام 0.05 تا سقف 0.85 بالا ببر تا شرط زیر برقرار شود:
+       worstBg = lerp(imageWorstColor, scrimColor, alpha)   // imageWorstColor در تم تیره از brightLuminance (روشن‌ترین نواحی) و در تم روشن از darkLuminance (تیره‌ترین نواحی) ساخته می‌شود
+       effectiveBg = look.cardSurface.compositeOver(worstBg)
+       wcagContrastRatio(look.textPrimary, effectiveBg) ≥ 4.5   و   wcagContrastRatio(look.textSecondary, effectiveBg) ≥ 3.0
+   • اگر reduceTransparency فعال است: alpha حداقل 0.55 (کارت‌ها جامدند ولی عکس هنوز پشت صفحه می‌ماند).
+   • علاوه بر scrim یکنواخت، یک گرادیان عمودی کوچک بالا و پایین صفحه (بالا برای هدر/ساعت، پایین برای تب‌بار) با alpha اضافهٔ 0.10–0.20 بکش.
+   • خروجی: data class WallpaperScrim(val color: Color, val alpha: Float, val edgeAlpha: Float).
+ ب) اکسنت قابل‌خواندن:
+   • accentFinal باید روی effectiveBg (میانگین عکس + scrim) کنتراست ≥ 3.0 داشته باشد (برای آیکن/کلید/لینک) و در تم تیره/روشن به‌ترتیب روشن/تیره شود: lightness را در HSL با گام 0.03 جابه‌جا کن تا شرط برقرار شود، بدون اینکه hue عوض شود؛ اشباع را در تم روشن حداکثر 0.85 و در تیره حداقل 0.45 نگه دار.
+   • همچنین رنگ متن روی دکمه‌های پر (onAccent) باید کنتراست ≥ 4.5 با accentFinal داشته باشد: بین سفید و سیاه نزدیک (0xFF041412 که Nova استفاده می‌کند) بهترین را انتخاب کن.
+   • وضعیت‌های معنایی (danger/warning/success/ping colors) را با اکسنت جدید جایگزین نکن؛ همان رنگ‌های فعلی بمانند.
+ پ) اگر هر مرحله ناموفق بود (مثلاً عکس بسیار شلوغ) → بالاترین scrim مجاز + کمی blur بیشتر (مثلاً 6–10dp با Modifier.blur یا RenderEffect فقط روی API 31+؛ زیر 31 فقط scrim) و باز هم از حد 0.85 رد نشو.
+ ت) این توابع را کاملاً خالص و تست‌پذیر بنویس.
+
+۵) اتصال به تم
+ • GlassWallpaperLayer: اگر حالت عکس فعال و ImageBitmap آماده بود → داخل همان Box (که layerBackdrop دارد) به‌ترتیب: Image(ContentScale.Crop, fillMaxSize) → لایهٔ scrim (Canvas/Box با background رنگ+alpha) → گرادیان لبه‌ها → (اختیاری) glowها را حذف کن یا خیلی کم‌رنگ. تا زمانی که عکس در حال بارگذاری است همان گرادیان فعلی دیده شود و بعد با Crossfade ≈ 350ms عوض شود (نپرش). تغییر عکس هم با Crossfade.
+ • قدرت parallax اختیاری: اگر prefs.motionHighlights روشن است از LocalGlassTiltState برای جابه‌جایی چند پیکسلی استفاده کن (عکس را 4–6% بزرگ‌تر بکش). اگر تداخل داشت حذفش کن؛ اولویت با پایداری است.
+ • computeGlassLook / GlassThemeProvider: یک پارامتر جدید اختیاری wallpaperTheme: WallpaperThemeOverride? = null (شامل accent, secondary, scrim, isActive). وقتی wallpaperSyncTheme=true و حالت عکس فعال و accent مشخص بود:
+     - accent/secondaryAccent در GlassLook = accentFinal / secondaryFinal (جایگزین tint و dynamicColor).
+     - اولویت: همگام‌سازی عکس > dynamicColor > tint انتخابی کاربر. وقتی همگام‌سازی فعال است، dynamicColor را برای محاسبهٔ accent نادیده بگیر (ولی تنظیم کاربر را دست نزن) و در UI تنظیمات زیر کلید «رنگ پویا» یک توضیح بگذار که با عکس فعال است همگام‌سازی عکس اولویت دارد.
+     - اگر accent نامشخص بود (عکس خاکستری) → رفتار قبلی (tint/dynamic).
+     - page/sheet/dim فقط در حدی عوض شوند که با scrim سازگار باشند؛ textPrimary/Secondary/Muted را از منطق فعلی بگیر (تم تیره = سفید‌گونه، روشن = تیره‌گونه) ولی اگر شرط کنتراست در ۴-الف حتی با scrim سقف برقرار نشد، textPrimary را به سفید/سیاه خالص ببر.
+ • NovaTheme.kt: وقتی همگام‌سازی فعال است colorScheme را با copy(primary=accentFinal, onPrimary=…، secondary=secondaryFinal, onSecondary=…، primaryContainer/secondaryContainer مشتق‌شده با lerp نسبت به surface) بساز تا Material کامپوننت‌ها (دکمه‌ها، TextField، snackbar) هم با تم هماهنگ باشند. isDark (themeMode) را عوض نکن.
+ • رنگ تم باید «زنده» تغییر کند وقتی کاربر عکس دیگری انتخاب می‌کند (Animate: animateColorAsState روی accent با tween ≈ 300ms).
+ • نوار وضعیت/ناوبری: اگر برنامه لبه‌به‌لبه است، آیکن‌های status bar همان isDark فعلی بمانند (scrim باعث می‌شود خوانا بمانند).
+
+۶) رابط تنظیمات (SettingsScreen.kt، بخش ظاهر کنار انتخاب Wallpaper)
+ • یک ردیف LazyRow از thumbnailهای گرد‌گوشه (≈ 72×112dp) : اول یک خانهٔ «بدون عکس» (آیکن، با رفتار فعلی GlassWallpaper)، سپس هر عکس. انتخاب‌شده با حلقهٔ اکسنت و علامت تیک. thumbnail را لایهٔ لودینگ ساده بدهد و contentDescription فارسی («پس‌زمینه ۱» …).
+ • زیرش GlassSwitchRow: «همگام‌سازی رنگ تم با عکس» (پیش‌فرض روشن) با زیرعنوان کوتاه.
+ • اگر لیست assets خالی بود کل این ردیف نمایش داده نشود.
+ • مرتب‌سازی: ردیف عکس‌ها فقط وقتی visible که glass.reduceTransparency هم باشد یا نباشد — همیشه visible؛ فقط توضیح بده با reduceTransparency عکس تیره‌تر می‌شود.
+ • رشته‌های جدید را در values و values-fa اضافه کن (نام‌ها با پیشوند settings_wallpaper_… و بدون تداخل با موجودها). مثال فارسی: «عکس پس‌زمینه»، «بدون عکس»، «همگام‌سازی رنگ تم با عکس»، «رنگ‌های برنامه از عکس انتخاب‌شده گرفته می‌شود و خوانایی متن‌ها خودکار تنظیم می‌شود.».
+
+۷) خودکار حفظ خوانایی در سناریوهای مرزی (باید در کد پوشش داده شود)
+ • عکس خیلی روشن + تم تیره / عکس خیلی تیره + تم روشن / عکس سفید یا سیاه خالص / عکس گرادیان با آسمان روشن بالا و زمین تیره پایین / عکس بسیار رنگی و شلوغ / عکس خاکستری.
+ • وقتی themeMode «سیستم» است و تم بین روشن/تیره عوض می‌شود → scrim و accent دوباره محاسبه شوند (remember با کلید isDark).
+ • فرایند محاسبه سنگین نباشد: palette یک‌بار برای هر عکس (کش)، و scrim/accent فقط تابع (palette, isDark, look) است و در remember قرار گیرد؛ در هر فریم دوباره‌سازی نشود.
+
+══════════ تست‌ها (فقط منطق خالص، JUnit ساده در app/src/test/java/app/novavpn/ui/glass/) ══════════
+ • computeWallpaperPalette: تصویر تکرنگ قرمز → accent نزدیک قرمز؛ تصویر خاکستری → accent نامشخص؛ نیمه‌آبی/نیمه‌نارنجی → accent و secondary با hue حداقل 40° فاصله؛ تصویر سفید → brightLuminance≈1.
+ • WallpaperLegibility: برای عکس سفید + تم تیره، alpha نهایی ≥ مقداری باشد که کنتراست متن اصلی ≥ 4.5 شود؛ برای عکس سیاه + تم روشن مشابه؛ accentFinal همیشه کنتراست ≥ 3.0 روی effectiveBg؛ alpha هیچ‌وقت از 0.85 بیشتر نشود؛ reduceTransparency → alpha ≥ 0.55.
+ • پایداری سریال‌سازی: JSON قدیمی بدون دو فیلد جدید همچنان AppSettings را decode می‌کند و مقادیر پیش‌فرض می‌گیرد.
+ • تست‌های موجود (مثل DynamicColorPolicyTest) نباید بشکنند.
+
+══════════ کار دستی کاربر (در گزارش پایانی دقیقاً همین را برای من بنویس) ══════════
+ ۱. عکس‌ها را به WebP (یا JPG) تبدیل کنید، حدود 1080×2340 تا 1440×3120، هر کدام ترجیحاً زیر ~500KB (حجم APK بالا نرود).
+ ۲. در GitHub مسیر app/src/main/assets/wallpapers/ را بسازید و عکس‌ها را با نام‌های ساده (مثلاً 01.webp, 02.webp, …) آپلود کنید. نام فایل همان id است و ترتیب نمایش با مرتب‌سازی الفبایی است.
+ ۳. فقط عکس‌هایی را بگذارید که حق استفاده از آن‌ها را دارید (مجوز/منبع را در README بخش منابع ثبت کنید).
+ ۴. بعد از بیلد، در تنظیمات → ظاهر عکس را انتخاب کنید.
+
+══════════ خروجی ══════════
+فهرست فایل‌های جدید/تغییرکرده، سپس محتوای کامل هرکدام. در پایان «ریسک‌ها» را صریحاً فهرست کن: (الف) کامپایل تأیید نشده، (ب) هر جا از حدس استفاده کردی، (ج) هر قسمتی که کامل نشد (مثلاً parallax).

@@ -10,6 +10,9 @@ import android.content.res.Resources
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -24,12 +27,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -57,6 +62,16 @@ import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.AppThemeMode
 import app.novavpn.ui.glass.GlassThemeProvider
 import app.novavpn.ui.glass.LocalIsTv
+import app.novavpn.ui.glass.WallpaperCatalog
+import app.novavpn.ui.glass.WallpaperPalette
+import app.novavpn.ui.glass.WallpaperPaletteCache
+import app.novavpn.ui.glass.WallpaperThemeOverride
+import app.novavpn.ui.glass.computeGlassLook
+import app.novavpn.ui.glass.computeWallpaperPalette
+import app.novavpn.ui.glass.computeWallpaperThemeOverride
+import app.novavpn.ui.glass.deriveAdaptiveContainerColor
+import app.novavpn.ui.glass.loadWallpaperSamplePixels
+import app.novavpn.ui.glass.selectOnAccentColor
 import com.example.R
 import java.util.Locale
 
@@ -275,7 +290,7 @@ fun NovaVpnTheme(
         schemeAvailable = nativeDynamicScheme != null
     )
 
-    val colorScheme = remember(dynamicActive, nativeDynamicScheme, isDark) {
+    val baseColorScheme = remember(dynamicActive, nativeDynamicScheme, isDark) {
         when {
             dynamicActive && nativeDynamicScheme != null -> nativeDynamicScheme
             isDark -> NovaDarkColorScheme
@@ -313,6 +328,145 @@ fun NovaVpnTheme(
     }
     val haptic = if (isTv) NoOpHapticFeedback else LocalHapticFeedback.current
 
+    val activeWallpaperId = remember(baseContext, effectiveGlassPrefs.wallpaperImage) {
+        val rawId = effectiveGlassPrefs.wallpaperImage
+        if (rawId.isNotBlank() && WallpaperCatalog.resolveAssetPath(baseContext, rawId) != null) {
+            rawId
+        } else {
+            ""
+        }
+    }
+
+    var extractedPalette by remember(activeWallpaperId) {
+        mutableStateOf<WallpaperPalette?>(
+            if (activeWallpaperId.isNotBlank()) {
+                WallpaperPaletteCache.getOrLoadPersisted(baseContext, activeWallpaperId)
+            } else {
+                null
+            }
+        )
+    }
+
+    LaunchedEffect(activeWallpaperId) {
+        if (activeWallpaperId.isBlank()) {
+            extractedPalette = null
+            return@LaunchedEffect
+        }
+        val cached = WallpaperPaletteCache.getOrLoadPersisted(baseContext, activeWallpaperId)
+        if (cached != null) {
+            extractedPalette = cached
+            return@LaunchedEffect
+        }
+        val pixels = loadWallpaperSamplePixels(baseContext, activeWallpaperId)
+        if (pixels != null) {
+            val palette = computeWallpaperPalette(pixels)
+            WallpaperPaletteCache.put(baseContext, activeWallpaperId, palette)
+            extractedPalette = palette
+        } else {
+            extractedPalette = null
+        }
+    }
+
+    val baseLook = remember(isDark, effectiveGlassPrefs, dynamicActive, baseColorScheme, isFa) {
+        computeGlassLook(
+            isDark = isDark,
+            glassPrefs = effectiveGlassPrefs,
+            dynamicColor = dynamicActive,
+            colorScheme = baseColorScheme,
+            latin = !isFa
+        )
+    }
+
+    val rawWallpaperTheme: WallpaperThemeOverride? = remember(
+        extractedPalette,
+        isDark,
+        baseLook,
+        effectiveGlassPrefs.reduceTransparency,
+        effectiveGlassPrefs.wallpaperSyncTheme
+    ) {
+        val palette = extractedPalette ?: return@remember null
+        computeWallpaperThemeOverride(
+            palette = palette,
+            isDark = isDark,
+            page = baseLook.page,
+            cardSurface = baseLook.cardSurface,
+            textPrimary = baseLook.textPrimary,
+            textSecondary = baseLook.textSecondary,
+            reduceTransparency = effectiveGlassPrefs.reduceTransparency,
+            syncTheme = effectiveGlassPrefs.wallpaperSyncTheme
+        )
+    }
+
+    val photoSyncOverriding = rawWallpaperTheme?.isActive == true &&
+        effectiveGlassPrefs.wallpaperSyncTheme &&
+        rawWallpaperTheme.accent.isSpecified
+
+    val targetAccent = if (photoSyncOverriding) rawWallpaperTheme!!.accent else baseLook.accent
+    val targetSecondary = if (photoSyncOverriding) {
+        if (rawWallpaperTheme!!.secondary.isSpecified) rawWallpaperTheme.secondary else targetAccent
+    } else {
+        baseLook.secondaryAccent
+    }
+
+    val animatedAccent by animateColorAsState(
+        targetValue = targetAccent,
+        animationSpec = tween(durationMillis = 300),
+        label = "wallpaper_accent"
+    )
+    val animatedSecondary by animateColorAsState(
+        targetValue = targetSecondary,
+        animationSpec = tween(durationMillis = 300),
+        label = "wallpaper_secondary"
+    )
+    val animatedScrimColor by animateColorAsState(
+        targetValue = rawWallpaperTheme?.scrim?.color ?: baseLook.page,
+        animationSpec = tween(durationMillis = 300),
+        label = "wallpaper_scrim_color"
+    )
+    val animatedScrimAlpha by animateFloatAsState(
+        targetValue = rawWallpaperTheme?.scrim?.alpha ?: 0f,
+        animationSpec = tween(durationMillis = 300),
+        label = "wallpaper_scrim_alpha"
+    )
+
+    val animatedWallpaperTheme = rawWallpaperTheme?.let { override ->
+        override.copy(
+            accent = if (photoSyncOverriding) animatedAccent else Color.Unspecified,
+            secondary = if (photoSyncOverriding) animatedSecondary else Color.Unspecified,
+            onAccent = if (photoSyncOverriding) selectOnAccentColor(animatedAccent) else override.onAccent,
+            onSecondary = if (photoSyncOverriding) selectOnAccentColor(animatedSecondary) else override.onSecondary,
+            scrim = override.scrim.copy(
+                color = animatedScrimColor,
+                alpha = animatedScrimAlpha
+            )
+        )
+    }
+
+    val colorScheme = remember(
+        baseColorScheme,
+        photoSyncOverriding,
+        animatedAccent,
+        animatedSecondary,
+        isDark
+    ) {
+        if (!photoSyncOverriding) {
+            baseColorScheme
+        } else {
+            val primaryContainer = deriveAdaptiveContainerColor(baseColorScheme.surface, animatedAccent, isDark)
+            val secondaryContainer = deriveAdaptiveContainerColor(baseColorScheme.surface, animatedSecondary, isDark)
+            baseColorScheme.copy(
+                primary = animatedAccent,
+                onPrimary = selectOnAccentColor(animatedAccent),
+                secondary = animatedSecondary,
+                onSecondary = selectOnAccentColor(animatedSecondary),
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = selectOnAccentColor(primaryContainer),
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = selectOnAccentColor(secondaryContainer)
+            )
+        }
+    }
+
     CompositionLocalProvider(
         LocalContext provides localizedContext,
         LocalConfiguration provides localizedContext.resources.configuration,
@@ -333,6 +487,7 @@ fun NovaVpnTheme(
                 dynamicColor = dynamicActive,
                 colorScheme = colorScheme,
                 latin = !isFa,
+                wallpaperTheme = animatedWallpaperTheme,
                 content = content
             )
         }

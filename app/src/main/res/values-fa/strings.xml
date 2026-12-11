@@ -840,4 +840,11 @@
     <string name="fx_last_ping_hours_ago">آخرین تست: %1$d ساعت پیش</string>
     <string name="fx_accounts_cached_notice">فعلاً دسترسی به سرور موزیلا برقرار نشد؛ حساب‌های ذخیره‌شده نمایش داده می‌شوند.</string>
     <string name="prof_ip_version">نسخه IP</string>
+    <string name="settings_wallpaper_photo">عکس پس‌زمینه</string>
+    <string name="settings_wallpaper_none">بدون عکس</string>
+    <string name="settings_wallpaper_item_desc">پس‌زمینه %1$d</string>
+    <string name="settings_wallpaper_sync_theme">همگام‌سازی رنگ تم با عکس</string>
+    <string name="settings_wallpaper_sync_theme_desc">رنگ‌های برنامه از عکس انتخاب‌شده گرفته می‌شود و خوانایی متن‌ها خودکار تنظیم می‌شود.</string>
+    <string name="settings_wallpaper_reduce_transparency_hint">با فعال بودن کاهش شفافیت، عکس برای حفظ وضوح کارت‌ها تیره‌تر نمایش داده می‌شود.</string>
+    <string name="settings_dynamic_color_photo_override_hint">در زمان فعال بودن عکس پس‌زمینه و همگام‌سازی رنگ، رنگ‌های استخراج‌شده از عکس در اولویت هستند.</string>
 </resources>

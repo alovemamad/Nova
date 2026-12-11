@@ -840,4 +840,11 @@
     <string name="fx_last_ping_hours_ago">Last ping: %1$d hr ago</string>
     <string name="fx_accounts_cached_notice">Could not reach Mozilla right now; showing saved accounts.</string>
     <string name="prof_ip_version">IP Version</string>
+    <string name="settings_wallpaper_photo">Photo Wallpaper</string>
+    <string name="settings_wallpaper_none">No Photo</string>
+    <string name="settings_wallpaper_item_desc">Wallpaper %1$d</string>
+    <string name="settings_wallpaper_sync_theme">Sync Theme Colors with Photo</string>
+    <string name="settings_wallpaper_sync_theme_desc">App colors are extracted from the selected photo and text legibility is adjusted automatically.</string>
+    <string name="settings_wallpaper_reduce_transparency_hint">Reduce Transparency is on — the photo is dimmed further so solid cards stay crisp.</string>
+    <string name="settings_dynamic_color_photo_override_hint">Photo theme sync takes priority while an active photo wallpaper is syncing colors.</string>
 </resources>

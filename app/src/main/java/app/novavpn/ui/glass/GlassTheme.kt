@@ -9,6 +9,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import app.novavpn.domain.model.GlassMaterial
@@ -51,7 +52,8 @@ data class GlassLook(
     val danger: Color,
     val warning: Color,
     val success: Color,
-    val latin: Boolean = true
+    val latin: Boolean = true,
+    val wallpaperTheme: WallpaperThemeOverride? = null
 ) {
     val reduced: Boolean get() = prefs.reduceTransparency
     val translucent: Boolean get() = prefs.glassLists && !prefs.reduceTransparency
@@ -217,20 +219,33 @@ fun computeGlassLook(
     glassPrefs: GlassPrefs,
     dynamicColor: Boolean = false,
     colorScheme: ColorScheme? = null,
-    latin: Boolean = true
+    latin: Boolean = true,
+    wallpaperTheme: WallpaperThemeOverride? = null
 ): GlassLook {
-    val dynamicScheme = if (dynamicColor) colorScheme else null
+    val photoActive = wallpaperTheme?.isActive == true
+    val photoSyncAccentActive = photoActive &&
+        glassPrefs.wallpaperSyncTheme &&
+        wallpaperTheme?.accent?.isSpecified == true
+
+    // Priority: active photo theme sync > dynamicColor > user tint
+    val dynamicScheme = if (dynamicColor && !photoSyncAccentActive) colorScheme else null
     val useDynamic = dynamicScheme != null
-    val (accent, secondary) = if (dynamicScheme != null) {
-        val primary = dynamicScheme.primary
-        val sec = when {
-            dynamicScheme.tertiary != primary -> dynamicScheme.tertiary
-            dynamicScheme.secondary != primary -> dynamicScheme.secondary
-            else -> lerp(primary, Color.White, 0.25f)
+    val (accent, secondary) = when {
+        photoSyncAccentActive -> {
+            val primary = wallpaperTheme!!.accent
+            val sec = if (wallpaperTheme.secondary.isSpecified) wallpaperTheme.secondary else lerp(primary, Color.White, 0.25f)
+            primary to sec
         }
-        primary to sec
-    } else {
-        resolveGlassTintColor(glassPrefs.tint, isDark)
+        dynamicScheme != null -> {
+            val primary = dynamicScheme.primary
+            val sec = when {
+                dynamicScheme.tertiary != primary -> dynamicScheme.tertiary
+                dynamicScheme.secondary != primary -> dynamicScheme.secondary
+                else -> lerp(primary, Color.White, 0.25f)
+            }
+            primary to sec
+        }
+        else -> resolveGlassTintColor(glassPrefs.tint, isDark)
     }
 
     val tinted = glassPrefs.material == GlassMaterial.TINTED
@@ -283,7 +298,12 @@ fun computeGlassLook(
     }
 
     val cardSurface = if (glassPrefs.glassLists && !reduced) moduleSurface else solidCell
-    val pageBg = wallpaperStops(glassPrefs.wallpaper, isDark, useDynamic, dynamicScheme).first()
+    val basePageBg = wallpaperStops(glassPrefs.wallpaper, isDark, useDynamic, dynamicScheme).first()
+    val pageBg = if (photoActive && wallpaperTheme != null) {
+        lerp(basePageBg, wallpaperTheme.scrim.color, 0.72f)
+    } else {
+        basePageBg
+    }
 
     val sheetColor = when {
         dynamicScheme != null && isDark ->
@@ -294,10 +314,15 @@ fun computeGlassLook(
         else -> Color(0xF7F4F6FA)
     }
 
-    val textPrimary = when {
+    val baseTextPrimary = when {
         dynamicScheme != null -> dynamicScheme.onSurface
         isDark -> Color.White
         else -> Color(0xFF0A0A0C)
+    }
+    val textPrimary = if (photoActive && wallpaperTheme?.forcePureTextPrimary == true) {
+        if (isDark) Color.White else Color.Black
+    } else {
+        baseTextPrimary
     }
     val textSecondary = when {
         dynamicScheme != null -> dynamicScheme.onSurfaceVariant
@@ -347,7 +372,8 @@ fun computeGlassLook(
         danger = if (isDark) Color(0xFFFF453A) else Color(0xFFFF383C),
         warning = if (isDark) Color(0xFFFF9F0A) else Color(0xFFFF8D28),
         success = if (isDark) Color(0xFF30D158) else Color(0xFF34C759),
-        latin = latin
+        latin = latin,
+        wallpaperTheme = wallpaperTheme
     )
 }
 
@@ -358,15 +384,17 @@ fun GlassThemeProvider(
     dynamicColor: Boolean = false,
     colorScheme: ColorScheme = MaterialTheme.colorScheme,
     latin: Boolean = true,
+    wallpaperTheme: WallpaperThemeOverride? = null,
     content: @Composable () -> Unit
 ) {
-    val look = remember(isDark, glassPrefs, dynamicColor, colorScheme, latin) {
+    val look = remember(isDark, glassPrefs, dynamicColor, colorScheme, latin, wallpaperTheme) {
         computeGlassLook(
             isDark = isDark,
             glassPrefs = glassPrefs,
             dynamicColor = dynamicColor,
             colorScheme = colorScheme,
-            latin = latin
+            latin = latin,
+            wallpaperTheme = wallpaperTheme
         )
     }
 

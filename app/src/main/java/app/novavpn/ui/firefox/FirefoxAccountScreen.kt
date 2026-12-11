@@ -36,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -64,9 +65,11 @@ import app.novavpn.core.firefox.FxSignInErrorCategory
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.firefox.fxSignInErrorCategory
 import app.novavpn.core.firefox.fxSignInErrorText
+import app.novavpn.core.firefox.isStaleSnapshot
 import app.novavpn.core.firefox.isValidFirefoxEmail
 import app.novavpn.core.firefox.pollSignIn
 import app.novavpn.core.firefox.sanitizeFirefoxEmail
+import java.util.Locale
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.VpnRuntimeStatus
@@ -120,7 +123,18 @@ fun FirefoxAccountScreen(
     var thresholdPct by remember { mutableFloatStateOf(95f) }
     var workingId by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var noticeAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var usageRefreshNonce by remember { mutableIntStateOf(0) }
+    var answerInFlight by remember { mutableStateOf(false) }
+    var answeredUpdated by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(flow, busy) {
+        val active = flow != null || busy
+        Fx.markSignIn(active)
+        onDispose {
+            if (active) Fx.markSignIn(false)
+        }
+    }
 
     // 5 collapsible accordion cards
     var accountsExpanded by remember { mutableStateOf(true) }
@@ -186,6 +200,63 @@ fun FirefoxAccountScreen(
         }
     }
 
+    fun isSignInExpiredIndicator(errorText: String, httpCode: Int): Boolean {
+        if (httpCode == 401 || httpCode == 403) return true
+        val lower = errorText.lowercase(Locale.ROOT)
+        return lower.contains("sign in") || lower.contains("sign_in") ||
+            lower.contains("reauth") || lower.contains("expired")
+    }
+
+    fun startSignInAgain(account: FxAccountInfo) {
+        workingId = account.id
+        busy = true
+        err = null
+        browserOffered = false
+        noticeAction = null
+        scope.launch {
+            val next = Fx.withApi(ctx, fxSettings) { it.signInAgain(account.id) }
+            workingId = null
+            busy = false
+            when {
+                next == null -> {
+                    LogRepository.w("FirefoxSignIn", "firefox sign-in failed: category=CORE_UNAVAILABLE")
+                    err = ctx.getString(R.string.fx_e_failed)
+                    signInExpanded = true
+                }
+                next.errorCode == "need_password" -> {
+                    email = account.email
+                    password = ""
+                    addMore = true
+                    signInExpanded = true
+                    err = ctx.getString(R.string.fx_e_no_password)
+                }
+                next.step == "done" -> {
+                    notice = ctx.getString(R.string.fx_account_added)
+                    load(syncBackupAfter = true)
+                }
+                next.step == "failed" -> {
+                    val category = fxSignInErrorCategory(next)
+                    LogRepository.w(
+                        "FirefoxSignIn",
+                        "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }}"
+                    )
+                    err = fxSignInErrorText(ctx, next)
+                    browserOffered = fxBrowserMayHelp(next)
+                    if (category == FxSignInErrorCategory.INCORRECT_PASSWORD) {
+                        password = ""
+                    }
+                    signInExpanded = true
+                }
+                next.step == "cancelled" -> flow = null
+                else -> {
+                    email = account.email
+                    flow = next
+                    signInExpanded = true
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { load() }
 
     LaunchedEffect(flow?.id, flow?.step) {
@@ -198,7 +269,16 @@ fun FirefoxAccountScreen(
             pollIntervalMs = 1_000L,
             maxNullPolls = 15,
             nowMs = { SystemClock.elapsedRealtime() },
-            onStep = { next -> flow = next },
+            onStep = { next ->
+                val current = flow
+                if (current != null && isStaleSnapshot(current, next)) {
+                    return@pollSignIn
+                }
+                if (answeredUpdated != null && next.waitsForPerson && next.updated == answeredUpdated) {
+                    return@pollSignIn
+                }
+                flow = next
+            },
             onTransition = { from, to -> LogRepository.i("FirefoxSignIn", "firefox sign-in: $from -> $to") },
             onNullPoll = { attempt ->
                 if (attempt <= 3) {
@@ -236,28 +316,51 @@ fun FirefoxAccountScreen(
                 email = ""
                 password = ""
                 answer = ""
+                answeredUpdated = null
                 addMore = false
                 accountsExpanded = true
+                notice = ctx.getString(R.string.fx_account_added)
                 load(syncBackupAfter = true)
             }
             "failed" -> {
-                val category = fxSignInErrorCategory(f)
-                LogRepository.w(
-                    "FirefoxSignIn",
-                    "firefox sign-in failed: category=$category errorCode=${f.errorCode.ifBlank { "none" }}"
-                )
-                err = fxSignInErrorText(ctx, f)
-                browserOffered = fxBrowserMayHelp(f)
-                if (category == FxSignInErrorCategory.INCORRECT_PASSWORD) {
+                val normalizedTypedEmail = email.trim().lowercase(Locale.ROOT)
+                val existing = if (normalizedTypedEmail.isNotEmpty()) {
+                    Fx.withApi(ctx, fxSettings) { core ->
+                        core.accountList()?.accounts?.any { it.email.trim().equals(normalizedTypedEmail, ignoreCase = true) }
+                    } ?: false
+                } else false
+
+                if (existing) {
+                    flow = null
+                    email = ""
                     password = ""
+                    answer = ""
+                    answeredUpdated = null
+                    addMore = false
+                    accountsExpanded = true
+                    notice = ctx.getString(R.string.fx_account_added)
+                    load(syncBackupAfter = true)
+                } else {
+                    val category = fxSignInErrorCategory(f)
+                    LogRepository.w(
+                        "FirefoxSignIn",
+                        "firefox sign-in failed: category=$category errorCode=${f.errorCode.ifBlank { "none" }}"
+                    )
+                    err = fxSignInErrorText(ctx, f)
+                    browserOffered = fxBrowserMayHelp(f)
+                    if (category == FxSignInErrorCategory.INCORRECT_PASSWORD) {
+                        password = ""
+                    }
+                    flow = null
+                    answer = ""
+                    answeredUpdated = null
+                    signInExpanded = true
                 }
-                flow = null
-                answer = ""
-                signInExpanded = true
             }
             "cancelled" -> {
                 flow = null
                 answer = ""
+                answeredUpdated = null
             }
         }
     }
@@ -360,7 +463,7 @@ fun FirefoxAccountScreen(
         contentPadding = if (isTv) {
             PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp, bottom = 48.dp)
         } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
         },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -440,7 +543,25 @@ fun FirefoxAccountScreen(
                             color = look.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { notice = null }) {
+                        val action = noticeAction
+                        if (action != null) {
+                            TextButton(
+                                onClick = {
+                                    val act = action.second
+                                    noticeAction = null
+                                    notice = null
+                                    act()
+                                }
+                            ) {
+                                Text(action.first, color = look.accent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                notice = null
+                                noticeAction = null
+                            }
+                        ) {
                             Text(stringResource(R.string.common_dismiss))
                         }
                     }
@@ -536,78 +657,56 @@ fun FirefoxAccountScreen(
                                     },
                                     onToggleEnabled = { enabled ->
                                         workingId = account.id
+                                        noticeAction = null
                                         scope.launch {
                                             val op = Fx.withApi(ctx, fxSettings) { it.setAccountEnabled(account.id, enabled) }
                                             workingId = null
                                             if (op?.ok == true) {
                                                 load(syncBackupAfter = true)
                                             } else {
-                                                notice = op?.error?.ifBlank { null } ?: ctx.getString(R.string.fx_e_failed)
+                                                notice = op?.error?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.fx_e_action_failed)
+                                                val expired = (op != null && isSignInExpiredIndicator(op.error, op.httpCode)) || account.needsSignIn
+                                                if (expired) {
+                                                    noticeAction = ctx.getString(R.string.fx_reauth_action) to { startSignInAgain(account) }
+                                                }
                                             }
                                         }
                                     },
                                     onRefresh = {
                                         workingId = account.id
+                                        noticeAction = null
                                         scope.launch {
                                             val op = Fx.withApi(ctx, fxSettings) { it.refreshAccount(account.id) }
                                             workingId = null
                                             if (op?.ok == true) {
                                                 load(syncBackupAfter = true)
                                             } else {
-                                                notice = op?.error?.ifBlank { null } ?: ctx.getString(R.string.fx_e_failed)
+                                                notice = op?.error?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.fx_e_refresh_failed)
+                                                val expired = (op != null && isSignInExpiredIndicator(op.error, op.httpCode)) || account.needsSignIn
+                                                if (expired) {
+                                                    noticeAction = ctx.getString(R.string.fx_reauth_action) to { startSignInAgain(account) }
+                                                }
                                             }
                                         }
                                     },
                                     onActivate = {
                                         workingId = account.id
+                                        noticeAction = null
                                         scope.launch {
                                             val op = Fx.withApi(ctx, fxSettings) { it.activateAccount(account.id) }
                                             workingId = null
-                                            if (op?.ok == true) load() else notice = op?.error?.ifBlank { null } ?: ctx.getString(R.string.fx_e_failed)
-                                        }
-                                    },
-                                    onSignInAgain = {
-                                        workingId = account.id
-                                        busy = true
-                                        err = null
-                                        browserOffered = false
-                                        scope.launch {
-                                            val next = Fx.withApi(ctx, fxSettings) { it.signInAgain(account.id) }
-                                            workingId = null
-                                            busy = false
-                                            when {
-                                                next == null -> {
-                                                    LogRepository.w("FirefoxSignIn", "firefox sign-in failed: category=CORE_UNAVAILABLE")
-                                                    err = ctx.getString(R.string.fx_e_failed)
-                                                    signInExpanded = true
-                                                }
-                                                next.errorCode == "need_password" -> {
-                                                    email = account.email
-                                                    password = ""
-                                                    addMore = true
-                                                    signInExpanded = true
-                                                    err = ctx.getString(R.string.fx_e_no_password)
-                                                }
-                                                next.step == "done" -> load(syncBackupAfter = true)
-                                                next.step == "failed" -> {
-                                                    val category = fxSignInErrorCategory(next)
-                                                    LogRepository.w(
-                                                        "FirefoxSignIn",
-                                                        "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }}"
-                                                    )
-                                                    err = fxSignInErrorText(ctx, next)
-                                                    browserOffered = fxBrowserMayHelp(next)
-                                                    signInExpanded = true
-                                                }
-                                                next.step == "cancelled" -> flow = null
-                                                else -> {
-                                                    email = account.email
-                                                    flow = next
-                                                    signInExpanded = true
+                                            if (op?.ok == true) {
+                                                load()
+                                            } else {
+                                                notice = op?.error?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.fx_e_action_failed)
+                                                val expired = (op != null && isSignInExpiredIndicator(op.error, op.httpCode)) || account.needsSignIn
+                                                if (expired) {
+                                                    noticeAction = ctx.getString(R.string.fx_reauth_action) to { startSignInAgain(account) }
                                                 }
                                             }
                                         }
                                     },
+                                    onSignInAgain = { startSignInAgain(account) },
                                     onRemove = { askRemove = account }
                                 )
                             }
@@ -691,20 +790,31 @@ fun FirefoxAccountScreen(
                                 err = null
                             },
                             onSubmit = {
-                                if (answer.isBlank()) return@FxStepCard
+                                if (answer.isBlank() || busy || answerInFlight) return@FxStepCard
                                 busy = true
+                                answerInFlight = true
                                 err = null
+                                val currentAnswer = answer.trim()
+                                answeredUpdated = activeFlow.updated.takeIf { it.isNotEmpty() }
                                 scope.launch {
-                                    val next = Fx.withApi(ctx, fxSettings) { it.signInAnswer(activeFlow.id, answer.trim()) }
+                                    val next = Fx.withApi(ctx, fxSettings) { it.signInAnswer(activeFlow.id, currentAnswer) }
                                     busy = false
+                                    answerInFlight = false
                                     answer = ""
-                                    if (next == null) err = ctx.getString(R.string.fx_e_failed) else flow = next
+                                    if (next == null) {
+                                        err = ctx.getString(R.string.fx_e_answer_not_delivered)
+                                    } else if (isStaleSnapshot(activeFlow, next)) {
+                                        flow = next.copy(step = "working", captcha = "", error = "", errorCode = "")
+                                    } else {
+                                        flow = next
+                                    }
                                 }
                             },
                             onCancel = {
                                 scope.launch { Fx.withApi(ctx, fxSettings) { it.signInCancel(activeFlow.id) } }
                                 flow = null
                                 answer = ""
+                                answeredUpdated = null
                                 err = null
                             }
                         )
@@ -757,22 +867,39 @@ fun FirefoxAccountScreen(
                                             email = ""
                                             password = ""
                                             answer = ""
+                                            answeredUpdated = null
                                             addMore = false
                                             accountsExpanded = true
+                                            notice = ctx.getString(R.string.fx_account_added)
                                             load(syncBackupAfter = true)
                                         }
                                         next.step == "failed" -> {
-                                            val category = fxSignInErrorCategory(next)
-                                            LogRepository.w(
-                                                "FirefoxSignIn",
-                                                "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }}"
-                                            )
-                                            err = fxSignInErrorText(ctx, next)
-                                            browserOffered = fxBrowserMayHelp(next)
-                                            if (category == FxSignInErrorCategory.INCORRECT_PASSWORD) {
+                                            val existing = Fx.withApi(ctx, fxSettings) { core ->
+                                                core.accountList()?.accounts?.any { it.email.trim().equals(cleanedEmail, ignoreCase = true) }
+                                            } ?: false
+                                            if (existing) {
+                                                flow = null
+                                                email = ""
                                                 password = ""
+                                                answer = ""
+                                                answeredUpdated = null
+                                                addMore = false
+                                                accountsExpanded = true
+                                                notice = ctx.getString(R.string.fx_account_added)
+                                                load(syncBackupAfter = true)
+                                            } else {
+                                                val category = fxSignInErrorCategory(next)
+                                                LogRepository.w(
+                                                    "FirefoxSignIn",
+                                                    "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }}"
+                                                )
+                                                err = fxSignInErrorText(ctx, next)
+                                                browserOffered = fxBrowserMayHelp(next)
+                                                if (category == FxSignInErrorCategory.INCORRECT_PASSWORD) {
+                                                    password = ""
+                                                }
+                                                flow = null
                                             }
-                                            flow = null
                                         }
                                         next.step == "cancelled" -> flow = null
                                         else -> flow = next
@@ -920,6 +1047,7 @@ fun FirefoxAccountScreen(
         onConfirmRemove = { target ->
             askRemove = null
             workingId = target.id
+            noticeAction = null
             scope.launch {
                 val removed = Fx.withApi(ctx, fxSettings) { it.removeAccount(target.id) } ?: false
                 workingId = null
@@ -933,7 +1061,7 @@ fun FirefoxAccountScreen(
                     }
                     load()
                 } else {
-                    notice = ctx.getString(R.string.fx_e_failed)
+                    notice = ctx.getString(R.string.fx_e_action_failed)
                 }
             }
         },

@@ -510,12 +510,33 @@ fun FxStepCard(
                         .testTag("fx_step_code_input")
                 )
 
+                if (busy) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            color = look.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.fx_step_working),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textSecondary
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     GlassCapsuleButton(
                         text = stringResource(R.string.common_cancel),
+                        enabled = !busy,
                         onClick = onCancel,
                         modifier = Modifier
                             .weight(1f)

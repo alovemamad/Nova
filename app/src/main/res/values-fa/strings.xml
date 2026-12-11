@@ -683,6 +683,11 @@
     <string name="fx_e_failed">ورود ناموفق بود.</string>
     <string name="fx_e_failed_with_reason">ورود ناموفق بود: %1$s</string>
     <string name="fx_e_invalid_email">ایمیل نامعتبر است</string>
+    <string name="fx_account_added">حساب اضافه شد</string>
+    <string name="fx_e_answer_not_delivered">پاسخ به هسته نرسید؛ چند ثانیه صبر کنید و دوباره امتحان کنید</string>
+    <string name="fx_e_refresh_failed">به‌روزرسانی حجم ناموفق بود</string>
+    <string name="fx_e_action_failed">انجام عملیات ناموفق بود</string>
+    <string name="fx_reauth_action">ورود مجدد</string>
     <string name="fx_alert_low_title">حجم کم · %1$s</string>
     <string name="fx_alert_low_text">%1$d%% مصرف شده · %2$s باقی‌مانده</string>
     <string name="fx_unlimited">نامحدود</string>

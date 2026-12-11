@@ -2,6 +2,7 @@ package app.novavpn.core.firefox
 
 import app.novavpn.domain.model.FirefoxSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -116,5 +117,76 @@ class FirefoxCoreTest {
         val jsonError = org.json.JSONObject("""{"state":{"phase":"error","code":"proxy_port_in_use","message":"port busy"}}""")
         val snapError = FirefoxCore.parseStatusSnapshot(jsonError)
         org.junit.Assert.assertNotNull(FirefoxCore.fatalStatusMessage(ctx, snapError))
+    }
+
+    @Test
+    fun `parseSignInResponse for HTTP 409 body returns step working and errorCode already_answered`() {
+        val resp409 = FirefoxCore.Resp(
+            code = 409,
+            bytes = """{"error":"this sign-in is not waiting for input"}""".toByteArray(Charsets.UTF_8)
+        )
+        val signin409 = FirefoxCore.parseSignInResponse(resp409, fallbackId = "sid-123")
+        org.junit.Assert.assertNotNull(signin409)
+        assertEquals("working", signin409?.step)
+        assertEquals("already_answered", signin409?.errorCode)
+        assertEquals("sid-123", signin409?.id)
+    }
+
+    @Test
+    fun `parseSignInResponse for HTTP 404 body returns step failed and errorCode unknown_sign_in`() {
+        val resp404 = FirefoxCore.Resp(
+            code = 404,
+            bytes = """{"error":"unknown sign-in"}""".toByteArray(Charsets.UTF_8)
+        )
+        val signin404 = FirefoxCore.parseSignInResponse(resp404, fallbackId = "sid-456")
+        org.junit.Assert.assertNotNull(signin404)
+        assertEquals("failed", signin404?.step)
+        assertEquals("unknown_sign_in", signin404?.errorCode)
+        assertEquals("sid-456", signin404?.id)
+    }
+
+    @Test
+    fun `isStaleSnapshot correctly identifies stale versus fresh snapshots`() {
+        // Case 1: Stale (same need_* step and same updated timestamp)
+        val prev1 = FxSignIn("1", "need_email_code", "", "", "", "", updated = "2026-03-01T12:00:00Z")
+        val next1 = FxSignIn("1", "need_email_code", "", "", "", "", updated = "2026-03-01T12:00:00Z")
+        assertTrue(isStaleSnapshot(prev1, next1))
+
+        // Case 2: Stale (same need_captcha and same captcha base64)
+        val prevCaptcha = FxSignIn("1", "need_captcha", "", "", "", captcha = "data:image/png;base64,abc")
+        val nextCaptcha = FxSignIn("1", "need_captcha", "", "", "", captcha = "data:image/png;base64,abc")
+        assertTrue(isStaleSnapshot(prevCaptcha, nextCaptcha))
+
+        // Case 3: New captcha (different captcha image)
+        val newCaptcha = FxSignIn("1", "need_captcha", "", "", "", captcha = "data:image/png;base64,xyz")
+        assertFalse(isStaleSnapshot(prevCaptcha, newCaptcha))
+
+        // Case 4: New step (e.g. need_captcha -> working or need_email_code)
+        val working = FxSignIn("1", "working", "", "", "", "")
+        assertFalse(isStaleSnapshot(prev1, working))
+        assertFalse(isStaleSnapshot(prev1, FxSignIn("1", "need_totp", "", "", "", "")))
+
+        // Case 5: New updated timestamp
+        val updatedNext = FxSignIn("1", "need_email_code", "", "", "", "", updated = "2026-03-01T12:00:05Z")
+        assertFalse(isStaleSnapshot(prev1, updatedNext))
+
+        // Case 6: Finished steps are not stale waiting steps
+        val done = FxSignIn("1", "done", "", "", "", "")
+        assertFalse(isStaleSnapshot(done, done))
+    }
+
+    @Test
+    fun `Op carries httpCode and body`() {
+        val opSuccess = FirefoxCore.Op(ok = true, error = "", httpCode = 200, body = """{"ok":true}""")
+        assertTrue(opSuccess.ok)
+        assertEquals(200, opSuccess.httpCode)
+        assertEquals("""{"ok":true}""", opSuccess.body)
+        assertEquals("", opSuccess.error)
+
+        val opFail = FirefoxCore.Op(ok = false, error = "expired", httpCode = 401, body = "Unauthorized")
+        assertFalse(opFail.ok)
+        assertEquals(401, opFail.httpCode)
+        assertEquals("Unauthorized", opFail.body)
+        assertEquals("expired", opFail.error)
     }
 }

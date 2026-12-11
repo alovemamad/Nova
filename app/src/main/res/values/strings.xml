@@ -683,6 +683,11 @@
     <string name="fx_e_failed">Sign-in failed.</string>
     <string name="fx_e_failed_with_reason">Sign-in failed: %1$s</string>
     <string name="fx_e_invalid_email">Invalid email address</string>
+    <string name="fx_account_added">Account added</string>
+    <string name="fx_e_answer_not_delivered">Answer was not delivered to the core. Wait a few seconds and try again.</string>
+    <string name="fx_e_refresh_failed">Failed to refresh usage.</string>
+    <string name="fx_e_action_failed">Action failed.</string>
+    <string name="fx_reauth_action">Sign in again</string>
     <string name="fx_alert_low_title">Low data · %1$s</string>
     <string name="fx_alert_low_text">%1$d%% used · %2$s left</string>
     <string name="fx_unlimited">Unlimited</string>

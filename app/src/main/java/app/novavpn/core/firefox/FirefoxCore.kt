@@ -79,11 +79,22 @@ data class FxSignIn(
     val message: String,
     val error: String,
     val errorCode: String,
-    val captcha: String
+    val captcha: String,
+    val updated: String = ""
 ) {
     val finished: Boolean get() = step == "done" || step == "failed" || step == "cancelled"
     val waitsForPerson: Boolean get() = step.startsWith("need_")
     val shouldPoll: Boolean get() = id.isNotEmpty() && !finished && (!waitsForPerson || step == "need_email_link")
+}
+
+fun isStaleSnapshot(previous: FxSignIn, next: FxSignIn): Boolean {
+    if (!previous.waitsForPerson || !next.waitsForPerson) return false
+    if (previous.step != next.step) return false
+    val sameUpdated = previous.updated.isNotEmpty() && previous.updated == next.updated
+    val sameCaptcha = previous.captcha.isNotEmpty() && previous.captcha == next.captcha
+    val bothBlank = previous.updated.isEmpty() && next.updated.isEmpty() &&
+        previous.captcha.isEmpty() && next.captcha.isEmpty()
+    return sameUpdated || sameCaptcha || bothBlank
 }
 
 data class SignInPollResult(
@@ -588,17 +599,22 @@ class FirefoxCore(
     }
 
     fun signInStart(email: String, password: String): FxSignIn? =
-        parseSignInResponse(call("POST", "/signin", JSONObject().put("email", email).put("password", password)))
+        parseSignInResponse(
+            call("POST", "/signin", JSONObject().put("email", email).put("password", password), timeoutMs = 30_000)
+        )
 
     fun signInGetWithDiag(id: String): Pair<FxSignIn?, String?> {
         val r = call("GET", "/signin/$id") ?: return null to (lastCallFailure ?: "null (call returned null)")
-        val parsed = parseSignInResponse(r) ?: return null to "HTTP ${r.code} (invalid JSON: ${r.body.take(120)})"
+        val parsed = parseSignInResponse(r, fallbackId = id) ?: return null to "HTTP ${r.code} (invalid JSON: ${r.body.take(120)})"
         val diag = if (!r.ok) "HTTP ${r.code}: ${r.errorText().ifBlank { r.body.take(120) }}" else null
         return parsed to diag
     }
 
     fun signInAnswer(id: String, value: String): FxSignIn? =
-        parseSignInResponse(call("POST", "/signin/$id", JSONObject().put("value", value)))
+        parseSignInResponse(
+            call("POST", "/signin/$id", JSONObject().put("value", value), timeoutMs = 30_000),
+            fallbackId = id
+        )
 
     fun signInCancel(id: String) {
         call("DELETE", "/signin/$id")
@@ -607,32 +623,46 @@ class FirefoxCore(
     fun removeAccount(id: String): Boolean = call("DELETE", "/accounts/$id")?.ok == true
 
     /** The outcome of a request that answers only "done" or a reason; [error] is "" when the core could not be reached. */
-    class Op(val ok: Boolean, val error: String = "")
+    class Op(
+        val ok: Boolean,
+        val error: String = "",
+        val httpCode: Int = 0,
+        val body: String = ""
+    )
 
-    private fun op(r: Resp?): Op = when {
-        r == null -> Op(false)
-        r.ok -> Op(true)
-        else -> Op(false, r.errorText())
+    private fun op(method: String, path: String, r: Resp?): Op {
+        if (r == null) return Op(false)
+        val code = r.code
+        val body = r.body
+        val err = r.errorText()
+        if (r.ok) {
+            return Op(true, error = "", httpCode = code, body = body)
+        }
+        val safeBody = body.take(200).replace(Regex("""("token"|"password"|"captcha")\s*:\s*".*?" """), "$1:\"***\"")
+        LogRepository.w("FirefoxApi", "$method $path -> HTTP $code: $safeBody")
+        return Op(false, error = err.ifBlank { safeBody }, httpCode = code, body = body)
     }
 
+    private fun op(r: Resp?): Op = op("", "", r)
+
     fun setAccountOrder(ids: List<String>): Op =
-        op(call("POST", "/accounts/order", JSONObject().put("ids", JSONArray(ids))))
+        op("POST", "/accounts/order", call("POST", "/accounts/order", JSONObject().put("ids", JSONArray(ids))))
 
     fun setAccountEnabled(id: String, enabled: Boolean): Op =
-        op(call("POST", "/accounts/$id/enabled", JSONObject().put("enabled", enabled)))
+        op("POST", "/accounts/$id/enabled", call("POST", "/accounts/$id/enabled", JSONObject().put("enabled", enabled)))
 
     fun refreshAccount(id: String): Op =
-        op(call("POST", "/accounts/$id/refresh", JSONObject(), timeoutMs = 70_000))
+        op("POST", "/accounts/$id/refresh", call("POST", "/accounts/$id/refresh", JSONObject(), timeoutMs = 70_000))
 
     fun activateAccount(id: String): Op =
-        op(call("POST", "/accounts/$id/activate", JSONObject(), timeoutMs = 30_000))
+        op("POST", "/accounts/$id/activate", call("POST", "/accounts/$id/activate", JSONObject(), timeoutMs = 30_000))
 
     fun setSwitchThreshold(percent: Double): Op {
         val cur = call("GET", "/settings")?.takeIf { it.ok }?.json() ?: return Op(false)
         val cfg = cur.optJSONObject("config") ?: return Op(false)
         val acc = cfg.optJSONObject("accounts") ?: JSONObject().also { cfg.put("accounts", it) }
         acc.put("switch_threshold_percent", percent)
-        return op(call("PUT", "/settings", JSONObject().put("config", cfg), timeoutMs = 20_000))
+        return op("PUT", "/settings", call("PUT", "/settings", JSONObject().put("config", cfg), timeoutMs = 20_000))
     }
 
     fun signInAgain(accountId: String): FxSignIn? {
@@ -1041,16 +1071,44 @@ class FirefoxCore(
                 message = o.optString("message"),
                 error = o.optString("error"),
                 errorCode = o.optString("error_code"),
-                captcha = o.optString("captcha")
+                captcha = o.optString("captcha"),
+                updated = o.optString("updated")
             )
         }
 
-        private fun parseSignInResponse(r: Resp?): FxSignIn? {
+        fun parseSignInResponse(r: Resp?, fallbackId: String = ""): FxSignIn? {
             if (r == null) return null
             val o = r.json()
-            if (o != null) return parseSignInJson(o, httpOk = r.ok)
-            if (!r.ok && (r.code == 404 || r.body.contains("unknown sign-in", ignoreCase = true))) {
-                return FxSignIn("", "failed", "", "", "unknown_sign_in", "")
+            val id = o?.optString("id")?.takeIf { it.isNotBlank() } ?: fallbackId
+            val errText = (o?.optString("error").orEmpty() + " " + (o?.optString("message").orEmpty()) + " " + r.body).trim()
+            if (r.code == 409 || errText.contains("not waiting for input", ignoreCase = true)) {
+                return FxSignIn(
+                    id = id,
+                    step = "working",
+                    message = "",
+                    error = "",
+                    errorCode = "already_answered",
+                    captcha = "",
+                    updated = o?.optString("updated").orEmpty()
+                )
+            }
+            if (r.code == 404 || errText.contains("unknown sign-in", ignoreCase = true)) {
+                val msg = o?.optString("message").orEmpty()
+                val err = o?.optString("error").orEmpty().ifBlank { msg }.ifBlank { "unknown sign-in" }
+                return FxSignIn(
+                    id = id,
+                    step = "failed",
+                    message = msg,
+                    error = err,
+                    errorCode = "unknown_sign_in",
+                    captcha = ""
+                )
+            }
+            if (!r.ok) {
+                return null
+            }
+            if (o != null) {
+                return parseSignInJson(o, httpOk = true)
             }
             return null
         }

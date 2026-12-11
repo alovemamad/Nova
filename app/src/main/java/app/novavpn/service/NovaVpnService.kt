@@ -27,6 +27,7 @@ import app.novavpn.core.firefox.FirefoxStuckDetector
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.ConnectivityHelper
+import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.AutoHealPolicy
@@ -2360,26 +2361,61 @@ class NovaVpnService : VpnService() {
     }
 
     private suspend fun handleFirefoxPhysicalNetworkChanged() {
-        if (!activeSessionIsFirefox || coordinator.isUserStopping || coordinator.isPaused) return
+        val currentKey = ConnectivityHelper.currentNetworkKey(applicationContext)
+        if (!activeSessionIsFirefox || coordinator.isUserStopping || coordinator.isPaused) {
+            LogRepository.i("FirefoxNet", "Firefox physical network change ignored (isFirefox=$activeSessionIsFirefox, stopping=${coordinator.isUserStopping}, paused=${coordinator.isPaused}, network=$currentKey)")
+            return
+        }
         val st = coordinator.state
-        if (st != VpnState.CONNECTED && st != VpnState.RECONNECTING && st != VpnState.RECOVERING) return
+        if (st != VpnState.CONNECTED && st != VpnState.RECONNECTING && st != VpnState.RECOVERING) {
+            LogRepository.i("FirefoxNet", "Firefox physical network change ignored because state=${st.name}, network=$currentKey")
+            return
+        }
         refreshUnderlyingNetworks()
         val settings = ServiceLocator.settingsRepository.getSettings()
-        val fx = activeSessionFirefoxSettings ?: ServiceLocator.firefoxSettingsRepository.getSettings()
-        if (!fx.viaAether) {
+        val fx = activeSessionFirefoxSettings ?: ServiceLocator.firefoxSettingsRepository.getSettings().also { activeSessionFirefoxSettings = it }
+        LogRepository.i("FirefoxNet", "Firefox physical network observer fired (network=$currentKey, viaAether=${fx.viaAether})")
+
+        if (fx.viaAether) {
+            delay(3_000L)
+            val socksPort = ServiceLocator.vpnController.status.value.socksPort
+            val probeOk = if (socksPort > 0) {
+                ServiceLocator.diagnosticsEngine.verifyRealHttpsConnectivity(
+                    socksPort = socksPort,
+                    auth = null,
+                    timeoutMs = 3_000L,
+                    probeUrls = listOf("https://cp.cloudflare.com/generate_204")
+                ).isSuccess
+            } else false
+
+            if (probeOk) {
+                val reconnected = runCatching { Fx.session?.reconnect()?.ok == true }.getOrDefault(false)
+                if (reconnected) {
+                    LogRepository.i("FirefoxNet", "Firefox viaAether network change handled: SOCKS probe passed & Fx reconnect ok (reconnect ok)")
+                    return
+                }
+            }
+            LogRepository.i("FirefoxNet", "Firefox viaAether network change: SOCKS probe passed=$probeOk, reconnect failed or skipped -> chain restart (chain restart)")
+            isAutomaticRestartInFlight = true
+            executeFreshScanReconnect(
+                useFreshScan = false,
+                keepTunOpen = settings.keepTunOnReconnect,
+                forceFreshStart = false
+            )
+        } else {
             val reconnected = runCatching { Fx.session?.reconnect()?.ok == true }.getOrDefault(false)
             if (reconnected) {
-                LogRepository.i("NovaVpnService", "Firefox VPN reconnected cleanly after physical network change")
+                LogRepository.i("FirefoxNet", "Firefox Direct reconnected cleanly after network change (reconnect ok)")
                 return
             }
+            LogRepository.i("FirefoxNet", "Firefox Direct reconnect failed -> chain restart (chain restart)")
+            isAutomaticRestartInFlight = true
+            executeFreshScanReconnect(
+                useFreshScan = false,
+                keepTunOpen = settings.keepTunOnReconnect,
+                forceFreshStart = false
+            )
         }
-        LogRepository.i("NovaVpnService", "Firefox VPN restarting chain after physical network change (viaAether=${fx.viaAether})")
-        isAutomaticRestartInFlight = true
-        executeFreshScanReconnect(
-            useFreshScan = false,
-            keepTunOpen = settings.keepTunOnReconnect,
-            forceFreshStart = false
-        )
     }
 
     companion object {

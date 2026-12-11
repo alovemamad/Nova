@@ -46,9 +46,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -180,21 +183,34 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
+        var stopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        val scope = rememberCoroutineScope()
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_RESUME -> {
+                    Lifecycle.Event.ON_RESUME, Lifecycle.Event.ON_START -> {
                         viewModel.refreshBatteryOptimizationCheckIfPresent()
                         viewModel.refreshNotificationsCheckIfPresent()
+                        stopJob?.cancel()
+                        stopJob = null
                     }
                     Lifecycle.Event.ON_STOP -> {
-                        viewModel.releaseFirefoxManagementIfIdle()
+                        stopJob?.cancel()
+                        stopJob = scope.launch {
+                            delay(600_000L)
+                            if (!Fx.signInActive) {
+                                viewModel.releaseFirefoxManagementIfIdle()
+                            }
+                        }
                     }
                     else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            onDispose {
+                stopJob?.cancel()
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
         }
 
         val snackbarHostState = remember { SnackbarHostState() }
@@ -467,8 +483,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                 currentDest != NovaDestination.FirefoxAccount &&
                                 !status.isFirefoxSession
                             ) {
-                                kotlinx.coroutines.delay(60_000L)
-                                viewModel.releaseFirefoxManagementIfIdle()
+                                kotlinx.coroutines.delay(600_000L)
+                                if (!Fx.signInActive) {
+                                    viewModel.releaseFirefoxManagementIfIdle()
+                                }
                             }
                         }
 

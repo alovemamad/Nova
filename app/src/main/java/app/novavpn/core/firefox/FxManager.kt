@@ -284,6 +284,7 @@ private class ManagementAetherProcess(
                 "FirefoxMgmt",
                 "Starting lightweight management Aether on 127.0.0.1:$port"
             )
+            Fx.managementStage.value = "در حال آماده‌سازی اتصال امن (Aether)…"
             val pb = ProcessBuilder(args).directory(mgmtWorkDir).redirectErrorStream(true)
             pb.environment().apply {
                 put("TMPDIR", ctx.cacheDir.path)
@@ -311,15 +312,18 @@ private class ManagementAetherProcess(
                     return null
                 }
                 if (readyFlag.get() && CoreProcessManager.isTcpPortAccepting("127.0.0.1", port)) {
+                    Fx.managementStage.value = ""
                     return ManagementAetherProcess(proc, port)
                 }
                 try {
                     Thread.sleep(150)
                 } catch (_: InterruptedException) {
                     proc.destroyForcibly()
+                    Fx.managementStage.value = ""
                     return null
                 }
             }
+            Fx.managementStage.value = ""
             LogRepository.w("FirefoxMgmt", "Lightweight management Aether timed out; falling back to direct ping")
             runCatching { proc.destroyForcibly() }
             return null
@@ -337,6 +341,20 @@ object Fx {
 
     val hasAccount = MutableStateFlow(false)
     val lastManagementDirectFallback = MutableStateFlow(false)
+    val managementStage = MutableStateFlow("")
+
+    @Volatile
+    var signInActive = false
+
+    @Volatile
+    var lastApiUseMs = 0L
+
+    fun markSignIn(active: Boolean) {
+        signInActive = active
+        if (active) {
+            lastApiUseMs = SystemClock.elapsedRealtime()
+        }
+    }
 
     @Volatile
     var lastApiFailure: String? = null
@@ -439,48 +457,53 @@ object Fx {
         fxSettingsOverride: FirefoxSettings? = null,
         block: (FirefoxCore) -> T?
     ): T? = withContext(Dispatchers.IO) {
+        lastApiUseMs = SystemClock.elapsedRealtime()
         lastApiFailure = null
         val fxSettings = fxSettingsOverride ?: runCatching {
             ServiceLocator.firefoxSettingsRepository.getSettings()
         }.getOrElse { FirefoxSettings() }
 
-        val res = coordinator.withApi(
-            viaAether = fxSettings.viaAether,
-            startManagement = { useAether ->
-                var mgmtAether: ManagementAetherProcess? = null
-                var upstreamUri: String? = null
-                if (useAether) {
-                    mgmtAether = ManagementAetherProcess.start(ctx.applicationContext, fxSettings)
-                    if (mgmtAether != null) {
-                        upstreamUri = "127.0.0.1:${mgmtAether.socksPort}"
-                        lastManagementDirectFallback.value = false
+        val res = try {
+            coordinator.withApi(
+                viaAether = fxSettings.viaAether,
+                startManagement = { useAether ->
+                    var mgmtAether: ManagementAetherProcess? = null
+                    var upstreamUri: String? = null
+                    if (useAether) {
+                        mgmtAether = ManagementAetherProcess.start(ctx.applicationContext, fxSettings)
+                        if (mgmtAether != null) {
+                            upstreamUri = "127.0.0.1:${mgmtAether.socksPort}"
+                            lastManagementDirectFallback.value = false
+                        } else {
+                            lastManagementDirectFallback.value = true
+                        }
                     } else {
-                        lastManagementDirectFallback.value = true
+                        lastManagementDirectFallback.value = false
                     }
-                } else {
-                    lastManagementDirectFallback.value = false
+                    val core = FirefoxCore(ctx.applicationContext)
+                    try {
+                        core.start(
+                            fxSettings = fxSettings,
+                            off = true,
+                            upstream = upstreamUri,
+                            listenAddress = "127.0.0.1:0"
+                        )
+                        LiveFirefoxCoreHandle(core, mgmtAether)
+                    } catch (e: Exception) {
+                        mgmtAether?.stop(800)
+                        lastApiFailure = "management core start failed (${e::class.java.simpleName}: ${e.message})"
+                        LogRepository.e("FirefoxCore", "Could not start management Firefox core: ${e.message}")
+                        null
+                    }
+                },
+                runBlock = { handle ->
+                    FxAutoBackup.restoreIfNeeded(ctx, handle.core)
+                    block(handle.core)
                 }
-                val core = FirefoxCore(ctx.applicationContext)
-                try {
-                    core.start(
-                        fxSettings = fxSettings,
-                        off = true,
-                        upstream = upstreamUri,
-                        listenAddress = "127.0.0.1:0"
-                    )
-                    LiveFirefoxCoreHandle(core, mgmtAether)
-                } catch (e: Exception) {
-                    mgmtAether?.stop(800)
-                    lastApiFailure = "management core start failed (${e::class.java.simpleName}: ${e.message})"
-                    LogRepository.e("FirefoxCore", "Could not start management Firefox core: ${e.message}")
-                    null
-                }
-            },
-            runBlock = { handle ->
-                FxAutoBackup.restoreIfNeeded(ctx, handle.core)
-                block(handle.core)
-            }
-        )
+            )
+        } finally {
+            lastApiUseMs = SystemClock.elapsedRealtime()
+        }
         if (res == null && lastApiFailure == null) {
             lastApiFailure = coordinator.managementHandle?.core?.lastCallFailure
                 ?: session?.lastCallFailure
@@ -533,15 +556,22 @@ enum class FxSignInErrorCategory {
 fun classifySignInError(rawError: String): FxSignInErrorCategory {
     val msg = rawError.trim().lowercase(Locale.ROOT)
     if (msg.isEmpty()) return FxSignInErrorCategory.OTHER
+    val rateLimitRegex = Regex("\\brate[ _-]?limit(ed)?\\b|\\bthrottl|\\btoo many\\b", RegexOption.IGNORE_CASE)
     return when {
         msg.contains("unknown account") -> FxSignInErrorCategory.UNKNOWN_ACCOUNT
         msg.contains("incorrect password") || msg.contains("invalid password") ->
             FxSignInErrorCategory.INCORRECT_PASSWORD
-        msg.contains("too many") || msg.contains("throttl") || msg.contains("rate") ->
-            FxSignInErrorCategory.RATE_LIMITED
+        rateLimitRegex.containsMatchIn(msg) -> FxSignInErrorCategory.RATE_LIMITED
         msg.contains("unblock") -> FxSignInErrorCategory.UNBLOCK_REQUIRED
         else -> FxSignInErrorCategory.OTHER
     }
+}
+
+fun shouldReleaseManagement(signInActive: Boolean, lastUseMs: Long, nowMs: Long, sessionActive: Boolean): Boolean {
+    if (signInActive) return false
+    if (sessionActive) return false
+    if (nowMs - lastUseMs < 600_000L) return false
+    return true
 }
 
 fun fxSignInCoreMessage(f: FxSignIn): String {

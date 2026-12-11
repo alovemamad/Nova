@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.VpnService
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -427,6 +428,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun releaseFirefoxManagementIfIdle() {
+        if (Fx.signInActive) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - Fx.lastApiUseMs < 600_000L) return
         val st = runtimeStatus.value
         if (!st.isFirefoxSession || st.state == VpnState.DISCONNECTED || st.state == VpnState.ERROR) {
             viewModelScope.launch(Dispatchers.IO) {

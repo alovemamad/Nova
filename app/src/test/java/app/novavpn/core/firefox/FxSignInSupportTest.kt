@@ -60,4 +60,18 @@ class FxSignInSupportTest {
         assertFalse(isValidFirefoxEmail("user@example."))
         assertFalse(isValidFirefoxEmail("two words@example.com"))
     }
+
+    @Test
+    fun `classifySignInError rate limit regex avoids false positives on words like generate`() {
+        assertEquals(FxSignInErrorCategory.OTHER, classifySignInError("failed to generate token"))
+        assertEquals(FxSignInErrorCategory.RATE_LIMITED, classifySignInError("Rate limit exceeded"))
+    }
+
+    @Test
+    fun `shouldReleaseManagement enforces sign-in active and 10 minute idle threshold`() {
+        assertFalse(shouldReleaseManagement(signInActive = true, lastUseMs = 0L, nowMs = 1_000_000L, sessionActive = false))
+        assertFalse(shouldReleaseManagement(signInActive = false, lastUseMs = 100_000L, nowMs = 200_000L, sessionActive = false))
+        assertFalse(shouldReleaseManagement(signInActive = false, lastUseMs = 100_000L, nowMs = 200_000L, sessionActive = true))
+        assertTrue(shouldReleaseManagement(signInActive = false, lastUseMs = 100_000L, nowMs = 800_000L, sessionActive = false))
+    }
 }

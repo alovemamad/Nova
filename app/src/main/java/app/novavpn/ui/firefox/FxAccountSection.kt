@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.novavpn.core.firefox.FirefoxCore
 import app.novavpn.core.firefox.Fx
@@ -293,13 +295,23 @@ fun FxSignInFormCard(
                     .testTag("fx_email_input")
             )
 
+            var showSignInPass by rememberSaveable { mutableStateOf(false) }
             OutlinedTextField(
                 value = password,
                 onValueChange = onPasswordChange,
                 label = { Text(stringResource(R.string.fx_password)) },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (showSignInPass) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    TextButton(onClick = { showSignInPass = !showSignInPass }) {
+                        Text(
+                            text = if (showSignInPass) "پنهان" else "نمایش",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = look.accent
+                        )
+                    }
+                },
                 shape = RoundedCornerShape(14.dp),
                 colors = novaOutlinedTextFieldColors(),
                 modifier = Modifier
@@ -600,12 +612,19 @@ fun FxBackupDialogs(
                     style = MaterialTheme.typography.bodySmall,
                     color = look.textSecondary
                 )
+                var showExportPass1 by rememberSaveable { mutableStateOf(false) }
+                var showExportPass2 by rememberSaveable { mutableStateOf(false) }
                 OutlinedTextField(
                     value = pw1,
                     onValueChange = { pw1 = it },
                     label = { Text(stringResource(R.string.fx_password)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showExportPass1) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showExportPass1 = !showExportPass1 }) {
+                            Text(text = if (showExportPass1) "پنهان" else "نمایش", style = MaterialTheme.typography.labelSmall, color = look.accent)
+                        }
+                    },
                     colors = novaOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -614,7 +633,12 @@ fun FxBackupDialogs(
                     onValueChange = { pw2 = it },
                     label = { Text(stringResource(R.string.fx_backup_pass2)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showExportPass2) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showExportPass2 = !showExportPass2 }) {
+                            Text(text = if (showExportPass2) "پنهان" else "نمایش", style = MaterialTheme.typography.labelSmall, color = look.accent)
+                        }
+                    },
                     colors = novaOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -662,6 +686,7 @@ fun FxBackupDialogs(
                     style = MaterialTheme.typography.bodySmall,
                     color = look.textSecondary
                 )
+                var showImportPass by rememberSaveable { mutableStateOf(false) }
                 OutlinedTextField(
                     value = pw,
                     onValueChange = {
@@ -670,7 +695,12 @@ fun FxBackupDialogs(
                     },
                     label = { Text(stringResource(R.string.fx_password)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showImportPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showImportPass = !showImportPass }) {
+                            Text(text = if (showImportPass) "پنهان" else "نمایش", style = MaterialTheme.typography.labelSmall, color = look.accent)
+                        }
+                    },
                     colors = novaOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )

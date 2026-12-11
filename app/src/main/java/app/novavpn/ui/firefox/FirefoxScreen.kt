@@ -187,19 +187,22 @@ fun FirefoxScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(end = 60.dp)
+                    .align(Alignment.Center)
+                    .padding(horizontal = 64.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = stringResource(R.string.fx_vpn_title),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
-                    color = look.textPrimary
+                    color = look.textPrimary,
+                    textAlign = TextAlign.Center
                 )
                 Text(
                     text = if (fxSettings.viaAether) "Aether → Firefox" else "Firefox Direct",
                     style = MaterialTheme.typography.bodySmall,
-                    color = look.textSecondary
+                    color = look.textSecondary,
+                    textAlign = TextAlign.Center
                 )
             }
 
@@ -210,7 +213,7 @@ fun FirefoxScreen(
                 size = 48.dp,
                 tint = look.accent,
                 modifier = Modifier
-                    .align(AbsoluteAlignment.TopRight)
+                    .align(AbsoluteAlignment.CenterRight)
                     .testTag("fx_open_account_button")
             )
         }

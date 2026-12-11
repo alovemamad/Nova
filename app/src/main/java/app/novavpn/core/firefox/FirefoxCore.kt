@@ -566,8 +566,10 @@ class FirefoxCore(
 
     /** Triggers a core reconnect when underlying network changed (returns false if unsupported). */
     fun reconnect(): Op {
-        val r = call("POST", "/reconnect", JSONObject(), timeoutMs = 15_000)
-        return if (r == null) Op(false) else if (r.ok) Op(true) else Op(false, mapApiErrorMessage(ctx, r.code, r.errorText()))
+        val r = call("POST", "/retry", JSONObject(), timeoutMs = 15_000)
+        if (r != null && r.ok) return Op(true)
+        val r2 = call("POST", "/proxy/restart", JSONObject(), timeoutMs = 15_000)
+        return if (r2 != null && r2.ok) Op(true) else Op(false, mapApiErrorMessage(ctx, r2?.code ?: r?.code ?: 0, r2?.errorText() ?: r?.errorText() ?: ""))
     }
 
     /** The stored accounts in priority order, and the share of data (percent) after which the next one takes over. */

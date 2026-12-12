@@ -17,6 +17,7 @@ import app.novavpn.ServiceLocator
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
+import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
 import com.example.MainActivity
@@ -28,12 +29,23 @@ object WidgetPendingIntents {
     const val REQ_NOVA_OPEN = 21
     const val REQ_FIREFOX_TOGGLE = 22
     const val REQ_FIREFOX_OPEN = 23
+    const val REQ_NOVA_PAUSE = 24
+    const val REQ_NOVA_RESUME = 25
+    const val REQ_FIREFOX_CHANGE_COUNTRY = 26
+    const val REQ_NOVA_OPEN_APP_BTN = 27
+    const val REQ_FIREFOX_OPEN_APP_BTN = 28
     const val EXTRA_OPEN_FIREFOX = "app.novavpn.extra.OPEN_FIREFOX"
 }
 
 enum class WidgetKind {
     NOVA,
     FIREFOX
+}
+
+enum class WidgetSizeTier {
+    SMALL,
+    MEDIUM,
+    LARGE
 }
 
 enum class WidgetVisualState {
@@ -76,7 +88,11 @@ data class WidgetStrings(
     val btnConnectFirefox: String,
     val btnDisconnect: String,
     val btnResume: String,
-    val btnOpenFirefox: String
+    val btnPause: String,
+    val btnOpenFirefox: String,
+    val btnOpenApp: String,
+    val btnChangeCountry: String,
+    val fxAutoCountry: String
 )
 
 data class WidgetUiModel(
@@ -99,7 +115,13 @@ data class WidgetUiModel(
     val pingTone: WidgetPingTone,
     val downSpeedText: String?,
     val upSpeedText: String?,
-    val fxTodayUsageText: String?
+    val sessionDownText: String?,
+    val sessionUpText: String?,
+    val routeChipText: String?,
+    val maskedExitIp: String?,
+    val fxTodayUsageText: String?,
+    val showPauseResumeAction: Boolean,
+    val pauseActionLabel: String
 ) {
     companion object {
         fun fromStatus(
@@ -108,7 +130,8 @@ data class WidgetUiModel(
             strings: WidgetStrings,
             hasFirefoxAccount: Boolean = true,
             fxTodayUsageText: String? = null,
-            usePersianDigits: Boolean = false
+            usePersianDigits: Boolean = false,
+            fxSettings: FirefoxSettings? = null
         ): WidgetUiModel {
             val title = when (kind) {
                 WidgetKind.NOVA -> strings.labelNova
@@ -120,6 +143,14 @@ data class WidgetUiModel(
             }
             val sessionActive = status.state != VpnState.DISCONNECTED && status.state != VpnState.ERROR
             val isOtherSessionActive = !isSameKindSession && sessionActive
+
+            val routeChipText = buildRouteChipText(
+                kind = kind,
+                status = status,
+                fxSettings = fxSettings,
+                strings = strings,
+                isOtherSessionActive = isOtherSessionActive
+            )
 
             if (isOtherSessionActive) {
                 val otherText = when (kind) {
@@ -146,7 +177,13 @@ data class WidgetUiModel(
                     pingTone = WidgetPingTone.NEUTRAL,
                     downSpeedText = null,
                     upSpeedText = null,
-                    fxTodayUsageText = if (kind == WidgetKind.FIREFOX) fxTodayUsageText else null
+                    sessionDownText = null,
+                    sessionUpText = null,
+                    routeChipText = routeChipText,
+                    maskedExitIp = null,
+                    fxTodayUsageText = if (kind == WidgetKind.FIREFOX) fxTodayUsageText else null,
+                    showPauseResumeAction = false,
+                    pauseActionLabel = strings.btnPause
                 )
             }
 
@@ -238,6 +275,31 @@ data class WidgetUiModel(
                 null
             }
 
+            val sessionDownText = if (isConnected) {
+                formatWidgetDigits("↓ ${formatWidgetBytes(status.sessionDownBytes)}", usePersianDigits)
+            } else {
+                null
+            }
+            val sessionUpText = if (isConnected) {
+                formatWidgetDigits("↑ ${formatWidgetBytes(status.sessionUpBytes)}", usePersianDigits)
+            } else {
+                null
+            }
+
+            val maskedExitIp = if (isConnected) {
+                maskWidgetIp(status.exitIp).takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+
+            val showPauseResumeAction = kind == WidgetKind.NOVA &&
+                (effectiveState == VpnState.CONNECTED || effectiveState == VpnState.PAUSED)
+            val pauseActionLabel = if (effectiveState == VpnState.PAUSED) {
+                strings.btnResume
+            } else {
+                strings.btnPause
+            }
+
             return WidgetUiModel(
                 kind = kind,
                 title = title,
@@ -258,10 +320,92 @@ data class WidgetUiModel(
                 pingTone = pingTone,
                 downSpeedText = downSpeedText,
                 upSpeedText = upSpeedText,
-                fxTodayUsageText = if (kind == WidgetKind.FIREFOX) fxTodayUsageText else null
+                sessionDownText = sessionDownText,
+                sessionUpText = sessionUpText,
+                routeChipText = routeChipText,
+                maskedExitIp = maskedExitIp,
+                fxTodayUsageText = if (kind == WidgetKind.FIREFOX) fxTodayUsageText else null,
+                showPauseResumeAction = showPauseResumeAction,
+                pauseActionLabel = pauseActionLabel
             )
         }
+
+        private fun buildRouteChipText(
+            kind: WidgetKind,
+            status: VpnRuntimeStatus,
+            fxSettings: FirefoxSettings?,
+            strings: WidgetStrings,
+            isOtherSessionActive: Boolean
+        ): String? = when (kind) {
+            WidgetKind.NOVA -> {
+                if (!isOtherSessionActive && !status.isFirefoxSession &&
+                    (status.state == VpnState.CONNECTED || status.state == VpnState.CONNECTING || status.state == VpnState.PAUSED)
+                ) {
+                    "${status.activeRoute.name} · ${status.activeProtocol.name}"
+                } else {
+                    null
+                }
+            }
+            WidgetKind.FIREFOX -> {
+                val fx = fxSettings?.normalized()
+                if (fx != null) {
+                    val countryPart = if (fx.mode == FirefoxSettings.MODE_PICK && fx.country.isNotBlank()) {
+                        "${widgetCountryCodeToFlag(fx.country)} ${fx.country}"
+                    } else {
+                        strings.fxAutoCountry
+                    }
+                    val pathPart = if (fx.viaAether) "Aether" else "Direct"
+                    val protoPart = fx.transport.uppercase(Locale.US)
+                    "$countryPart · $pathPart · $protoPart"
+                } else if (!isOtherSessionActive && status.isFirefoxSession &&
+                    (status.state == VpnState.CONNECTED || status.state == VpnState.CONNECTING)
+                ) {
+                    status.activeRoute.name
+                } else {
+                    null
+                }
+            }
+        }
     }
+}
+
+fun selectWidgetSizeTier(minWidthDp: Int, minHeightDp: Int): WidgetSizeTier = when {
+    minWidthDp >= 220 && minHeightDp >= 200 -> WidgetSizeTier.LARGE
+    minWidthDp >= 220 -> WidgetSizeTier.MEDIUM
+    else -> WidgetSizeTier.SMALL
+}
+
+fun maskWidgetIp(rawIp: String?): String {
+    val ip = rawIp?.trim().orEmpty()
+    if (ip.isEmpty()) return ""
+
+    // IPv4 check
+    if (ip.contains('.')) {
+        val parts = ip.split('.')
+        if (parts.size != 4) return ""
+        val nums = parts.map { part ->
+            if (part.isEmpty() || part.length > 3 || !part.all { it in '0'..'9' }) return ""
+            part.toIntOrNull()?.takeIf { it in 0..255 } ?: return ""
+        }
+        return "${nums[0]}.${nums[1]}.•.•"
+    }
+
+    // IPv6 safe mask (never throws on compressed/zone-id/malformed addresses)
+    if (ip.contains(':')) {
+        val clean = ip.substringBefore('%')
+        val validChars = clean.all {
+            it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':'
+        }
+        if (!validChars || clean.length < 2) return ""
+        val segments = clean.split(':').filter { it.isNotEmpty() }
+        return when {
+            segments.size >= 2 -> "${segments[0]}:${segments[1]}:••••"
+            segments.size == 1 -> "${segments[0]}:••••"
+            else -> "::••••"
+        }
+    }
+
+    return ""
 }
 
 fun widgetCountryCodeToFlag(code: String?): String {
@@ -291,6 +435,16 @@ fun formatWidgetSpeedRate(bps: Long): String {
     }
 }
 
+fun formatWidgetBytes(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    return when {
+        b < 1024L -> "$b B"
+        b < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", b / 1024.0)
+        b < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f MB", b / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
 fun formatWidgetDigits(raw: String, usePersian: Boolean): String {
     if (!usePersian) return raw
     val sb = StringBuilder(raw.length)
@@ -316,7 +470,6 @@ fun formatWidgetDigits(raw: String, usePersian: Boolean): String {
 
 object NovaWidgetUpdater {
     private const val TELEMETRY_THROTTLE_MS = 2_000L
-    private const val WIDE_THRESHOLD_DP = 220
 
     private data class StateFingerprint(
         val state: VpnState,
@@ -331,6 +484,12 @@ object NovaWidgetUpdater {
     private var lastUpdateElapsedMs = 0L
     @Volatile
     private var lastStateFingerprint: StateFingerprint? = null
+    @Volatile
+    private var cachedFxSettings: FirefoxSettings? = null
+
+    internal fun updateCachedFirefoxSettings(fxSettings: FirefoxSettings) {
+        cachedFxSettings = fxSettings.normalized()
+    }
 
     fun updateAll(context: Context, force: Boolean = false) {
         val appCtx = context.applicationContext
@@ -347,7 +506,9 @@ object NovaWidgetUpdater {
         if (novaIds.isEmpty() && fxIds.isEmpty()) return
 
         ServiceLocator.init(appCtx)
-        val status = ServiceLocator.vpnController.status.value
+        val controller = ServiceLocator.vpnController
+        val status = controller.status.value
+        val history = controller.speedHistory.value
         val fingerprint = StateFingerprint(
             state = status.state,
             isFirefoxSession = status.isFirefoxSession,
@@ -377,21 +538,23 @@ object NovaWidgetUpdater {
                 hasFirefoxAccount = true,
                 usePersianDigits = usePersianDigits
             )
-            updateNovaWidgets(appCtx, mgr, novaIds, novaModel)
+            updateNovaWidgets(appCtx, mgr, novaIds, novaModel, history)
         }
 
         if (fxIds.isNotEmpty()) {
             val hasAccount = runCatching { Fx.accountCount(appCtx) > 0 }.getOrDefault(false)
             val fxTodayText = readCachedFxTodayUsageText(appCtx, usePersianDigits)
+            val effectiveFx = cachedFxSettings ?: ServiceLocator.firefoxSettingsRepository.latestCachedSettings
             val fxModel = WidgetUiModel.fromStatus(
                 status = status,
                 kind = WidgetKind.FIREFOX,
                 strings = strings,
                 hasFirefoxAccount = hasAccount,
                 fxTodayUsageText = fxTodayText,
-                usePersianDigits = usePersianDigits
+                usePersianDigits = usePersianDigits,
+                fxSettings = effectiveFx
             )
-            updateFirefoxWidgets(appCtx, mgr, fxIds, fxModel)
+            updateFirefoxWidgets(appCtx, mgr, fxIds, fxModel, history)
         }
     }
 
@@ -399,21 +562,24 @@ object NovaWidgetUpdater {
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
-        precomputedModel: WidgetUiModel? = null
+        precomputedModel: WidgetUiModel? = null,
+        speedHistory: List<Pair<Long, Long>>? = null
     ) {
         val appCtx = context.applicationContext
         if (DevicePlatform.isTv(appCtx) || appWidgetIds.isEmpty()) return
         ServiceLocator.init(appCtx)
+        val controller = ServiceLocator.vpnController
         val usePersianDigits = Locale.getDefault().language.equals("fa", ignoreCase = true)
         val model = precomputedModel ?: WidgetUiModel.fromStatus(
-            status = ServiceLocator.vpnController.status.value,
+            status = controller.status.value,
             kind = WidgetKind.NOVA,
             strings = loadStrings(appCtx),
             hasFirefoxAccount = true,
             usePersianDigits = usePersianDigits
         )
+        val history = speedHistory ?: controller.speedHistory.value
 
-        val togglePi = buildTogglePendingIntent(
+        val togglePi = buildBroadcastPendingIntent(
             appCtx,
             NovaWidgetActionReceiver.ACTION_WIDGET_TOGGLE,
             WidgetPendingIntents.REQ_NOVA_TOGGLE
@@ -423,35 +589,65 @@ object NovaWidgetUpdater {
             openFirefox = false,
             requestCode = WidgetPendingIntents.REQ_NOVA_OPEN
         )
+        val openAppBtnPi = buildOpenPendingIntent(
+            appCtx,
+            openFirefox = false,
+            requestCode = WidgetPendingIntents.REQ_NOVA_OPEN_APP_BTN
+        )
+        val pauseResumePi = if (model.visualState == WidgetVisualState.PAUSED) {
+            buildBroadcastPendingIntent(
+                appCtx,
+                NovaWidgetActionReceiver.ACTION_WIDGET_RESUME,
+                WidgetPendingIntents.REQ_NOVA_RESUME
+            )
+        } else {
+            buildBroadcastPendingIntent(
+                appCtx,
+                NovaWidgetActionReceiver.ACTION_WIDGET_PAUSE,
+                WidgetPendingIntents.REQ_NOVA_PAUSE
+            )
+        }
 
         for (id in appWidgetIds) {
             val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val compact = buildBoundRemoteViews(appCtx, R.layout.widget_nova_compact, model, isCompact = true, togglePi = togglePi, openPi = openPi)
-                val bar = buildBoundRemoteViews(appCtx, R.layout.widget_nova_vpn, model, isCompact = false, togglePi = togglePi, openPi = openPi)
-                val wide = buildBoundRemoteViews(appCtx, R.layout.widget_nova_wide, model, isCompact = false, togglePi = togglePi, openPi = openPi)
+                val small = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_nova_small, WidgetSizeTier.SMALL, model,
+                    history, togglePi, openPi, pauseResumePi, openAppBtnPi
+                )
+                val legacyBar = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_nova_vpn, WidgetSizeTier.MEDIUM, model,
+                    history, togglePi, openPi, pauseResumePi, openAppBtnPi
+                )
+                val medium = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_nova_medium, WidgetSizeTier.MEDIUM, model,
+                    history, togglePi, openPi, pauseResumePi, openAppBtnPi
+                )
+                val large = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_nova_large, WidgetSizeTier.LARGE, model,
+                    history, togglePi, openPi, pauseResumePi, openAppBtnPi
+                )
                 RemoteViews(
                     mapOf(
-                        SizeF(110f, 110f) to compact,
-                        SizeF(180f, 60f) to bar,
-                        SizeF(250f, 110f) to wide
+                        SizeF(110f, 110f) to small,
+                        SizeF(180f, 56f) to legacyBar,
+                        SizeF(250f, 110f) to medium,
+                        SizeF(250f, 250f) to large
                     )
                 )
             } else {
                 val opts = appWidgetManager.getAppWidgetOptions(id)
                 val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
                 val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+                val tier = selectWidgetSizeTier(minW, minH)
                 val layoutRes = when {
-                    minW >= WIDE_THRESHOLD_DP && minH >= 96 -> R.layout.widget_nova_wide
+                    tier == WidgetSizeTier.LARGE -> R.layout.widget_nova_large
+                    tier == WidgetSizeTier.MEDIUM -> R.layout.widget_nova_medium
                     minW >= 170 && minH < 96 -> R.layout.widget_nova_vpn
-                    else -> R.layout.widget_nova_compact
+                    else -> R.layout.widget_nova_small
                 }
                 buildBoundRemoteViews(
-                    appCtx,
-                    layoutRes,
-                    model,
-                    isCompact = layoutRes == R.layout.widget_nova_compact,
-                    togglePi = togglePi,
-                    openPi = openPi
+                    appCtx, layoutRes, tier, model,
+                    history, togglePi, openPi, pauseResumePi, openAppBtnPi
                 )
             }
             appWidgetManager.updateAppWidget(id, views)
@@ -462,22 +658,26 @@ object NovaWidgetUpdater {
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
-        precomputedModel: WidgetUiModel? = null
+        precomputedModel: WidgetUiModel? = null,
+        speedHistory: List<Pair<Long, Long>>? = null
     ) {
         val appCtx = context.applicationContext
         if (DevicePlatform.isTv(appCtx) || appWidgetIds.isEmpty()) return
         ServiceLocator.init(appCtx)
+        val controller = ServiceLocator.vpnController
         val usePersianDigits = Locale.getDefault().language.equals("fa", ignoreCase = true)
         val model = precomputedModel ?: WidgetUiModel.fromStatus(
-            status = ServiceLocator.vpnController.status.value,
+            status = controller.status.value,
             kind = WidgetKind.FIREFOX,
             strings = loadStrings(appCtx),
             hasFirefoxAccount = runCatching { Fx.accountCount(appCtx) > 0 }.getOrDefault(false),
             fxTodayUsageText = readCachedFxTodayUsageText(appCtx, usePersianDigits),
-            usePersianDigits = usePersianDigits
+            usePersianDigits = usePersianDigits,
+            fxSettings = cachedFxSettings ?: ServiceLocator.firefoxSettingsRepository.latestCachedSettings
         )
+        val history = speedHistory ?: controller.speedHistory.value
 
-        val togglePi = buildTogglePendingIntent(
+        val togglePi = buildBroadcastPendingIntent(
             appCtx,
             NovaWidgetActionReceiver.ACTION_WIDGET_TOGGLE_FIREFOX,
             WidgetPendingIntents.REQ_FIREFOX_TOGGLE
@@ -487,32 +687,51 @@ object NovaWidgetUpdater {
             openFirefox = true,
             requestCode = WidgetPendingIntents.REQ_FIREFOX_OPEN
         )
+        val changeCountryPi = buildOpenPendingIntent(
+            appCtx,
+            openFirefox = true,
+            requestCode = WidgetPendingIntents.REQ_FIREFOX_CHANGE_COUNTRY
+        )
+        val openAppBtnPi = buildOpenPendingIntent(
+            appCtx,
+            openFirefox = true,
+            requestCode = WidgetPendingIntents.REQ_FIREFOX_OPEN_APP_BTN
+        )
 
         for (id in appWidgetIds) {
             val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val compact = buildBoundRemoteViews(appCtx, R.layout.widget_firefox_compact, model, isCompact = true, togglePi = togglePi, openPi = openPi)
-                val wide = buildBoundRemoteViews(appCtx, R.layout.widget_firefox_wide, model, isCompact = false, togglePi = togglePi, openPi = openPi)
+                val small = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_firefox_small, WidgetSizeTier.SMALL, model,
+                    history, togglePi, openPi, changeCountryPi, openAppBtnPi
+                )
+                val medium = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_firefox_medium, WidgetSizeTier.MEDIUM, model,
+                    history, togglePi, openPi, changeCountryPi, openAppBtnPi
+                )
+                val large = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_firefox_large, WidgetSizeTier.LARGE, model,
+                    history, togglePi, openPi, changeCountryPi, openAppBtnPi
+                )
                 RemoteViews(
                     mapOf(
-                        SizeF(110f, 110f) to compact,
-                        SizeF(250f, 110f) to wide
+                        SizeF(110f, 110f) to small,
+                        SizeF(250f, 110f) to medium,
+                        SizeF(250f, 250f) to large
                     )
                 )
             } else {
                 val opts = appWidgetManager.getAppWidgetOptions(id)
                 val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
-                val layoutRes = if (minW >= WIDE_THRESHOLD_DP) {
-                    R.layout.widget_firefox_wide
-                } else {
-                    R.layout.widget_firefox_compact
+                val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+                val tier = selectWidgetSizeTier(minW, minH)
+                val layoutRes = when (tier) {
+                    WidgetSizeTier.LARGE -> R.layout.widget_firefox_large
+                    WidgetSizeTier.MEDIUM -> R.layout.widget_firefox_medium
+                    WidgetSizeTier.SMALL -> R.layout.widget_firefox_small
                 }
                 buildBoundRemoteViews(
-                    appCtx,
-                    layoutRes,
-                    model,
-                    isCompact = layoutRes == R.layout.widget_firefox_compact,
-                    togglePi = togglePi,
-                    openPi = openPi
+                    appCtx, layoutRes, tier, model,
+                    history, togglePi, openPi, changeCountryPi, openAppBtnPi
                 )
             }
             appWidgetManager.updateAppWidget(id, views)
@@ -522,10 +741,13 @@ object NovaWidgetUpdater {
     private fun buildBoundRemoteViews(
         context: Context,
         @LayoutRes layoutRes: Int,
+        sizeTier: WidgetSizeTier,
         model: WidgetUiModel,
-        isCompact: Boolean,
+        speedHistory: List<Pair<Long, Long>>,
         togglePi: PendingIntent,
-        openPi: PendingIntent
+        openPi: PendingIntent,
+        primaryActionPi: PendingIntent,
+        openAppBtnPi: PendingIntent
     ): RemoteViews {
         val views = RemoteViews(context.packageName, layoutRes)
 
@@ -550,7 +772,11 @@ object NovaWidgetUpdater {
         views.setViewVisibility(R.id.widget_progress, if (model.showProgress) View.VISIBLE else View.GONE)
 
         if (model.showTelemetry) {
-            val locationText = if (isCompact) model.flagEmoji else (model.locationLabel ?: model.flagEmoji)
+            val locationText = if (sizeTier == WidgetSizeTier.SMALL) {
+                model.flagEmoji
+            } else {
+                model.locationLabel ?: model.flagEmoji
+            }
             views.setTextViewText(R.id.widget_flag_location, locationText)
             if (!model.pingText.isNullOrBlank()) {
                 views.setTextViewText(R.id.widget_ping_chip, model.pingText)
@@ -572,7 +798,12 @@ object NovaWidgetUpdater {
             views.setViewVisibility(R.id.widget_meta_row, View.GONE)
             views.setViewVisibility(R.id.widget_telemetry_row, View.GONE)
             views.setChronometer(R.id.widget_chronometer, SystemClock.elapsedRealtime(), null, false)
-            views.setViewVisibility(R.id.widget_chronometer, View.GONE)
+            if (sizeTier == WidgetSizeTier.LARGE) {
+                views.setTextViewText(R.id.widget_chronometer, "00:00")
+                views.setViewVisibility(R.id.widget_chronometer, View.VISIBLE)
+            } else {
+                views.setViewVisibility(R.id.widget_chronometer, View.GONE)
+            }
         }
 
         if (model.kind == WidgetKind.FIREFOX && !model.fxTodayUsageText.isNullOrBlank()) {
@@ -582,9 +813,72 @@ object NovaWidgetUpdater {
             views.setViewVisibility(R.id.widget_usage_chip, View.GONE)
         }
 
+        if (sizeTier == WidgetSizeTier.LARGE) {
+            bindLargeExtras(
+                context = context,
+                views = views,
+                model = model,
+                speedHistory = speedHistory,
+                primaryActionPi = primaryActionPi,
+                openAppBtnPi = openAppBtnPi
+            )
+        }
+
         views.setOnClickPendingIntent(R.id.widget_toggle_btn, togglePi)
         views.setOnClickPendingIntent(R.id.widget_root, openPi)
         return views
+    }
+
+    private fun bindLargeExtras(
+        context: Context,
+        views: RemoteViews,
+        model: WidgetUiModel,
+        speedHistory: List<Pair<Long, Long>>,
+        primaryActionPi: PendingIntent,
+        openAppBtnPi: PendingIntent
+    ) {
+        if (!model.routeChipText.isNullOrBlank()) {
+            views.setTextViewText(R.id.widget_route_chip, model.routeChipText)
+            views.setViewVisibility(R.id.widget_route_chip, View.VISIBLE)
+        } else {
+            views.setViewVisibility(R.id.widget_route_chip, View.GONE)
+        }
+
+        views.setTextViewText(R.id.widget_session_down, model.sessionDownText ?: "—")
+        views.setTextViewText(R.id.widget_session_up, model.sessionUpText ?: "—")
+        views.setTextViewText(
+            R.id.widget_exit_ip,
+            model.maskedExitIp ?: model.locationLabel ?: "—"
+        )
+
+        val effectiveHistory = if (model.showTelemetry) speedHistory else emptyList()
+        val sparklineBmp = WidgetSparkline.renderBitmap(effectiveHistory, model.kind)
+        views.setImageViewBitmap(R.id.widget_sparkline, sparklineBmp)
+        if (!model.showTelemetry) {
+            views.setTextViewText(R.id.widget_speed_down, "—")
+            views.setTextViewText(R.id.widget_speed_up, "—")
+        }
+
+        when (model.kind) {
+            WidgetKind.NOVA -> {
+                if (model.showPauseResumeAction) {
+                    views.setTextViewText(R.id.widget_action_primary, model.pauseActionLabel)
+                    views.setOnClickPendingIntent(R.id.widget_action_primary, primaryActionPi)
+                    views.setViewVisibility(R.id.widget_action_primary, View.VISIBLE)
+                } else {
+                    views.setViewVisibility(R.id.widget_action_primary, View.GONE)
+                }
+            }
+            WidgetKind.FIREFOX -> {
+                views.setTextViewText(
+                    R.id.widget_action_primary,
+                    context.getString(R.string.widget_btn_change_country)
+                )
+                views.setOnClickPendingIntent(R.id.widget_action_primary, primaryActionPi)
+                views.setViewVisibility(R.id.widget_action_primary, View.VISIBLE)
+            }
+        }
+        views.setOnClickPendingIntent(R.id.widget_action_open_app, openAppBtnPi)
     }
 
     private fun readCachedFxTodayUsageText(context: Context, usePersianDigits: Boolean): String? {
@@ -596,7 +890,7 @@ object NovaWidgetUpdater {
         return context.getString(R.string.widget_fx_today_usage, sizeText)
     }
 
-    private fun buildTogglePendingIntent(
+    private fun buildBroadcastPendingIntent(
         context: Context,
         action: String,
         requestCode: Int
@@ -719,7 +1013,11 @@ object NovaWidgetUpdater {
         btnConnectNova = context.getString(R.string.widget_btn_connect_nova),
         btnConnectFirefox = context.getString(R.string.widget_btn_connect_firefox),
         btnDisconnect = context.getString(R.string.widget_btn_disconnect),
-        btnResume = context.getString(R.string.widget_btn_resume),
-        btnOpenFirefox = context.getString(R.string.widget_btn_open_firefox)
+        btnResume = context.getString(R.string.notif_action_resume),
+        btnPause = context.getString(R.string.notif_action_pause),
+        btnOpenFirefox = context.getString(R.string.widget_btn_open_firefox),
+        btnOpenApp = context.getString(R.string.widget_btn_open_app),
+        btnChangeCountry = context.getString(R.string.widget_btn_change_country),
+        fxAutoCountry = context.getString(R.string.widget_fx_auto_country)
     )
 }

@@ -862,4 +862,11 @@
     <string name="widget_btn_resume">ادامه اتصال</string>
     <string name="widget_btn_open_firefox">باز کردن بخش Firefox</string>
     <string name="widget_fx_today_usage">امروز %1$s</string>
+    <string name="widget_btn_open_app">باز کردن برنامه</string>
+    <string name="widget_btn_change_country">تغییر کشور</string>
+    <string name="widget_stat_downloaded">دریافت نشست</string>
+    <string name="widget_stat_uploaded">ارسال نشست</string>
+    <string name="widget_stat_duration">مدت اتصال</string>
+    <string name="widget_stat_exit">خروجی</string>
+    <string name="widget_fx_auto_country">خودکار</string>
 </resources>

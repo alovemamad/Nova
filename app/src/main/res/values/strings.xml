@@ -862,4 +862,11 @@
     <string name="widget_btn_resume">Resume connection</string>
     <string name="widget_btn_open_firefox">Open Firefox section</string>
     <string name="widget_fx_today_usage">Today %1$s</string>
+    <string name="widget_btn_open_app">Open App</string>
+    <string name="widget_btn_change_country">Change Country</string>
+    <string name="widget_stat_downloaded">Session Down</string>
+    <string name="widget_stat_uploaded">Session Up</string>
+    <string name="widget_stat_duration">Uptime</string>
+    <string name="widget_stat_exit">Exit</string>
+    <string name="widget_fx_auto_country">Auto</string>
 </resources>

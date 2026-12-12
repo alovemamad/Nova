@@ -16,8 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
 /**
- * Non-exported internal receiver handling widget toggle clicks for both Nova and Firefox widgets
- * so third-party apps cannot spoof toggle broadcasts to start/stop the VPN.
+ * Non-exported internal receiver handling widget toggle and quick-action clicks for both Nova
+ * and Firefox widgets so third-party apps cannot spoof broadcasts to start/stop/pause the VPN.
  */
 class NovaWidgetActionReceiver : BroadcastReceiver() {
 
@@ -25,22 +25,44 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         if (DevicePlatform.isTv(appCtx)) return
         val action = intent.action ?: return
-        if (action != ACTION_WIDGET_TOGGLE && action != ACTION_WIDGET_TOGGLE_FIREFOX) return
+        if (action !in SUPPORTED_ACTIONS) return
 
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
                 withTimeout(8_000L) {
                     ServiceLocator.init(appCtx)
-                    if (action == ACTION_WIDGET_TOGGLE_FIREFOX) {
-                        handleFirefoxToggle(appCtx)
-                    } else {
-                        handleNovaToggle(appCtx)
+                    when (action) {
+                        ACTION_WIDGET_TOGGLE_FIREFOX -> handleFirefoxToggle(appCtx)
+                        ACTION_WIDGET_PAUSE -> handleNovaPause(appCtx)
+                        ACTION_WIDGET_RESUME -> handleNovaResume(appCtx)
+                        ACTION_WIDGET_TOGGLE -> handleNovaToggle(appCtx)
                     }
                     NovaWidgetUpdater.updateAll(appCtx, force = true)
                 }
             } finally {
                 pendingResult.finish()
+            }
+        }
+    }
+
+    private suspend fun handleNovaPause(appCtx: Context) {
+        val controller = ServiceLocator.vpnController
+        val status = controller.status.value
+        if (!status.isFirefoxSession && status.state == VpnState.CONNECTED) {
+            controller.pause()
+        }
+    }
+
+    private suspend fun handleNovaResume(appCtx: Context) {
+        val controller = ServiceLocator.vpnController
+        val status = controller.status.value
+        if (!status.isFirefoxSession && status.state == VpnState.PAUSED) {
+            val appSettings = runCatching { ServiceLocator.settingsRepository.getSettings() }.getOrNull()
+            if (controller.needsVpnPermission(appSettings)) {
+                openMainActivity(appCtx, openFirefox = false)
+            } else {
+                controller.resume()
             }
         }
     }
@@ -121,6 +143,9 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
                 val fxSettings = runCatching {
                     ServiceLocator.firefoxSettingsRepository.getSettings()
                 }.getOrNull()
+                if (fxSettings != null) {
+                    NovaWidgetUpdater.updateCachedFirefoxSettings(fxSettings)
+                }
                 controller.toggleFirefoxConnect(fxSettings)
             }
         }
@@ -143,6 +168,15 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_WIDGET_TOGGLE = "app.novavpn.internal.ACTION_WIDGET_TOGGLE"
         const val ACTION_WIDGET_TOGGLE_FIREFOX = "app.novavpn.internal.ACTION_WIDGET_TOGGLE_FIREFOX"
+        const val ACTION_WIDGET_PAUSE = "app.novavpn.internal.ACTION_WIDGET_PAUSE"
+        const val ACTION_WIDGET_RESUME = "app.novavpn.internal.ACTION_WIDGET_RESUME"
+
+        private val SUPPORTED_ACTIONS = setOf(
+            ACTION_WIDGET_TOGGLE,
+            ACTION_WIDGET_TOGGLE_FIREFOX,
+            ACTION_WIDGET_PAUSE,
+            ACTION_WIDGET_RESUME
+        )
         private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
 }

@@ -30,14 +30,23 @@ class FirefoxSettingsRepository(private val context: Context) {
         val FIREFOX_SETTINGS_JSON = stringPreferencesKey("firefox_settings_json")
     }
 
+    @Volatile
+    var latestCachedSettings: FirefoxSettings? = null
+        private set
+
     val settingsFlow: Flow<FirefoxSettings> = context.firefoxSettingsDataStore.data
         .map { prefs -> decode(prefs[Keys.FIREFOX_SETTINGS_JSON]) }
         .distinctUntilChanged()
 
     private fun decode(raw: String?): FirefoxSettings {
-        if (raw.isNullOrBlank()) return FirefoxSettings()
-        return runCatching { json.decodeFromString<FirefoxSettings>(raw).normalized() }
-            .getOrElse { FirefoxSettings() }
+        val decoded = if (raw.isNullOrBlank()) {
+            FirefoxSettings()
+        } else {
+            runCatching { json.decodeFromString<FirefoxSettings>(raw).normalized() }
+                .getOrElse { FirefoxSettings() }
+        }
+        latestCachedSettings = decoded
+        return decoded
     }
 
     suspend fun getSettings(): FirefoxSettings = settingsFlow.first()
@@ -51,6 +60,7 @@ class FirefoxSettingsRepository(private val context: Context) {
                 nextValue = updated
                 prefs[Keys.FIREFOX_SETTINGS_JSON] = json.encodeToString(updated)
             }
+            latestCachedSettings = nextValue
             nextValue
         }
     }

@@ -178,8 +178,16 @@ class WidgetUiModelTest {
     }
 
     @Test
-    fun `widget size tier selects small medium large accurately across boundaries`() {
+    fun `widget size tier selects tiny small medium large accurately across boundaries`() {
+        assertEquals(WidgetSizeTier.TINY, selectWidgetSizeTier(40, 40))
+        assertEquals(WidgetSizeTier.TINY, selectWidgetSizeTier(56, 56))
+        assertEquals(WidgetSizeTier.TINY, selectWidgetSizeTier(109, 109))
+        assertEquals(WidgetSizeTier.TINY, selectWidgetSizeTier(109, 250))
+        assertEquals(WidgetSizeTier.TINY, selectWidgetSizeTier(140, 56))
+        assertEquals(WidgetSizeTier.TINY, selectWidgetSizeTier(250, 64))
+        assertEquals(WidgetSizeTier.SMALL, selectWidgetSizeTier(110, 96))
         assertEquals(WidgetSizeTier.SMALL, selectWidgetSizeTier(110, 110))
+        assertEquals(WidgetSizeTier.MEDIUM, selectWidgetSizeTier(220, 96))
         assertEquals(WidgetSizeTier.MEDIUM, selectWidgetSizeTier(250, 110))
         assertEquals(WidgetSizeTier.LARGE, selectWidgetSizeTier(250, 250))
         assertEquals(WidgetSizeTier.SMALL, selectWidgetSizeTier(219, 300))

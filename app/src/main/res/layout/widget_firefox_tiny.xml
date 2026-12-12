@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_fx_bg_disconnected"
+    android:clickable="true"
+    android:contentDescription="@string/widget_btn_connect_firefox"
+    android:focusable="true"
+    android:foreground="?android:attr/selectableItemBackgroundBorderless"
+    android:padding="4dp">
+
+    <ProgressBar
+        android:id="@+id/widget_progress"
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:layout_gravity="center"
+        android:indeterminate="true"
+        android:indeterminateTint="#FFFFB020"
+        android:visibility="gone" />
+
+    <FrameLayout
+        android:id="@+id/widget_toggle_btn"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="center"
+        android:background="@drawable/widget_fx_btn_disconnected"
+        android:clickable="true"
+        android:contentDescription="@string/widget_btn_connect_firefox"
+        android:focusable="true"
+        android:foreground="?android:attr/selectableItemBackgroundBorderless">
+
+        <ImageView
+            android:id="@+id/widget_toggle_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_widget_power" />
+    </FrameLayout>
+
+    <ImageView
+        android:id="@+id/widget_icon"
+        android:layout_width="12dp"
+        android:layout_height="12dp"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="2dp"
+        android:layout_marginTop="2dp"
+        android:contentDescription="@string/widget_label_firefox"
+        android:src="@drawable/ic_widget_firefox_badge" />
+
+    <ImageView
+        android:id="@+id/widget_status_dot"
+        android:layout_width="7dp"
+        android:layout_height="7dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="3dp"
+        android:layout_marginEnd="3dp"
+        android:contentDescription="@null"
+        android:src="@drawable/widget_dot_disconnected" />
+</FrameLayout>

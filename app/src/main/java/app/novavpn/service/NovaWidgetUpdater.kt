@@ -43,6 +43,7 @@ enum class WidgetKind {
 }
 
 enum class WidgetSizeTier {
+    TINY,
     SMALL,
     MEDIUM,
     LARGE
@@ -370,6 +371,7 @@ data class WidgetUiModel(
 }
 
 fun selectWidgetSizeTier(minWidthDp: Int, minHeightDp: Int): WidgetSizeTier = when {
+    minWidthDp < 110 || minHeightDp < 96 -> WidgetSizeTier.TINY
     minWidthDp >= 220 && minHeightDp >= 200 -> WidgetSizeTier.LARGE
     minWidthDp >= 220 -> WidgetSizeTier.MEDIUM
     else -> WidgetSizeTier.SMALL
@@ -610,12 +612,16 @@ object NovaWidgetUpdater {
 
         for (id in appWidgetIds) {
             val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val small = buildBoundRemoteViews(
-                    appCtx, R.layout.widget_nova_small, WidgetSizeTier.SMALL, model,
+                val tiny = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_nova_tiny, WidgetSizeTier.TINY, model,
                     history, togglePi, openPi, pauseResumePi, openAppBtnPi
                 )
-                val legacyBar = buildBoundRemoteViews(
-                    appCtx, R.layout.widget_nova_vpn, WidgetSizeTier.MEDIUM, model,
+                val tinyBar = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_nova_tiny_bar, WidgetSizeTier.TINY, model,
+                    history, togglePi, openPi, pauseResumePi, openAppBtnPi
+                )
+                val small = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_nova_small, WidgetSizeTier.SMALL, model,
                     history, togglePi, openPi, pauseResumePi, openAppBtnPi
                 )
                 val medium = buildBoundRemoteViews(
@@ -628,10 +634,11 @@ object NovaWidgetUpdater {
                 )
                 RemoteViews(
                     mapOf(
+                        SizeF(48f, 48f) to tiny,
+                        SizeF(120f, 52f) to tinyBar,
                         SizeF(110f, 110f) to small,
-                        SizeF(180f, 56f) to legacyBar,
-                        SizeF(250f, 110f) to medium,
-                        SizeF(250f, 250f) to large
+                        SizeF(220f, 110f) to medium,
+                        SizeF(220f, 200f) to large
                     )
                 )
             } else {
@@ -639,11 +646,15 @@ object NovaWidgetUpdater {
                 val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
                 val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
                 val tier = selectWidgetSizeTier(minW, minH)
-                val layoutRes = when {
-                    tier == WidgetSizeTier.LARGE -> R.layout.widget_nova_large
-                    tier == WidgetSizeTier.MEDIUM -> R.layout.widget_nova_medium
-                    minW >= 170 && minH < 96 -> R.layout.widget_nova_vpn
-                    else -> R.layout.widget_nova_small
+                val layoutRes = when (tier) {
+                    WidgetSizeTier.LARGE -> R.layout.widget_nova_large
+                    WidgetSizeTier.MEDIUM -> R.layout.widget_nova_medium
+                    WidgetSizeTier.SMALL -> R.layout.widget_nova_small
+                    WidgetSizeTier.TINY -> if (minW >= 110 && minH < 96) {
+                        R.layout.widget_nova_tiny_bar
+                    } else {
+                        R.layout.widget_nova_tiny
+                    }
                 }
                 buildBoundRemoteViews(
                     appCtx, layoutRes, tier, model,
@@ -700,6 +711,14 @@ object NovaWidgetUpdater {
 
         for (id in appWidgetIds) {
             val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val tiny = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_firefox_tiny, WidgetSizeTier.TINY, model,
+                    history, togglePi, openPi, changeCountryPi, openAppBtnPi
+                )
+                val tinyBar = buildBoundRemoteViews(
+                    appCtx, R.layout.widget_firefox_tiny_bar, WidgetSizeTier.TINY, model,
+                    history, togglePi, openPi, changeCountryPi, openAppBtnPi
+                )
                 val small = buildBoundRemoteViews(
                     appCtx, R.layout.widget_firefox_small, WidgetSizeTier.SMALL, model,
                     history, togglePi, openPi, changeCountryPi, openAppBtnPi
@@ -714,9 +733,11 @@ object NovaWidgetUpdater {
                 )
                 RemoteViews(
                     mapOf(
+                        SizeF(48f, 48f) to tiny,
+                        SizeF(120f, 52f) to tinyBar,
                         SizeF(110f, 110f) to small,
-                        SizeF(250f, 110f) to medium,
-                        SizeF(250f, 250f) to large
+                        SizeF(220f, 110f) to medium,
+                        SizeF(220f, 200f) to large
                     )
                 )
             } else {
@@ -728,6 +749,11 @@ object NovaWidgetUpdater {
                     WidgetSizeTier.LARGE -> R.layout.widget_firefox_large
                     WidgetSizeTier.MEDIUM -> R.layout.widget_firefox_medium
                     WidgetSizeTier.SMALL -> R.layout.widget_firefox_small
+                    WidgetSizeTier.TINY -> if (minW >= 110 && minH < 96) {
+                        R.layout.widget_firefox_tiny_bar
+                    } else {
+                        R.layout.widget_firefox_tiny
+                    }
                 }
                 buildBoundRemoteViews(
                     appCtx, layoutRes, tier, model,
@@ -757,8 +783,32 @@ object NovaWidgetUpdater {
 
         views.setImageViewResource(R.id.widget_toggle_icon, toggleIconFor(model.visualState))
         views.setInt(R.id.widget_toggle_icon, "setColorFilter", toggleIconTintFor(model.visualState))
-        views.setContentDescription(R.id.widget_toggle_btn, model.buttonContentDescription)
+        views.setViewVisibility(R.id.widget_progress, if (model.showProgress) View.VISIBLE else View.GONE)
 
+        if (sizeTier == WidgetSizeTier.TINY) {
+            val isIconOnlyTile = layoutRes == R.layout.widget_nova_tiny || layoutRes == R.layout.widget_firefox_tiny
+            val accessibleDesc = "${model.title}: ${model.statusText} — ${model.buttonContentDescription}"
+            views.setContentDescription(R.id.widget_toggle_btn, accessibleDesc)
+            views.setOnClickPendingIntent(R.id.widget_toggle_btn, togglePi)
+            if (isIconOnlyTile) {
+                views.setContentDescription(R.id.widget_root, accessibleDesc)
+                views.setOnClickPendingIntent(R.id.widget_root, togglePi)
+            } else {
+                views.setTextViewText(R.id.widget_title, model.title)
+                views.setTextViewText(R.id.widget_status, model.subtext?.takeIf { it.isNotBlank() } ?: model.statusText)
+                if (model.showTelemetry && !model.pingText.isNullOrBlank()) {
+                    views.setTextViewText(R.id.widget_ping_chip, model.pingText)
+                    views.setInt(R.id.widget_ping_chip, "setBackgroundResource", pingDrawableFor(model.pingTone))
+                    views.setViewVisibility(R.id.widget_ping_chip, View.VISIBLE)
+                } else {
+                    views.setViewVisibility(R.id.widget_ping_chip, View.GONE)
+                }
+                views.setOnClickPendingIntent(R.id.widget_root, openPi)
+            }
+            return views
+        }
+
+        views.setContentDescription(R.id.widget_toggle_btn, model.buttonContentDescription)
         views.setTextViewText(R.id.widget_title, model.title)
         views.setTextViewText(R.id.widget_status, model.statusText)
 
@@ -768,8 +818,6 @@ object NovaWidgetUpdater {
         } else {
             views.setViewVisibility(R.id.widget_error_text, View.GONE)
         }
-
-        views.setViewVisibility(R.id.widget_progress, if (model.showProgress) View.VISIBLE else View.GONE)
 
         if (model.showTelemetry) {
             val locationText = if (sizeTier == WidgetSizeTier.SMALL) {

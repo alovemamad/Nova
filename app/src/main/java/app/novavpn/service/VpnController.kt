@@ -910,24 +910,55 @@ class VpnController(
 
                 if (fxSettings != null && tick % 5 == 0) {
                     val snap = Fx.session?.statusSnapshot()
-                    when (firefoxStuckDetector.onStatusPoll(snap?.exitCountry.orEmpty())) {
-                        FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                    val coreErr = listOfNotNull(snap?.connectFailure, snap?.stateReason).firstOrNull { it.isNotBlank() }
+                    val rxGrew = downBps > 0L
+                    val isValidated = true
+                    val stuckAction = firefoxStuckDetector.evaluatePoll(
+                        exitCountry = snap?.exitCountry.orEmpty(),
+                        isNetworkValidated = isValidated,
+                        rxGrew = rxGrew,
+                        coreErrorReason = coreErr
+                    )
+                    when (stuckAction) {
+                        is FirefoxStuckAction.RESTART_CHAIN_ONCE,
+                        is FirefoxStuckAction.RESTART_CHAIN_FRESH,
+                        is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
                             launch { restartFirefoxProxySession(fxSettings) }
                             return@launch
                         }
-                        FirefoxStuckAction.STOP_WITH_ERROR -> {
+                        is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
                             launch {
                                 stateMutex.withLock {
                                     handleProxyStopLocked(
                                         DropReason.PING_TIMEOUT,
                                         context.getString(R.string.fx_stuck_failed),
-                                        SuggestedFixAction.FRESH_SCAN
+                                        SuggestedFixAction.FRESH_SCAN,
+                                        keepFirefoxStuckCount = false
                                     )
                                 }
                             }
                             return@launch
                         }
-                        FirefoxStuckAction.OK -> Unit
+                        is FirefoxStuckAction.STOP_PERMANENT -> {
+                            val reason = (stuckAction as FirefoxStuckAction.STOP_PERMANENT).reason
+                            val permMsg = if (reason.lowercase().contains("x509") || reason.lowercase().contains("certificate")) {
+                                "گواهی ریشهٔ سرور روی این گوشی شناخته نمی‌شود؛ برنامه را به‌روزرسانی کنید یا تاریخ/ساعت گوشی را بررسی کنید"
+                            } else {
+                                reason
+                            }
+                            launch {
+                                stateMutex.withLock {
+                                    handleProxyStopLocked(
+                                        DropReason.CORE_EXITED,
+                                        permMsg,
+                                        SuggestedFixAction.NONE,
+                                        keepFirefoxStuckCount = false
+                                    )
+                                }
+                            }
+                            return@launch
+                        }
+                        else -> Unit
                     }
                 }
 
@@ -938,24 +969,22 @@ class VpnController(
                     pingProbeInFlight = true
                     launch {
                         try {
-                            val probeRes = if (fxSettings != null) {
-                                FirefoxStuckDetector.probeCloudflare204(diagnostics, socksPort)
-                            } else {
-                                diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs)
-                            }
-                            val ping = probeRes.getOrNull()
-                            if (_status.value.state == VpnState.CONNECTED) {
-                                _status.update { it.copy(pingMs = ping) }
-                                if (ping != null) {
-                                    _telemetryUpdatedAtMs.value = System.currentTimeMillis()
-                                }
-                            }
-                            if (fxSettings != null) {
-                                when (firefoxStuckDetector.onProbeResult(probeRes.isSuccess)) {
-                                    FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                            val ping = if (fxSettings != null) {
+                                val multiOk = FirefoxStuckDetector.probeMultiSource(diagnostics, socksPort)
+                                val rxGrew = downBps > 0L
+                                val stuckRes = firefoxStuckDetector.onMultiProbeResult(
+                                    allProbesFailed = !multiOk,
+                                    rxGrew = rxGrew,
+                                    isNetworkValidated = true,
+                                    coreErrorReason = null
+                                )
+                                when (stuckRes) {
+                                    is FirefoxStuckAction.RESTART_CHAIN_ONCE,
+                                    is FirefoxStuckAction.RESTART_CHAIN_FRESH,
+                                    is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
                                         restartFirefoxProxySession(fxSettings)
                                     }
-                                    FirefoxStuckAction.STOP_WITH_ERROR -> {
+                                    is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
                                         stateMutex.withLock {
                                             handleProxyStopLocked(
                                                 DropReason.PING_TIMEOUT,
@@ -964,7 +993,22 @@ class VpnController(
                                             )
                                         }
                                     }
-                                    FirefoxStuckAction.OK -> Unit
+                                    is FirefoxStuckAction.STOP_PERMANENT -> {
+                                        val reason = (stuckRes as FirefoxStuckAction.STOP_PERMANENT).reason
+                                        stateMutex.withLock {
+                                            handleProxyStopLocked(DropReason.CORE_EXITED, reason, SuggestedFixAction.NONE)
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                                null
+                            } else {
+                                diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs).getOrNull()
+                            }
+                            if (_status.value.state == VpnState.CONNECTED) {
+                                _status.update { it.copy(pingMs = ping) }
+                                if (ping != null) {
+                                    _telemetryUpdatedAtMs.value = System.currentTimeMillis()
                                 }
                             }
                         } finally {

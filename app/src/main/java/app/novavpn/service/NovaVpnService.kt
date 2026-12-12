@@ -1607,12 +1607,24 @@ class NovaVpnService : VpnService() {
                 ) {
                     pingProbeJob = launch {
                         val snap = Fx.session?.statusSnapshot()
-                        var stuckAction = firefoxStuckDetector.onStatusPoll(snap?.exitCountry.orEmpty())
-                        if (stuckAction == FirefoxStuckAction.OK) {
-                            val probeRes = FirefoxStuckDetector.probeCloudflare204(diagnostics, socksPort)
-                            val probeOk = probeRes.isSuccess
-                            stuckAction = firefoxStuckDetector.onProbeResult(probeOk)
-                            if (probeOk) {
+                        val rxGrew = latestDownBps > 0L
+                        val isValidated = activePhysicalNetwork != null
+                        val coreErr = listOfNotNull(snap?.connectFailure, snap?.stateReason).firstOrNull { it.isNotBlank() }
+                        var stuckAction = firefoxStuckDetector.evaluatePoll(
+                            exitCountry = snap?.exitCountry.orEmpty(),
+                            isNetworkValidated = isValidated,
+                            rxGrew = rxGrew,
+                            coreErrorReason = coreErr
+                        )
+                        if (stuckAction is FirefoxStuckAction.OK) {
+                            val multiOk = FirefoxStuckDetector.probeMultiSource(diagnostics, socksPort)
+                            stuckAction = firefoxStuckDetector.onMultiProbeResult(
+                                allProbesFailed = !multiOk,
+                                rxGrew = rxGrew,
+                                isNetworkValidated = isValidated,
+                                coreErrorReason = coreErr
+                            )
+                            if (multiOk) {
                                 reconnectMachine.onPingSucceeded()
                             }
                         }
@@ -1620,8 +1632,8 @@ class NovaVpnService : VpnService() {
                             return@launch
                         }
                         when (stuckAction) {
-                            FirefoxStuckAction.OK -> Unit
-                            FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                            is FirefoxStuckAction.OK -> Unit
+                            is FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
                                 LogRepository.w("FirefoxStuck", "Firefox tunnel stuck; restarting chain once")
                                 isAutomaticRestartInFlight = true
                                 telemetryJob?.cancel()
@@ -1635,13 +1647,60 @@ class NovaVpnService : VpnService() {
                                     }
                                 }
                             }
-                            FirefoxStuckAction.STOP_WITH_ERROR -> {
-                                LogRepository.e("FirefoxStuck", "Firefox tunnel stuck after auto-restart; stopping")
+                            is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
+                                LogRepository.w("FirefoxStuck", "Firefox tunnel stuck; restarting chain fresh")
+                                isAutomaticRestartInFlight = true
+                                telemetryJob?.cancel()
+                                serviceScope.launch {
+                                    if (!coordinator.isUserStopping && !coordinator.isPaused) {
+                                        executeFreshScanReconnect(
+                                            useFreshScan = false,
+                                            keepTunOpen = false,
+                                            forceFreshStart = true
+                                        )
+                                    }
+                                }
+                            }
+                            is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
+                                LogRepository.w("FirefoxStuck", "Firefox tunnel stuck; rotating route/endpoint")
+                                isAutomaticRestartInFlight = true
+                                telemetryJob?.cancel()
+                                serviceScope.launch {
+                                    if (!coordinator.isUserStopping && !coordinator.isPaused) {
+                                        executeFreshScanReconnect(
+                                            useFreshScan = true,
+                                            keepTunOpen = false,
+                                            forceFreshStart = true
+                                        )
+                                    }
+                                }
+                            }
+                            is FirefoxStuckAction.BACKOFF_WAIT -> {
+                                LogRepository.i("FirefoxStuck", "Firefox stuck backoff wait in progress")
+                            }
+                            is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
+                                LogRepository.e("FirefoxStuck", "Firefox tunnel failed repeatedly; showing soft error")
                                 telemetryJob?.cancel()
                                 coordinator.stop(
                                     reason = DropReason.PING_TIMEOUT,
                                     errorMessage = getString(R.string.fx_stuck_failed),
                                     suggestedFix = SuggestedFixAction.FRESH_SCAN,
+                                    stopService = false
+                                )
+                            }
+                            is FirefoxStuckAction.STOP_PERMANENT -> {
+                                val reason = (stuckAction as FirefoxStuckAction.STOP_PERMANENT).reason
+                                val permMsg = if (reason.lowercase().contains("x509") || reason.lowercase().contains("certificate")) {
+                                    "گواهی ریشهٔ سرور روی این گوشی شناخته نمی‌شود؛ برنامه را به‌روزرسانی کنید یا تاریخ/ساعت گوشی را بررسی کنید"
+                                } else {
+                                    reason
+                                }
+                                LogRepository.e("FirefoxStuck", "Firefox permanent error: $reason")
+                                telemetryJob?.cancel()
+                                coordinator.stop(
+                                    reason = DropReason.CORE_EXITED,
+                                    errorMessage = permMsg,
+                                    suggestedFix = SuggestedFixAction.NONE,
                                     stopService = true
                                 )
                             }

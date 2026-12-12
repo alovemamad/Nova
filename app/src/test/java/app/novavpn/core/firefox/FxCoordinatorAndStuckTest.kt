@@ -2,7 +2,7 @@ package app.novavpn.core.firefox
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,7 +40,6 @@ class FxCoordinatorAndStuckTest {
         assertEquals(FxCoreState.MANAGEMENT, coord.state)
         assertEquals(0, mgmt1.stopCount)
 
-        // Switching viaAether stops old management handle and starts a new one
         val mgmt2 = FakeHandle()
         val res2 = coord.withApi(
             viaAether = false,
@@ -51,7 +50,6 @@ class FxCoordinatorAndStuckTest {
         assertEquals(1, mgmt1.stopCount)
         assertEquals(FxCoreState.MANAGEMENT, coord.state)
 
-        // Preparing for session stops active management handle cleanly
         coord.prepareForSession()
         assertEquals(1, mgmt2.stopCount)
         assertEquals(FxCoreState.SESSION, coord.state)
@@ -77,47 +75,47 @@ class FxCoordinatorAndStuckTest {
             appHttpPort = 20801,
             excluded = setOf(20817)
         )
-        assertNotEquals(20800, dedicated)
-        assertNotEquals(20801, dedicated)
-        assertNotEquals(20817, dedicated)
+        assertTrue(dedicated != 20800)
+        assertTrue(dedicated != 20801)
+        assertTrue(dedicated != 20817)
         assertTrue(dedicated in 1024..65535)
     }
 
     @Test
-    fun `FirefoxStuckDetector triggers one auto-restart then stops on 60s blank exitCountry`() {
+    fun `FirefoxStuckDetector triggers incremental backoff recovery actions on blank exitCountry and multi-probe failures`() {
         var now = 1_000L
         val detector = FirefoxStuckDetector(
-            blankExitCountryLimitMs = 60_000L,
-            maxConsecutiveProbeFailures = 3,
-            maxAutoRestarts = 1,
+            cooldownMs = 10_000L,
             nowMs = { now }
         )
         detector.onSessionReady()
 
-        assertEquals(FirefoxStuckAction.OK, detector.onStatusPoll(""))
-        now += 59_000L
-        assertEquals(FirefoxStuckAction.OK, detector.onStatusPoll(""))
-        now += 1_500L
-        assertEquals(FirefoxStuckAction.RESTART_CHAIN_ONCE, detector.onStatusPoll(""))
+        val act1 = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(act1 is FirefoxStuckAction.RESTART_CHAIN_ONCE)
         assertEquals(1, detector.autoRestartCount)
 
-        // Second stuck episode after restart stops cleanly with error
-        detector.onSessionReady()
-        assertEquals(FirefoxStuckAction.OK, detector.onStatusPoll(""))
-        now += 61_000L
-        assertEquals(FirefoxStuckAction.STOP_WITH_ERROR, detector.onStatusPoll(""))
+        now += 15_000L
+        val act2 = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(act2 is FirefoxStuckAction.RESTART_CHAIN_FRESH)
+        assertEquals(2, detector.autoRestartCount)
+
+        val actPerm = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false, coreErrorReason = "tls x509 certificate error")
+        assertTrue(actPerm is FirefoxStuckAction.STOP_PERMANENT)
     }
 
     @Test
-    fun `FirefoxStuckDetector triggers after 3 consecutive probe failures and resets on success`() {
-        val detector = FirefoxStuckDetector(maxConsecutiveProbeFailures = 3, maxAutoRestarts = 1)
+    fun `FirefoxStuckDetector resets autoRestartCount after 3 minutes of health or rx`() {
+        var now = 1_000L
+        val detector = FirefoxStuckDetector(
+            healthyResetMs = 180_000L,
+            nowMs = { now }
+        )
         detector.onSessionReady()
+        detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertEquals(1, detector.autoRestartCount)
 
-        assertEquals(FirefoxStuckAction.OK, detector.onProbeResult(false))
-        assertEquals(FirefoxStuckAction.OK, detector.onProbeResult(false))
-        assertEquals(FirefoxStuckAction.OK, detector.onProbeResult(true))
-        assertEquals(FirefoxStuckAction.OK, detector.onProbeResult(false))
-        assertEquals(FirefoxStuckAction.OK, detector.onProbeResult(false))
-        assertEquals(FirefoxStuckAction.RESTART_CHAIN_ONCE, detector.onProbeResult(false))
+        now += 181_000L
+        detector.evaluatePoll("US", isNetworkValidated = true, rxGrew = true)
+        assertEquals(0, detector.autoRestartCount)
     }
 }

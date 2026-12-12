@@ -1,0 +1,152 @@
+╔════════════════════════════════════════════════════════════╗
+  مجموعهٔ پرامپت‌های باقی‌مانده برای Gemini (به ترتیب اجرا)
+╚════════════════════════════════════════════════════════════╝
+قبلاً روی main اعمال شده (بررسی‌شده): Liquid Glass 2.0.2، عکس پس‌زمینه، ویجت‌ها، و extra-roots.pem (۲۹۲۷ بایت).
+
+دو پرامپت باقی مانده:
+  بخش ۱ — رفع خاموش‌شدن ناگهانی Firefox («پایدار نماند»)
+  بخش ۲ — رفع قطع‌ماندن نت بعد از تماس + پایدارسازی Firefox (به بخش ۱ وابسته است؛ بعد از آن بده)
+
+نحوهٔ استفاده: هر بخش را جداگانه و به‌ترتیب به Gemini بده (نه هر دو را یک‌جا). بعد از هر بخش صبر کن CI سبز شود، بعد بخش بعدی.
+هر بخش از خط «═══ شروع بخش … ═══» تا «═══ پایان بخش … ═══» است؛ فقط متن همان بخش را کپی کن.
+
+═══════════════════ شروع بخش ۱ ═══════════════════
+برای Google AI Studio (Gemini) — ریپوی alovemamad/Nova (شاخه main)
+عنوان: رفع خاموش‌شدن ناگهانی Firefox با پیام «اتصال Firefox پایدار نماند؛ لطفاً دوباره تلاش کنید» (در شرایط عادی، نه فقط بعد از تماس)
+این پرامپت جایگزین/تکمیل‌کنندهٔ بندهای «ب-۱» و «ب-۲» در پرامپت gemini-fix-call-network-resume-and-firefox-stability.txt است؛ اگر آن پرامپت را هم می‌دهی، این بخش را مقدم بدان و با آن هماهنگ اعمال کن (FirefoxStuckDetector یک بار و یکپارچه بازنویسی شود).
+
+══════════ محدودیت‌های AI Studio ══════════
+Gradle اجرا نمی‌شود؛ فایل حذف نمی‌کنی؛ خروجی هر فایل کامل؛ اعلان سطح‌بالای تکراری نساز (قبل از تحویل جست‌وجو کن)؛ متن UI فارسی/اصطلاح فنی انگلیسی؛ تست‌های موجود نشکنند؛ منطق را خالص و تست‌پذیر بنویس؛ به public/assets/aistudio/ چیزی اضافه نکن.
+
+══════════ مشکل ══════════
+کاربر: «بعضی وقتا یهو خاموش میشه و میزنه فایرفاکس پایداری نبود» (رشتهٔ fx_stuck_failed = «اتصال Firefox پایدار نماند؛ لطفاً دوباره تلاش کنید»). یعنی نشست Firefox خودش را با STOP_WITH_ERROR می‌بندد، حتی وقتی اینترنت و نشست ممکن است سالم باشد.
+
+══════════ ریشهٔ مشکل در کد (خوانده‌شده) ══════════
+core/firefox/FirefoxSessionMonitor.kt → FirefoxStuckDetector:
+ ۱) maxAutoRestarts = 1 و autoRestartCount در طول عمر نشست هرگز صفر نمی‌شود (onSessionReady آن را reset نمی‌کند). پس بعد از یک گیرکردن گذرا و بازیابی موفق، گیرکردن دوم (حتی ساعتی بعد) مستقیم STOP_WITH_ERROR می‌شود.
+ ۲) onStatusPoll: اگر exitCountry در /status بیش از ۶۰ثانیه خالی بماند → «گیرکرده» حساب می‌شود، حتی اگر ترافیک و probeها سالم باشند (exitCountry می‌تواند هنگام چرخش/تازه‌سازی نشست موقتاً خالی باشد).
+ ۳) probe: فقط https://cp.cloudflare.com/generate_204 از SOCKS Firefox؛ ۳ شکست متوالی (در proxy-mode هر ۱۵ثانیه → ≈ ۴۵ثانیه) = گیرکرده. اگر آن آدرس کند/فیلتر باشد یا شبکه لحظه‌ای افت کند، نشست سالم متوقف می‌شود. بایت‌های دریافتی واقعی هرگز در نظر گرفته نمی‌شود.
+ ۴) این منطق در سه جا استفاده می‌شود: service/VpnController.kt (حدود خط 900–970، proxy-mode: restartFirefoxProxySession یا handleProxyStopLocked با fx_stuck_failed) و service/NovaVpnService.kt (حدود خط 1600–1650، VPN-mode: executeFreshScanReconnect یا coordinator.stop(PING_TIMEOUT, fx_stuck_failed)).
+ ۵) هیچ‌جا علتِ stop در لاگ/پیام ثبت نمی‌شود (blank exit vs probe fail) → عیب‌یابی سخت.
+
+══════════ اصلاحات (همه را انجام بده) ══════════
+۱) بازنویسی FirefoxStuckDetector (خالص، با nowMs تزریقی؛ امضای constructor با پارامترهای پیش‌فرض سازگار بماند):
+   • خودتر شدن: «هرگز خاموش نکن مگر دلیل دائمی»: STOP_WITH_ERROR فقط برای دلیل‌های دائمی (x509/گواهی، نیاز به ورود، سهمیه/اکانت غیرفعال) و تحت هیچ شرایطی صرفاً به‌خاطر stuck. برای stuck: پلکانی و نامحدود با backoff:
+        تلاش ۱: RESTART_CHAIN_ONCE (reconnect سبک: Fx.session.reconnect()).
+        تلاش ۲: RESTART_CHAIN_FRESH (restart کامل زنجیره، forceFreshStart=true).
+        تلاش ۳+: تغییر مسیر (در صورت قابل‌اجرا: نقطهٔ خروج/ترنسپورت دیگر از لیست موجود یا fresh scan) سپس ادامهٔ همان حلقه با backoff نمایی 20s→40s→80s→سقف 5min؛ تا وقتی شبکهٔ فیزیکی سالم است. کاربر باید فقط وضعیت «در حال اتصال مجدد…» ببیند، نه خطای متوقف‌کننده. اگر بعد از ۱۰ دقیقه تلاش متوالی بی‌نتیجه ماند، فقط یک اعلان/وضعیت ERROR نرم با دکمهٔ «تلاش مجدد» نشان بده (بدون بستن سرویس/خروج از VPN).
+   • شمارنده‌ها پس از «سلامت پایدار» ریست شوند: ≥ 3 دقیقه پشت‌سرهم probe موفق/rx در حال رشد → autoRestartCount=0 و backoff به مقدار اولیه (پارامتر healthyResetMs=180_000).
+   • cooldown بین دو اقدام ریکاوری حداقل 20s (از اجرای چند ریکاوری هم‌زمان جلوگیری کن).
+   • exitCountry خالی به‌تنهایی هرگز دلیل ریکاوری نیست. فقط وقتی حساب شود که هم‌زمان probeها ناموفق باشند یا rx در 30 ثانیه رشد نکند. اگر probe موفق یا rx رشد کرد، تایمر blank را پاک کن.
+   • probe چندمنبعی: cp.cloudflare.com/generate_204، www.gstatic.com/generate_204، connectivitycheck.gstatic.com/generate_204 (به‌صورت موازی یا پشت‌سرهم با تایم‌اوت کل ≤ 6s؛ هر کدام موفق → موفق). شکست یعنی همه ناموفق.
+   • «rx alive»: اگر شمارندهٔ بایت‌های دریافتی نشست (down bytes) در پنجرهٔ aliveWindowMs=30_000 رشد کرده، probe ناموفق شمرده نشود.
+   • آستانهٔ شکست: 4 شکست متوالی (به‌جای 3) و فاصلهٔ حداقل 10s بین probeها؛ شکست‌های حین «شبکه تعلیق/غیرVALIDATED» (در صورت پیاده‌سازی NetworkLinkTracker از پرامپت قبلی) شمرده نشوند؛ اگر آن کلاس هنوز نیست، حداقل وقتی ConnectivityManager شبکهٔ VALIDATED ندارد، شمارش متوقف شود.
+   • خروجی: sealed/enum شامل OK, RESTART_CHAIN_ONCE, RESTART_CHAIN_FRESH, RESTART_CHAIN_ROTATE, BACKOFF_WAIT(delayMs), SOFT_ERROR_AFTER_LONG_FAILURE, STOP_PERMANENT(reason). همهٔ when های موجود (VpnController و NovaVpnService) را به‌روز کن؛ هیچ when ناقصی نماند.
+۲) لاگ علت: برای هر تصمیم غیر OK یک خط با تگ "FirefoxStuck": علت (blank_exit_with_probe_fail / probes_failed_N / rx_stall), شمارندهٔ تلاش، backoff، آخرین errorهای probe، وضعیت شبکه (validated؟)، و phase فعلی هسته. تا در لاگ بعدی بفهمیم چرا.
+۳) سازگاری با خطای دائمی x509: اگر خطا/ reason هسته شامل x509/certificate بود، اصلاً ریکاوری حلقه‌ای نکن؛ پیام مشخص فارسی بده («گواهی ریشهٔ سرور روی این گوشی شناخته نمی‌شود؛ برنامه را به‌روزرسانی کنید یا ساعت/تاریخ گوشی را بررسی کنید») و توقف دائمی.
+۴) UI: وقتی ریکاوری stuck در جریان است وضعیت RECONNECTING با متن «اتصال Firefox در حال بازیابی است…» (رشتهٔ جدید fx_recovering در values و values-fa) نشان داده شود؛ رشتهٔ fx_stuck_failed فقط برای SOFT_ERROR_AFTER_LONG_FAILURE استفاده شود با متن به‌روز: «Firefox به‌طور پایدار وصل نشد؛ شبکه یا حساب را بررسی کنید و دوباره تلاش کنید».
+۵) ادغام در سه مسیر: VpnController (proxy-mode)، NovaVpnService (VPN-mode)، و هر جای دیگری که FirefoxStuckDetector استفاده می‌شود (grep کن). هر دو مسیر باید دقیقاً از یک تابع/کلاس تصمیم‌گیری مشترک استفاده کنند؛ تکرار منطق نکن.
+۶) در proxy-mode (vpnMode != VPN): مطمئن شو پردازه با foreground service زنده می‌ماند؛ اگر نیست، توضیح بده و حداقل ساده‌ترین راه اضافه کن (پرامپت قبلی بند ب-۴ را ببین؛ تکرار نکن، فقط هماهنگ باش).
+
+══════════ تست‌ها (JUnit خالص) ══════════
+ • یک گیرکردن گذرا + بازیابی موفق + ۳ دقیقه سلامت → شمارنده صفر؛ گیرکردن بعدی دوباره RESTART_CHAIN_ONCE (نه STOP).
+ • ۱۰ شکست متوالی → هرگز STOP_PERMANENT؛ فقط backoff افزایشی و در نهایت SOFT_ERROR.
+ • exitCountry خالی ۹۰ثانیه + probe سالم → OK.
+ • probe اول ناموفق ولی دومی موفق → شکست حساب نشود.
+ • rx در حال رشد + probe ناموفق → شکست حساب نشود.
+ • reason شامل x509 → STOP_PERMANENT با پیام درست.
+ • cooldown ۲۰ثانیه: دو رویداد در ۵ثانیه → فقط یک اقدام.
+ • تست‌های موجود مربوط به FirefoxStuckDetector را مطابق رفتار جدید به‌روز کن (نه حذف).
+
+══════════ خروجی ══════════
+فهرست فایل‌های جدید/تغییرکرده و محتوای کامل هرکدام. در پایان «ریسک‌ها» را صریح بنویس (کامپایل تأیید نشده، هر حدس، هر بخش ناقص) و راهنمای تست دستی: Firefox را ۳۰ دقیقه وصل بگذارم؛ شبکه را یک‌بار قطع/وصل کنم؛ پیام «پایدار نماند» نباید دیده شود مگر خطای دائمی.
+
+═══════════════════ پایان بخش ۱ ═══════════════════
+
+═══════════════════ شروع بخش ۲ ═══════════════════
+برای Google AI Studio (Gemini) — ریپوی alovemamad/Nova (شاخه main)
+عنوان: (الف) رفع قطع‌ماندن اینترنت بعد از تماس تلفنی/تعلیق دیتا در همهٔ حالت‌های VPN (ب) پایدارسازی Firefox
+
+══════════ محدودیت‌های AI Studio (رعایت کن) ══════════
+• Gradle اجرا نمی‌شود: فقط APIهایی که در پروژه هست یا استاندارد Android است. API جدید را با گارد SDK_INT بنویس (minSdk = 26).
+• فایل حذف نمی‌کنی؛ خروجی هر فایل کامل (نه diff)؛ هیچ اعلان سطح‌بالای تکراری نساز (قبلاً CI به‌خاطر این خراب شد؛ قبل از تحویل نام‌ها را در کل پروژه جست‌وجو کن).
+• متن‌های UI فارسی و اصطلاحات فنی انگلیسی؛ «غیررسمی/وابسته نبودن به Mozilla» را دست نزن. به public/assets/aistudio/ چیزی اضافه نکن.
+• تست‌های موجود (AutoHealWatchdogTest و …) نباید بشکنند؛ منطق جدید را «خالص» بنویس و تست کن.
+
+══════════ بخش الف: باگ «بعد از تماس، نت برنمی‌گردد تا VPN را خاموش کنم» ══════════
+شرح کاربر (در همهٔ حالت‌ها): وقتی VPN وصل است و تماس تلفنی می‌آید، نت قطع می‌شود؛ بعد از پایان تماس نت برنمی‌گردد. با خاموش کردن VPN نت فوراً برمی‌گردد و بعد باید VPN را دوباره روشن کرد.
+معنی: بعد از تماس، شبکهٔ فیزیکی (سلولار) دوباره سالم شده ولی «تونل» مرده می‌ماند و چون TUN همهٔ ترافیک را می‌گیرد (black-hole)، نت نیست.
+
+تحلیل کد فعلی (خوانده‌شده؛ روی آن بنا کن):
+1) service/NovaVpnService.kt → registerDefaultPhysicalNetworkCallback() و scheduleDebouncedNetworkAvailable():
+   • فقط onAvailable / onCapabilitiesChanged / onLost دارد و هیچ‌جا NET_CAPABILITY_NOT_SUSPENDED بررسی نمی‌شود. در تماس روی شبکه‌های CSFB/2G/3G دیتا «suspend» می‌شود: معمولاً onLost نمی‌آید، فقط capabilities عوض می‌شود (NOT_SUSPENDED → false و بعد true) و Network handle همان قبلی می‌ماند.
+   • core/reconnect/AutoHealWatchdog.kt → NetworkIdentityPolicy.onNetworkEvaluated: اگر baseline.hasSameIdentity(current) (همان networkHandle + transport + interface) → NoOp با کامنت «do NOT restart on churn». بنابراین بازگشت از تعلیق روی همان شبکه هیچ reconnect‌ی راه نمی‌اندازد؛ فقط refreshUnderlyingNetworks.
+   • onLost: اگر ConnectivityHelper.underlyingNetworkCapabilities(cm) هنوز غیرنال باشد (شبکهٔ suspended هنوز در لیست است) → NoOp (EnterWaitingForNetwork فقط وقتی هیچ شبکه‌ای نمانده).
+   • hasPhysicalNetworkNow() در تعلیق true می‌ماند؛ پس «waiting for network» هم فعال نمی‌شود.
+   • فقط یک مسیر نجات می‌ماند: StallDetector/AutoHeal (probe هر چند ثانیه). اما (الف) در حالت Firefox و در شرایطی مثل صفحهٔ خاموش/ probeهای ناموفق، ممکن است دیر یا هرگز واکنشی نشان ندهد؛ (ب) مهم‌تر: وقتی stall به‌خاطر تعلیق دیتا رخ می‌دهد کد آن را «شکست مسیر» حساب می‌کند: LearnedComboPolicy.recordFailure، demoteFailingRouteForSwitch، nextAttemptSpecOverride و SmartAutoScorer را آلوده می‌کند → بعد از هر تماس بهترین مسیر/SNI به‌اشتباه تنزل می‌یابد.
+   • در مسیر Firefox: scheduleDebouncedNetworkAvailable برای activeSessionIsFirefox فقط refreshUnderlyingNetworks می‌کند و return (هیچ reconnect‌ی)؛ مسیر دیگر handleFirefoxPhysicalNetworkChanged از FirefoxPhysicalNetworkObserver (core/firefox/FirefoxSessionMonitor.kt) می‌آید که فقط «کلید شبکه» (ConnectivityHelper.currentNetworkKey) را مقایسه می‌کند؛ بازگشت از تعلیق روی همان شبکه کلید یکسان دارد → هیچ اتفاقی نمی‌افتد. حالت Firefox در proxy-mode (VpnController.firefoxProxyNetObserver → restartFirefoxProxySession) هم همین.
+   (توضیح: چون لاگ تماس را ندارم، این تحلیل فرضیهٔ قوی از روی کد است. بنابراین در گام ۱ لاگ تشخیصی هم اضافه می‌شود تا اگر مشکل ادامه داشت بتوانیم دقیق ببینیم.)
+
+اصلاحات الف:
+
+الف-۱) لاگ تشخیصی (کم‌حجم، فقط روی تغییر) با تگ "NetEvent" در LogRepository برای هر onAvailable/onLost/onCapabilitiesChanged (هم در NovaVpnService و هم در FirefoxPhysicalNetworkObserver): handle (network.networkHandle)، transport، VALIDATED، NOT_SUSPENDED (API 28+)، INTERNET، interfaceName، و نتیجهٔ تصمیم (NoOp / Reconnect(reason) / Waiting). حداکثر یک خط در هر ۲۰۰ms برای جلوگیری از سیل.
+
+الف-۲) کلاس خالص جدید NetworkLinkTracker (فایل جدید core/reconnect/NetworkLinkTracker.kt) :
+   ورودی: onCapabilities(handle: Long?, validated: Boolean, notSuspended: Boolean, atMs: Long); onLost(handle: Long?, atMs: Long)
+   خروجی sealed: None | LinkDown(reason: SUSPENDED/UNVALIDATED/LOST) | LinkRecovered(downForMs: Long, reason: String)
+   قواعد:
+    • LinkDown وقتی notSuspended=false یا validated=false شروع می‌شود (ثبت زمان شروع)، با debounce ≥ 1500ms تا flap کوتاه حساب نشود.
+    • LinkRecovered وقتی دوباره (notSuspended=true و validated=true) می‌شود و مدت قطع ≥ 2500ms بوده → یک بار emit (idempotent).
+    • برای قطع‌های کوتاه (< 2500ms) None.
+    • API < 28 که NOT_SUSPENDED ندارد: فقط validated را استفاده کن و notSuspended را true فرض کن.
+   تست‌ها: تعلیق ۸ثانیه‌ای → LinkRecovered؛ flap 800ms → None؛ دو recovered پشت‌سرهم یکی emit شود؛ تغییر handle هنگام بازگشت هم LinkRecovered دهد؛ API<28.
+
+الف-۳) اتصال به NovaVpnService (حالت‌های عادی):
+   • در callback ها capabilities را به NetworkLinkTracker بده.
+   • LinkDown(SUSPENDED/UNVALIDATED/LOST) → وضعیت را به RECONNECTING با waitingForNetwork=true ببر (همان متن «در انتظار شبکه»)، اعلان را به‌روز کن، و «stall detector / AutoHeal / MasqueFallbackLadder» را برای این مدت متوقف کن: هیچ recordFailure / demoteFailingRouteForSwitch / SmartAutoScorer ثبت نشود (پرچم داخلی linkSuspendedSinceMs != null که این مسیرها را guard کند).
+   • LinkRecovered → بدون توجه به NetworkIdentityPolicy (دور زدن NoOp همان‌شبکه) یک «quick reconnect بازیابی» اجرا کن: refreshUnderlyingNetworks(network)، waitingForNetwork=false، سپس executeFreshScanReconnect(useFreshScan=false, keepTunOpen=settings.keepTunOnReconnect, forceFreshStart=false). اگر state ∈ {CONNECTED, RECONNECTING, RECOVERING} و paused/stopping نیست.
+     ⚠ مهم: مطمئن شو reconnect واقعاً core/Aether/sing-box را از نو راه می‌اندازد (سوکت‌های قدیمی که به شبکهٔ قبل bind/protect شده‌اند مرده‌اند). coordinator.reconnect را بخوان؛ اگر keepTunOpen=true فقط موتور tun را نگه می‌دارد ولی پردازهٔ core (Aether/sing-box/hev outbound) را دوباره می‌سازد، کافی است؛ اگر نه، در مسیر LinkRecovered حتماً core را restart کن.
+     و اگر sing-box/libbox از PlatformInterface با DefaultInterfaceMonitor/updateDefaultInterface استفاده می‌کند (جست‌وجو کن)، بعد از بازگشت شبکه حتماً updateDefaultInterface را با اینترفیس/ایندکس فعلی صدا بزن.
+   • بعد از reconnect بازیابی، «تأیید سلامت»: ۱۰ ثانیه بعد یک probe (verifyMonitorConnectivity) بزن؛ اگر شکست خورد → یک بار دیگر با forceFreshStart=true (TUN جدید + setUnderlyingNetworks جدید). حداکثر ۲ تلاش پشت‌سرهم؛ بعد از آن به منطق backoff معمول ReconnectStateMachine واگذار کن (حلقهٔ بی‌نهایت نساز).
+   • رها نشدن در حالت RECONNECTING: اگر بعد از LinkRecovered ظرف ۶۰ثانیه هنوز CONNECTED نشد → یک بار forceFreshStart=true و در آخر وضعیت ERROR با پیام قابل فهم و دکمهٔ «اتصال مجدد» (تلاش مجدد دستی) نشان بده؛ هرگز در RECONNECTING بی‌پایان نماند.
+
+الف-۴) «شبکه‌بان ضد تونل مرده» (safety net مستقل از probe):
+   اگر state=CONNECTED و شبکهٔ فیزیکی VALIDATED+NOT_SUSPENDED است و ≥ 25 ثانیه هیچ بایت دریافتی (latestRxAtMs / TrafficStats) نیامده در حالی‌که ترافیک ارسالی TUN رشد کرده (اپ‌ها می‌فرستند ولی جوابی نمی‌آید) → LinkRecovered مجازی (reason="dead_tunnel_rx_stall") و همان مسیر الف-۳ با rate-limit حداکثر یک بار در ۴۵ثانیه. صفحه خاموش بودن (isScreenOn=false) نباید این بررسی را غیرفعال کند (فقط شدتش را کم کن: ۶۰ثانیه). منطق تصمیم را خالص کن و تست بنویس.
+
+الف-۵) حالت Firefox (VPN-mode و proxy-mode):
+   • در NovaVpnService برای activeSessionIsFirefox هم LinkRecovered → handleFirefoxPhysicalNetworkChanged() (که الان Fx.session.reconnect + fallback chain restart دارد). مسیر return بدون reconnect در scheduleDebouncedNetworkAvailable را با این جایگزین کن.
+   • FirefoxPhysicalNetworkObserver: NetworkLinkTracker را اضافه کن تا بازگشت از تعلیق/عدم‌اعتبار روی همان شبکه هم onPhysicalNetworkChanged را صدا بزند (پارامتر constructor با مقدار پیش‌فرض تا امضاها نشکنند).
+   • VpnController.firefoxProxyNetObserver بدون تغییر امضا همین رفتار را می‌گیرد.
+
+الف-۶) بازگشت دستی: در اعلان VPN وقتی وضعیت RECONNECTING بیش از ۳۰ثانیه طول کشید دکمهٔ «اتصال مجدد» (اکشن جدید ACTION_RECONNECT_NOW، PendingIntent immutable، غیر export) اضافه شود که forceFreshStart=true را اجرا کند. (رشته در values و values-fa.)
+
+الف-۷) تست‌ها (JUnit خالص): NetworkLinkTracker (موارد بالا)، تصمیم dead-tunnel، و یک تست برای اینکه تعلیق (linkSuspended) باعث ثبت شکست مسیر نمی‌شود (منطق guard را در تابع خالص بیاور تا تست‌پذیر باشد). NetworkIdentityPolicy موجود را تغییر نده، فقط دورش بزن.
+
+══════════ بخش ب: پایداری Firefox ══════════
+تحلیل کد (خوانده‌شده):
+ ب-۱) FirefoxStuckDetector (core/firefox/FirefoxSessionMonitor.kt): maxAutoRestarts=1 و autoRestartCount هرگز صفر نمی‌شود → در یک نشست طولانی، بعد از یک بازیابی موفق، دومین گیرکردن (حتی یک ساعت بعد) نشست را برای همیشه با خطا متوقف می‌کند (STOP_WITH_ERROR).
+ ب-۲) probe فقط https://cp.cloudflare.com/generate_204 از SOCKS Firefox است؛ ۳ شکست متوالی = گیرکردن. اگر آن میزبان کند/فیلتر شود، یا شبکه در تماس/تعلیق باشد، نشست سالم بی‌دلیل ری‌استارت می‌شود. بایت‌های دریافتی (rx) در نظر گرفته نمی‌شود (برخلاف حالت عادی که rxGrew دارد).
+ ب-۳) لاگ دوستِ کاربر: «establishing upstream proxy session: tls: … x509 …» سپس «connection attempts ended; the proxy is off again reason=upstream_proxy/no_network» و Nova «Connect failed: reason=fatal status». یعنی هر دلیل «off again» فوراً fatal می‌شود و هیچ retry/backoff بازیابی‌شدنی ندارد (فقط x509 دائمی است؛ no_network و upstream_proxy گذرا می‌توانند باشند).
+ ب-۴) در proxy-mode (vpnMode != VPN) هستهٔ Firefox داخل پردازهٔ اپ اجرا می‌شود؛ بررسی کن آیا foreground service/اعلان برای زنده‌ماندن در پس‌زمینه دارد (فقط NovaVpnService startForeground دارد). اگر ندارد، کشته‌شدن پردازه توسط Android دلیل قطع‌های مرموز است.
+ ب-۵) ریشهٔ گواهی: fxcore/extra-roots.pem در ریپو خالی (۰ بایت) بود (کاربر آن را جداگانه با فایل درست جایگزین می‌کند).
+
+اصلاحات ب:
+ ب-۱) FirefoxStuckDetector:
+    • autoRestartCount را بعد از «سلامت پایدار» صفر کن: وقتی probe/وضعیت ≥ 5 دقیقه پشت‌سرهم OK بوده (پارامتر healthyResetMs=300_000).
+    • سیاست پلکانی: دفعهٔ اول RESTART_CHAIN_ONCE (reconnect سبک)، دفعهٔ دوم RESTART_CHAIN_FRESH (restart کامل زنجیره با forceFreshStart=true)، دفعهٔ سوم فقط اگر در ۳۰ دقیقهٔ گذشته ≥ 3 بار رخ داده STOP_WITH_ERROR. (enum جدید؛ همهٔ when های موجود را به‌روز کن.)
+    • بین دو تلاش حداقل ۲۰ثانیه فاصله (cooldown).
+    • وقتی شبکه در حالت تعلیق/غیرVALIDATED است (از NetworkLinkTracker) probeها شمرده نشوند.
+    • تست‌های خالص برای همهٔ این‌ها (با nowMs تزریقی).
+ ب-۲) probe چندمنبعی: لیست probe: cp.cloudflare.com/generate_204، www.gstatic.com/generate_204، connectivitycheck.gstatic.com/generate_204 (و در صورت وجود احتیاط‌های موجود پروژه). موفقیت = هرکدام موفق؛ شکست = همه ناموفق. علاوه بر آن اگر rx واقعی در پنجرهٔ ۳۰ثانیه رشد کرده باشد (مثل rxGrew در مسیر عادی) probe ناموفق به‌حساب نیاید. تایم‌اوت probe را ۶s نگه دار.
+ ب-۳) رفتار «off again»: دلیل‌ها را دسته‌بندی کن (تابع خالص + تست):
+      • گذرا: no_network، upstream_proxy (به‌جز x509/certificate)، timeout → retry با backoff نمایی (3s، 6s، 12s، 24s؛ سقف ۵ تلاش در ۲ دقیقه) از طریق همان endpoint‌هایی که هسته دارد (/api/retry یا /api/proxy/restart — در arman-vpn-client یعنی github.com/armanlife/arman-vpn-client مرجع است؛ منطق retry آن را الگو بگیر)، و اگر no_network بود به‌جای retry کور، منتظر callback شبکه (LinkRecovered/onAvailable) بماند.
+      • دائمی: x509/certificate، auth/sign-in-required، quota/limit، account-disabled → fatal با پیام مشخص فارسی (برای x509: «گواهی ریشهٔ سرور روی این گوشی شناخته نمی‌شود؛ برنامه را به‌روزرسانی کنید یا تاریخ/ساعت گوشی را بررسی کنید»).
+      • مقدار reason خام را در لاگ نگه دار.
+    در تشخیص x509 از رشتهٔ خطا (contains "x509"/"certificate") استفاده کن.
+ ب-۴) پایداری پردازه (proxy-mode): در VpnController/NovaVpnService بررسی کن؛ اگر در proxy-mode هیچ foreground service وجود ندارد، یک اعلان foreground سبک (همان NovaVpnService در حالت proxy-only یا سرویس کوچک جدید با foregroundServiceType=specialUse و property مشابه) اضافه کن تا پردازه زنده بماند؛ اگر پیچیده بود فقط در گزارش دقیق بنویس چه چیزی لازم است. WakeLock/WifiLock فعلی NovaVpnService را برای این حالت هم بگیر.
+ ب-۵) حفاظت ریشهٔ گواهی: (۱) در CI (.github/workflows/android-ci.yml، job fxcore) قبل از build یک گام بگذار که اگر fxcore/extra-roots.pem خالی است یا کمتر از ۲ بلوک «BEGIN CERTIFICATE» دارد، build را fail کند با پیام روشن. (۲) در fxcore/main.go هنگام useAndroidRoots تعداد گواهی‌های extra-roots را لاگ کن (stderr/لاگ موجود) تا در لاگ‌های بعدی معلوم باشد. فایل extra-roots.pem را خودت ننویس و محتوایش را از حافظه نساز؛ کاربر آن را جداگانه جایگزین می‌کند.
+
+══════════ خروجی ══════════
+فهرست فایل‌های جدید/تغییرکرده و سپس محتوای کامل هرکدام. در پایان «ریسک‌ها» را صریح بنویس: (الف) کامپایل/اجرا تأیید نشده؛ (ب) هر جا حدس زدی (نام دقیق endpointهای هسته یا ساختار coordinator.reconnect)؛ (ج) هر چه کامل نشد. همچنین بنویس برای تست دستی چه‌کار کنم: ۱) VPN وصل → تماس بگیرم/بگیرند → بعد از پایان تماس نت باید ظرف ≤ ۱۵ثانیه برگردد؛ ۲) همین کار در حالت Firefox (VPN و proxy)؛ ۳) حالت پرواز روشن/خاموش.
+
+═══════════════════ پایان بخش ۲ ═══════════════════

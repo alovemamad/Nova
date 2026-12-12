@@ -519,6 +519,14 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                             (context as? Activity)?.finish()
                         }
 
+                        val openFirefoxRequestCount by viewModel.openFirefoxRequestCount.collectAsStateWithLifecycle()
+                        LaunchedEffect(openFirefoxRequestCount) {
+                            if (openFirefoxRequestCount > 0) {
+                                viewModel.consumeOpenFirefoxRequest()
+                                navigateTo(NovaDestination.Firefox)
+                            }
+                        }
+
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                             val useRail = isTv || maxWidth >= 600.dp
 

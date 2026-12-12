@@ -1,6 +1,5 @@
 package app.novavpn.service
 
-import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -890,6 +889,9 @@ class VpnController(
                         sessionUpBytes = totalUp
                     )
                 }
+                if (tick % 2 == 0) {
+                    runCatching { NovaWidgetUpdater.updateAll(context) }
+                }
 
                 if (fxSettings != null && (tick == 8 || tick % 60 == 0)) {
                     val alertPct = fxSettings.alertPercent
@@ -1065,9 +1067,10 @@ class VpnController(
         val stateChanged = after.state != before.state ||
             after.activeRoute != before.activeRoute ||
             after.activeProfileName != before.activeProfileName ||
+            after.isFirefoxSession != before.isFirefoxSession ||
             after.exitIp != before.exitIp
         val now = System.currentTimeMillis()
-        if (stateChanged || now - lastSurfaceNotifyMs >= 5_000L) {
+        if (stateChanged || now - lastSurfaceNotifyMs >= 2_000L) {
             lastSurfaceNotifyMs = now
             notifySystemSurfaces()
         }
@@ -1134,15 +1137,7 @@ class VpnController(
             }
         }
         runCatching {
-            val mgr = AppWidgetManager.getInstance(context)
-            val ids = mgr.getAppWidgetIds(ComponentName(context, NovaVpnWidgetProvider::class.java))
-            if (ids.isNotEmpty()) {
-                val intent = Intent(context, NovaVpnWidgetProvider::class.java).apply {
-                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
-                }
-                context.sendBroadcast(intent)
-            }
+            NovaWidgetUpdater.updateAll(context)
         }
     }
 

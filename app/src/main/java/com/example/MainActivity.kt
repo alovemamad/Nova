@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import app.novavpn.ServiceLocator
 import app.novavpn.core.DevicePlatform
 import app.novavpn.data.log.LogRepository
+import app.novavpn.service.WidgetPendingIntents
 import app.novavpn.ui.NovaVpnRoot
 import app.novavpn.ui.NovaVpnViewModel
 
@@ -134,8 +135,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLinkIntent(intent: Intent?) {
+        if (intent == null) return
         runCatching {
-            val data = intent?.data ?: return
+            if (intent.getBooleanExtra(WidgetPendingIntents.EXTRA_OPEN_FIREFOX, false)) {
+                intent.removeExtra(WidgetPendingIntents.EXTRA_OPEN_FIREFOX)
+                vpnViewModel.requestOpenFirefoxSection()
+            }
+            val data = intent.data ?: return
             if (data.scheme.equals("novavpn", ignoreCase = true) && data.host.equals("profile", ignoreCase = true)) {
                 vpnViewModel.handleIncomingProfileUri(data.toString())
             }

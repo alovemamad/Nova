@@ -1,0 +1,93 @@
+برای Google AI Studio (Gemini) — ریپوی alovemamad/Nova (شاخه main)
+عنوان: دو ویجت زیبای صفحهٔ اصلی (Home-screen App Widget): یکی «Nova» (اتصال معمولی) و یکی «Firefox» (بخش جدای Firefox)
+
+══════════ هدف ══════════
+دو ویجت مستقل در لیست ویجت‌های لانچر:
+  ۱) «Nova» — کنترل اتصال معمولی (همان که الان یک ویجت ساده دارد؛ آن را زیباتر و کامل‌تر کن و سازگار با نصب‌های قبلی نگه دار).
+  ۲) «Firefox» — کنترل اتصال Firefox (سشن جدا، isFirefoxSession=true) با هویت بصری متفاوت.
+هر دو باید: زیبا (شیشه‌ای/تیره، گوشه‌گرد، درخشش وضعیت)، زنده (وضعیت/سرعت/زمان)، ریسپانسیو (کوچک ۲×۲ و عریض ۴×۲)، RTL/فارسی‌درست و بدون هیچ مصرف باتری اضافه.
+
+══════════ محدودیت‌های AI Studio (رعایت کن) ══════════
+• Gradle اجرا نمی‌شود: وابستگی جدید اضافه نکن (Glance نه). از RemoteViews + XML استفاده کن، چون پروژه همین الان با RemoteViews کار می‌کند و کامپایلش مطمئن‌تر است.
+• عکس/PNG نمی‌توانی بسازی: همهٔ گرافیک‌ها را به‌صورت vector drawable / shape XML بنویس. (ویجت پیش‌نمایش را با android:previewLayout بده، نه previewImage.)
+• فایل حذف نمی‌توانی؛ فایل موجود را بازنویسی کن.
+• خروجی فایل‌ها کامل (نه diff). هیچ اعلان سطح‌بالای تکراری نساز (قبلاً CI خراب شد؛ برای هر نام جدید در کل پروژه جست‌وجو کن). نام idهای منبع (res) هم نباید با موجودها تداخل کند.
+• متن‌های UI فارسی، اصطلاحات فنی انگلیسی؛ عبارت «غیررسمی و وابسته نبودن به Mozilla» را دست نزن؛ لوگوی رسمی Firefox را کپی نکن (برای هویت Firefox از نماد عمومی شعله/سپر که خودت به‌صورت vector می‌کشی استفاده کن و فقط متن «Firefox» در برچسب).
+• به public/assets/aistudio/ چیزی اضافه نکن.
+
+══════════ وضعیت فعلی کد (خوانده‌شده؛ روی آن بنا کن) ══════════
+• service/NovaVpnWidgetProvider.kt: AppWidgetProvider با RemoteViews(R.layout.widget_nova_vpn)، متن وضعیت از VpnState، دکمهٔ toggle که broadcast صریح به NovaWidgetActionReceiver می‌فرستد (PendingIntent immutable، requestCode 20) و کلیک روی ریشه (requestCode 21) MainActivity را باز می‌کند. TV: return.
+• service/NovaWidgetActionReceiver.kt: غیر export؛ ACTION_WIDGET_TOGGLE → اگر DISCONNECTED/ERROR/PAUSED: اگر needsVpnPermission() → باز کردن MainActivity؛ PAUSED → resume؛ وگرنه connect(). در غیر این‌صورت disconnect(). سپس broadcast آپدیت به NovaVpnWidgetProvider.
+• service/VpnController.kt (حدود خط 1130–1145): هنگام تغییر وضعیت، TileService.requestListeningState و ACTION_APPWIDGET_UPDATE فقط برای NovaVpnWidgetProvider فرستاده می‌شود → باید برای هر دو ویجت (و با throttle، پایین) شود.
+• VpnController.status: StateFlow<VpnRuntimeStatus> با فیلدهای: state (VpnState: CONNECTED, CONNECTING, RECONNECTING, RECOVERING, PAUSED, ERROR, DISCONNECTED)، activeRoute.name، activeProtocol، uptimeSeconds، pingMs، downSpeedBps، upSpeedBps، sessionDownBytes/UpBytes، exitCountryCode، exitCity، exitIp، isFirefoxSession، waitingForNetwork، errorMessage.
+• متدهای VpnController: connect(), disconnect(), resume(), pause(), toggleConnect(), needsVpnPermission(), connectFirefox(fxSettings, useFreshScan), toggleFirefoxConnect(fxSettings: FirefoxSettings? = null). کد داخلی قبل از شروع سشن نوع دیگر، سشن فعالِ نوع مقابل را خودش متوقف می‌کند (جست‌وجو کن «Stopping active … session before starting» در VpnController و تأیید کن).
+• تنظیمات Firefox: domain/model/FirefoxSettings.kt (mode, country, transport, ipVersion, viaAether, …)، data/store/FirefoxSettingsDataStore.kt با getSettings() suspend و settingsFlow. دقیقاً ببین ui/firefox/FirefoxScreen.kt دکمهٔ اتصال را چطور صدا می‌زند (کدام settings، چه پیش‌شرطی مثل داشتن حساب/آماده‌بودن core) و همان را در ویجت تکرار کن؛ اگر حساب Firefox وارد نشده بود، ویجت نباید اتصال بزند بلکه برنامه را در بخش Firefox باز کند.
+• res: layout/widget_nova_vpn.xml, drawable/widget_bg.xml (گرادیان تیره + stroke فیروزه‌ای)، xml/nova_widget_info.xml (3×1)، رشتهٔ widget_description. نام کلاس provider و layout/id های فعلی را حفظ کن تا ویجت‌هایی که کاربران قبلاً روی صفحه گذاشته‌اند خراب نشوند (می‌توانی محتوای layout و اطلاعات provider را بروز کنی).
+• AndroidManifest: receiver NovaVpnWidgetProvider (exported=true با APPWIDGET_UPDATE) و NovaWidgetActionReceiver (exported=false). TV manifest ویجت ندارد؛ TV را همچنان نادیده بگیر (DevicePlatform.isTv).
+
+══════════ طراحی بصری ══════════
+زبان طراحی: «شیشهٔ تیره» هماهنگ با Liquid Glass برنامه؛ RemoteViews بلور واقعی ندارد، پس با لایه‌ها شبیه‌سازی کن:
+ • پس‌زمینهٔ ویجت = layer-list: گرادیان پایه (قطری) + هایلایت سفید بسیار کم‌رنگ در نیمهٔ بالا (alpha ≈ 10–14٪) + stroke ۱dp با رنگ وضعیت (alpha ≈ 35٪). گوشه‌ها: در API 31+ از @android:dimen/system_app_widget_background_radius (در res/values-v31/dimens.xml)، در بقیه 24dp (res/values/dimens.xml). android:clipToOutline را با پس‌زمینهٔ drawable سازگار کن (در RemoteViews مستقیم کار نمی‌کند؛ فقط از shape با corners استفاده کن).
+ • پالت «Nova»: پایه نیلی-تیره #0B1528 → #15223C؛ اکسنت فیروزه‌ای #00E5CC (همان اکسنت فعلی).
+ • پالت «Firefox»: پایه بنفش‌شبی-تیره #1B1033 → #2A1647؛ اکسنت نارنجی-صورتی (#FF9230 → #FF4F87) برای دکمه و درخشش، بدون لوگوی رسمی.
+ • پنج حالت برای هر ویجت (رنگ استروک/درخشش/دکمه):
+     CONNECTED = سبز-فیروزه‌ای (Nova) / نارنجی روشن (Firefox) با درخشش ملایم
+     CONNECTING / RECONNECTING / RECOVERING = کهربایی #FFB020 + حلقهٔ چرخان (ProgressBar indeterminate دایره‌ای دور دکمه؛ فقط در این حالت visible)
+     PAUSED = زرد کم‌رنگ + آیکن pause/resume
+     ERROR = قرمز #FF453A + متن خطای کوتاه
+     DISCONNECTED = خاکستری-آبی خنثی
+   هر حالت یک drawable پس‌زمینه و یک drawable دایرهٔ دکمه جدا دارد (setInt(viewId, "setBackgroundResource", resId) در RemoteViews) تا بدون کد رنگ‌آمیزی تغییر کند.
+ • دکمهٔ power: دایرهٔ ۵۶dp (در حالت کوچک ۶۴dp) با آیکن power (vector خودت: کمان + خط عمودی، stroke گرد) و ریپل/foreground ساده؛ contentDescription فارسی.
+ • برچسب‌ها: متن اصلی سفید #FFFFFF، ثانویه #B3FFFFFF؛ کنتراست روی هر پس‌زمینه ≥ 4.5 باشد؛ اندازه فونت sp (برای دسترسی‌پذیری) و حداقل 12sp.
+ • همه‌چیز RTL-safe: فقط start/end (marginStart، gravity="start")؛ بدون left/right؛ آیکن جهت‌دار را نداشته باش.
+
+══════════ دو اندازه (ریسپانسیو) برای هر ویجت ══════════
+Compact (حدود ۲×۲ سلول): نام ویجت (Nova / Firefox) + نقطهٔ وضعیت، دکمهٔ power بزرگ وسط، یک خط وضعیت («متصل» / «در حال اتصال…» / «قطع») زیرش، در حالت متصل: پرچم کشور + ping.
+Wide (حدود ۴×۲): سمت start: آیکن برند + نام + وضعیت؛ وسط: ردیف اطلاعات — پرچم+کشور/شهر، ping (chip رنگی: سبز <150ms، کهربایی <400، قرمز بیشتر؛ از look.pingColor منطق مشابه استفاده کن ولی رنگ‌ها را ثابت بگیر چون در ویجت Compose نیست)، سرعت ↓/↑ زنده، زمان اتصال؛ سمت end: دکمهٔ power.
+ • API 31+: RemoteViews(Map<SizeF, RemoteViews>) با دو layout (مثلاً کلید 110×110 و 250×110).
+ • API 26–30: در onAppWidgetOptionsChanged از OPTION_APPWIDGET_MIN_WIDTH انتخاب کن (≥ 220dp → wide).
+ • provider info: minWidth≈250dp، minHeight≈110dp، minResizeWidth≈110dp، minResizeHeight≈110dp، resizeMode horizontal|vertical، targetCellWidth=4، targetCellHeight=2، widgetCategory=home_screen، updatePeriodMillis=0، previewLayout (API31+) = همان layout wide، description مخصوص هر ویجت. (ویجت قدیمی «Nova» که 3×1 بود: حالت جمع‌وجور افقی‌اش را در layout مناسب نگه دار تا برای کسانی که کوچک گذاشته‌اند هم خوب باشد.)
+
+══════════ رفتار و کلیک‌ها ══════════
+Nova:
+ • دکمه → NovaWidgetActionReceiver (ACTION_WIDGET_TOGGLE موجود). منطق فعلی را نگه دار. تفاوت: اگر سشن فعال از نوع Firefox است (isFirefoxSession=true) این ویجت وضعیت «Firefox فعال است» نشان دهد (دکمه خاکستری) و کلیک، سشن Firefox را قطع کند (disconnect())، نه اینکه ناگهان سشن عادی شروع شود.
+ • بدنه ← باز کردن MainActivity (requestCode جدا).
+Firefox:
+ • اکشن جدید در همان NovaWidgetActionReceiver: ACTION_WIDGET_TOGGLE_FIREFOX (غیر export، همان الگوی امنیتی؛ هیچ اکشن عمومی اضافه نکن).
+ • کلیک: اگر سشن Firefox فعال/در حال اتصال → قطع (disconnect). اگر سشن عادی فعال است → وضعیت «Nova فعال است» نشان بده و کلیک سشن عادی را قطع کند. در غیر این‌صورت: needsVpnPermission → باز کردن برنامه؛ حساب Firefox آماده نیست/وارد نشده → باز کردن برنامه روی بخش Firefox (اگر MainActivity هنوز مسیر مستقیم (extra/deep link) ندارد، یک EXTRA ساده مثل "app.novavpn.extra.OPEN_FIREFOX" با حداقل تغییر در NovaVpnRoot اضافه کن که پس از لانچ به بخش Firefox برود؛ اگر پیچیده بود فقط MainActivity را باز کن و در گزارش بگو). در حالت عادی: settings = FirefoxSettingsDataStore.getSettings() (suspend) → controller.connectFirefox(settings) یا toggleFirefoxConnect(settings) مطابق FirefoxScreen.
+ • چون getSettings suspend است، در onReceive از goAsync() + CoroutineScope(Dispatchers.Default) با finish() در finally استفاده کن (timeout ≤ 8s).
+ • بدنه ← باز کردن برنامه (برای Firefox روی بخش Firefox با همان EXTRA در صورت پیاده‌سازی).
+ • همهٔ PendingIntent ها: Intent صریح، FLAG_IMMUTABLE، requestCode یکتا (ثابت‌های نام‌دار در یک object؛ 20/21 فعلی را نگه دار، جدیدها 22–29 مثلاً).
+
+══════════ به‌روزرسانی زنده (بدون مصرف باتری) ══════════
+ • فایل جدید service/NovaWidgetUpdater.kt: object با fun updateAll(context) که هر دو provider را (اگر instance دارند: AppWidgetManager.getAppWidgetIds) آپدیت می‌کند و یک ساختار مشترک «WidgetUiModel» می‌سازد (بخش تست پایین).
+ • VpnController به‌جای ارسال broadcast به یک provider، NovaWidgetUpdater.updateAll(context) را صدا بزند — اما با throttle: حداکثر یک آپدیت در ۲ ثانیه، و وقتی هیچ ویجتی روی صفحه نیست (ids خالی) هیچ کاری نکند و به‌هیچ‌وجه ticker جدید نسازد. تغییر state فوراً آپدیت شود (بدون throttle)، ولی تغییر فقط سرعت/ping throttle شود.
+ • زمان اتصال: با Chronometer در RemoteViews (setChronometer(viewId, SystemClock.elapsedRealtime() - uptimeSeconds*1000, null, true)) تا خود سیستم بدون بیدار کردن برنامه هر ثانیه آپدیت کند؛ در حالت غیرمتصل setChronometer با started=false و مخفی.
+ • سرعت و ping فقط با آپدیت‌های throttleشده تازه می‌شوند.
+ • اگر برنامه کشته شده بود و ویجت آپدیت شد (ServiceLocator.init)، وضعیت پیش‌فرض DISCONNECTED است؛ کرش نکند.
+ • فرمت سرعت/حجم: از همان تابع‌های موجود در برنامه (جست‌وجو: formatSpeed / formatBytes / humanReadable در ui/home و util) استفاده کن؛ اگر در دسترس نبود یک تابع خالص کوچک در NovaWidgetUpdater بنویس. ارقام: همان DigitMode برنامه اگر ساده بود؛ وگرنه لاتین قابل‌قبول است.
+ • پرچم کشور: از exitCountryCode (دو حرفی) به emoji (regional indicator) تبدیل کن؛ ورودی نامعتبر → «🌐».
+ • مصرف روزانهٔ Firefox: فقط اگر از قبل یک مقدار کش‌شده/در حافظه در FxManager یا مشابه موجود است نشانش بده؛ هرگز از ویجت core را استارت نکن یا درخواست شبکه نزن. اگر موجود نبود این ردیف را حذف کن.
+
+══════════ رشته‌ها (values و values-fa؛ اگر کلید در -v31 هم override شده آنجا هم) ══════════
+ widget_label_nova = «Nova» / «Nova»؛ widget_label_firefox = «Firefox» / «Firefox»
+ widget_description_nova = «کنترل سریع اتصال Nova»؛ widget_description_firefox = «کنترل سریع اتصال Firefox (غیررسمی)»
+ widget_status_other_session_firefox = «Firefox فعال است»؛ widget_status_other_session_nova = «Nova فعال است»
+ widget_open_firefox_signin = «برای ورود به Firefox باز کنید»
+ و هر رشتهٔ لازم دیگر؛ رشته‌های status_* و notif_action_* موجود را دوباره استفاده کن، دوباره نساز.
+
+══════════ فایل‌های مورد انتظار ══════════
+ جدید: service/NovaFirefoxWidgetProvider.kt، service/NovaWidgetUpdater.kt، res/layout/widget_firefox_compact.xml + widget_firefox_wide.xml، res/layout/widget_nova_compact.xml + widget_nova_wide.xml (و widget_nova_vpn.xml را یا به نسخهٔ wide/افقی ارتقا بده یا به‌عنوان alias نگه دار)، drawable های پس‌زمینه/دکمه برای ۵ حالت × ۲ ویجت (نام‌گذاری: widget_nova_bg_connected …، widget_fx_bg_connected …)، vector آیکن‌ها (power، pause، play، arrow up/down، شعلهٔ عمومی، سپر)، xml/nova_widget_info.xml (به‌روز) و xml/firefox_widget_info.xml، dimens.
+ تغییر: NovaVpnWidgetProvider.kt (استفاده از NovaWidgetUpdater)، NovaWidgetActionReceiver.kt (اکشن Firefox + goAsync)، VpnController.kt (فقط بلوک آپدیت ویجت/Tile؛ بقیه را دست نزن)، AndroidManifest.xml (receiver جدید با APPWIDGET_UPDATE و meta-data)، strings.
+
+══════════ تست (JUnit ساده، بدون Android) ══════════
+ مدل خالص WidgetUiModel با تابع fromStatus(status, kind: NOVA|FIREFOX, strings...) را طوری بنویس که منطق انتخاب حالت/متن/رنگ قابل تست باشد؛ تست‌ها:
+  • هر VpnState → حالت بصری درست (۵ حالت).
+  • kind=NOVA و isFirefoxSession=true → «Firefox فعال است» و عمل = disconnect؛ و برعکس.
+  • پرچم: "IR" → 🇮🇷؛ "" یا "xx1" → 🌐.
+  • رنگ ping: 80→سبز، 300→کهربایی، 900→قرمز، null→خنثی.
+  • وقتی disconnected هیچ سرعت/زمانی نمایش داده نشود.
+ تست‌های موجود نباید بشکنند.
+
+══════════ خروجی ══════════
+فهرست فایل‌های جدید/تغییرکرده، سپس محتوای کامل هرکدام. در پایان «ریسک‌ها» را صریح بنویس: (الف) کامپایل و اجرا روی دستگاه تأیید نشده؛ (ب) هرجا حدس زدی (مثلاً نام دقیق API فرمت سرعت یا مسیر باز کردن بخش Firefox)؛ (ج) هرچه کامل نشد.

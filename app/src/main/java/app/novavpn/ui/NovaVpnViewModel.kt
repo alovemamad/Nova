@@ -235,6 +235,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingDeepLinkProfile = MutableStateFlow<VpnProfile?>(null)
     val pendingDeepLinkProfile: StateFlow<VpnProfile?> = _pendingDeepLinkProfile.asStateFlow()
 
+    private val _openFirefoxRequestCount = MutableStateFlow(0)
+    val openFirefoxRequestCount: StateFlow<Int> = _openFirefoxRequestCount.asStateFlow()
+
     private val appsLoading = AtomicBoolean(false)
     private val updateCheckInFlight = AtomicBoolean(false)
     private val updateDownloadInFlight = AtomicBoolean(false)
@@ -277,6 +280,14 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun postMessage(msg: String) {
         _uiMessage.value = msg
+    }
+
+    fun requestOpenFirefoxSection() {
+        _openFirefoxRequestCount.value = _openFirefoxRequestCount.value + 1
+    }
+
+    fun consumeOpenFirefoxRequest() {
+        _openFirefoxRequestCount.value = 0
     }
 
     fun clearGeoActionError() {

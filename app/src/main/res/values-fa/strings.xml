@@ -847,4 +847,19 @@
     <string name="settings_wallpaper_sync_theme_desc">رنگ‌های برنامه از عکس انتخاب‌شده گرفته می‌شود و خوانایی متن‌ها خودکار تنظیم می‌شود.</string>
     <string name="settings_wallpaper_reduce_transparency_hint">با فعال بودن کاهش شفافیت، عکس برای حفظ وضوح کارت‌ها تیره‌تر نمایش داده می‌شود.</string>
     <string name="settings_dynamic_color_photo_override_hint">در زمان فعال بودن عکس پس‌زمینه و همگام‌سازی رنگ، رنگ‌های استخراج‌شده از عکس در اولویت هستند.</string>
+
+    <!-- Home Widgets -->
+    <string name="widget_label_nova">Nova</string>
+    <string name="widget_label_firefox">Firefox</string>
+    <string name="widget_description_nova">کنترل سریع اتصال Nova</string>
+    <string name="widget_description_firefox">کنترل سریع اتصال Firefox (غیررسمی)</string>
+    <string name="widget_status_other_session_firefox">Firefox فعال است</string>
+    <string name="widget_status_other_session_nova">Nova فعال است</string>
+    <string name="widget_open_firefox_signin">برای ورود به Firefox باز کنید</string>
+    <string name="widget_btn_connect_nova">اتصال Nova</string>
+    <string name="widget_btn_connect_firefox">اتصال Firefox</string>
+    <string name="widget_btn_disconnect">قطع اتصال</string>
+    <string name="widget_btn_resume">ادامه اتصال</string>
+    <string name="widget_btn_open_firefox">باز کردن بخش Firefox</string>
+    <string name="widget_fx_today_usage">امروز %1$s</string>
 </resources>

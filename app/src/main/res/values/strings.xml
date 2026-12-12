@@ -847,4 +847,19 @@
     <string name="settings_wallpaper_sync_theme_desc">App colors are extracted from the selected photo and text legibility is adjusted automatically.</string>
     <string name="settings_wallpaper_reduce_transparency_hint">Reduce Transparency is on — the photo is dimmed further so solid cards stay crisp.</string>
     <string name="settings_dynamic_color_photo_override_hint">Photo theme sync takes priority while an active photo wallpaper is syncing colors.</string>
+
+    <!-- Home Widgets -->
+    <string name="widget_label_nova">Nova</string>
+    <string name="widget_label_firefox">Firefox</string>
+    <string name="widget_description_nova">Quickly connect, pause, and monitor Nova VPN from your home screen</string>
+    <string name="widget_description_firefox">Quick control for Firefox VPN session (unofficial)</string>
+    <string name="widget_status_other_session_firefox">Firefox is active</string>
+    <string name="widget_status_other_session_nova">Nova is active</string>
+    <string name="widget_open_firefox_signin">Open to sign in to Firefox</string>
+    <string name="widget_btn_connect_nova">Connect Nova</string>
+    <string name="widget_btn_connect_firefox">Connect Firefox</string>
+    <string name="widget_btn_disconnect">Disconnect</string>
+    <string name="widget_btn_resume">Resume connection</string>
+    <string name="widget_btn_open_firefox">Open Firefox section</string>
+    <string name="widget_fx_today_usage">Today %1$s</string>
 </resources>

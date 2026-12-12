@@ -1,56 +1,148 @@
 package app.novavpn.service
 
-import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import app.novavpn.ServiceLocator
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.firefox.Fx
+import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.VpnState
 import com.example.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
- * Non-exported internal receiver handling widget toggle clicks so third-party apps
- * cannot spoof toggle broadcasts to start/stop the VPN.
+ * Non-exported internal receiver handling widget toggle clicks for both Nova and Firefox widgets
+ * so third-party apps cannot spoof toggle broadcasts to start/stop the VPN.
  */
 class NovaWidgetActionReceiver : BroadcastReceiver() {
+
     override fun onReceive(context: Context, intent: Intent) {
-        if (DevicePlatform.isTv(context)) return
-        if (intent.action != ACTION_WIDGET_TOGGLE) return
-        ServiceLocator.init(context.applicationContext)
-        val controller = ServiceLocator.vpnController
-        val state = controller.status.value.state
+        val appCtx = context.applicationContext
+        if (DevicePlatform.isTv(appCtx)) return
+        val action = intent.action ?: return
+        if (action != ACTION_WIDGET_TOGGLE && action != ACTION_WIDGET_TOGGLE_FIREFOX) return
 
-        if (state == VpnState.DISCONNECTED || state == VpnState.ERROR || state == VpnState.PAUSED) {
-            if (controller.needsVpnPermission()) {
-                DevicePlatform.safeStartActivity(
-                    context,
-                    Intent(context, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pendingResult = goAsync()
+        receiverScope.launch {
+            try {
+                withTimeout(8_000L) {
+                    ServiceLocator.init(appCtx)
+                    if (action == ACTION_WIDGET_TOGGLE_FIREFOX) {
+                        handleFirefoxToggle(appCtx)
+                    } else {
+                        handleNovaToggle(appCtx)
                     }
-                )
-            } else if (state == VpnState.PAUSED) {
-                controller.resume()
-            } else {
-                controller.connect()
+                    NovaWidgetUpdater.updateAll(appCtx, force = true)
+                }
+            } finally {
+                pendingResult.finish()
             }
-        } else {
-            controller.disconnect()
+        }
+    }
+
+    private suspend fun handleNovaToggle(appCtx: Context) {
+        val controller = ServiceLocator.vpnController
+        val status = controller.status.value
+        val active = status.state != VpnState.DISCONNECTED && status.state != VpnState.ERROR
+
+        // If Firefox session is active, clicking the Nova widget disconnects it instead of starting Nova.
+        if (status.isFirefoxSession && active) {
+            controller.disconnect(DropReason.USER_DISCONNECTED)
+            return
         }
 
-        val mgr = AppWidgetManager.getInstance(context)
-        val ids = mgr.getAppWidgetIds(ComponentName(context, NovaVpnWidgetProvider::class.java))
-        if (ids.isNotEmpty()) {
-            val updateIntent = Intent(context, NovaVpnWidgetProvider::class.java).apply {
-                action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+        val state = if (!status.isFirefoxSession) status.state else VpnState.DISCONNECTED
+        when (state) {
+            VpnState.PAUSED -> {
+                val appSettings = runCatching { ServiceLocator.settingsRepository.getSettings() }.getOrNull()
+                if (controller.needsVpnPermission(appSettings)) {
+                    openMainActivity(appCtx, openFirefox = false)
+                } else {
+                    controller.resume()
+                }
             }
-            context.sendBroadcast(updateIntent)
+            VpnState.DISCONNECTED,
+            VpnState.ERROR -> {
+                val appSettings = runCatching { ServiceLocator.settingsRepository.getSettings() }.getOrNull()
+                if (controller.needsVpnPermission(appSettings)) {
+                    openMainActivity(appCtx, openFirefox = false)
+                } else {
+                    controller.connect()
+                }
+            }
+            else -> controller.disconnect(DropReason.USER_DISCONNECTED)
         }
+    }
+
+    private suspend fun handleFirefoxToggle(appCtx: Context) {
+        val controller = ServiceLocator.vpnController
+        val status = controller.status.value
+        val active = status.state != VpnState.DISCONNECTED && status.state != VpnState.ERROR
+
+        // If standard Nova session is active, clicking Firefox widget disconnects it.
+        if (!status.isFirefoxSession && active) {
+            controller.disconnect(DropReason.USER_DISCONNECTED)
+            return
+        }
+
+        val fxState = if (status.isFirefoxSession) status.state else VpnState.DISCONNECTED
+        when (fxState) {
+            VpnState.CONNECTED,
+            VpnState.CONNECTING,
+            VpnState.RECONNECTING,
+            VpnState.RECOVERING -> {
+                controller.toggleFirefoxConnect()
+            }
+            VpnState.PAUSED -> {
+                val appSettings = runCatching { ServiceLocator.settingsRepository.getSettings() }.getOrNull()
+                if (controller.needsVpnPermission(appSettings)) {
+                    openMainActivity(appCtx, openFirefox = true)
+                } else {
+                    controller.resume()
+                }
+            }
+            VpnState.DISCONNECTED,
+            VpnState.ERROR -> {
+                val appSettings = runCatching { ServiceLocator.settingsRepository.getSettings() }.getOrNull()
+                if (controller.needsVpnPermission(appSettings)) {
+                    openMainActivity(appCtx, openFirefox = true)
+                    return
+                }
+                Fx.refresh(appCtx)
+                if (Fx.accountCount(appCtx) <= 0) {
+                    openMainActivity(appCtx, openFirefox = true)
+                    return
+                }
+                val fxSettings = runCatching {
+                    ServiceLocator.firefoxSettingsRepository.getSettings()
+                }.getOrNull()
+                controller.toggleFirefoxConnect(fxSettings)
+            }
+        }
+    }
+
+    private fun openMainActivity(appCtx: Context, openFirefox: Boolean) {
+        val launch = Intent(appCtx, MainActivity::class.java).apply {
+            if (openFirefox) {
+                putExtra(WidgetPendingIntents.EXTRA_OPEN_FIREFOX, true)
+            }
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        DevicePlatform.safeStartActivity(appCtx, launch)
     }
 
     companion object {
         const val ACTION_WIDGET_TOGGLE = "app.novavpn.internal.ACTION_WIDGET_TOGGLE"
+        const val ACTION_WIDGET_TOGGLE_FIREFOX = "app.novavpn.internal.ACTION_WIDGET_TOGGLE_FIREFOX"
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
 }

@@ -234,28 +234,50 @@ fun ProfileEditorDialog(
             return@save
         }
 
+        val isReverseRoute = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
+        val isMasqueFamily = !isReverseRoute && (
+            protocol == AetherProtocol.MASQUE ||
+                protocol == AetherProtocol.WARP_IN_MASQUE ||
+                protocol == AetherProtocol.MASQUE_IN_MASQUE
+            )
+        val routeAllowsH3Exit = routeChain == RouteChain.AETHER ||
+            routeChain == RouteChain.SMART_AUTO ||
+            routeChain == RouteChain.AETHER_PSIPHON ||
+            routeChain == RouteChain.AETHER_TOR
+        val ipv6Only = !ipv4 && ipv6
+        val exitH3Compatible = isMasqueFamily && !masqueOverH2 && !ipv6Only && routeAllowsH3Exit
+
         val resolvedExitH3 = when (exitMode) {
             ExitCountryUiMode.OFF -> ""
             ExitCountryUiMode.PRESET -> InputValidators.normalizeExitCountry(exitPresetCode)
             ExitCountryUiMode.OTHER_CODE -> {
                 val trimmedCode = exitCustomCode.trim()
                 if (!trimmedCode.matches(Regex("^[A-Za-z]{2}$"))) {
-                    validationError = context.getString(R.string.exit_country_other_code_invalid)
-                    return@save
+                    if (!exitH3Compatible) {
+                        InputValidators.normalizeExitCountry(initial?.exitCountryH3.orEmpty())
+                    } else {
+                        validationError = context.getString(R.string.exit_country_other_code_invalid)
+                        return@save
+                    }
+                } else {
+                    trimmedCode.uppercase()
                 }
-                trimmedCode.uppercase()
             }
             ExitCountryUiMode.PROXY -> {
                 val normProxy = InputValidators.normalizeExitCountry(exitProxyUrl)
                 if (normProxy.isEmpty() || !normProxy.contains("://")) {
-                    validationError = context.getString(R.string.exit_country_proxy_invalid)
-                    return@save
+                    if (!exitH3Compatible) {
+                        InputValidators.normalizeExitCountry(initial?.exitCountryH3.orEmpty())
+                    } else {
+                        validationError = context.getString(R.string.exit_country_proxy_invalid)
+                        return@save
+                    }
+                } else {
+                    normProxy
                 }
-                normProxy
             }
         }
 
-        val isReverseRoute = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
         onSave(
             VpnProfile(
                 id = initial?.id ?: UUID.randomUUID().toString(),
@@ -264,9 +286,11 @@ fun ProfileEditorDialog(
                 aetherProtocol = if (isReverseRoute) AetherProtocol.MASQUE else protocol,
                 masqueOverH2 = if (isReverseRoute) true else masqueOverH2,
                 masqueSni = masqueSni.trim(),
+                masqueSniList = InputValidators.normalizeMasqueSniList(initial?.masqueSniList.orEmpty()),
                 tlsFragment = tlsFragment,
                 customEndpoint = endpoint.trim(),
                 scanLevel = scanLevel,
+                validateSecs = initial?.validateSecs ?: VpnProfile.DEFAULT_VALIDATE_SECS,
                 obfuscation = obfuscation,
                 ipv4Enabled = ipv4,
                 ipv6Enabled = ipv6,

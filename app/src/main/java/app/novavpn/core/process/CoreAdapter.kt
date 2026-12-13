@@ -323,7 +323,7 @@ object AetherCoreAdapter : CoreAdapter {
                     profile = profile,
                     bindOverride = chainExitSocksBind,
                     httpBind = chainExitHttpBind,
-                    extraArgs = extraArgs,
+                    extraArgs = sanitizedExtraArgs,
                     nonVpnDnsServers = nonVpnDnsServers,
                     psiphonSlot = psiphonSlot
                 )
@@ -342,7 +342,7 @@ object AetherCoreAdapter : CoreAdapter {
                     profile = profile,
                     bindOverride = chainExitSocksBind,
                     httpBind = chainExitHttpBind,
-                    extraArgs = extraArgs,
+                    extraArgs = sanitizedExtraArgs,
                     nonVpnDnsServers = nonVpnDnsServers,
                     psiphonSlot = psiphonSlot
                 )

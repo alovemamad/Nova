@@ -14,6 +14,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -203,6 +204,8 @@ class FirefoxCore(
     private val onUnexpectedExit: ((Int) -> Unit)? = null
 ) : CoreHandle {
     private var proc: Process? = null
+    private val stdinLock = Any()
+    @Volatile private var stdinStream: OutputStream? = null
     @Volatile private var addr: String? = null
     @Volatile private var token: String? = null
     @Volatile var lastCallFailure: String? = null
@@ -213,6 +216,23 @@ class FirefoxCore(
 
     override val alive: Boolean get() = proc?.isAlive == true
     val apiReady: Boolean get() = addr != null && token != null
+
+    /** Sends a single newline-delimited control command (e.g. `NET 1`, `NET 0`) to fxcore stdin. */
+    fun sendControl(line: String): Boolean {
+        val cmd = line.trim()
+        if (cmd.isEmpty() || !alive) return false
+        return try {
+            synchronized(stdinLock) {
+                val out = stdinStream ?: return false
+                out.write((cmd + "\n").toByteArray(Charsets.UTF_8))
+                out.flush()
+                true
+            }
+        } catch (e: Exception) {
+            LogRepository.w("FxCore", "sendControl($cmd) failed: ${e.message}")
+            false
+        }
+    }
 
     /**
      * Starts `libfxcore.so` using explicit [listenAddress] (e.g. `"127.0.0.1:0"` for management or
@@ -245,6 +265,9 @@ class FirefoxCore(
         LogRepository.i("FirefoxCore", "exec: firefox core $sanitizedArgs")
         val p = pb.start()
         proc = p
+        synchronized(stdinLock) {
+            stdinStream = p.outputStream
+        }
         thread(isDaemon = true, name = "firefox-log") {
             try {
                 p.inputStream.bufferedReader().forEachLine { line ->
@@ -252,6 +275,8 @@ class FirefoxCore(
                         val a = line.removePrefix("FXCORE_READY ").trim()
                         token = readToken(dir)
                         addr = a
+                    } else if (isWarnCoreLogLine(line)) {
+                        LogRepository.w("FxCore", line)
                     } else {
                         LogRepository.i("fxcore", line)
                     }
@@ -268,6 +293,15 @@ class FirefoxCore(
                 onUnexpectedExit?.invoke(code)
             }
         }
+    }
+
+    private fun isWarnCoreLogLine(line: String): Boolean {
+        val low = line.lowercase(Locale.US)
+        return low.contains("connection lost") ||
+            low.contains("rebuilding proxy session") ||
+            low.contains("the network keeps cutting the connection to this server") ||
+            low.contains("using another location's server") ||
+            low.contains("connected=false")
     }
 
     private fun readToken(dir: File): String? {
@@ -313,6 +347,12 @@ class FirefoxCore(
             }
         } catch (_: InterruptedException) {
             runCatching { p.destroyForcibly() }
+        }
+        runCatching {
+            synchronized(stdinLock) {
+                stdinStream?.close()
+                stdinStream = null
+            }
         }
         runCatching { p.inputStream.close() }
         runCatching { p.errorStream.close() }
@@ -575,12 +615,31 @@ class FirefoxCore(
         return parseLocationsJson(j) to null
     }
 
+    /** Softly asks the core to retry its active session via `/api/retry`. */
+    fun retryProxy(): Op {
+        val r = call("POST", "/retry", JSONObject(), timeoutMs = 15_000)
+        return if (r != null && r.ok) {
+            Op(true, httpCode = r.code, body = r.body)
+        } else {
+            Op(false, mapApiErrorMessage(ctx, r?.code ?: 0, r?.errorText() ?: ""), httpCode = r?.code ?: 0)
+        }
+    }
+
+    /** Softly restarts the core proxy via `/api/proxy/restart` without respawning the child process. */
+    fun restartProxy(): Op {
+        val r = call("POST", "/proxy/restart", JSONObject(), timeoutMs = 15_000)
+        return if (r != null && r.ok) {
+            Op(true, httpCode = r.code, body = r.body)
+        } else {
+            Op(false, mapApiErrorMessage(ctx, r?.code ?: 0, r?.errorText() ?: ""), httpCode = r?.code ?: 0)
+        }
+    }
+
     /** Triggers a core reconnect when underlying network changed (returns false if unsupported). */
     fun reconnect(): Op {
-        val r = call("POST", "/retry", JSONObject(), timeoutMs = 15_000)
-        if (r != null && r.ok) return Op(true)
-        val r2 = call("POST", "/proxy/restart", JSONObject(), timeoutMs = 15_000)
-        return if (r2 != null && r2.ok) Op(true) else Op(false, mapApiErrorMessage(ctx, r2?.code ?: r?.code ?: 0, r2?.errorText() ?: r?.errorText() ?: ""))
+        val retryOp = retryProxy()
+        if (retryOp.ok) return retryOp
+        return restartProxy()
     }
 
     /** The stored accounts in priority order, and the share of data (percent) after which the next one takes over. */

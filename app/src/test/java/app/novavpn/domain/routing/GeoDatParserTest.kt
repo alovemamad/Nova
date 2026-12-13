@@ -120,6 +120,16 @@ class GeoDatParserTest {
         assertNotNull(inspected)
         assertEquals(GeoResourceFormat.SINGBOX_SRS, inspected!!.format)
         assertTrue(inspected.sampleTags.contains("ir"))
+
+        val jsonErrorSpoof = File(tempFolder.root, "rate_limit.srs").apply {
+            writeText("""{"message":"API rate limit exceeded"}""")
+        }
+        assertNull(GeoDatParser.inspectFile(jsonErrorSpoof))
+
+        val gzipSpoof = File(tempFolder.root, "gzip.dat").apply {
+            writeBytes(byteArrayOf(0x1F, 0x8B.toByte(), 0x08, 0x00, 0x00, 0x00))
+        }
+        assertNull(GeoDatParser.inspectFile(gzipSpoof))
     }
 
     @Test

@@ -13,10 +13,10 @@
 package main
 
 import (
+	"bufio"
 	_ "embed"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -138,7 +138,31 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, v
 		stop <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		scanner := bufio.NewScanner(os.Stdin)
+		scanner.Buffer(make([]byte, 0, 64*1024), 64*1024)
+		for scanner.Scan() {
+			cmd := strings.TrimSpace(scanner.Text())
+			switch cmd {
+			case "NET 1":
+				if nc, ok := interface{}(d).(interface{ NetworkChanged(bool) }); ok {
+					nc.NetworkChanged(true)
+					logx.Info("fxcore: NET 1 -> NetworkChanged(true)")
+				}
+			case "NET 0":
+				if nc, ok := interface{}(d).(interface{ NetworkChanged(bool) }); ok {
+					nc.NetworkChanged(false)
+					logx.Info("fxcore: NET 0 -> NetworkChanged(false)")
+				}
+			case "RESTART":
+				// Daemon.Restart() may not exist in pinned core ref 1.0.22 (984fcea); type-assert to keep builds safe.
+				if rs, ok := interface{}(d).(interface{ Restart() }); ok {
+					logx.Info("fxcore: RESTART -> Daemon.Restart()")
+					rs.Restart()
+				}
+			default:
+				// Ignore unknown stdin commands so malformed lines do not kill the core.
+			}
+		}
 		stop <- struct{}{}
 	}()
 	go func() {

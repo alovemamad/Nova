@@ -71,6 +71,15 @@
         </service>
 
         <service
+            android:name="app.novavpn.service.NovaProxyForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local_proxy" />
+        </service>
+
+        <service
             android:name="app.novavpn.service.NovaTileService"
             android:exported="true"
             android:icon="@drawable/ic_vpn_key"

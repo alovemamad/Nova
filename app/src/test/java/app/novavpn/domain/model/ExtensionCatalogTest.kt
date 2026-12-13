@@ -102,4 +102,26 @@ class ExtensionCatalogTest {
         assertFalse(parsed.first { it.fileName == "geosite-youtube.srs" }.hasDirectRules)
         assertTrue(parsed.first { it.fileName == "geosite-youtube.srs" }.mirrorUrls.isNotEmpty())
     }
+
+    @Test
+    fun `parseJsDelivrFlatSrsJson accepts only srs files from jsDelivr flat structure`() {
+        val jsonPayload = """
+            {
+              "type": "gh",
+              "name": "Chocolate4U/Iran-sing-box-rules",
+              "version": "rule-set",
+              "files": [
+                {"name": "/geosite-ir.srs", "hash": "abc", "size": 1024},
+                {"name": "/geosite-twitch.srs", "hash": "def", "size": 2048},
+                {"name": "/legacy.db", "hash": "ghi", "size": 512},
+                {"name": "/README.md", "hash": "jkl", "size": 128}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = ExtensionCatalog.parseJsDelivrFlatSrsJson(jsonPayload)
+        assertEquals(2, parsed.size)
+        assertTrue(parsed.all { it.fileName.endsWith(".srs") })
+        assertTrue(parsed.any { it.fileName == "geosite-twitch.srs" && it.mirrorUrls.isNotEmpty() })
+    }
 }

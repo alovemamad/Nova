@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,7 @@ import app.novavpn.data.store.GeoResourceRepository
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.CompiledRuleDirection
 import app.novavpn.domain.model.ExtensionCatalog
+import app.novavpn.domain.model.GeoBatchUpdateProgress
 import app.novavpn.domain.model.GeoResourceFormat
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
@@ -85,6 +87,8 @@ private enum class GeoPreviewFilter { ALL, DIRECT, BLOCK }
 fun GeoResourcesDialog(
     resources: List<GeoResourceItem>,
     isUpdatingAll: Boolean,
+    batchProgress: GeoBatchUpdateProgress? = null,
+    updatingIds: Set<String> = emptySet(),
     unresolvedTags: List<String> = emptyList(),
     availableTags: List<String> = emptyList(),
     suggestIranDatPreset: Boolean = false,
@@ -111,13 +115,13 @@ fun GeoResourcesDialog(
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
     val addUrlFocus = remember { FocusRequester() }
-    var showUrlInputDialog by remember { mutableStateOf(false) }
-    var urlInput by remember { mutableStateOf("") }
-    var customNameInput by remember { mutableStateOf("") }
-    var urlValidationError by remember { mutableStateOf<String?>(null) }
+    var showUrlInputDialog by rememberSaveable { mutableStateOf(false) }
+    var urlInput by rememberSaveable { mutableStateOf("") }
+    var customNameInput by rememberSaveable { mutableStateOf("") }
+    var urlValidationError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var previewSearch by remember { mutableStateOf("") }
-    var previewFilter by remember { mutableStateOf(GeoPreviewFilter.ALL) }
+    var previewSearch by rememberSaveable { mutableStateOf("") }
+    var previewFilter by rememberSaveable { mutableStateOf(GeoPreviewFilter.ALL) }
 
     val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
 
@@ -236,7 +240,7 @@ fun GeoResourcesDialog(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         GlassCapsuleButton(
@@ -249,6 +253,27 @@ fun GeoResourcesDialog(
                             modifier = Modifier.testTag("geo_update_all_button")
                         )
                         if (isUpdatingAll) {
+                            if (batchProgress != null && batchProgress.totalCount > 0) {
+                                Text(
+                                    text = fmtDigits(
+                                        stringResource(
+                                            R.string.geo_batch_progress,
+                                            batchProgress.currentIndex,
+                                            batchProgress.totalCount,
+                                            batchProgress.currentName
+                                        )
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = look.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("geo_batch_progress_text")
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.dp,
@@ -460,6 +485,15 @@ fun GeoResourcesDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = look.textPrimary,
                                 modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            GlassCircleButton(
+                                icon = GlassIcons.Close,
+                                contentDescription = stringResource(R.string.geo_dismiss_error),
+                                size = 36.dp,
+                                tint = look.textSecondary,
+                                onClick = onClearError,
+                                modifier = Modifier.testTag("geo_error_dismiss_button")
                             )
                         }
                     }
@@ -767,15 +801,32 @@ fun GeoResourcesDialog(
                                 }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val itemUpdating = item.id in updatingIds || item.status == GeoResourceStatus.UPDATING
                                 if (item.sourceType == GeoSourceType.URL) {
-                                    GlassCircleButton(
-                                        icon = GlassIcons.Refresh,
-                                        contentDescription = stringResource(R.string.geo_refresh_single),
-                                        size = 44.dp,
-                                        tint = look.accent,
-                                        onClick = { onRefreshSingle(item.id) }
-                                    )
+                                    if (itemUpdating) {
+                                        Box(
+                                            modifier = Modifier.size(44.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                                color = look.accent
+                                            )
+                                        }
+                                    } else {
+                                        GlassCircleButton(
+                                            icon = GlassIcons.Refresh,
+                                            contentDescription = stringResource(R.string.geo_refresh_single),
+                                            size = 44.dp,
+                                            tint = look.accent,
+                                            onClick = { onRefreshSingle(item.id) }
+                                        )
+                                    }
                                 }
                                 GlassCircleButton(
                                     icon = GlassIcons.Trash,

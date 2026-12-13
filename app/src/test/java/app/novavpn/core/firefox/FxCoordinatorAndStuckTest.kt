@@ -118,4 +118,72 @@ class FxCoordinatorAndStuckTest {
         detector.evaluatePoll("US", isNetworkValidated = true, rxGrew = true)
         assertEquals(0, detector.autoRestartCount)
     }
+
+    @Test
+    fun `FirefoxStuckDetector pauses failure timer when network is unvalidated NET 0`() {
+        var now = 1_000L
+        val detector = FirefoxStuckDetector(
+            cooldownMs = 10_000L,
+            longFailureDurationMs = 600_000L,
+            nowMs = { now }
+        )
+        detector.onSessionReady()
+
+        // Validated failure starts failure window at t=1_000
+        val act1 = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(act1 is FirefoxStuckAction.RESTART_CHAIN_ONCE)
+
+        // Advance 20 minutes while offline (isNetworkValidated = false): must pause timer & emit OK
+        now += 1_200_000L
+        val offlineAct = detector.evaluatePoll("", isNetworkValidated = false, rxGrew = false)
+        assertTrue(offlineAct is FirefoxStuckAction.OK)
+        assertEquals(1, detector.autoRestartCount)
+
+        // Come back online right away: accumulated validated failure is near 0, NOT >= 10m!
+        val backOnline = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(backOnline is FirefoxStuckAction.RESTART_CHAIN_FRESH)
+        assertEquals(2, detector.autoRestartCount)
+    }
+
+    @Test
+    fun `FirefoxStuckDetector enforces 10s 30s 60s backoff and emits SOFT_ERROR_AFTER_LONG_FAILURE after 10 minutes`() {
+        var now = 1_000L
+        val detector = FirefoxStuckDetector(
+            cooldownMs = 10_000L,
+            longFailureDurationMs = 600_000L,
+            nowMs = { now }
+        )
+        detector.onSessionReady()
+
+        // #1 triggers immediately
+        val a1 = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(a1 is FirefoxStuckAction.RESTART_CHAIN_ONCE)
+
+        // Within 10s -> BACKOFF_WAIT
+        now += 5_000L
+        assertTrue(detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false) is FirefoxStuckAction.BACKOFF_WAIT)
+
+        // After 10s -> #2 RESTART_CHAIN_FRESH
+        now += 6_000L
+        val a2 = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(a2 is FirefoxStuckAction.RESTART_CHAIN_FRESH)
+
+        // Within 30s -> BACKOFF_WAIT
+        now += 20_000L
+        assertTrue(detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false) is FirefoxStuckAction.BACKOFF_WAIT)
+
+        // After 30s -> #3 RESTART_CHAIN_ROTATE
+        now += 11_000L
+        val a3 = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(a3 is FirefoxStuckAction.RESTART_CHAIN_ROTATE)
+
+        // Within 60s -> BACKOFF_WAIT
+        now += 50_000L
+        assertTrue(detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false) is FirefoxStuckAction.BACKOFF_WAIT)
+
+        // Advance past 10 minutes continuous validated failure -> SOFT_ERROR_AFTER_LONG_FAILURE
+        now += 520_000L
+        val softErr = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
+        assertTrue(softErr is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE)
+    }
 }

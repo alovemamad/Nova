@@ -61,11 +61,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -96,6 +99,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -135,6 +139,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tanh
@@ -271,6 +276,8 @@ fun Modifier.liquidGlass(
 
     if (renderLiveBlur && backdrop != null) {
         val tiltEnabled = look.prefs.motionHighlights
+        val blurRadius = if (look.prefs.material == app.novavpn.domain.model.GlassMaterial.CLEAR) 10.dp else 18.dp
+        val isTintedMat = look.prefs.material == app.novavpn.domain.model.GlassMaterial.TINTED
         return this
             .clip(shape)
             .drawBackdrop(
@@ -278,7 +285,7 @@ fun Modifier.liquidGlass(
                 shape = { shape },
                 effects = {
                     vibrancy()
-                    blur(14.dp.toPx())
+                    blur(blurRadius.toPx())
                     if (elevated && isGlassLensSupported()) {
                         lens(12.dp.toPx(), 22.dp.toPx())
                     }
@@ -298,6 +305,9 @@ fun Modifier.liquidGlass(
                 },
                 onDrawSurface = {
                     drawRect(baseSurface)
+                    if (isTintedMat && tintOverride == null) {
+                        drawRect(look.accent.copy(alpha = if (look.isDark) 0.08f else 0.06f))
+                    }
                     drawRect(
                         Brush.verticalGradient(
                             0f to Color.White.copy(alpha = if (look.isDark) 0.11f else 0.22f),
@@ -635,6 +645,10 @@ fun GlassSwitch(
 
     val dragWidth = with(density) { 20f.dp.toPx() }
     val animationScope = rememberCoroutineScope()
+    val currentChecked by rememberUpdatedState(checked)
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
+    val currentIsLtr by rememberUpdatedState(isLtr)
     var didDrag by remember { mutableStateOf(false) }
     var fraction by remember { mutableFloatStateOf(if (checked) 1f else 0f) }
 
@@ -646,30 +660,33 @@ fun GlassSwitch(
             visibilityThreshold = 0.001f,
             initialScale = 1f,
             pressedScale = 1.5f,
-            onDragStarted = {},
+            onDragStarted = { didDrag = false },
             onDragStopped = {
-                if (enabled && onCheckedChange != null) {
+                val cb = currentOnCheckedChange
+                if (currentEnabled && cb != null) {
                     if (didDrag) {
                         val newChecked = targetValue >= 0.5f
                         fraction = if (newChecked) 1f else 0f
-                        onCheckedChange(newChecked)
+                        cb(newChecked)
                         didDrag = false
                     } else {
-                        val newChecked = !checked
+                        val newChecked = !currentChecked
                         fraction = if (newChecked) 1f else 0f
-                        onCheckedChange(newChecked)
+                        cb(newChecked)
                     }
                 }
             },
             onDrag = { _, dragAmount ->
-                if (enabled && onCheckedChange != null) {
-                    if (!didDrag) {
-                        didDrag = dragAmount.x != 0f
+                if (currentEnabled && currentOnCheckedChange != null) {
+                    if (!didDrag && dragAmount.x != 0f) {
+                        didDrag = true
                     }
-                    val delta = dragAmount.x / dragWidth
-                    fraction =
-                        if (isLtr) (fraction + delta).fastCoerceIn(0f, 1f)
-                        else (fraction - delta).fastCoerceIn(0f, 1f)
+                    if (didDrag) {
+                        val delta = dragAmount.x / dragWidth
+                        fraction =
+                            if (currentIsLtr) (fraction + delta).fastCoerceIn(0f, 1f)
+                            else (fraction - delta).fastCoerceIn(0f, 1f)
+                    }
                 }
             }
         )
@@ -858,6 +875,7 @@ fun <T> GlassSegmented(
     val look = LocalGlassLook.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val touchSlop = LocalViewConfiguration.current.touchSlop
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val capsule = RoundedCornerShape(22.dp)
     val thumbShape = RoundedCornerShape(19.dp)
@@ -876,40 +894,88 @@ fun <T> GlassSegmented(
         val slotWidth = maxWidth / options.size
         val slotWidthPx = with(density) { slotWidth.toPx() }
 
+        val currentOptions by rememberUpdatedState(options)
+        val currentSelectedIdx by rememberUpdatedState(selectedIdx)
+        val currentOnSelect by rememberUpdatedState(onSelect)
+        val currentIsRtl by rememberUpdatedState(isRtl)
+        val currentSlotWidthPx by rememberUpdatedState(slotWidthPx)
+        val currentHaptic by rememberUpdatedState(haptic)
+
+        var lastDispatchedIdx by remember(options.size) { mutableIntStateOf(selectedIdx) }
+        SideEffect {
+            lastDispatchedIdx = selectedIdx
+        }
+
         var didDrag by remember { mutableStateOf(false) }
+        var downPosition by remember { mutableStateOf<Offset?>(null) }
+        var cumulativeDragPx by remember { mutableFloatStateOf(0f) }
+
         val dampedDragAnimation = remember(animationScope, options.size) {
             DampedDragAnimation(
                 animationScope = animationScope,
-                initialValue = selectedIdx.toFloat(),
+                initialValue = currentSelectedIdx.toFloat(),
                 valueRange = 0f..(options.size - 1).toFloat(),
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
                 pressedScale = 1.05f,
-                onDragStarted = {},
+                onDragStarted = { pos ->
+                    downPosition = pos
+                    didDrag = false
+                    cumulativeDragPx = 0f
+                },
                 onDragStopped = {
-                    if (didDrag) {
-                        val targetIdx = targetValue.roundToInt().coerceIn(0, options.size - 1)
-                        if (targetIdx != selectedIdx) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(options[targetIdx].first)
+                    val opts = currentOptions
+                    val targetIdx = if (didDrag) {
+                        targetValue.roundToInt().coerceIn(0, opts.lastIndex)
+                    } else {
+                        val wPx = currentSlotWidthPx
+                        val tapX = downPosition?.x
+                        if (tapX != null && wPx > 0f) {
+                            val rawSlot = (tapX / wPx).toInt().coerceIn(0, opts.lastIndex)
+                            if (currentIsRtl) (opts.lastIndex - rawSlot) else rawSlot
+                        } else {
+                            currentSelectedIdx
                         }
-                        animateToValue(targetIdx.toFloat())
-                        didDrag = false
                     }
+                    if (targetIdx != lastDispatchedIdx) {
+                        lastDispatchedIdx = targetIdx
+                        currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentOnSelect(opts[targetIdx].first)
+                    }
+                    animateToValue(targetIdx.toFloat())
+                    didDrag = false
+                    downPosition = null
+                    cumulativeDragPx = 0f
                 },
                 onDrag = { _, dragAmount ->
-                    didDrag = true
-                    val delta = (dragAmount.x / slotWidthPx) * if (isRtl) -1f else 1f
-                    updateValue((targetValue + delta).coerceIn(0f, (options.size - 1).toFloat()))
+                    val dist = hypot(dragAmount.x, dragAmount.y)
+                    if (dist <= 0f) return@DampedDragAnimation
+                    cumulativeDragPx += dist
+                    if (!didDrag && cumulativeDragPx > touchSlop) {
+                        didDrag = true
+                    }
+                    if (didDrag && currentSlotWidthPx > 0f) {
+                        val delta = (dragAmount.x / currentSlotWidthPx) * if (currentIsRtl) -1f else 1f
+                        updateValue((targetValue + delta).coerceIn(0f, (currentOptions.size - 1).toFloat()))
+                    }
                 }
             )
         }
 
         LaunchedEffect(selectedIdx) {
-            dampedDragAnimation.animateToValue(selectedIdx.toFloat())
+            val target = selectedIdx.toFloat()
+            if (abs(dampedDragAnimation.targetValue - target) > 0.01f) {
+                dampedDragAnimation.animateToValue(target)
+            }
         }
 
-        val thumbBrush = remember(look.isDark, look.accent, look.secondaryAccent, look.thumb) {
+        val thumbBrush = remember(
+            look.isDark,
+            look.accent,
+            look.secondaryAccent,
+            look.thumb,
+            look.prefs.material
+        ) {
             if (look.isDark) {
                 Brush.horizontalGradient(
                     listOf(look.accent.copy(alpha = 0.30f), look.secondaryAccent.copy(alpha = 0.24f))
@@ -999,7 +1065,8 @@ fun <T> GlassSegmented(
                             indication = null,
                             role = Role.Tab,
                             onClick = {
-                                if (!isSelected) {
+                                if (index != lastDispatchedIdx) {
+                                    lastDispatchedIdx = index
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(value)
                                     dampedDragAnimation.animateToValue(index.toFloat())

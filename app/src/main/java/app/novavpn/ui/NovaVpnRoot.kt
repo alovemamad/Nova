@@ -168,10 +168,14 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val batteryIgnored by viewModel.batteryOptimizationIgnored.collectAsStateWithLifecycle()
         val geoResources by viewModel.geoResources.collectAsStateWithLifecycle()
         val isUpdatingGeoResources by viewModel.isUpdatingGeoResources.collectAsStateWithLifecycle()
+        val geoBatchProgress by viewModel.geoBatchProgress.collectAsStateWithLifecycle()
+        val updatingGeoIds by viewModel.updatingGeoIds.collectAsStateWithLifecycle()
         val geoDiagnostics by viewModel.geoDiagnostics.collectAsStateWithLifecycle()
         val unresolvedGeoTags by viewModel.unresolvedGeoTags.collectAsStateWithLifecycle()
         val geoActionError by viewModel.geoActionError.collectAsStateWithLifecycle()
         val installingExtensionIds by viewModel.installingExtensionIds.collectAsStateWithLifecycle()
+        val isInstallingRecommendedPack by viewModel.isInstallingRecommendedPack.collectAsStateWithLifecycle()
+        val isInstallingCustomExtension by viewModel.isInstallingCustomExtension.collectAsStateWithLifecycle()
         val discoveredExtensions by viewModel.discoveredExtensions.collectAsStateWithLifecycle()
         val isRefreshingExtensionsCatalog by viewModel.isRefreshingExtensionsCatalog.collectAsStateWithLifecycle()
         val compiledGeoPreview by viewModel.compiledGeoPreview.collectAsStateWithLifecycle()
@@ -725,6 +729,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         batteryOptimizationIgnored = batteryIgnored,
                                                         geoResources = geoResources,
                                                         isUpdatingGeoResources = isUpdatingGeoResources,
+                                                        geoBatchProgress = geoBatchProgress,
+                                                        updatingGeoIds = updatingGeoIds,
                                                         unresolvedGeoTags = unresolvedGeoTags,
                                                         geoDiagnostics = geoDiagnostics,
                                                         geoActionError = geoActionError,
@@ -769,6 +775,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         settings = settings,
                                                         geoResources = geoResources,
                                                         installingIds = installingExtensionIds,
+                                                        isInstallingRecommendedPack = isInstallingRecommendedPack,
+                                                        isInstallingCustomUrl = isInstallingCustomExtension,
                                                         discoveredPlugins = discoveredExtensions,
                                                         isRefreshingCatalog = isRefreshingExtensionsCatalog,
                                                         onRefreshCatalog = { viewModel.refreshExtensionsCatalog() },

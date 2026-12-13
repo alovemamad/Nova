@@ -23,6 +23,9 @@ class NetworkLinkTracker(
     private var pendingDownReason: String? = null
     private var pendingDownSinceMs: Long? = null
 
+    val isCurrentlyDown: Boolean
+        get() = isDown
+
     fun onCapabilities(
         handle: Long?,
         validated: Boolean,

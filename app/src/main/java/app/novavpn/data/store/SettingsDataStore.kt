@@ -21,6 +21,7 @@ import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.validation.InputValidators
+import app.novavpn.ui.glass.WallpaperCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -151,6 +152,13 @@ object SettingsMigrator {
                 version < 15 && decoded.sniFallbackList == oldV14DefaultFallback -> VpnProfile.DEFAULT_SNI_FALLBACK_LIST
                 else -> decoded.sniFallbackList
             }
+            val sanitizedGlass = if (decoded.glass.wallpaperImage.isNotBlank() &&
+                !WallpaperCatalog.isValidUserWallpaperId(decoded.glass.wallpaperImage)
+            ) {
+                decoded.glass.copy(wallpaperImage = "")
+            } else {
+                decoded.glass
+            }
             if (version < AppSettings.CURRENT_SCHEMA_VERSION) {
                 val safeSocks = if (decoded.localSocksPort in 1024..65535) decoded.localSocksPort else 10808
                 val safeHttp = if (decoded.localHttpPort in 1024..65535 && decoded.localHttpPort != safeSocks) {
@@ -169,14 +177,15 @@ object SettingsMigrator {
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
                     autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
                     glass = if (version < 10) {
-                        decoded.glass.copy(connectControl = GlassConnectControl.ZED_GLASS)
+                        sanitizedGlass.copy(connectControl = GlassConnectControl.ZED_GLASS)
                     } else {
-                        decoded.glass
+                        sanitizedGlass
                     }
                 )
             } else {
                 decoded.copy(
-                    sniFallbackList = migratedSniFallback
+                    sniFallbackList = migratedSniFallback,
+                    glass = sanitizedGlass
                 )
             }
         }.getOrElse {
@@ -310,11 +319,19 @@ object SettingsMigrator {
             settings = settings.copy(activeProfileId = restoredActive)
         }
 
+        val rawWallpaperImage = runCatching {
+            val obj = if (rawSettingsJson.isNullOrBlank()) null else json.parseToJsonElement(rawSettingsJson) as? JsonObject
+            val glassObj = obj?.get("glass") as? JsonObject
+            glassObj?.get("wallpaperImage")?.jsonPrimitive?.contentOrNull.orEmpty()
+        }.getOrDefault("")
+        val wallpaperImageReset = rawWallpaperImage != settings.glass.wallpaperImage
+
         val changed = rawSettingsJson.isNullOrBlank() ||
             hints.schemaVersion < AppSettings.CURRENT_SCHEMA_VERSION ||
             hints.hasScanArtifacts ||
             profileOutcome.removedFirefoxProfiles ||
-            !activeStillPresent
+            !activeStillPresent ||
+            wallpaperImageReset
 
         return CombinedMigrationResult(
             settings = settings.copy(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION),
@@ -801,9 +818,17 @@ class SettingsRepository(
                 } else {
                     validProfiles.first().id
                 }
+                val cleanGlass = if (payload.settings.glass.wallpaperImage.isNotBlank() &&
+                    !WallpaperCatalog.isValidUserWallpaperId(payload.settings.glass.wallpaperImage)
+                ) {
+                    payload.settings.glass.copy(wallpaperImage = "")
+                } else {
+                    payload.settings.glass
+                }
                 val cleanSettings = payload.settings.copy(
                     schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION,
                     activeProfileId = activeId,
+                    glass = cleanGlass,
                     wasVpnActiveBeforeKill = false,
                     wasFirefoxActiveBeforeKill = false
                 )

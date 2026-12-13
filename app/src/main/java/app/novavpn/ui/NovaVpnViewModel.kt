@@ -50,7 +50,9 @@ import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.ExtensionCatalog
 import app.novavpn.domain.model.ExtensionPlugin
 import app.novavpn.domain.model.FirefoxSettings
+import app.novavpn.domain.model.GeoBatchUpdateProgress
 import app.novavpn.domain.model.GeoResourceItem
+import app.novavpn.domain.model.GeoResourceStatus
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
 import app.novavpn.domain.model.RouteChain
@@ -148,6 +150,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     val geoResources: StateFlow<List<GeoResourceItem>> = geoResourceRepo.resources
     val isUpdatingGeoResources: StateFlow<Boolean> = geoResourceRepo.isUpdatingAll
+    val geoBatchProgress: StateFlow<GeoBatchUpdateProgress?> = geoResourceRepo.batchUpdateProgress
     val geoDiagnostics: StateFlow<GeoDiagnosticsState> = combine(
         geoResources,
         profiles,
@@ -197,8 +200,19 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _geoActionError = MutableStateFlow<String?>(null)
     val geoActionError: StateFlow<String?> = _geoActionError.asStateFlow()
 
+    private val _updatingGeoIds = MutableStateFlow<Set<String>>(emptySet())
+    val updatingGeoIds: StateFlow<Set<String>> = _updatingGeoIds.asStateFlow()
+
+    private val _deletingGeoIds = MutableStateFlow<Set<String>>(emptySet())
+
     private val _installingExtensionIds = MutableStateFlow<Set<String>>(emptySet())
     val installingExtensionIds: StateFlow<Set<String>> = _installingExtensionIds.asStateFlow()
+
+    private val _isInstallingRecommendedPack = MutableStateFlow(false)
+    val isInstallingRecommendedPack: StateFlow<Boolean> = _isInstallingRecommendedPack.asStateFlow()
+
+    private val _isInstallingCustomExtension = MutableStateFlow(false)
+    val isInstallingCustomExtension: StateFlow<Boolean> = _isInstallingCustomExtension.asStateFlow()
 
     private val _discoveredExtensions = MutableStateFlow<List<ExtensionPlugin>>(emptyList())
     val discoveredExtensions: StateFlow<List<ExtensionPlugin>> = _discoveredExtensions.asStateFlow()
@@ -265,6 +279,17 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             refreshBatteryOptimizationState()
         }
         viewModelScope.launch(startupExceptionHandler) {
+            val cachedCatalog = geoResourceRepo.loadCachedChocolate4uSrsCatalog()
+            if (cachedCatalog.isNotEmpty()) {
+                val existingFiles = ExtensionCatalog.plugins
+                    .map { it.fileName.lowercase(Locale.US) }
+                    .toSet()
+                _discoveredExtensions.value = cachedCatalog.filterNot {
+                    it.fileName.lowercase(Locale.US) in existingFiles
+                }
+            }
+        }
+        viewModelScope.launch(startupExceptionHandler) {
             vpnController.userNotices.collect { notice ->
                 _uiMessage.value = notice
             }
@@ -320,18 +345,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     fun completeOnboarding() {
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(onboardingCompleted = true) }
-        }
-    }
-
-    fun markTourCompleted() {
-        viewModelScope.launch {
-            settingsRepo.updateSettings { it.copy(tourCompleted = true) }
-        }
-    }
-
-    fun replayTour() {
-        viewModelScope.launch {
-            settingsRepo.updateSettings { it.copy(tourCompleted = false) }
         }
     }
 
@@ -781,17 +794,24 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshGeoResource(id: String) {
+        if (id in _updatingGeoIds.value) return
+        if (geoResourceRepo.resources.value.any { it.id == id && it.status == GeoResourceStatus.UPDATING }) return
         viewModelScope.launch {
+            _updatingGeoIds.value = _updatingGeoIds.value + id
             _geoActionError.value = null
-            val (port, auth) = activeProxyForDownloads()
-            geoResourceRepo.updateSingleUrlResource(id, socksPort = port, proxyAuth = auth)
-                .onSuccess { item ->
-                    _uiMessage.value = "Updated ${item.name}"
-                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
-                }
-                .onFailure { err ->
-                    _geoActionError.value = err.message ?: "Update failed"
-                }
+            try {
+                val (port, auth) = activeProxyForDownloads()
+                geoResourceRepo.updateSingleUrlResource(id, socksPort = port, proxyAuth = auth)
+                    .onSuccess { item ->
+                        _uiMessage.value = "Updated ${item.name}"
+                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    }
+                    .onFailure { err ->
+                        _geoActionError.value = err.message ?: "Update failed"
+                    }
+            } finally {
+                _updatingGeoIds.value = _updatingGeoIds.value - id
+            }
         }
     }
 
@@ -821,10 +841,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteGeoResource(id: String) {
+        if (id in _deletingGeoIds.value) return
         viewModelScope.launch {
+            _deletingGeoIds.value = _deletingGeoIds.value + id
             _geoActionError.value = null
-            geoResourceRepo.deleteResource(id)
-            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+            try {
+                geoResourceRepo.deleteResource(id)
+                reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+            } finally {
+                _deletingGeoIds.value = _deletingGeoIds.value - id
+            }
         }
     }
 
@@ -858,6 +884,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun installCustomExtensionUrl(rawUrl: String) {
+        if (_isInstallingCustomExtension.value) return
         val trimmed = rawUrl.trim()
         if (!trimmed.startsWith("https://", ignoreCase = true)) {
             val msg = appCtx.getString(R.string.ext_custom_url_https_only)
@@ -866,18 +893,23 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
+            _isInstallingCustomExtension.value = true
             _geoActionError.value = null
-            val (port, auth) = activeProxyForDownloads()
-            geoResourceRepo.addFromUrl(trimmed, socksPort = port, proxyAuth = auth)
-                .onSuccess { item ->
-                    _uiMessage.value = appCtx.getString(R.string.ext_install_success, item.name)
-                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
-                }
-                .onFailure { err ->
-                    val msg = err.message ?: appCtx.getString(R.string.ext_install_failed)
-                    _geoActionError.value = msg
-                    _uiMessage.value = msg
-                }
+            try {
+                val (port, auth) = activeProxyForDownloads()
+                geoResourceRepo.addFromUrl(trimmed, socksPort = port, proxyAuth = auth)
+                    .onSuccess { item ->
+                        _uiMessage.value = appCtx.getString(R.string.ext_install_success, item.name)
+                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    }
+                    .onFailure { err ->
+                        val msg = err.message ?: appCtx.getString(R.string.ext_install_failed)
+                        _geoActionError.value = msg
+                        _uiMessage.value = msg
+                    }
+            } finally {
+                _isInstallingCustomExtension.value = false
+            }
         }
     }
 
@@ -887,17 +919,30 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             _isRefreshingExtensionsCatalog.value = true
             try {
                 val (port, auth) = activeProxyForDownloads()
-                geoResourceRepo.fetchChocolate4uSrsCatalog(socksPort = port, proxyAuth = auth)
+                val existingFiles = ExtensionCatalog.plugins
+                    .map { it.fileName.lowercase(Locale.US) }
+                    .toSet()
+                geoResourceRepo.fetchChocolate4uSrsCatalog(
+                    socksPort = port,
+                    proxyAuth = auth,
+                    forceRefresh = true
+                )
                     .onSuccess { fetched ->
-                        val existingFiles = ExtensionCatalog.plugins
-                            .map { it.fileName.lowercase(Locale.US) }
-                            .toSet()
                         val extra = fetched.filterNot { it.fileName.lowercase(Locale.US) in existingFiles }
                         _discoveredExtensions.value = extra
                         _uiMessage.value = appCtx.getString(R.string.ext_catalog_refreshed, fetched.size)
                     }
                     .onFailure { err ->
-                        _uiMessage.value = err.message ?: appCtx.getString(R.string.ext_install_failed)
+                        LogRepository.w(
+                            "GeoResources",
+                            "Catalog refresh unavailable (${err.message}); silently using built-in/cached catalog"
+                        )
+                        val fallback = geoResourceRepo.loadCachedChocolate4uSrsCatalog(allowExpired = true)
+                        if (fallback.isNotEmpty()) {
+                            _discoveredExtensions.value = fallback.filterNot {
+                                it.fileName.lowercase(Locale.US) in existingFiles
+                            }
+                        }
                     }
             } finally {
                 _isRefreshingExtensionsCatalog.value = false
@@ -906,39 +951,45 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun installRecommendedExtensions(plugins: List<ExtensionPlugin>) {
-        if (plugins.isEmpty()) return
+        if (plugins.isEmpty() || _isInstallingRecommendedPack.value) return
         viewModelScope.launch {
+            _isInstallingRecommendedPack.value = true
             _geoActionError.value = null
+            val pendingIds = plugins.map { it.id }
+            _installingExtensionIds.value = _installingExtensionIds.value + pendingIds
             var installedCount = 0
             var failedCount = 0
-            val (port, auth) = activeProxyForDownloads()
-            for (plugin in plugins) {
-                if (plugin.id in _installingExtensionIds.value) continue
-                _installingExtensionIds.value = _installingExtensionIds.value + plugin.id
-                try {
-                    val candidateUrls = listOf(plugin.downloadUrl) + plugin.mirrorUrls
-                    val res = geoResourceRepo.addFromUrlWithMirrors(
-                        urls = candidateUrls,
-                        customName = plugin.fileName,
-                        socksPort = port,
-                        proxyAuth = auth
-                    )
-                    if (res.isSuccess) {
-                        installedCount++
-                    } else {
-                        failedCount++
+            try {
+                val (port, auth) = activeProxyForDownloads()
+                for (plugin in plugins) {
+                    try {
+                        val candidateUrls = listOf(plugin.downloadUrl) + plugin.mirrorUrls
+                        val res = geoResourceRepo.addFromUrlWithMirrors(
+                            urls = candidateUrls,
+                            customName = plugin.fileName,
+                            socksPort = port,
+                            proxyAuth = auth
+                        )
+                        if (res.isSuccess) {
+                            installedCount++
+                        } else {
+                            failedCount++
+                        }
+                    } finally {
+                        _installingExtensionIds.value = _installingExtensionIds.value - plugin.id
                     }
-                } finally {
-                    _installingExtensionIds.value = _installingExtensionIds.value - plugin.id
                 }
-            }
-            if (installedCount > 0) {
-                reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
-            }
-            _uiMessage.value = if (failedCount == 0) {
-                appCtx.getString(R.string.ext_pack_done, installedCount)
-            } else {
-                appCtx.getString(R.string.ext_pack_partial, installedCount, failedCount)
+                if (installedCount > 0) {
+                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                }
+                _uiMessage.value = if (failedCount == 0) {
+                    appCtx.getString(R.string.ext_pack_done, installedCount)
+                } else {
+                    appCtx.getString(R.string.ext_pack_partial, installedCount, failedCount)
+                }
+            } finally {
+                _installingExtensionIds.value = _installingExtensionIds.value - pendingIds.toSet()
+                _isInstallingRecommendedPack.value = false
             }
         }
     }

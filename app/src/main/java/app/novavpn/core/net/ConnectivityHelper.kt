@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.telephony.TelephonyManager
 import app.novavpn.domain.model.AppSettings
 import java.net.Inet4Address
@@ -18,6 +19,22 @@ import java.net.NetworkInterface
  * false network-switch reconnect loops.
  */
 object ConnectivityHelper {
+
+    fun isNotSuspended(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        } else {
+            true
+        }
+    }
+
+    fun isPhysicalValidatedAndNotSuspended(cm: ConnectivityManager?): Boolean {
+        val caps = underlyingNetworkCapabilities(cm) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            isNotSuspended(caps)
+    }
 
     fun isVpnNetwork(cm: ConnectivityManager?, network: Network?): Boolean {
         if (cm == null || network == null) return false

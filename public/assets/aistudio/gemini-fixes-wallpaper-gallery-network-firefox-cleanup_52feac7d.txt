@@ -1,0 +1,97 @@
+نقش تو: مهندس ارشد Android (Kotlin / Jetpack Compose) روی پروژهٔ Nova VPN (ریپو alovemamad/Nova، شاخهٔ main، نسخه ~v2.0.17). این پرامپت چند کار مستقل دارد. همه را انجام بده.
+
+══════════ قوانین ثابت (برای همهٔ بخش‌ها) ══════════
+1. متن UI و Release notes فارسی؛ اصطلاحات فنی انگلیسی (VPN, DNS, Psiphon, MASQUE, Firefox, …). عبارت «غیررسمی / وابسته به Mozilla نیست» حفظ شود.
+2. تو Gradle/CI اجرا نمی‌کنی و نمی‌توانی فایل پاک کنی. پس: هر فایلی که تغییر می‌کند را **کامل** (نه diff، نه «بقیه بدون تغییر») خروجی بده. فایل‌هایی که باید حذف شوند را در انتها در بخش «FILES TO DELETE» فهرست کن؛ ولی کد باید هم قبل و هم بعد از حذف آن‌ها کامپایل شود (هیچ ارجاعی به آن‌ها نماند).
+3. هیچ declaration سطح‌بالا (class / object / fun / val / typealias) تکراری در یک package نساز. قبل از افزودن نام جدید، در پروژه جست‌وجو کن که وجود ندارد (یک بار CI به‌خاطر همین شکست خورد).
+4. هیچ متن لایسنس را از حافظه ننویس. چیزی در public/assets/aistudio/ اضافه نکن.
+5. هر string جدید: هم values/strings.xml و هم values-fa/strings.xml. هر string حذف‌شده: از هر دو فایل (فقط اگر هیچ ارجاعی در کد/XML/تست ندارد).
+6. تو می‌توانی تصویر/آیکن/طراحی را خودت بسازی؛ فقط هر فایلی که در XML ارجاع می‌دهی را تحویل بده.
+7. اگر خروجی‌ات نصفه ماند، صریح بنویس تا کجا رسیدی و کدام فایل‌ها مانده.
+
+══════════ بخش ۱ — حذف دو گزینه از تنظیمات ══════════
+الف) در `ui/settings/SettingsScreen.kt` ردیف «نمایش مجدد راهنمای برنامه» (`settings_replay_tour`, `settings_replay_tour_desc`, testTag `settings_replay_tour_row`) را کامل حذف کن، به‌همراه پارامتر `onReplayTour` از امضای تابع و همهٔ call-siteها (NovaVpnRoot و …). `NovaVpnViewModel.replayTour()` را فقط اگر هیچ مصرف‌کنندهٔ دیگری ندارد حذف کن. بررسی کن آیا `TourOverlay.kt` و `settings.tourCompleted` اصلاً جایی نمایش داده می‌شوند. اگر کد مرده‌اند، در گزارش بیاور (فایل مرده → در FILES TO DELETE اگر هیچ ارجاعی نماند). فیلد `tourCompleted` را از مدل **حذف نکن** (سازگاری با DataStore/Backup قدیمی).
+ب) ردیف «نوع دستگاه» (`about_device_type`، `deviceTypeLabel`، آیکن `GlassIcons.Dock`) را از بخش About حذف کن. importهای بلااستفاده (مثلاً `DevicePlatform` اگر دیگر در این فایل لازم نیست) و stringهای بلااستفاده را پاک کن. ردیف نسخه/ABI/موتورها بماند.
+
+══════════ بخش ۲ — حذف عکس‌های داخل برنامه + انتخاب پس‌زمینه از گالری ══════════
+وضعیت فعلی: ۶ عکس در `app/src/main/assets/wallpapers/` (01..06.webp)؛ `WallpaperCatalog` (ui/glass/WallpaperImages.kt) آن‌ها را از assets کشف می‌کند؛ `GlassPrefs.wallpaperImage` شناسهٔ عکس و `wallpaperSyncTheme` همگام‌سازی رنگ است؛ `NovaTheme` پالت را با `loadWallpaperSamplePixels` + `computeWallpaperPalette` + `WallpaperPaletteCache` استخراج می‌کند؛ `GlassChrome` عکس را با `loadWallpaper` می‌کشد؛ `SettingsScreen` یک LazyRow از thumbnailها دارد (حدود خطوط ۷۲۲–۸۴۰) و یک سوییچ sync (خط ~۹۰۰).
+
+هدف: **همهٔ عکس‌های bundled حذف شوند** و کاربر پس‌زمینه را از گالری خودش انتخاب کند؛ **همهٔ قابلیت‌های فعلی حفظ شود**: استخراج پالت، همگام‌سازی accent/secondary، scrim و خوانایی WCAG (`WallpaperLegibility`)، کراس‌فید، LRU cache، سوییچ «همگام‌سازی رنگ با عکس»، override دستی accent، reduceTransparency، حالت TV.
+
+پیاده‌سازی:
+1. Picker: `ActivityResultContracts.PickVisualMedia` با `ImageOnly` (بدون permission). روی TV اگر picker موجود نبود، دکمه غیرفعال/مخفی شود (بدون crash). از `GetContent("image/*")` به‌عنوان fallback استفاده کن.
+2. بلافاصله بعد از انتخاب، در `Dispatchers.IO` تصویر را به حافظهٔ خصوصی برنامه کپی کن: `filesDir/wallpapers/user_<epochMillis>.webp` (WEBP lossy کیفیت ~۸۵؛ روی API<30 از `Bitmap.CompressFormat.WEBP` و روی ۳۰+ از `WEBP_LOSSY`). قبل از ذخیره: decode OOM-safe با `inSampleSize` + `inJustDecodeBounds`، اعمال جهت EXIF (`ExifInterface`)، و کوچک‌کردن به حداکثر ضلع بلند ۱۶۰۰px. سقف حجم ورودی ۳۰MB؛ خطا → Toast/Snackbar با string فارسی. هرگز URI اصلی را نگه نداری (permission پایدار لازم نشود).
+3. شناسه: `wallpaperImage = "user:<fileName>"` (مثلاً `user:user_1734090000000.webp`). نام یکتا باعث می‌شود cache تصویر و `WallpaperPaletteCache` خودکار invalidate شوند؛ فایل قبلی کاربر هنگام جایگزینی/حذف پاک شود. حداکثر ۸ عکس ذخیره‌شده؛ نهمی قدیمی‌ترین را حذف می‌کند.
+4. بازنویسی `WallpaperCatalog`: به‌جای `assets.list`، پوشهٔ `filesDir/wallpapers` را بخواند؛ `listIds()`، `resolveFile(id)`؛ مسیر ایمن (جلوگیری از path traversal: فقط نام فایل ساده، regex `^user_\d+\.webp$`). decodeها (`loadWallpaper`, `loadWallpaperThumbnail`, `loadWallpaperSamplePixels`) از File بخوانند. API عمومی فعلی (امضاها) تا حد ممکن حفظ شود تا call-siteها نشکنند.
+5. Migration: اگر `wallpaperImage` یکی از شناسه‌های قدیمی bundled است (بدون پیشوند `user:`، مثل `01`…`06`) → در بارگذاری تنظیمات به `""` برگردان (بدون crash، بدون پاک‌شدن بقیهٔ prefs). `SettingsDataStore` را ببین و از مکانیزم version/migration فعلی استفاده کن. یک unit test برایش بنویس.
+6. UI تنظیمات (بخش پس‌زمینه): یک ردیف «انتخاب از گالری» (آیکن مناسب)، LazyRow از thumbnailهای عکس‌های ذخیره‌شده با دایرهٔ انتخاب‌شده، یک آیتم «بدون عکس» (همان gradient پیش‌فرض)، و دکمهٔ حذف روی عکس انتخاب‌شده (با تأیید). سوییچ همگام‌سازی رنگ فقط وقتی عکس انتخاب‌شده نمایش داده شود. وقتی عکس تازه انتخاب می‌شود `wallpaperSyncTheme` همان مقدار قبلی را نگه دارد.
+7. پوشهٔ assets/wallpapers و `WallpaperImages.kt` قدیمی: فایل‌های `01..06.webp` را در FILES TO DELETE بیاور. از `build.gradle.kts` هر ارجاع به آن‌ها (اگر هست) پاک شود.
+8. تست‌ها: `WallpaperAdaptiveThemeTest` و `GlassThemeTest` (که نام «all wallpapers» دارد) را مطابق API جدید به‌روز کن؛ کمینه: sanitization شناسه، migration شناسهٔ قدیمی، و محاسبهٔ inSampleSize.
+9. قبل از انتخاب‌شدن: اگر عکس بسیار روشن/تاریک بود، منطق scrim/WCAG فعلی بدون تغییر کار کند (آن را دست نزن مگر برای تطبیق ورودی).
+
+══════════ بخش ۳ — باگ «جنس شیشه»: تغییر حالت باید با یک کلیک اعمال شود ══════════
+علامت: در تنظیمات، بخش جنس شیشه (`GlassSegmented` با `GlassMaterial.CLEAR/TINTED`، SettingsScreen ~خط ۶۹۸) با یک کلیک چیزی عوض نمی‌شود؛ کلیک دوم لازم است.
+مظنون‌ها (همه را بررسی و اصلاح کن، حدس نزن؛ ریشه را در توضیح کوتاهی بنویس):
+- `GlassSegmented` در `ui/glass/GlassKit.kt` (~خط ۸۴۹): `DampedDragAnimation` داخل `remember(animationScope, options.size)` ساخته می‌شود، پس lambdaهای `onDragStopped`/`onDrag` مقدار **کهنهٔ** `selectedIdx` و `onSelect` را capture می‌کنند. با `rememberUpdatedState` برای `selectedIdx`, `onSelect`, `options`, `isRtl`, `slotWidthPx` درستش کن.
+- `Row` با `dampedDragAnimation.modifier` (`inspectDragGestures` در LiquidDragGestures.kt) روی کل ردیف pointerInput دارد و همزمان هر آیتم `selectable(onClick)` دارد. بررسی کن اولین tap (down → press animation → up) توسط pointerInput بلعیده یا با `awaitFirstDown` دوگانه (Initial سپس Main) به تأخیر نمی‌افتد. راه‌حل مطمئن: تشخیص tap را در همان gesture انجام بده — اگر pointer بدون drag بالا آمد، index زیر انگشت را از `position.x / slotWidthPx` (با لحاظ RTL) حساب کن و `onSelect` را فوراً صدا بزن؛ و `selectable.onClick` را هم نگه دار ولی طوری که دوبار اجرا نشود.
+- گارد `if (!isSelected)` داخل onClick با `selected` کهنه.
+- `animateToValue` داخل `mutatorMutex.mutate` و `LaunchedEffect(selectedIdx)` ممکن است با هم رقابت کنند؛ مطمئن شو thumb همیشه به selectedIdx واقعی همگرا می‌شود.
+- حتی اگر selection درست ثبت شود، اثر مادی کم‌رنگ است: `computeGlassLook` فقط `moduleSurface/cardSurface` را عوض می‌کند. بررسی کن همهٔ مصرف‌کننده‌های `look`، `remember`هایی با کلید ناقص (که `material` یا `look` را شامل نمی‌شوند) و `GlassChrome`/backdrop cacheها با تغییر `material` دوباره محاسبه می‌شوند. در صورت لزوم تفاوت بصری Clear و Tinted را واضح‌تر کن (alpha سطح‌ها، blur/tint)، بدون بر هم زدن تست‌های contrast.
+- همین منطق در ۱۴ استفادهٔ دیگر `GlassSegmented` (زبان، ارقام، …) صدق می‌کند؛ بعد از اصلاح باید همه با یک tap کار کنند. روی TV (focus + enter) هم کار کند.
+یک unit/Compose test کوچک برای «یک tap → onSelect دقیقاً یک بار با مقدار درست» اضافه کن اگر زیرساختش در پروژه هست.
+
+══════════ بخش ۴ — حالت عادی (Psiphon / MASQUE / Aether): بعد از قطع/وصل‌شدن شبکه یا تماس، اینترنت برنمی‌گردد مگر VPN را خاموش کنم ══════════
+این باگ هنوز هست. دلیل پیدا شده: در commit قبلی `NetworkLinkTracker` (core/reconnect) ساخته شد ولی **فقط** در `FirefoxPhysicalNetworkObserver` استفاده شده. مسیر عادی در `service/NovaVpnService.kt` (`registerDefaultPhysicalNetworkCallback` ~خط ۲۱۶۷، `scheduleDebouncedNetworkAvailable` ~خط ۲۲۸۴) اصلاً از آن استفاده نمی‌کند، و `NetworkIdentityPolicy.onNetworkEvaluated` (AutoHealWatchdog.kt ~۴۴۷) برای «همان شبکه، همان handle» NoOp برمی‌گرداند و هیچ‌جا `NET_CAPABILITY_NOT_SUSPENDED` را نمی‌خواند. پس وقتی داده (mobile data) هنگام تماس suspend می‌شود و بعد برمی‌گردد، handle عوض نشده، هیچ reconnect رخ نمی‌دهد، TUN ترافیک را black-hole می‌کند.
+انجام بده:
+1. یک `NetworkLinkTracker` در `NovaVpnService` (یا کلاس جدید کوچک `PhysicalLinkWatcher`) نگه دار و در هر دو callback (`onAvailable`, `onCapabilitiesChanged`) و `onLost` تغذیه کن (فقط شبکه‌های non-VPN با INTERNET). `notSuspended` را روشن بنویس: `API>=28 ? caps.hasCapability(NOT_SUSPENDED) : true` (عبارت فعلی `!x.not()` در FirefoxSessionMonitor گیج‌کننده است؛ آن را هم ساده کن).
+2. وقتی `LinkRecovered` آمد و state ∈ {CONNECTED, RECONNECTING, RECOVERING}: سریع reconnect کن (`executeFreshScanReconnect(useFreshScan=false, keepTunOpen=settings.keepTunOnReconnect, forceFreshStart=false)`) و از `NetworkIdentityPolicy` NoOp عبور کن. اگر reconnect قبلی در جریان است (`isAutomaticRestartInFlight`) دوبار شروع نکن. لاگ با tag `NetEvent` بزن: `LinkDown(reason)`, `LinkRecovered(downForMs, reason)`.
+3. در مدت `LinkDown` (SUSPENDED/UNVALIDATED/LOST) شکست‌های probe/route را به‌حساب «شکست مسیر» نگذار (LearnedComboPolicy / demote / SmartAutoScorer آلوده نشود) و نگذار watchdog هسته را بی‌دلیل kill/rotate کند.
+4. Safety net: اگر state=CONNECTED ولی TUN حدود ۲۵ ثانیه rx=0 داشت در حالی‌که شبکهٔ فیزیکی validated و not-suspended است، یک بار reconnect سریع انجام بده (با backoff و سقف ۳ بار در ۵ دقیقه). این برای حالت‌هایی است که callback سیستم هیچ رویدادی نمی‌دهد.
+5. به‌روزرسانی `setUnderlyingNetworks` هنگام recovery (همان `refreshUnderlyingNetworks`) حتماً قبل از reconnect انجام شود.
+6. Unit test برای `NetworkLinkTracker` (suspend→recover، handle change، debounce) اگر قبلاً نیست؛ و تست منطق «NoOp عبور داده می‌شود وقتی LinkRecovered».
+
+══════════ بخش ۵ — Firefox بعد از چند دقیقه یهو کامل قطع می‌شود ══════════
+ریپوی سازنده: github.com/armanlife/arman-vpn-client (هستهٔ Nova با `fxcore/main.go` روی آن ساخته می‌شود؛ ref فعلی CI = `984fcea` یعنی 1.0.22). با خواندن مستندات سازنده (core/doc/SESSIONS.md، core/mobile/mobile.go، app/android/.../CoreService.kt) این‌ها معلوم شد:
+(1) در اندروید خود هسته شبکه را نمی‌تواند ببیند (`watchNetwork` روی `GOOS=android` برنمی‌گردد و می‌گوید: «The phone reports its own (NetworkChanged)»). برنامهٔ رسمی سازنده با `NetworkCallback` وضعیت شبکه را به هسته با `Mobile.networkChanged(true/false)` می‌دهد. **fxcore در Nova هرگز این را صدا نمی‌زند.** نتیجه: وقتی شبکه چند لحظه می‌پرد، هسته fail را «خطای سرور/Guardian» حساب می‌کند، با backoff (۱۰ث، ۳۰ث، ۱دقیقه، ۲دقیقه) و server-failover ادامه می‌دهد و عملاً دقایقی قطع می‌ماند؛ در حالی‌که با `Daemon.NetworkChanged(up)` هسته فوراً session جدید روی شبکهٔ جدید باز می‌کند و در حال نبود شبکه rebuild بی‌خود نمی‌کند.
+(2) سازنده در لایهٔ UI یک «Restart» دارد که هسته را از صفر راه می‌اندازد (`Daemon.Restart`).
+کارها:
+الف) `fxcore/main.go`: stdin را که الان فقط برای تشخیص مرگ اپ `io.Copy(io.Discard, os.Stdin)` می‌شود، به یک خط‌خوان `bufio.Scanner` تبدیل کن: خط `NET 1` → `d.NetworkChanged(true)`، `NET 0` → `d.NetworkChanged(false)`، `RESTART` → `d.Restart()` فقط اگر این متد در ref پین‌شده وجود دارد (در 1.0.22 ممکن است نباشد؛ در این صورت صرفاً حذف شود و کامنت بگذار). خطوط ناشناخته نادیده؛ EOF همچنان `stop` می‌فرستد؛ خط‌های طولانی بافر را نشکنند (Buffer 64KB). حتماً compile-safe: قبل از استفاده بررسی کن متد `NetworkChanged(bool)` روی `service.Daemon` در ref پین‌شده موجود است (در سورس سازنده هست؛ اگر نبود، آن بخش را با `netstate.Report` + همان رفتار جایگزین کن و توضیح بده).
+ب) سمت Kotlin (`core/firefox/FirefoxCore.kt`, `FxManager.kt`, `FirefoxSessionMonitor.kt`): پیدا کن چطور process هسته ساخته می‌شود و stdin آن در دسترس است (OutputStream). یک متد `sendControl(line: String)` ایمن (thread-safe، try/catch، flush) اضافه کن. در `FirefoxPhysicalNetworkObserver` و در مسیر VPN-mode در `NovaVpnService`: با `NetworkLinkTracker`/callbackها: LinkDown/LOST → `NET 0`؛ برگشت/شبکهٔ جدید/LinkRecovered → `NET 1` و بعد (با ۱ ثانیه تأخیر) در صورت نیاز همان `reconnect()` فعلی. فقط شبکه‌های non-VPN (`ConnectivityHelper.isVpnNetwork`). هنگام شروع هسته اگر شبکه‌ای نیست `NET 0` بفرست.
+ج) پروکسی‌مود (بدون VPN): مطمئن شو سرویس foreground فعال است تا process هسته در پس‌زمینه کشته/freeze نشود (اگر نیست، یک foreground service سبک با notification موجود/جدید و نوع `specialUse` یا `dataSync` طبق قوانین targetSdk بیاور؛ فقط اگر واقعاً ندارد). اگر `ACTION_RECONNECT_NOW` در notification وجود دارد برای Firefox هم کار کند.
+د) `FirefoxStuckDetector` (core/firefox/FirefoxSessionMonitor.kt) را دوباره مرور کن: هرگز نباید به‌خاطر چند probe ناموفق **اتصال را STOP کند**. ترتیب: restart نرم هسته (`/retry` → سپس `/proxy/restart`) با backoff ۱۰/۳۰/۶۰ث و سقف؛ بعد از ۳ دقیقه سلامت شمارنده صفر شود؛ فقط بعد از شکست طولانی (≥ ۱۰ دقیقه) و در حالی‌که شبکهٔ فیزیکی سالم است پیام نرم نشان بده، نه قطع. در لاگ tag `FirefoxStuck` ثبت کن. موقع `NET 0` (بدون شبکه) detector pause شود (نه شکست حساب شود).
+هـ) تفاوت بسته‌شدن ناگهانی: لاگ‌های stderr هسته (که قبلاً به logcat/LogRepository می‌رود) خطوط `connection lost`, `rebuilding proxy session`, `the network keeps cutting the connection to this server`, `using another location's server`, `connected=false` را با tag `FxCore` و سطح WARN نگه دارد تا تحلیل بعدی ممکن باشد (اگر فیلتر می‌کنی، این‌ها را حذف نکن).
+و) CI (`.github/workflows/android-ci.yml`): ref پین‌شده را **تغییر نده** (ریسک ناسازگاری بی‌دلیل). فقط اگر guard مربوط به `extra-roots.pem` خالی هنوز نیست اضافه کن. در گزارش بنویس که نسخهٔ 1.0.24 سازنده (commit dbceb19) هست و تغییراتش عمدتاً WARP و UI است.
+
+══════════ بخش ۶ — بررسی «منبع جغرافیایی» و «افزونه‌ها» (بعضی وقت‌ها مشکل دارد) ══════════
+فایل‌ها: `data/store/GeoResourceRepository.kt`، `ui/settings/GeoResourcesDialog.kt`، `ui/extensions/ExtensionsScreen.kt`، `domain/model/ExtensionPlugin.kt`، `domain/routing/GeoDatParser.kt`. ممیزی کن و باگ‌های واقعی را اصلاح کن. موارد مشخصی که از قبل دیده شد:
+1. `readIndexFromDisk()` در هر خطای decode فهرست خالی برمی‌گرداند و نوشتن بعدی index همهٔ منابع را عملاً پاک می‌کند. باید: `Json { ignoreUnknownKeys = true; coerceInputValues = true }`، نگه‌داشتن `index.json.bak` از آخرین نسخهٔ سالم، fallback به bak، و در نهایت بازسازی فهرست از فایل‌های موجود در `storageDir`.
+2. `loadInitial()` فقط حالت UPDATING را تعمیر می‌کند. مواردی که status=READY ولی فایل موجود نیست (یا اندازه ۰) و فایل‌های یتیم (در دیسک هست، در index نیست)، و فایل‌های `.part`/`.bak` باقی‌مانده را پاک/تعمیر کن.
+3. `atomicReplaceFile`: اگر `renameTo` اول موفق شود و دومی شکست بخورد و rollback هم نشود فایل از دست می‌رود؛ منطق را امن کن (`Files.move` با `ATOMIC_MOVE`/`REPLACE_EXISTING` در API 26+، سپس fallback).
+4. دانلود: کاتالوگ افزونه‌ها از `https://api.github.com/repos/Chocolate4U/Iran-sing-box-rules/contents?ref=rule-set` بدون احراز هویت گرفته می‌شود (rate-limit ۶۰ در ساعت برای هر IP، و در ایران اغلب مسدود). اگر شکست خورد باید **بی‌صدا** به کاتالوگ استاتیک داخلی (`ExtensionCatalog` در ExtensionPlugin.kt) برگردد، آخرین کاتالوگ موفق در cache دیسکی (با TTL ۶ ساعت) نگه‌داری شود، و UI پیام خطای مبهم نشان ندهد. لینک‌های دانلود از mirror (jsDelivr که قبلاً هست) هم امتحان شوند؛ ترتیب mirror و timeout منطقی، retry با backoff برای 429/5xx.
+5. اعتبارسنجی فایل دانلودشده (`streamAndValidateToTemp`): فایل HTML خطا (صفحهٔ 403/قطع GitHub) نباید به‌عنوان `.srs/.dat` ذخیره شود؛ magic/format را قبل از replace چک کن و فایل سالم قبلی را حفظ کن.
+6. `updateAllUrlResources`: اگر کاربر از صفحه خارج شود، coroutine لغو نشود وسط نوشتن (از `NonCancellable` در بخش commit استفاده کن)؛ پیشرفت و خطای هر آیتم جداگانه در UI دیده شود؛ `_isUpdatingAll` در همهٔ مسیرها ریست شود.
+7. در UI: حالت‌های loading/empty/error، دابل‌کلیک روی «افزودن/نصب»، چرخش صفحه (state در rememberSaveable/ViewModel)، نصب هم‌زمان دو افزونه، و اینکه پس از نصب یا حذف، `compiledProfileCache` پاک شود تا قوانین فوراً اعمال شوند.
+8. هر مورد دیگری که با خواندن کد واقعاً باگ بود اصلاح کن و در گزارش کوتاه بنویس. تست‌های موجود (`GeoResourceRepositoryTest`, `ExtensionCatalogTest`, `GeoDatParserTest`) را به‌روز و برای موارد ۱، ۲ و ۵ تست جدید بنویس.
+
+══════════ بخش ۷ — پاک‌سازی فایل‌های اضافه و بهینه‌سازی (بدون حذف چیزی که لازم است) ══════════
+اصل: فقط چیزی که **اثبات شود** هیچ ارجاعی ندارد حذف شود. برای هر کاندید، قبل از پیشنهاد حذف جست‌وجو کن: نام فایل، نام کلاس، `R.drawable/raw/string/layout.X`، `@drawable/`, `@string/` در XML/manifest، reflection، و ارجاع‌های رشته‌ای. در شک → نگه دار.
+کاندیدهای شناخته‌شده:
+- `app/src/main/res/raw/disconnect_clip.mp4` (~۳۳۲KB): در کد/XML هیچ ارجاعی پیدا نشد. اگر واقعاً بدون ارجاع است → حذف.
+- `public/assets/aistudio/` (کل پوشه: عکس‌ها، mp4، txt) — فایل‌های ابزار AI Studio هستند، نه بخشی از برنامه، چند MB حجم ریپو. در FILES TO DELETE بیاور.
+- `app/src/main/assets/wallpapers/*` (بخش ۲).
+- کد مرده: `TourOverlay.kt` و منطق tour اگر بعد از بخش ۱ بدون مصرف‌کننده ماند؛ `WallpaperCatalog` قدیمی؛ stringهای بلااستفاده بعد از حذف‌ها؛ drawable/layout ویجت‌هایی که هیچ RemoteViews ارجاع نمی‌دهد؛ importهای بلااستفاده.
+- فایل‌های ریشه‌ای مثل `metadata.json`, `docs/SINGBOX.md`, `release-notes/v2.0.0.md` را فقط اگر CI/اسکریپت‌ها مصرف نمی‌کنند و در README ارجاع نشده‌اند پیشنهاد حذف بده؛ در شک نگه دار.
+بهینه‌سازی‌های ایمن (فقط اگر واقعاً سود دارد و ریسک ندارد):
+- در `app/build.gradle.kts`: `isMinifyEnabled/isShrinkResources` از قبل روشن است؛ `resourceConfigurations`/`androidResources.localeFilters` فقط برای `en` و `fa` (اگر برنامه فقط این دو زبان دارد و کتابخانه‌ها locale اضافی نمی‌آورند)، `packaging.resources.excludes` برای `META-INF/*.version`, `DebugProbesKt.bin`, `kotlin/**.kotlin_builtins` فقط اگر مطمئنی. `useLegacyPackaging = true` و `splits.abi` را **دست نزن** (هسته‌های native به آن وابسته‌اند).
+- `proguard-rules.pro`: قواعد keep را که کلاس‌های ناموجود را می‌پوشانند بررسی کن؛ هیچ keep لازم برای libbox/JNI/serialization/Room/Compose حذف نشود.
+- PNGهای ویجت (`widget_preview_*.png` ~۶۰KB هر کدام) را اگر ممکن است WEBP کن و ارجاع XML را درست نگه دار.
+- بدون تغییر رفتار؛ هیچ dependency اضافه نکن.
+در پایان یک جدول کوتاه بده: فایل / دلیل اینکه بدون ارجاع است / حذف شود یا نه.
+
+══════════ خروجی ══════════
+1. فهرست کوتاه فایل‌های تغییرکرده و یک خط برای هر کدام.
+2. همهٔ فایل‌های تغییرکرده، **کامل**.
+3. «FILES TO DELETE» (مسیر کامل هر فایل، یا پوشه).
+4. «NOTES»: ریشهٔ باگ جنس شیشه (بخش ۳)، باگ‌های واقعی‌ای که در بخش ۶ پیدا کردی، و هر چیزی که نتوانستی تأیید کنی.
+5. Release notes فارسی کوتاه (۸–۱۲ خط) برای `CHANGELOG.md`.
+ترتیب اولویت اگر جا کم آمد: بخش ۴ ← ۵ ← ۳ ← ۲ ← ۱ ← ۶ ← ۷.

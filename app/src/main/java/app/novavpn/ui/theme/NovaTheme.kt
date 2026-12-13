@@ -330,7 +330,7 @@ fun NovaVpnTheme(
 
     val activeWallpaperId = remember(baseContext, effectiveGlassPrefs.wallpaperImage) {
         val rawId = effectiveGlassPrefs.wallpaperImage
-        if (rawId.isNotBlank() && WallpaperCatalog.resolveAssetPath(baseContext, rawId) != null) {
+        if (rawId.isNotBlank() && WallpaperCatalog.resolveFile(baseContext, rawId) != null) {
             rawId
         } else {
             ""

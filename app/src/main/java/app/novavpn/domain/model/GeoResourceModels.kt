@@ -48,3 +48,11 @@ data class GeoBatchUpdateSummary(
     val failedCount: Int,
     val skippedDuplicate: Boolean = false
 )
+
+data class GeoBatchUpdateProgress(
+    val currentIndex: Int,
+    val totalCount: Int,
+    val currentName: String,
+    val updatedCount: Int,
+    val failedCount: Int
+)

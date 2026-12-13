@@ -43,6 +43,16 @@ private data class GitHubContentEntry(
     val download_url: String? = null
 )
 
+@Serializable
+private data class JsDelivrFlatPackageEntry(
+    val name: String = ""
+)
+
+@Serializable
+private data class JsDelivrFlatPackageResponse(
+    val files: List<JsDelivrFlatPackageEntry> = emptyList()
+)
+
 object ExtensionCatalog {
 
     private val catalogJson = Json { ignoreUnknownKeys = true }
@@ -482,36 +492,51 @@ object ExtensionCatalog {
             val dlUrl = entry.download_url?.trim()?.takeIf {
                 it.startsWith("https://", ignoreCase = true)
             } ?: "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/$name"
-
-            val lower = name.lowercase(Locale.US)
-            val category = when {
-                "ads" in lower -> ExtensionCategory.AD_BLOCK
-                "malware" in lower || "phishing" in lower || "cryptominer" in lower || "security" in lower ->
-                    ExtensionCategory.SECURITY
-                lower == "geosite-ir.srs" || lower == "geoip-ir.srs" || lower == "geosite-category-ir.srs" ||
-                    lower.contains("-ir.") || lower.startsWith("geoip-ir") -> ExtensionCategory.IRAN_ROUTING
-                else -> ExtensionCategory.UTILITY
-            }
-            val direct = category == ExtensionCategory.IRAN_ROUTING
-            val slug = name.removeSuffix(".srs").replace(Regex("[^A-Za-z0-9_]+"), "_").lowercase(Locale.US)
-            withAutoMirror(
-                ExtensionPlugin(
-                    id = "c4u_dyn_srs_$slug",
-                    repoOwner = "Chocolate4U",
-                    repoName = "Iran-sing-box-rules",
-                    fileName = name,
-                    downloadUrl = dlUrl,
-                    compat = ExtensionCoreCompat.SING_BOX,
-                    category = category,
-                    titleRes = R.string.ext_title,
-                    descRes = R.string.ext_subtitle,
-                    tagsSummary = ".srs · ${name.removeSuffix(".srs")}",
-                    hasDirectRules = direct,
-                    customTitle = name.removeSuffix(".srs"),
-                    customDesc = "GitHub Chocolate4U/Iran-sing-box-rules ($name)"
-                )
-            )
+            buildDynamicSrsPlugin(name = name, dlUrl = dlUrl)
         }
+    }
+
+    fun parseJsDelivrFlatSrsJson(jsonText: String): List<ExtensionPlugin> {
+        val pkg = runCatching {
+            catalogJson.decodeFromString<JsDelivrFlatPackageResponse>(jsonText)
+        }.getOrNull() ?: return emptyList()
+        return pkg.files.mapNotNull { file ->
+            val cleanName = file.name.trim().removePrefix("/").substringAfterLast('/')
+            if (!cleanName.lowercase(Locale.US).endsWith(".srs")) return@mapNotNull null
+            val rawUrl = "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/$cleanName"
+            buildDynamicSrsPlugin(name = cleanName, dlUrl = rawUrl)
+        }
+    }
+
+    private fun buildDynamicSrsPlugin(name: String, dlUrl: String): ExtensionPlugin {
+        val lower = name.lowercase(Locale.US)
+        val category = when {
+            "ads" in lower -> ExtensionCategory.AD_BLOCK
+            "malware" in lower || "phishing" in lower || "cryptominer" in lower || "security" in lower ->
+                ExtensionCategory.SECURITY
+            lower == "geosite-ir.srs" || lower == "geoip-ir.srs" || lower == "geosite-category-ir.srs" ||
+                lower.contains("-ir.") || lower.startsWith("geoip-ir") -> ExtensionCategory.IRAN_ROUTING
+            else -> ExtensionCategory.UTILITY
+        }
+        val direct = category == ExtensionCategory.IRAN_ROUTING
+        val slug = name.removeSuffix(".srs").replace(Regex("[^A-Za-z0-9_]+"), "_").lowercase(Locale.US)
+        return withAutoMirror(
+            ExtensionPlugin(
+                id = "c4u_dyn_srs_$slug",
+                repoOwner = "Chocolate4U",
+                repoName = "Iran-sing-box-rules",
+                fileName = name,
+                downloadUrl = dlUrl,
+                compat = ExtensionCoreCompat.SING_BOX,
+                category = category,
+                titleRes = R.string.ext_title,
+                descRes = R.string.ext_subtitle,
+                tagsSummary = ".srs · ${name.removeSuffix(".srs")}",
+                hasDirectRules = direct,
+                customTitle = name.removeSuffix(".srs"),
+                customDesc = "Chocolate4U/Iran-sing-box-rules ($name)"
+            )
+        )
     }
 
     fun isRecommendedFor(

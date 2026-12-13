@@ -324,6 +324,19 @@ object WallpaperPaletteCache {
         }
     }
 
+    fun remove(context: Context, id: String) {
+        if (id.isBlank()) return
+        val key = cacheKey(id)
+        memory.remove(key)
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(key)
+                .apply()
+        }
+    }
+
     private fun encode(palette: WallpaperPalette): String {
         val accentStr = if (palette.accent.isSpecified) palette.accent.toArgb().toString() else "none"
         val secondaryStr = if (palette.secondary.isSpecified) palette.secondary.toArgb().toString() else "none"

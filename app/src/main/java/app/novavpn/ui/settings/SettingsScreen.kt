@@ -1,8 +1,12 @@
 package app.novavpn.ui.settings
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -53,6 +57,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +99,7 @@ import app.novavpn.domain.model.AppThemeMode
 import app.novavpn.domain.model.AutoHealSensitivity
 import app.novavpn.domain.model.DigitMode
 import app.novavpn.domain.model.ExtensionCatalog
+import app.novavpn.domain.model.GeoBatchUpdateProgress
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
 import app.novavpn.domain.model.GlassConnectControl
@@ -120,6 +127,8 @@ import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
 import app.novavpn.ui.glass.WallpaperCatalog
+import app.novavpn.ui.glass.WallpaperImportException
+import app.novavpn.ui.glass.WallpaperImportFailure
 import app.novavpn.ui.glass.loadWallpaperThumbnail
 import app.novavpn.ui.glass.peekCachedWallpaperThumbnail
 import app.novavpn.ui.glass.resolveGlassTintColor
@@ -130,6 +139,7 @@ import app.novavpn.ui.theme.fmtDigits
 import app.novavpn.ui.theme.formatBytes
 import com.example.BuildConfig
 import com.example.R
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -141,6 +151,8 @@ fun SettingsScreen(
     batteryOptimizationIgnored: Boolean,
     geoResources: List<GeoResourceItem> = emptyList(),
     isUpdatingGeoResources: Boolean = false,
+    geoBatchProgress: GeoBatchUpdateProgress? = null,
+    updatingGeoIds: Set<String> = emptySet(),
     unresolvedGeoTags: List<String> = emptyList(),
     geoDiagnostics: GeoDiagnosticsState = GeoDiagnosticsState(),
     geoActionError: String? = null,
@@ -213,7 +225,6 @@ fun SettingsScreen(
     },
     onOpenExtensions: () -> Unit = {},
     onOpenFirefox: () -> Unit = {},
-    onReplayTour: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
 ) {
@@ -249,7 +260,74 @@ fun SettingsScreen(
     var showPortsDialog by remember { mutableStateOf(false) }
     var showSniFallbackDialog by remember { mutableStateOf(false) }
     var showSystemKillSwitchDialog by remember { mutableStateOf(false) }
-    var showGeoResourcesDialog by remember { mutableStateOf(false) }
+    var showGeoResourcesDialog by rememberSaveable { mutableStateOf(false) }
+
+    val coroutineScope = rememberCoroutineScope()
+    var wallpaperIds by remember(context) { mutableStateOf(WallpaperCatalog.listIds(context)) }
+    var isImportingWallpaper by remember { mutableStateOf(false) }
+    var pendingDeleteWallpaperId by remember { mutableStateOf<String?>(null) }
+
+    val hasVisualPicker = remember(context) {
+        ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
+    }
+    val hasGetContentPicker = remember(context) {
+        Intent(Intent.ACTION_GET_CONTENT).setType("image/*").resolveActivity(context.packageManager) != null
+    }
+    val canPickWallpaper = !isTv || hasVisualPicker || hasGetContentPicker
+
+    val handlePickedWallpaperUri: (Uri?) -> Unit = { uri ->
+        if (uri != null && !isImportingWallpaper) {
+            isImportingWallpaper = true
+            coroutineScope.launch {
+                val result = WallpaperCatalog.importFromUri(context, uri)
+                isImportingWallpaper = false
+                result.onSuccess { newId ->
+                    wallpaperIds = WallpaperCatalog.listIds(context)
+                    onUpdateSettings {
+                        it.copy(glass = it.glass.copy(wallpaperImage = newId))
+                    }
+                }.onFailure { err ->
+                    val failure = (err as? WallpaperImportException)?.failure
+                    val msgRes = when (failure) {
+                        WallpaperImportFailure.TOO_LARGE -> R.string.settings_wallpaper_err_too_large
+                        WallpaperImportFailure.INVALID_IMAGE -> R.string.settings_wallpaper_err_invalid
+                        else -> R.string.settings_wallpaper_err_io
+                    }
+                    onPostMessage(context.getString(msgRes))
+                }
+            }
+        }
+    }
+
+    val fallbackGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri -> handlePickedWallpaperUri(uri) }
+
+    val visualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> handlePickedWallpaperUri(uri) }
+
+    val launchWallpaperPicker: () -> Unit = {
+        if (!isImportingWallpaper) {
+            try {
+                if (hasVisualPicker) {
+                    visualMediaLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                } else {
+                    fallbackGalleryLauncher.launch("image/*")
+                }
+            } catch (_: ActivityNotFoundException) {
+                try {
+                    fallbackGalleryLauncher.launch("image/*")
+                } catch (_: Throwable) {
+                    onPostMessage(context.getString(R.string.settings_wallpaper_err_picker_unavailable))
+                }
+            } catch (_: Throwable) {
+                onPostMessage(context.getString(R.string.settings_wallpaper_err_picker_unavailable))
+            }
+        }
+    }
 
     val expandedSections = settings.expandedSettingsSections
     val allExpanded = NovaVpnViewModel.ALL_SETTINGS_SECTION_KEYS.all { it in expandedSections }
@@ -719,13 +797,63 @@ fun SettingsScreen(
                         }
                     }
 
-                    val wallpaperIds = remember(context) { WallpaperCatalog.listIds(context) }
-                    if (wallpaperIds.isNotEmpty()) {
-                        Text(
-                            text = stringResource(R.string.settings_wallpaper_photo),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = look.textSecondary
-                        )
+                    Text(
+                        text = stringResource(R.string.settings_wallpaper_photo),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = look.textSecondary
+                    )
+                    if (canPickWallpaper) {
+                        val pickerShape = RoundedCornerShape(14.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(pickerShape)
+                                .background(look.pillSurface)
+                                .border(1.dp, look.rimLo, pickerShape)
+                                .tvFocusable(
+                                    shape = pickerShape,
+                                    scaleOnFocus = 1.02f,
+                                    enabled = !isImportingWallpaper,
+                                    onClick = launchWallpaperPicker
+                                )
+                                .testTag("settings_wallpaper_pick_gallery")
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = GlassIcons.Photo,
+                                contentDescription = null,
+                                tint = look.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_wallpaper_pick_gallery),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = look.textPrimary
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (isImportingWallpaper) R.string.settings_wallpaper_importing
+                                        else R.string.settings_wallpaper_pick_gallery_desc
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textSecondary
+                                )
+                            }
+                            if (isImportingWallpaper) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = look.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (wallpaperIds.isNotEmpty() || settings.glass.wallpaperImage.isNotBlank()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(vertical = 2.dp)
@@ -868,11 +996,49 @@ fun SettingsScreen(
                                                 modifier = Modifier.size(12.dp)
                                             )
                                         }
+                                        val deleteDesc = stringResource(R.string.settings_wallpaper_delete)
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable(role = Role.Button) {
+                                                    pendingDeleteWallpaperId = id
+                                                }
+                                                .semantics { contentDescription = deleteDesc }
+                                                .testTag("settings_wallpaper_delete_selected"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(look.danger.copy(alpha = 0.90f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = GlassIcons.Trash,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                        if (settings.glass.reduceTransparency) {
+                        if (isTv && settings.glass.wallpaperImage in wallpaperIds) {
+                            val activePhotoId = settings.glass.wallpaperImage
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.settings_wallpaper_delete),
+                                icon = GlassIcons.Trash,
+                                tint = look.danger,
+                                onClick = { pendingDeleteWallpaperId = activePhotoId },
+                                modifier = Modifier.testTag("settings_wallpaper_delete_tv_button")
+                            )
+                        }
+                        if (settings.glass.reduceTransparency && settings.glass.wallpaperImage in wallpaperIds) {
                             Text(
                                 text = stringResource(R.string.settings_wallpaper_reduce_transparency_hint),
                                 style = MaterialTheme.typography.bodySmall,
@@ -897,14 +1063,14 @@ fun SettingsScreen(
 
                 }
 
-                val hasBundledPhotos = remember(context) { WallpaperCatalog.listIds(context).isNotEmpty() }
-                val photoSyncActive = hasBundledPhotos &&
-                    settings.glass.wallpaperImage.isNotBlank() &&
+                val hasSelectedPhoto = settings.glass.wallpaperImage.isNotBlank() &&
+                    settings.glass.wallpaperImage in wallpaperIds
+                val photoSyncActive = hasSelectedPhoto &&
                     settings.glass.wallpaperSyncTheme &&
                     look.wallpaperTheme?.isActive == true &&
                     look.wallpaperTheme.accent.isSpecified
 
-                if (hasBundledPhotos) {
+                if (hasSelectedPhoto) {
                     GlassDivider()
                     GlassSwitchRow(
                         title = stringResource(R.string.settings_wallpaper_sync_theme),
@@ -1407,9 +1573,6 @@ fun SettingsScreen(
                     if (BuildConfig.IS_TV) R.string.about_variant_tv else R.string.about_variant_phone
                 )
                 val runningAbi = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown" }
-                val deviceTypeLabel = stringResource(
-                    if (DevicePlatform.isTv(context)) R.string.about_variant_tv else R.string.about_variant_phone
-                )
                 GlassRow(
                     title = stringResource(R.string.about_version),
                     subtitle = fmtDigits("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) - $buildVariantLabel"),
@@ -1425,25 +1588,10 @@ fun SettingsScreen(
                 )
                 GlassDivider()
                 GlassRow(
-                    title = stringResource(R.string.about_device_type),
-                    subtitle = deviceTypeLabel,
-                    icon = GlassIcons.Dock,
-                    modifier = Modifier.tvReadOnlyFocusable(RoundedCornerShape(14.dp))
-                )
-                GlassDivider()
-                GlassRow(
                     title = stringResource(R.string.about_engines),
                     subtitle = stringResource(R.string.about_engines_list),
                     icon = GlassIcons.Code,
                     modifier = Modifier.tvReadOnlyFocusable(RoundedCornerShape(14.dp))
-                )
-                GlassDivider()
-                GlassRow(
-                    title = stringResource(R.string.settings_replay_tour),
-                    subtitle = stringResource(R.string.settings_replay_tour_desc),
-                    icon = GlassIcons.Sparkles,
-                    onClick = onReplayTour,
-                    modifier = Modifier.testTag("settings_replay_tour_row")
                 )
                 GlassDivider()
                 GlassRow(
@@ -1602,6 +1750,8 @@ fun SettingsScreen(
         GeoResourcesDialog(
             resources = geoResources,
             isUpdatingAll = isUpdatingGeoResources,
+            batchProgress = geoBatchProgress,
+            updatingIds = updatingGeoIds,
             unresolvedTags = unresolvedGeoTags,
             availableTags = geoDiagnostics.availableTags,
             suggestIranDatPreset = geoDiagnostics.suggestIranDatPreset,
@@ -1631,6 +1781,50 @@ fun SettingsScreen(
                 showGeoResourcesDialog = false
             }
         )
+    }
+
+    pendingDeleteWallpaperId?.let { targetId ->
+        val confirmFocus = remember { FocusRequester() }
+        GlassModalDialog(
+            onDismissRequest = { pendingDeleteWallpaperId = null },
+            title = stringResource(R.string.settings_wallpaper_delete_title),
+            icon = GlassIcons.Trash,
+            initialFocusRequester = confirmFocus
+        ) {
+            Text(
+                text = stringResource(R.string.settings_wallpaper_delete_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = look.textSecondary
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                GlassCapsuleButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { pendingDeleteWallpaperId = null }
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                GlassCapsuleButton(
+                    text = stringResource(R.string.settings_wallpaper_delete),
+                    icon = GlassIcons.Trash,
+                    tint = look.danger,
+                    prominent = true,
+                    focusRequester = confirmFocus,
+                    onClick = {
+                        WallpaperCatalog.deleteWallpaper(context, targetId)
+                        wallpaperIds = WallpaperCatalog.listIds(context)
+                        if (settings.glass.wallpaperImage == targetId) {
+                            onUpdateSettings {
+                                it.copy(glass = it.glass.copy(wallpaperImage = ""))
+                            }
+                        }
+                        pendingDeleteWallpaperId = null
+                    }
+                )
+            }
+        }
     }
 }
 

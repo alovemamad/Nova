@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +88,8 @@ fun ExtensionsScreen(
     settings: AppSettings,
     geoResources: List<GeoResourceItem>,
     installingIds: Set<String>,
+    isInstallingRecommendedPack: Boolean = false,
+    isInstallingCustomUrl: Boolean = false,
     discoveredPlugins: List<ExtensionPlugin> = emptyList(),
     isRefreshingCatalog: Boolean = false,
     onRefreshCatalog: () -> Unit = {},
@@ -111,10 +114,10 @@ fun ExtensionsScreen(
         ExtensionCatalog.usesSingBoxCore(settings.tunEnginePreference, singBoxAvailable)
     }
 
-    var selectedFilter by remember(usesSingBox) { mutableStateOf(ExtensionFilter.RECOMMENDED) }
-    var searchQuery by remember { mutableStateOf("") }
-    var customUrlInput by remember { mutableStateOf("") }
-    var customUrlError by remember { mutableStateOf<String?>(null) }
+    var selectedFilter by rememberSaveable { mutableStateOf(ExtensionFilter.RECOMMENDED) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var customUrlInput by rememberSaveable { mutableStateOf("") }
+    var customUrlError by rememberSaveable { mutableStateOf<String?>(null) }
     val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
 
     val allCatalogPlugins = remember(discoveredPlugins) {
@@ -151,9 +154,10 @@ fun ExtensionsScreen(
         }
     }
 
-    val anyRecommendedInstalling = remember(recommendedPack, installingIds) {
-        recommendedPack.any { it.id in installingIds }
-    }
+    val anyRecommendedInstalling = isInstallingRecommendedPack ||
+        remember(recommendedPack, installingIds) {
+            recommendedPack.any { it.id in installingIds }
+        }
 
     val filteredPlugins = remember(
         allCatalogPlugins,
@@ -369,10 +373,11 @@ fun ExtensionsScreen(
                                 .testTag("extensions_custom_url_input")
                         )
                         GlassCapsuleButton(
-                            text = stringResource(R.string.ext_custom_url_download),
+                            text = if (isInstallingCustomUrl) stringResource(R.string.ext_installing) else stringResource(R.string.ext_custom_url_download),
                             icon = GlassIcons.Download,
                             prominent = true,
                             onClick = {
+                                if (isInstallingCustomUrl) return@GlassCapsuleButton
                                 val trimmed = customUrlInput.trim()
                                 if (!trimmed.startsWith("https://", ignoreCase = true)) {
                                     customUrlError = httpsOnlyMsg
@@ -494,7 +499,8 @@ fun ExtensionsScreen(
         } else {
             items(filteredPlugins, key = { it.id }) { plugin ->
                 val installed = installedByPluginId[plugin.id]
-                val isInstalling = plugin.id in installingIds
+                val isInstalling = plugin.id in installingIds ||
+                    installed?.status == GeoResourceStatus.UPDATING
                 val isRecommended = ExtensionCatalog.isRecommendedFor(
                     plugin,
                     settings.tunEnginePreference,

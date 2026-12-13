@@ -121,4 +121,65 @@ class GlassThemeTest {
             }
         }
     }
+
+    @Test
+    fun `clear and tinted materials produce visually distinct surfaces and borders`() {
+        for (isDark in listOf(false, true)) {
+            val clearLook = computeGlassLook(
+                isDark = isDark,
+                glassPrefs = GlassPrefs(material = GlassMaterial.CLEAR, tint = GlassTint.TEAL)
+            )
+            val tintedLook = computeGlassLook(
+                isDark = isDark,
+                glassPrefs = GlassPrefs(material = GlassMaterial.TINTED, tint = GlassTint.TEAL)
+            )
+            assertNotEquals(clearLook.cardSurface, tintedLook.cardSurface)
+            assertNotEquals(clearLook.moduleSurface, tintedLook.moduleSurface)
+            assertNotEquals(clearLook.pillSurface, tintedLook.pillSurface)
+        }
+    }
+
+    @Test
+    fun `user photo wallpaper maintains readable text contrast across Clear and Tinted materials`() {
+        val samplePixels = IntArray(64 * 64) { idx ->
+            if (idx % 2 == 0) 0xFF1E88E5.toInt() else 0xFFFFB300.toInt()
+        }
+        val palette = computeWallpaperPalette(samplePixels)
+        for (isDark in listOf(false, true)) {
+            for (material in GlassMaterial.entries) {
+                val baseLook = computeGlassLook(
+                    isDark = isDark,
+                    glassPrefs = GlassPrefs(
+                        material = material,
+                        wallpaperImage = "user:user_1734090000000.webp",
+                        wallpaperSyncTheme = true
+                    )
+                )
+                val override = computeWallpaperThemeOverride(
+                    palette = palette,
+                    isDark = isDark,
+                    page = baseLook.page,
+                    cardSurface = baseLook.cardSurface,
+                    textPrimary = baseLook.textPrimary,
+                    textSecondary = baseLook.textSecondary,
+                    reduceTransparency = false,
+                    syncTheme = true
+                )
+                val finalLook = computeGlassLook(
+                    isDark = isDark,
+                    glassPrefs = GlassPrefs(
+                        material = material,
+                        wallpaperImage = "user:user_1734090000000.webp",
+                        wallpaperSyncTheme = true
+                    ),
+                    wallpaperTheme = override
+                )
+                val compositedCard = finalLook.cardSurface.compositeOver(finalLook.page)
+                assertTrue(
+                    "Photo textPrimary contrast >= 4.5 for isDark=$isDark material=$material",
+                    wcagContrastRatio(finalLook.textPrimary, compositedCard) >= 4.5f
+                )
+            }
+        }
+    }
 }

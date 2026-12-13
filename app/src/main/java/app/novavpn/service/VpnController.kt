@@ -3,6 +3,7 @@ package app.novavpn.service
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -343,6 +344,39 @@ class VpnController(
         }
     }
 
+    fun reconnectNowFromNotification() {
+        scope.launch {
+            val settings = settingsRepo.getSettings()
+            val st = _status.value
+            if (st.state == VpnState.DISCONNECTED || st.state == VpnState.ERROR) return@launch
+            val isFx = st.isFirefoxSession
+            val fx = if (isFx) (firefoxSettingsRepo?.getSettings() ?: proxyFirefoxSettings ?: FirefoxSettings()) else null
+            if (settings.vpnMode == VpnMode.VPN || st.activeTunEngine != TunEngineType.NONE) {
+                sendServiceAction(
+                    action = NovaVpnService.ACTION_RECONNECT_NOW,
+                    useFreshScan = false,
+                    isFirefoxSession = isFx,
+                    firefoxSettings = fx
+                )
+            } else if (isFx && fx != null) {
+                Fx.session?.sendControl("NET 1")
+                val softOk = runCatching {
+                    Fx.session?.retryProxy()?.ok == true || Fx.session?.reconnect()?.ok == true
+                }.getOrDefault(false)
+                if (softOk) {
+                    LogRepository.i("FirefoxProxy", "Notification reconnect soft /retry succeeded")
+                } else {
+                    restartFirefoxProxySession(fx)
+                }
+            } else {
+                NovaProxyForegroundService.startOrUpdate(context, context.getString(R.string.status_reconnecting))
+                disconnectInternal(DropReason.NETWORK_SWITCHED)
+                delay(250L)
+                connectInternal(useFreshScan = false, isAutomaticRestart = true)
+            }
+        }
+    }
+
     fun switchModeAndReconnectIfActive(previousMode: VpnMode, targetMode: VpnMode) {
         scope.launch {
             val curState = _status.value.state
@@ -566,6 +600,7 @@ class VpnController(
             if (settings.vpnMode == VpnMode.VPN) {
                 sendServiceAction(NovaVpnService.ACTION_START, useFreshScan, isFirefoxSession = false)
             } else {
+                NovaProxyForegroundService.startOrUpdate(context, context.getString(R.string.status_connecting))
                 val job = scope.launch {
                     stateMutex.withLock {
                         if (!proxyUserCancelled) {
@@ -648,6 +683,7 @@ class VpnController(
                     firefoxSettings = resolvedFx
                 )
             } else {
+                NovaProxyForegroundService.startOrUpdate(context, context.getString(R.string.status_connecting))
                 val job = scope.launch {
                     stateMutex.withLock {
                         if (!proxyUserCancelled) {
@@ -676,7 +712,13 @@ class VpnController(
         proxyProcessManager.forceAbort()
         proxyConnectJob?.cancel()
         stateMutex.withLock {
-            handleProxyStopLocked(DropReason.NETWORK_SWITCHED, null, SuggestedFixAction.NONE, keepFirefoxStuckCount = true)
+            handleProxyStopLocked(
+                reason = DropReason.NETWORK_SWITCHED,
+                errorMsg = null,
+                suggestedFix = SuggestedFixAction.NONE,
+                keepFirefoxStuckCount = true,
+                keepForegroundService = !onSecondStuckError
+            )
         }
         delay(300L)
         if (!onSecondStuckError) {
@@ -809,6 +851,10 @@ class VpnController(
                         sessionProxyPass = outcome.auth?.password
                     )
                 }
+                NovaProxyForegroundService.startOrUpdate(
+                    context,
+                    context.getString(R.string.status_connected) + " · ${outcome.route.name}"
+                )
                 notifySystemSurfaces()
                 startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, winningProfile, fxSettingsOverride)
             }
@@ -830,18 +876,27 @@ class VpnController(
                 context = context,
                 scope = scope,
                 debounceMs = 2_000L,
+                onLinkDown = { reason ->
+                    LogRepository.w("NetEvent", "Firefox Proxy LinkDown($reason) -> NET 0 sent")
+                },
+                onLinkRecovered = { downForMs, reason ->
+                    LogRepository.i("NetEvent", "Firefox Proxy LinkRecovered(downForMs=${downForMs}ms, reason=$reason) -> NET 1 sent")
+                },
                 onPhysicalNetworkChanged = {
                     if (_status.value.state == VpnState.CONNECTED && _status.value.isFirefoxSession && !proxyUserCancelled) {
+                        Fx.session?.sendControl("NET 1")
                         if (fxSettings.viaAether) {
                             LogRepository.i("FirefoxNet", "Physical network changed (viaAether=true); restarting Aether + fxcore")
                             restartFirefoxProxySession(fxSettings)
                         } else {
-                            val reconnected = Fx.session?.reconnect()?.ok == true
+                            val reconnected = runCatching {
+                                Fx.session?.reconnect()?.ok == true || Fx.session?.retryProxy()?.ok == true
+                            }.getOrDefault(false)
                             if (!reconnected) {
-                                LogRepository.i("FirefoxNet", "fxcore /reconnect unavailable or failed; restarting fxcore")
+                                LogRepository.i("FirefoxNet", "fxcore /reconnect and /retry failed; restarting fxcore")
                                 restartFirefoxProxySession(fxSettings)
                             } else {
-                                LogRepository.i("FirefoxNet", "fxcore /reconnect succeeded after network change")
+                                LogRepository.i("FirefoxNet", "fxcore soft reconnect succeeded after network change")
                             }
                         }
                     }
@@ -913,7 +968,8 @@ class VpnController(
                     val snap = Fx.session?.statusSnapshot()
                     val coreErr = listOfNotNull(snap?.connectFailure, snap?.stateReason).firstOrNull { it.isNotBlank() }
                     val rxGrew = downBps > 0L
-                    val isValidated = true
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    val isValidated = cm != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
                     val stuckAction = firefoxStuckDetector.evaluatePoll(
                         exitCountry = snap?.exitCountry.orEmpty(),
                         isNetworkValidated = isValidated,
@@ -921,24 +977,31 @@ class VpnController(
                         coreErrorReason = coreErr
                     )
                     when (stuckAction) {
-                        is FirefoxStuckAction.RESTART_CHAIN_ONCE,
-                        is FirefoxStuckAction.RESTART_CHAIN_FRESH,
+                        is FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                            val softRetryOk = runCatching { Fx.session?.retryProxy()?.ok == true }.getOrDefault(false)
+                            if (softRetryOk) {
+                                LogRepository.i("FirefoxStuck", "Proxy fxcore soft /retry succeeded; keeping session")
+                            } else {
+                                launch { restartFirefoxProxySession(fxSettings) }
+                                return@launch
+                            }
+                        }
+                        is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
+                            val softRestartOk = runCatching { Fx.session?.restartProxy()?.ok == true }.getOrDefault(false)
+                            if (softRestartOk) {
+                                LogRepository.i("FirefoxStuck", "Proxy fxcore soft /proxy/restart succeeded; keeping session")
+                            } else {
+                                launch { restartFirefoxProxySession(fxSettings) }
+                                return@launch
+                            }
+                        }
                         is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
                             launch { restartFirefoxProxySession(fxSettings) }
                             return@launch
                         }
                         is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
-                            launch {
-                                stateMutex.withLock {
-                                    handleProxyStopLocked(
-                                        DropReason.PING_TIMEOUT,
-                                        context.getString(R.string.fx_stuck_failed),
-                                        SuggestedFixAction.FRESH_SCAN,
-                                        keepFirefoxStuckCount = false
-                                    )
-                                }
-                            }
-                            return@launch
+                            LogRepository.w("FirefoxStuck", "Proxy Firefox failure persisted >= 10m with healthy network; showing soft notice")
+                            emitUserNotice(context.getString(R.string.fx_stuck_failed))
                         }
                         is FirefoxStuckAction.STOP_PERMANENT -> {
                             val reason = (stuckAction as FirefoxStuckAction.STOP_PERMANENT).reason
@@ -971,28 +1034,31 @@ class VpnController(
                     launch {
                         try {
                             val ping = if (fxSettings != null) {
-                                val multiOk = FirefoxStuckDetector.probeMultiSource(diagnostics, socksPort)
+                                val cmProbe = context.getSystemService(ConnectivityManager::class.java)
+                                val isValidatedProbe = cmProbe != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cmProbe)
+                                val multiOk = if (isValidatedProbe) FirefoxStuckDetector.probeMultiSource(diagnostics, socksPort) else true
                                 val rxGrew = downBps > 0L
                                 val stuckRes = firefoxStuckDetector.onMultiProbeResult(
                                     allProbesFailed = !multiOk,
                                     rxGrew = rxGrew,
-                                    isNetworkValidated = true,
+                                    isNetworkValidated = isValidatedProbe,
                                     coreErrorReason = null
                                 )
                                 when (stuckRes) {
-                                    is FirefoxStuckAction.RESTART_CHAIN_ONCE,
-                                    is FirefoxStuckAction.RESTART_CHAIN_FRESH,
+                                    is FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                                        val softOk = runCatching { Fx.session?.retryProxy()?.ok == true }.getOrDefault(false)
+                                        if (!softOk) restartFirefoxProxySession(fxSettings)
+                                    }
+                                    is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
+                                        val softOk = runCatching { Fx.session?.restartProxy()?.ok == true }.getOrDefault(false)
+                                        if (!softOk) restartFirefoxProxySession(fxSettings)
+                                    }
                                     is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
                                         restartFirefoxProxySession(fxSettings)
                                     }
                                     is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
-                                        stateMutex.withLock {
-                                            handleProxyStopLocked(
-                                                DropReason.PING_TIMEOUT,
-                                                context.getString(R.string.fx_stuck_failed),
-                                                SuggestedFixAction.FRESH_SCAN
-                                            )
-                                        }
+                                        LogRepository.w("FirefoxStuck", "Proxy Firefox multi-probe failed >= 10m; showing soft notice without disconnecting")
+                                        emitUserNotice(context.getString(R.string.fx_stuck_failed))
                                     }
                                     is FirefoxStuckAction.STOP_PERMANENT -> {
                                         val reason = (stuckRes as FirefoxStuckAction.STOP_PERMANENT).reason
@@ -1025,12 +1091,16 @@ class VpnController(
         reason: DropReason,
         errorMsg: String?,
         suggestedFix: SuggestedFixAction,
-        keepFirefoxStuckCount: Boolean = false
+        keepFirefoxStuckCount: Boolean = false,
+        keepForegroundService: Boolean = false
     ): Unit = withContext(NonCancellable) {
         firefoxProxyNetObserver?.stop()
         firefoxProxyNetObserver = null
         proxyMonitorJob?.cancel()
         proxyMonitorJob = null
+        if (!keepForegroundService) {
+            NovaProxyForegroundService.stop(context)
+        }
         val wasFx = proxyIsFirefoxSession
         proxyIsFirefoxSession = false
         if (!keepFirefoxStuckCount) {

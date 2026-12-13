@@ -272,4 +272,56 @@ class AutoHealWatchdogTest {
         assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 15_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 2))
         assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 30_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 3))
     }
+
+    @Test
+    fun `NetworkIdentityPolicy evaluateWithLinkTracker bypasses same-handle NoOp on LinkRecovered`() {
+        var now = 10_000L
+        val policy = NetworkIdentityPolicy(elapsedMs = { now })
+        val cell = PhysicalNetworkSnapshot(networkHandle = 555L, transport = NetworkTransportKind.CELLULAR, interfaceName = "rmnet0")
+        policy.onConnected(cell)
+
+        // Normal evaluation on same handle returns NoOp
+        assertEquals(NetworkIdentityAction.NoOp, policy.onNetworkEvaluated(cell, isValidated = true))
+
+        // LinkRecovered on the exact same handle bypasses NoOp and triggers reconnect
+        val recovered = NetworkLinkTracker.Event.LinkRecovered(downForMs = 8_000L, reason = "link_validated_and_unsuspended")
+        val action = policy.evaluateWithLinkTracker(cell, isValidated = true, linkEvent = recovered)
+        assertTrue(action is NetworkIdentityAction.TriggerReconnect)
+        assertTrue((action as NetworkIdentityAction.TriggerReconnect).reason.startsWith("link_recovered:"))
+    }
+
+    @Test
+    fun `ZeroRxSafetyNet triggers after 25s with rx=0 on healthy network and enforces backoff plus 3-per-5m cap`() {
+        val net = ZeroRxSafetyNet()
+        var now = 10_000L
+
+        // Start zero-rx window
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
+        now += 24_000L
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
+        now += 1_000L
+        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // trigger #1 at 35_000
+
+        // Unhealthy physical network resets window without triggering
+        now += 26_000L
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = false, rxBps = 0L))
+
+        // Trigger #2 requires >= 25s zero-rx AND >= 30s backoff since trigger #1
+        now += 1_000L
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
+        now += 25_000L
+        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #2
+
+        val t2Net = ZeroRxSafetyNet()
+        var t = 0L
+        assertFalse(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
+        t += 25_000L
+        assertTrue(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #1 @ 25s
+        t += 30_000L
+        assertTrue(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #2 @ 55s (30s backoff >= 25s stall)
+        t += 60_000L
+        assertTrue(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #3 @ 115s
+        t += 70_000L
+        assertFalse(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // capped at 3 in 5 min
+    }
 }

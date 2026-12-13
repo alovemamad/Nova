@@ -83,4 +83,23 @@ class NetworkLinkTrackerTest {
         assertTrue(ev is NetworkLinkTracker.Event.LinkRecovered)
         assertEquals("handle_changed_on_recovery", (ev as NetworkLinkTracker.Event.LinkRecovered).reason)
     }
+
+    @Test
+    fun `onLost marks isCurrentlyDown immediately and recovers after minDownForRecoveryMs`() {
+        var time = 1_000L
+        val tracker = NetworkLinkTracker(debounceDownMs = 1_500L, minDownForRecoveryMs = 2_500L, nowMs = { time })
+        tracker.onCapabilities(100L, validated = true, notSuspended = true, atMs = time)
+        org.junit.Assert.assertFalse(tracker.isCurrentlyDown)
+
+        time = 2_000L
+        val lost = tracker.onLost(100L, atMs = time)
+        assertTrue(lost is NetworkLinkTracker.Event.LinkDown)
+        assertEquals("LOST", (lost as NetworkLinkTracker.Event.LinkDown).reason)
+        assertTrue(tracker.isCurrentlyDown)
+
+        time = 5_000L
+        val recovered = tracker.onCapabilities(100L, validated = true, notSuspended = true, atMs = time)
+        assertTrue(recovered is NetworkLinkTracker.Event.LinkRecovered)
+        org.junit.Assert.assertFalse(tracker.isCurrentlyDown)
+    }
 }

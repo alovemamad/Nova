@@ -114,9 +114,18 @@ android {
     compose = true
     buildConfig = true
   }
+  androidResources {
+    localeFilters += listOf("en", "fa")
+  }
   packaging {
     jniLibs {
       useLegacyPackaging = true
+    }
+    resources {
+      excludes += setOf(
+        "META-INF/*.version",
+        "DebugProbesKt.bin"
+      )
     }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }

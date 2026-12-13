@@ -261,17 +261,17 @@ fun computeGlassLook(
     val moduleSurface = when {
         reduced -> solidCell
         dynamicScheme != null && isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.14f).copy(alpha = 0.88f)
+            lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.24f).copy(alpha = 0.88f)
         dynamicScheme != null && isDark ->
-            lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.10f).copy(alpha = 0.68f)
+            lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.06f).copy(alpha = 0.46f)
         dynamicScheme != null && !isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.14f).copy(alpha = 0.86f)
+            lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.22f).copy(alpha = 0.88f)
         dynamicScheme != null ->
-            lerp(dynamicScheme.surfaceContainerLowest, dynamicScheme.primaryContainer, 0.10f).copy(alpha = 0.76f)
-        isDark && tinted -> Color(0xDB24262E)
-        isDark -> Color(0x73262830)
-        tinted -> Color(0xCCEEF3FA)
-        else -> Color(0x94F5F8FD)
+            lerp(dynamicScheme.surfaceContainerLowest, dynamicScheme.primaryContainer, 0.04f).copy(alpha = 0.58f)
+        isDark && tinted -> lerp(Color(0xFF1A1D28), accent, 0.18f).copy(alpha = 0.86f)
+        isDark -> lerp(Color(0xFF1D202A), accent, 0.03f).copy(alpha = 0.44f)
+        tinted -> lerp(Color(0xFFEAEFF8), accent, 0.12f).copy(alpha = 0.88f)
+        else -> Color(0x92FAFCFF)
     }
 
     val chromeSolid = when {
@@ -284,17 +284,17 @@ fun computeGlassLook(
     val pillSurface = when {
         reduced -> chromeSolid
         dynamicScheme != null && isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainerHighest, dynamicScheme.primaryContainer, 0.16f).copy(alpha = 0.90f)
+            lerp(dynamicScheme.surfaceContainerHighest, dynamicScheme.primaryContainer, 0.26f).copy(alpha = 0.90f)
         dynamicScheme != null && isDark ->
-            lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.12f).copy(alpha = 0.80f)
+            lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.08f).copy(alpha = 0.56f)
         dynamicScheme != null && !isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.16f).copy(alpha = 0.88f)
+            lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.22f).copy(alpha = 0.90f)
         dynamicScheme != null ->
-            lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.12f).copy(alpha = 0.80f)
-        isDark && tinted -> Color(0xDF212229)
-        isDark -> Color(0x881C1D24)
-        tinted -> Color(0xD4EAF0F8)
-        else -> Color(0x9CF4F7FC)
+            lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.06f).copy(alpha = 0.62f)
+        isDark && tinted -> lerp(Color(0xFF1A1D28), accent, 0.20f).copy(alpha = 0.90f)
+        isDark -> lerp(Color(0xFF1C1E28), accent, 0.04f).copy(alpha = 0.56f)
+        tinted -> lerp(Color(0xFFE6ECF7), accent, 0.14f).copy(alpha = 0.90f)
+        else -> Color(0x9CF8FAFF)
     }
 
     val cardSurface = if (glassPrefs.glassLists && !reduced) moduleSurface else solidCell

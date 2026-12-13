@@ -11,7 +11,10 @@ import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.CompiledRuleDirection
 import app.novavpn.domain.model.CompiledRuleEntry
 import app.novavpn.domain.model.ExtensionCatalog
+import app.novavpn.domain.model.ExtensionCategory
+import app.novavpn.domain.model.ExtensionCoreCompat
 import app.novavpn.domain.model.ExtensionPlugin
+import app.novavpn.domain.model.GeoBatchUpdateProgress
 import app.novavpn.domain.model.GeoBatchUpdateSummary
 import app.novavpn.domain.model.GeoResourceFormat
 import app.novavpn.domain.model.GeoResourceItem
@@ -25,6 +28,8 @@ import app.novavpn.domain.routing.GeoRulePolicy
 import app.novavpn.domain.routing.RoutingRuleParser
 import app.novavpn.domain.routing.RuleKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,13 +37,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -80,6 +92,24 @@ internal class MissingGeoTagLogGate {
     }
 }
 
+@Serializable
+private data class CachedSrsPluginRecord(
+    val id: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val categoryName: String,
+    val tagsSummary: String,
+    val hasDirectRules: Boolean,
+    val customTitle: String? = null,
+    val customDesc: String? = null
+)
+
+@Serializable
+private data class CachedSrsCatalogPayload(
+    val fetchedAtMs: Long,
+    val plugins: List<CachedSrsPluginRecord>
+)
+
 class GeoResourceRepository(private val context: Context) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -88,7 +118,9 @@ class GeoResourceRepository(private val context: Context) {
     }
 
     private val storageDir: File = File(context.filesDir, "geo_resources").apply { mkdirs() }
-    private val indexFile: File = File(storageDir, "index.json")
+    private val indexFile: File = File(storageDir, INDEX_FILE_NAME)
+    private val indexBackupFile: File = File(storageDir, INDEX_BACKUP_FILE_NAME)
+    private val catalogCacheFile: File = File(storageDir, CATALOG_CACHE_FILE_NAME)
 
     private val indexMutex = Mutex()
     private val batchMutex = Mutex()
@@ -101,6 +133,9 @@ class GeoResourceRepository(private val context: Context) {
     private val _isUpdatingAll = MutableStateFlow(false)
     val isUpdatingAll: StateFlow<Boolean> = _isUpdatingAll.asStateFlow()
 
+    private val _batchUpdateProgress = MutableStateFlow<GeoBatchUpdateProgress?>(null)
+    val batchUpdateProgress: StateFlow<GeoBatchUpdateProgress?> = _batchUpdateProgress.asStateFlow()
+
     private val compiledTagCache = ConcurrentHashMap<String, GeoDatParser.ExtractedGeoRules>()
     private val compiledProfileCache = ConcurrentHashMap<String, GeoDatParser.CompiledProfileGeoRules>()
     private val missingTagLogGate = MissingGeoTagLogGate()
@@ -108,23 +143,36 @@ class GeoResourceRepository(private val context: Context) {
     suspend fun loadInitial() {
         withContext(Dispatchers.IO) {
             indexMutex.withLock {
-                val loaded = readIndexFromDisk()
+                cleanupTransientFragments()
+                val loadedResult = readIndexWithRecoveryInfo()
+                val loaded = loadedResult.items
                 val reconciled = loaded.map { item ->
-                    val file = File(storageDir, item.localFileName)
-                    val baseItem = if (item.status == GeoResourceStatus.UPDATING) {
-                        // Recover cleanly if killed mid-update: healthy prior file stays READY
-                        if (file.isFile && file.length() > 0L) {
-                            item.copy(status = GeoResourceStatus.READY, lastError = null)
-                        } else {
-                            item.copy(status = GeoResourceStatus.ERROR)
+                    val file = safeResolveLocalFile(item.localFileName)
+                    val fileHealthy = file != null && file.isFile && file.length() > 0L
+                    val baseItem = when {
+                        item.status == GeoResourceStatus.UPDATING -> {
+                            // Recover cleanly if killed mid-update: healthy prior file stays READY
+                            if (fileHealthy) {
+                                item.copy(status = GeoResourceStatus.READY, lastError = null)
+                            } else {
+                                item.copy(
+                                    status = GeoResourceStatus.ERROR,
+                                    lastError = item.lastError ?: "Resource file missing or empty"
+                                )
+                            }
                         }
-                    } else {
-                        item
+                        item.status == GeoResourceStatus.READY && !fileHealthy -> {
+                            item.copy(
+                                status = GeoResourceStatus.ERROR,
+                                lastError = "Resource file missing or empty"
+                            )
+                        }
+                        else -> item
                     }
                     if (baseItem.status == GeoResourceStatus.READY &&
                         baseItem.format == GeoResourceFormat.UNKNOWN &&
-                        file.isFile &&
-                        file.length() > 0L
+                        file != null &&
+                        fileHealthy
                     ) {
                         val inspected = GeoDatParser.inspectFile(file)
                         if (inspected != null) {
@@ -140,16 +188,22 @@ class GeoResourceRepository(private val context: Context) {
                         baseItem
                     }
                 }
-                _resources.value = reconciled
+                val indexedFileNames = reconciled.map { it.localFileName }.toSet()
+                val adoptedOrphans = reconcileOrphanFiles(indexedFileNames)
+                val finalItems = if (adoptedOrphans.isEmpty()) reconciled else reconciled + adoptedOrphans
+
+                _resources.value = finalItems
                 compiledProfileCache.clear()
-                if (reconciled != loaded) {
-                    writeIndexToDisk(reconciled)
+                compiledTagCache.clear()
+                if (finalItems != loaded || loadedResult.recoveredFromFallback) {
+                    writeIndexToDisk(finalItems)
                 }
             }
         }
     }
 
-    fun resolveResourceFile(item: GeoResourceItem): File = File(storageDir, item.localFileName)
+    fun resolveResourceFile(item: GeoResourceItem): File =
+        safeResolveLocalFile(item.localFileName) ?: File(storageDir, safeDiskName(item.localFileName))
 
     fun findActiveDatFile(nameContains: String): File? {
         val needle = nameContains.lowercase(Locale.US)
@@ -157,7 +211,7 @@ class GeoResourceRepository(private val context: Context) {
             it.status == GeoResourceStatus.READY &&
                 it.name.lowercase(Locale.US).contains(needle)
         } ?: return null
-        val file = File(storageDir, match.localFileName)
+        val file = safeResolveLocalFile(match.localFileName) ?: return null
         return if (file.isFile && file.length() > 0L) file else null
     }
 
@@ -205,35 +259,37 @@ class GeoResourceRepository(private val context: Context) {
                         GeoValidationException.InvalidDatFile("File is not a valid geo database (.dat/.srs/.db) or routing rule list")
                     )
                 }
-            atomicReplaceFile(partFile, targetFile)
+            withContext(NonCancellable) {
+                atomicReplaceFile(partFile, targetFile)
 
-            val item = GeoResourceItem(
-                id = id,
-                name = cleanName,
-                sourceType = GeoSourceType.LOCAL_FILE,
-                sourceUrl = null,
-                localFileName = targetFileName,
-                sizeBytes = byteCount,
-                sha256 = sha256,
-                lastUpdatedMs = System.currentTimeMillis(),
-                status = GeoResourceStatus.READY,
-                lastError = null,
-                format = inspected.format,
-                entryCount = inspected.entryCount,
-                sampleTags = inspected.sampleTags
-            )
+                val item = GeoResourceItem(
+                    id = id,
+                    name = cleanName,
+                    sourceType = GeoSourceType.LOCAL_FILE,
+                    sourceUrl = null,
+                    localFileName = targetFileName,
+                    sizeBytes = byteCount,
+                    sha256 = sha256,
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    status = GeoResourceStatus.READY,
+                    lastError = null,
+                    format = inspected.format,
+                    entryCount = inspected.entryCount,
+                    sampleTags = inspected.sampleTags
+                )
 
-            indexMutex.withLock {
-                val updated = _resources.value + item
-                writeIndexToDisk(updated)
-                _resources.value = updated
-                compiledProfileCache.clear()
+                indexMutex.withLock {
+                    val updated = _resources.value + item
+                    writeIndexToDisk(updated)
+                    _resources.value = updated
+                    compiledProfileCache.clear()
+                }
+                LogRepository.i(
+                    "GeoResources",
+                    "Imported .dat file '$cleanName' ($byteCount bytes, format=${inspected.format.name}, entries=${inspected.entryCount})"
+                )
+                Result.success(item)
             }
-            LogRepository.i(
-                "GeoResources",
-                "Imported .dat file '$cleanName' ($byteCount bytes, format=${inspected.format.name}, entries=${inspected.entryCount})"
-            )
-            Result.success(item)
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
@@ -289,35 +345,37 @@ class GeoResourceRepository(private val context: Context) {
                         GeoValidationException.InvalidDatFile("Downloaded file is not a valid geo database (.dat/.srs/.db) or rule list")
                     )
                 }
-            atomicReplaceFile(partFile, targetFile)
+            withContext(NonCancellable) {
+                atomicReplaceFile(partFile, targetFile)
 
-            val item = GeoResourceItem(
-                id = id,
-                name = fileNameFromUrl,
-                sourceType = GeoSourceType.URL,
-                sourceUrl = validUrl,
-                localFileName = targetFileName,
-                sizeBytes = byteCount,
-                sha256 = sha256,
-                lastUpdatedMs = System.currentTimeMillis(),
-                status = GeoResourceStatus.READY,
-                lastError = null,
-                format = inspected.format,
-                entryCount = inspected.entryCount,
-                sampleTags = inspected.sampleTags
-            )
+                val item = GeoResourceItem(
+                    id = id,
+                    name = fileNameFromUrl,
+                    sourceType = GeoSourceType.URL,
+                    sourceUrl = validUrl,
+                    localFileName = targetFileName,
+                    sizeBytes = byteCount,
+                    sha256 = sha256,
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    status = GeoResourceStatus.READY,
+                    lastError = null,
+                    format = inspected.format,
+                    entryCount = inspected.entryCount,
+                    sampleTags = inspected.sampleTags
+                )
 
-            indexMutex.withLock {
-                val updated = _resources.value + item
-                writeIndexToDisk(updated)
-                _resources.value = updated
-                compiledProfileCache.clear()
+                indexMutex.withLock {
+                    val updated = _resources.value + item
+                    writeIndexToDisk(updated)
+                    _resources.value = updated
+                    compiledProfileCache.clear()
+                }
+                LogRepository.i(
+                    "GeoResources",
+                    "Downloaded geo-resource '$fileNameFromUrl' ($byteCount bytes, format=${inspected.format.name}, entries=${inspected.entryCount})"
+                )
+                Result.success(item)
             }
-            LogRepository.i(
-                "GeoResources",
-                "Downloaded geo-resource '$fileNameFromUrl' ($byteCount bytes, format=${inspected.format.name}, entries=${inspected.entryCount})"
-            )
-            Result.success(item)
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
@@ -335,6 +393,22 @@ class GeoResourceRepository(private val context: Context) {
         if (candidates.isEmpty()) {
             return Result.failure(GeoValidationException.InvalidUrl("No download URL provided"))
         }
+        val expectedName = customName?.trim()?.takeIf { it.isNotEmpty() }?.let { sanitizeDisplayName(it) }
+        val existingMatch = _resources.value.firstOrNull { item ->
+            item.sourceType == GeoSourceType.URL && (
+                candidates.any { candidate -> item.sourceUrl.equals(candidate, ignoreCase = true) } ||
+                    (expectedName != null && item.name.equals(expectedName, ignoreCase = true))
+                )
+        }
+        if (existingMatch != null) {
+            return updateSingleUrlResource(
+                id = existingMatch.id,
+                socksPort = socksPort,
+                proxyAuth = proxyAuth,
+                alternateMirrors = candidates
+            )
+        }
+
         var lastError: Throwable = GeoValidationException.NetworkFailure("Download failed")
         for ((idx, candidate) in candidates.withIndex()) {
             val res = addFromUrl(
@@ -360,50 +434,75 @@ class GeoResourceRepository(private val context: Context) {
         return Result.failure(lastError)
     }
 
+    suspend fun loadCachedChocolate4uSrsCatalog(allowExpired: Boolean = false): List<ExtensionPlugin> =
+        withContext(Dispatchers.IO) {
+            readCatalogCache(allowExpired = allowExpired).orEmpty()
+        }
+
     suspend fun fetchChocolate4uSrsCatalog(
         socksPort: Int? = null,
-        proxyAuth: SessionProxyAuth? = null
+        proxyAuth: SessionProxyAuth? = null,
+        forceRefresh: Boolean = false
     ): Result<List<ExtensionPlugin>> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) {
+            readCatalogCache(allowExpired = false)?.takeIf { it.isNotEmpty() }?.let { freshCache ->
+                return@withContext Result.success(freshCache)
+            }
+        }
+
         val client = if (socksPort != null && socksPort > 0) {
             createProxiedHttpClient(
                 socksPort = socksPort,
                 auth = proxyAuth,
                 connectTimeoutMs = 15_000L,
                 readTimeoutMs = 25_000L,
-                callTimeoutMs = 40_000L
+                callTimeoutMs = 45_000L
             )
         } else {
             SharedHttpClient.forTimeout(connectMs = 15_000L, readMs = 25_000L, writeMs = 15_000L)
         }
-        val req = Request.Builder()
+
+        val githubReq = Request.Builder()
             .url("https://api.github.com/repos/Chocolate4U/Iran-sing-box-rules/contents?ref=rule-set")
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "NovaVPN-GeoUpdater/1.0")
             .build()
-        try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(
-                        GeoValidationException.NetworkFailure("GitHub catalog HTTP ${resp.code}")
-                    )
-                }
-                val bodyText = resp.body?.string().orEmpty()
-                val parsed = ExtensionCatalog.parseGitHubContentsSrsJson(bodyText)
-                if (parsed.isEmpty()) {
-                    Result.failure(GeoValidationException.InvalidDatFile("No .srs rule-sets found in catalog response"))
-                } else {
-                    Result.success(parsed)
-                }
-            }
-        } catch (t: Throwable) {
-            Result.failure(GeoValidationException.NetworkFailure(t.message ?: "Failed to refresh catalog"))
+        val githubRes = executeCatalogFetch(client, githubReq) { bodyText ->
+            ExtensionCatalog.parseGitHubContentsSrsJson(bodyText)
         }
+        if (githubRes.isSuccess) {
+            val parsed = githubRes.getOrThrow()
+            writeCatalogCache(parsed)
+            return@withContext Result.success(parsed)
+        }
+
+        val jsdelivrReq = Request.Builder()
+            .url("https://data.jsdelivr.com/v1/packages/gh/Chocolate4U/Iran-sing-box-rules@rule-set?structure=flat")
+            .header("Accept", "application/json")
+            .header("User-Agent", "NovaVPN-GeoUpdater/1.0")
+            .build()
+        val jsdelivrRes = executeCatalogFetch(client, jsdelivrReq) { bodyText ->
+            ExtensionCatalog.parseJsDelivrFlatSrsJson(bodyText)
+        }
+        if (jsdelivrRes.isSuccess) {
+            val parsed = jsdelivrRes.getOrThrow()
+            writeCatalogCache(parsed)
+            return@withContext Result.success(parsed)
+        }
+
+        readCatalogCache(allowExpired = true)?.takeIf { it.isNotEmpty() }?.let { staleCache ->
+            LogRepository.w("GeoResources", "Catalog remote refresh failed; using cached catalog (${staleCache.size} entries)")
+            return@withContext Result.success(staleCache)
+        }
+
+        githubRes
     }
 
     suspend fun updateSingleUrlResource(
         id: String,
         socksPort: Int? = null,
-        proxyAuth: SessionProxyAuth? = null
+        proxyAuth: SessionProxyAuth? = null,
+        alternateMirrors: List<String> = emptyList()
     ): Result<GeoResourceItem> = withContext(Dispatchers.IO) {
         val snapshot = _resources.value.firstOrNull { it.id == id }
             ?: return@withContext Result.failure(IllegalArgumentException("Geo resource not found"))
@@ -420,37 +519,45 @@ class GeoResourceRepository(private val context: Context) {
         try {
             markStatus(id, GeoResourceStatus.UPDATING, error = null)
 
-            val targetFile = File(storageDir, snapshot.localFileName)
-            val partFile = File(storageDir, "${snapshot.localFileName}.part")
+            val targetFile = safeResolveLocalFile(snapshot.localFileName)
+                ?: return@withContext Result.failure(GeoValidationException.InvalidDatFile("Unsafe target file name"))
+            val partFile = File(storageDir, "${targetFile.name}.part")
 
-            val mirrorCandidate = ExtensionCatalog.jsDelivrMirrorFor(url)
-            val dlResult = downloadAndValidateToTemp(
-                url = url,
-                partFile = partFile,
-                socksPort = socksPort,
-                proxyAuth = proxyAuth
-            ).let { primaryRes ->
-                if (primaryRes.isSuccess || mirrorCandidate == null) {
-                    primaryRes
-                } else {
-                    partFile.delete()
-                    downloadAndValidateToTemp(
-                        url = mirrorCandidate,
-                        partFile = partFile,
-                        socksPort = socksPort,
-                        proxyAuth = proxyAuth
-                    )
+            val mirrorUrls = buildList {
+                add(url)
+                ExtensionCatalog.jsDelivrMirrorFor(url)?.let { add(it) }
+                addAll(alternateMirrors)
+            }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+
+            var dlResult: Result<Pair<Long, String>> = Result.failure(
+                GeoValidationException.NetworkFailure("Download failed")
+            )
+            for (candidateUrl in mirrorUrls) {
+                partFile.delete()
+                val attempt = downloadAndValidateToTemp(
+                    url = candidateUrl,
+                    partFile = partFile,
+                    socksPort = socksPort,
+                    proxyAuth = proxyAuth
+                )
+                if (attempt.isSuccess) {
+                    dlResult = attempt
+                    break
                 }
+                dlResult = attempt
             }
+
             if (dlResult.isFailure) {
                 partFile.delete()
                 val err = dlResult.exceptionOrNull() ?: IOException("Download failed")
                 // Keep previous valid .dat file intact! Record error status for UI visibility
-                markStatus(
-                    id = id,
-                    status = GeoResourceStatus.ERROR,
-                    error = err.message ?: "Update failed; previous file preserved"
-                )
+                withContext(NonCancellable) {
+                    markStatus(
+                        id = id,
+                        status = GeoResourceStatus.ERROR,
+                        error = err.message ?: "Update failed; previous file preserved"
+                    )
+                }
                 return@withContext Result.failure(err)
             }
 
@@ -459,38 +566,43 @@ class GeoResourceRepository(private val context: Context) {
                 ?: run {
                     partFile.delete()
                     val msg = "Updated payload failed .dat structure validation; previous file preserved"
-                    markStatus(id = id, status = GeoResourceStatus.ERROR, error = msg)
+                    withContext(NonCancellable) {
+                        markStatus(id = id, status = GeoResourceStatus.ERROR, error = msg)
+                    }
                     return@withContext Result.failure(GeoValidationException.InvalidDatFile(msg))
                 }
-            // Preserve identical content without redundant rewrite if sha256 matches and healthy file exists
-            if (targetFile.isFile && targetFile.length() == byteCount && snapshot.sha256 == sha256) {
-                partFile.delete()
-            } else {
-                atomicReplaceFile(partFile, targetFile)
-                compiledTagCache.keys.removeAll { it.startsWith("$id:") }
-            }
 
             var finalItem = snapshot
-            indexMutex.withLock {
-                val updatedList = _resources.value.map { item ->
-                    if (item.id == id) {
-                        item.copy(
-                            sizeBytes = byteCount,
-                            sha256 = sha256,
-                            lastUpdatedMs = System.currentTimeMillis(),
-                            status = GeoResourceStatus.READY,
-                            lastError = null,
-                            format = inspected.format,
-                            entryCount = inspected.entryCount,
-                            sampleTags = inspected.sampleTags
-                        ).also { finalItem = it }
-                    } else {
-                        item
-                    }
+            withContext(NonCancellable) {
+                // Preserve identical content without redundant rewrite if sha256 matches and healthy file exists
+                if (targetFile.isFile && targetFile.length() == byteCount && snapshot.sha256 == sha256) {
+                    partFile.delete()
+                } else {
+                    atomicReplaceFile(partFile, targetFile)
+                    compiledTagCache.keys.removeAll { it.startsWith("$id:") }
                 }
-                writeIndexToDisk(updatedList)
-                _resources.value = updatedList
-                compiledProfileCache.clear()
+
+                indexMutex.withLock {
+                    val updatedList = _resources.value.map { item ->
+                        if (item.id == id) {
+                            item.copy(
+                                sizeBytes = byteCount,
+                                sha256 = sha256,
+                                lastUpdatedMs = System.currentTimeMillis(),
+                                status = GeoResourceStatus.READY,
+                                lastError = null,
+                                format = inspected.format,
+                                entryCount = inspected.entryCount,
+                                sampleTags = inspected.sampleTags
+                            ).also { finalItem = it }
+                        } else {
+                            item
+                        }
+                    }
+                    writeIndexToDisk(updatedList)
+                    _resources.value = updatedList
+                    compiledProfileCache.clear()
+                }
             }
             LogRepository.i("GeoResources", "Updated '${finalItem.name}' ($byteCount bytes, entries=${inspected.entryCount})")
             Result.success(finalItem)
@@ -517,7 +629,14 @@ class GeoResourceRepository(private val context: Context) {
             val urlItems = _resources.value.filter { it.sourceType == GeoSourceType.URL }
             var ok = 0
             var fail = 0
-            for (item in urlItems) {
+            urlItems.forEachIndexed { idx, item ->
+                _batchUpdateProgress.value = GeoBatchUpdateProgress(
+                    currentIndex = idx + 1,
+                    totalCount = urlItems.size,
+                    currentName = item.name,
+                    updatedCount = ok,
+                    failedCount = fail
+                )
                 val res = updateSingleUrlResource(item.id, socksPort = socksPort, proxyAuth = proxyAuth)
                 if (res.isSuccess) ok++ else fail++
             }
@@ -528,23 +647,31 @@ class GeoResourceRepository(private val context: Context) {
                 skippedDuplicate = false
             )
         } finally {
-            _isUpdatingAll.value = false
-            batchMutex.unlock()
+            withContext(NonCancellable) {
+                _batchUpdateProgress.value = null
+                _isUpdatingAll.value = false
+                batchMutex.unlock()
+            }
         }
     }
 
     suspend fun deleteResource(id: String) = withContext(Dispatchers.IO) {
-        indexMutex.withLock {
-            val target = _resources.value.firstOrNull { it.id == id }
-            if (target != null) {
-                File(storageDir, target.localFileName).delete()
-                File(storageDir, "${target.localFileName}.part").delete()
+        withContext(NonCancellable) {
+            indexMutex.withLock {
+                val target = _resources.value.firstOrNull { it.id == id }
+                if (target != null) {
+                    safeResolveLocalFile(target.localFileName)?.let { file ->
+                        file.delete()
+                        File(storageDir, "${file.name}.part").delete()
+                        File(storageDir, "${file.name}.bak").delete()
+                    }
+                }
+                compiledTagCache.keys.removeAll { it.startsWith("$id:") }
+                val updated = _resources.value.filterNot { it.id == id }
+                writeIndexToDisk(updated)
+                _resources.value = updated
+                compiledProfileCache.clear()
             }
-            compiledTagCache.keys.removeAll { it.startsWith("$id:") }
-            val updated = _resources.value.filterNot { it.id == id }
-            writeIndexToDisk(updated)
-            _resources.value = updated
-            compiledProfileCache.clear()
         }
     }
 
@@ -638,7 +765,99 @@ class GeoResourceRepository(private val context: Context) {
         }
     }
 
-    private fun downloadAndValidateToTemp(
+    private suspend fun executeCatalogFetch(
+        client: OkHttpClient,
+        req: Request,
+        parser: (String) -> List<ExtensionPlugin>
+    ): Result<List<ExtensionPlugin>> {
+        var lastError: Throwable = GeoValidationException.NetworkFailure("Failed to refresh catalog")
+        for (attempt in 0 until MAX_RETRY_ATTEMPTS) {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val code = resp.code
+                        lastError = GeoValidationException.NetworkFailure("Catalog HTTP $code")
+                        if (isRetryableHttpStatus(code) && attempt + 1 < MAX_RETRY_ATTEMPTS) {
+                            delay(computeRetryDelayMs(attempt, resp))
+                            return@use
+                        }
+                        return Result.failure(lastError)
+                    }
+                    val bodyText = resp.body?.string().orEmpty()
+                    val parsed = parser(bodyText)
+                    return if (parsed.isEmpty()) {
+                        Result.failure(GeoValidationException.InvalidDatFile("No .srs rule-sets found in catalog response"))
+                    } else {
+                        Result.success(parsed)
+                    }
+                }
+            } catch (e: IOException) {
+                lastError = GeoValidationException.NetworkFailure(e.message ?: "Failed to refresh catalog")
+                if (attempt + 1 < MAX_RETRY_ATTEMPTS) {
+                    delay(computeRetryDelayMs(attempt, null))
+                }
+            }
+        }
+        return Result.failure(lastError)
+    }
+
+    private fun readCatalogCache(allowExpired: Boolean): List<ExtensionPlugin>? {
+        if (!catalogCacheFile.isFile || catalogCacheFile.length() <= 0L) return null
+        val payload = runCatching {
+            json.decodeFromString<CachedSrsCatalogPayload>(catalogCacheFile.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return null
+        val ageMs = System.currentTimeMillis() - payload.fetchedAtMs
+        if (!allowExpired && (ageMs < 0L || ageMs > CATALOG_CACHE_TTL_MS)) {
+            return null
+        }
+        return payload.plugins.map { rec ->
+            val category = ExtensionCategory.entries.firstOrNull { it.name == rec.categoryName }
+                ?: ExtensionCategory.UTILITY
+            val mirror = ExtensionCatalog.jsDelivrMirrorFor(rec.downloadUrl)
+            ExtensionPlugin(
+                id = rec.id,
+                repoOwner = "Chocolate4U",
+                repoName = "Iran-sing-box-rules",
+                fileName = rec.fileName,
+                downloadUrl = rec.downloadUrl,
+                compat = ExtensionCoreCompat.SING_BOX,
+                category = category,
+                titleRes = com.example.R.string.ext_title,
+                descRes = com.example.R.string.ext_subtitle,
+                tagsSummary = rec.tagsSummary,
+                mirrorUrls = listOfNotNull(mirror),
+                hasDirectRules = rec.hasDirectRules,
+                customTitle = rec.customTitle,
+                customDesc = rec.customDesc
+            )
+        }
+    }
+
+    private fun writeCatalogCache(plugins: List<ExtensionPlugin>) {
+        if (plugins.isEmpty()) return
+        runCatching {
+            val payload = CachedSrsCatalogPayload(
+                fetchedAtMs = System.currentTimeMillis(),
+                plugins = plugins.map { plugin ->
+                    CachedSrsPluginRecord(
+                        id = plugin.id,
+                        fileName = plugin.fileName,
+                        downloadUrl = plugin.downloadUrl,
+                        categoryName = plugin.category.name,
+                        tagsSummary = plugin.tagsSummary,
+                        hasDirectRules = plugin.hasDirectRules,
+                        customTitle = plugin.customTitle,
+                        customDesc = plugin.customDesc
+                    )
+                }
+            )
+            val tmp = File(storageDir, "$CATALOG_CACHE_FILE_NAME.tmp")
+            tmp.writeText(json.encodeToString(payload), Charsets.UTF_8)
+            atomicReplaceFile(tmp, catalogCacheFile)
+        }
+    }
+
+    private suspend fun downloadAndValidateToTemp(
         url: String,
         partFile: File,
         socksPort: Int? = null,
@@ -660,65 +879,84 @@ class GeoResourceRepository(private val context: Context) {
             .header("User-Agent", "NovaVPN-GeoUpdater/1.0")
             .build()
 
-        return try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return Result.failure(
-                        GeoValidationException.NetworkFailure("HTTP ${resp.code} while downloading resource")
-                    )
-                }
-                val contentType = resp.header("Content-Type")?.lowercase(Locale.US).orEmpty()
-                if (contentType.contains("text/html")) {
-                    return Result.failure(
-                        GeoValidationException.InvalidDatFile("Server returned HTML webpage instead of binary .dat file")
-                    )
-                }
-                val body = resp.body
-                    ?: return Result.failure(GeoValidationException.NetworkFailure("Empty response body"))
-
-                val expectedLen = body.contentLength()
-                val res = body.byteStream().use { input ->
-                    streamAndValidateToTemp(input, partFile)
-                }
-                if (res.isFailure) return res
-                val (written, sha) = res.getOrThrow()
-                if (expectedLen > 0L && written != expectedLen) {
-                    return Result.failure(
-                        GeoValidationException.InvalidDatFile(
-                            "Incomplete download: expected $expectedLen bytes, received $written bytes"
+        var lastFailure: Result<Pair<Long, String>> = Result.failure(
+            GeoValidationException.NetworkFailure("Network error")
+        )
+        for (attempt in 0 until MAX_RETRY_ATTEMPTS) {
+            try {
+                partFile.delete()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val code = resp.code
+                        lastFailure = Result.failure(
+                            GeoValidationException.NetworkFailure("HTTP $code while downloading resource")
                         )
-                    )
+                        if (isRetryableHttpStatus(code) && attempt + 1 < MAX_RETRY_ATTEMPTS) {
+                            delay(computeRetryDelayMs(attempt, resp))
+                            return@use
+                        }
+                        return lastFailure
+                    }
+                    val contentType = resp.header("Content-Type")?.lowercase(Locale.US).orEmpty()
+                    if (isRejectedErrorContentType(contentType)) {
+                        return Result.failure(
+                            GeoValidationException.InvalidDatFile("Server returned HTML/XML/JSON webpage instead of valid geo resource ($contentType)")
+                        )
+                    }
+                    val body = resp.body
+                        ?: return Result.failure(GeoValidationException.NetworkFailure("Empty response body"))
+
+                    val expectedLen = body.contentLength()
+                    val res = body.byteStream().use { input ->
+                        streamAndValidateToTemp(input, partFile)
+                    }
+                    if (res.isFailure) return res
+                    val (written, sha) = res.getOrThrow()
+                    if (expectedLen > 0L && written != expectedLen) {
+                        return Result.failure(
+                            GeoValidationException.InvalidDatFile(
+                                "Incomplete download: expected $expectedLen bytes, received $written bytes"
+                            )
+                        )
+                    }
+                    return Result.success(written to sha)
                 }
-                Result.success(written to sha)
+            } catch (e: IOException) {
+                lastFailure = Result.failure(GeoValidationException.NetworkFailure(e.message ?: "Network error"))
+                if (attempt + 1 < MAX_RETRY_ATTEMPTS) {
+                    delay(computeRetryDelayMs(attempt, null))
+                }
             }
-        } catch (e: IOException) {
-            Result.failure(GeoValidationException.NetworkFailure(e.message ?: "Network error"))
         }
+        return lastFailure
     }
 
     private fun streamAndValidateToTemp(input: InputStream, partFile: File): Result<Pair<Long, String>> {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(16 * 1024)
+        val headerSample = ByteArrayOutputStream(512)
+        var headerChecked = false
         var totalBytes = 0L
-        var headerPrefix = ""
 
         partFile.parentFile?.mkdirs()
         partFile.outputStream().buffered(16 * 1024).use { out ->
             while (true) {
                 val read = input.read(buffer)
                 if (read <= 0) break
-                if (totalBytes == 0L) {
-                    val sampleLen = minOf(read, 128)
-                    headerPrefix = String(buffer, 0, sampleLen, Charsets.UTF_8)
-                        .trimStart()
-                        .lowercase(Locale.US)
-                    if (headerPrefix.startsWith("<!doctype html") ||
-                        headerPrefix.startsWith("<html") ||
-                        headerPrefix.startsWith("<?xml")
-                    ) {
-                        return Result.failure(
-                            GeoValidationException.InvalidDatFile("File appears to be HTML/XML instead of a valid .dat binary")
-                        )
+                if (!headerChecked) {
+                    val needed = 512 - headerSample.size()
+                    if (needed > 0) {
+                        headerSample.write(buffer, 0, minOf(read, needed))
+                    }
+                    if (headerSample.size() >= 64) {
+                        if (GeoDatParser.hasKnownNonDatHeader(headerSample.toByteArray())) {
+                            return Result.failure(
+                                GeoValidationException.InvalidDatFile("File appears to be HTML/XML/JSON/archive instead of a valid geo resource")
+                            )
+                        }
+                        if (headerSample.size() >= 512) {
+                            headerChecked = true
+                        }
                     }
                 }
                 totalBytes += read
@@ -736,28 +974,47 @@ class GeoResourceRepository(private val context: Context) {
         if (totalBytes <= 0L) {
             return Result.failure(GeoValidationException.InvalidDatFile("Resource file is empty (0 bytes)"))
         }
+        if (!headerChecked && GeoDatParser.hasKnownNonDatHeader(headerSample.toByteArray())) {
+            return Result.failure(
+                GeoValidationException.InvalidDatFile("File appears to be HTML/XML/JSON/archive instead of a valid geo resource")
+            )
+        }
         val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
         return Result.success(totalBytes to shaHex)
     }
 
     private fun atomicReplaceFile(partFile: File, targetFile: File) {
-        val backupFile = File(targetFile.parentFile, "${targetFile.name}.bak")
-        if (targetFile.exists()) {
-            backupFile.delete()
-            if (!targetFile.renameTo(backupFile)) {
+        val parent = targetFile.parentFile ?: storageDir
+        parent.mkdirs()
+        val srcPath = partFile.toPath()
+        val dstPath = targetFile.toPath()
+        try {
+            try {
+                Files.move(srcPath, dstPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(srcPath, dstPath, StandardCopyOption.REPLACE_EXISTING)
+            }
+            return
+        } catch (nioErr: IOException) {
+            val backupFile = File(parent, "${targetFile.name}.bak")
+            val hadExisting = targetFile.isFile && targetFile.length() > 0L
+            if (hadExisting) {
+                runCatching { targetFile.copyTo(backupFile, overwrite = true) }
+            }
+            try {
                 partFile.copyTo(targetFile, overwrite = true)
+                if (!targetFile.isFile || targetFile.length() <= 0L) {
+                    throw IOException("Replaced target file is empty")
+                }
                 partFile.delete()
-                return
+                backupFile.delete()
+            } catch (copyErr: Throwable) {
+                if (hadExisting && backupFile.isFile && backupFile.length() > 0L) {
+                    runCatching { backupFile.copyTo(targetFile, overwrite = true) }
+                }
+                backupFile.delete()
+                throw IOException("Failed atomic replace for ${targetFile.name}: ${nioErr.message}", copyErr)
             }
-        }
-        if (partFile.renameTo(targetFile)) {
-            backupFile.delete()
-        } else {
-            // Rollback backup if rename fails
-            if (!targetFile.exists() && backupFile.exists()) {
-                backupFile.renameTo(targetFile)
-            }
-            throw IOException("Failed to finalize atomic write for ${targetFile.name}")
         }
     }
 
@@ -770,20 +1027,184 @@ class GeoResourceRepository(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun readIndexFromDisk(): List<GeoResourceItem> {
-        if (!indexFile.isFile) return emptyList()
-        return runCatching {
-            json.decodeFromString<List<GeoResourceItem>>(indexFile.readText(Charsets.UTF_8))
-        }.getOrDefault(emptyList())
+    private data class IndexReadResult(
+        val items: List<GeoResourceItem>,
+        val recoveredFromFallback: Boolean
+    )
+
+    private fun readIndexFromDisk(): List<GeoResourceItem> = readIndexWithRecoveryInfo().items
+
+    private fun readIndexWithRecoveryInfo(): IndexReadResult {
+        if (indexFile.isFile) {
+            val primary = runCatching {
+                json.decodeFromString<List<GeoResourceItem>>(indexFile.readText(Charsets.UTF_8))
+            }
+            if (primary.isSuccess) {
+                return IndexReadResult(primary.getOrThrow(), recoveredFromFallback = false)
+            }
+            LogRepository.w(
+                "GeoResources",
+                "Primary geo index corrupt (${primary.exceptionOrNull()?.message}); attempting backup recovery"
+            )
+        }
+
+        if (indexBackupFile.isFile) {
+            val backup = runCatching {
+                json.decodeFromString<List<GeoResourceItem>>(indexBackupFile.readText(Charsets.UTF_8))
+            }
+            if (backup.isSuccess) {
+                LogRepository.i("GeoResources", "Recovered geo index from index.json.bak")
+                return IndexReadResult(backup.getOrThrow(), recoveredFromFallback = true)
+            }
+            LogRepository.w("GeoResources", "Backup geo index also corrupt; reconstructing from disk files")
+        }
+
+        val reconstructed = reconstructItemsFromStorageDir()
+        if (reconstructed.isNotEmpty()) {
+            LogRepository.i("GeoResources", "Reconstructed ${reconstructed.size} geo item(s) from storage directory")
+            return IndexReadResult(reconstructed, recoveredFromFallback = true)
+        }
+        return IndexReadResult(emptyList(), recoveredFromFallback = false)
     }
 
-    private fun writeIndexToDisk(items: List<GeoResourceItem>) {
-        val tmp = File(storageDir, "index.json.tmp")
-        tmp.writeText(json.encodeToString(items), Charsets.UTF_8)
-        if (!tmp.renameTo(indexFile)) {
-            tmp.copyTo(indexFile, overwrite = true)
-            tmp.delete()
+    private fun reconstructItemsFromStorageDir(): List<GeoResourceItem> {
+        val files = storageDir.listFiles().orEmpty()
+        return files.mapNotNull { file -> adoptValidGeoFile(file) }
+    }
+
+    private fun reconcileOrphanFiles(indexedFileNames: Set<String>): List<GeoResourceItem> {
+        val files = storageDir.listFiles().orEmpty()
+        val adopted = mutableListOf<GeoResourceItem>()
+        for (file in files) {
+            if (!file.isFile) continue
+            val name = file.name
+            if (name in RESERVED_METADATA_FILES || name in indexedFileNames) continue
+            val adoptedItem = adoptValidGeoFile(file)
+            if (adoptedItem != null) {
+                adopted.add(adoptedItem)
+                LogRepository.i("GeoResources", "Adopted orphan geo file '${adoptedItem.name}' (${adoptedItem.sizeBytes} bytes)")
+            } else {
+                LogRepository.w("GeoResources", "Removing invalid orphan geo file '$name'")
+                file.delete()
+            }
         }
+        return adopted
+    }
+
+    private fun adoptValidGeoFile(file: File): GeoResourceItem? {
+        if (!file.isFile) return null
+        val name = file.name
+        if (name in RESERVED_METADATA_FILES || isTransientFileName(name)) return null
+        if (file.length() <= 0L) return null
+        val inspected = GeoDatParser.inspectFile(file) ?: return null
+        val displayName = extractDisplayNameFromStoredFile(name)
+        if (!isValidGeoFileName(displayName)) return null
+        val sha256 = computeFileSha256(file)
+        val parsedId = name.substringBefore('_', "").takeIf { it.length >= 8 } ?: UUID.randomUUID().toString()
+        return GeoResourceItem(
+            id = parsedId,
+            name = displayName,
+            sourceType = GeoSourceType.LOCAL_FILE,
+            sourceUrl = null,
+            localFileName = name,
+            sizeBytes = file.length(),
+            sha256 = sha256,
+            lastUpdatedMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+            status = GeoResourceStatus.READY,
+            lastError = null,
+            format = inspected.format,
+            entryCount = inspected.entryCount,
+            sampleTags = inspected.sampleTags
+        )
+    }
+
+    private fun cleanupTransientFragments() {
+        val files = storageDir.listFiles().orEmpty()
+        for (file in files) {
+            if (!file.isFile) continue
+            val name = file.name
+            if (name in RESERVED_METADATA_FILES) continue
+            if (isTransientFileName(name)) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun isTransientFileName(name: String): Boolean =
+        name.endsWith(".part") || name.endsWith(".tmp") || (name.endsWith(".bak") && name != INDEX_BACKUP_FILE_NAME)
+
+    private fun safeResolveLocalFile(localFileName: String): File? {
+        if (localFileName.isBlank() ||
+            localFileName.contains("..") ||
+            localFileName.contains('/') ||
+            localFileName.contains('\\') ||
+            localFileName in RESERVED_METADATA_FILES
+        ) {
+            return null
+        }
+        val candidate = File(storageDir, localFileName)
+        return runCatching {
+            val baseCanonical = storageDir.canonicalFile
+            val targetCanonical = candidate.canonicalFile
+            if (targetCanonical.parentFile == baseCanonical) candidate else null
+        }.getOrNull()
+    }
+
+    private fun extractDisplayNameFromStoredFile(storedName: String): String {
+        val uuidPrefix = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}_(.+)$").find(storedName)
+        val raw = uuidPrefix?.groupValues?.getOrNull(1) ?: storedName.substringAfter('_', storedName)
+        return sanitizeDisplayName(raw)
+    }
+
+    private fun computeFileSha256(file: File): String = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        file.inputStream().buffered(16 * 1024).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
+    private fun writeIndexToDisk(items: List<GeoResourceItem>) {
+        // Persist a validated backup of the last healthy index before overwriting index.json
+        if (indexFile.isFile && indexFile.length() > 0L) {
+            val existingText = runCatching { indexFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (existingText != null && runCatching { json.decodeFromString<List<GeoResourceItem>>(existingText) }.isSuccess) {
+                val bakTmp = File(storageDir, "$INDEX_BACKUP_FILE_NAME.tmp")
+                bakTmp.writeText(existingText, Charsets.UTF_8)
+                runCatching { atomicReplaceFile(bakTmp, indexBackupFile) }
+                    .onFailure { bakTmp.delete() }
+            }
+        }
+        val tmp = File(storageDir, "$INDEX_FILE_NAME.tmp")
+        tmp.writeText(json.encodeToString(items), Charsets.UTF_8)
+        atomicReplaceFile(tmp, indexFile)
+    }
+
+    private fun isRetryableHttpStatus(code: Int): Boolean = code == 429 || code in 500..599
+
+    private fun computeRetryDelayMs(attempt: Int, resp: Response?): Long {
+        val retryAfterSec = resp?.header("Retry-After")?.trim()?.toLongOrNull()
+        if (retryAfterSec != null && retryAfterSec > 0L) {
+            return (retryAfterSec * 1000L).coerceAtMost(4_000L)
+        }
+        return when (attempt) {
+            0 -> 400L
+            else -> 1_200L
+        }
+    }
+
+    private fun isRejectedErrorContentType(contentType: String): Boolean {
+        if (contentType.isBlank()) return false
+        return contentType.contains("text/html") ||
+            contentType.contains("application/xhtml+xml") ||
+            contentType.contains("application/json") ||
+            contentType.contains("text/xml") ||
+            contentType.contains("application/xml")
     }
 
     private fun tryAcquireInFlight(key: String): Boolean = synchronized(inFlightLock) {
@@ -800,6 +1221,16 @@ class GeoResourceRepository(private val context: Context) {
     }
 
     companion object {
+        private const val INDEX_FILE_NAME = "index.json"
+        private const val INDEX_BACKUP_FILE_NAME = "index.json.bak"
+        private const val CATALOG_CACHE_FILE_NAME = "srs_catalog_cache.json"
+        private const val CATALOG_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+        private const val MAX_RETRY_ATTEMPTS = 3
+        private val RESERVED_METADATA_FILES = setOf(
+            INDEX_FILE_NAME,
+            INDEX_BACKUP_FILE_NAME,
+            CATALOG_CACHE_FILE_NAME
+        )
         private const val MAX_RESOURCE_BYTES = 256L * 1024L * 1024L
         private val SUPPORTED_EXTENSIONS = setOf(
             "dat", "srs", "db", "txt", "yaml", "yml", "acl", "list", "conf"

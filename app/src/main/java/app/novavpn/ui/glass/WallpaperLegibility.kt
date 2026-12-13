@@ -134,8 +134,10 @@ fun ensureLegibleAccent(
 fun selectOnAccentColor(accent: Color): Color {
     if (!accent.isSpecified) return Color.White
     val whiteContrast = wcagContrastRatio(Color.White, accent)
+    if (whiteContrast >= 4.5f) return Color.White
     val darkContrast = wcagContrastRatio(NovaOnAccentDark, accent)
-    return if (whiteContrast >= darkContrast) Color.White else NovaOnAccentDark
+    if (darkContrast >= 4.5f) return NovaOnAccentDark
+    return if (whiteContrast >= wcagContrastRatio(Color.Black, accent)) Color.White else Color.Black
 }
 
 fun deriveAdaptiveContainerColor(surface: Color, accent: Color, isDark: Boolean): Color {

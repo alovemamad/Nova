@@ -6,6 +6,7 @@ import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.firefox.FirefoxCore
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
+import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.process.AetherCommandBuilder
 import app.novavpn.core.process.AetherCoreAdapter
@@ -792,7 +793,7 @@ class TunnelStartOrchestrator(
                             lastSuggestedFix = res.suggestedFix
                         }
 
-                        if (usesLadder && activeLearnedCombo != null) {
+                        if (isNetworkOnline() && usesLadder && activeLearnedCombo != null) {
                             val learnedSpec = MasqueAttemptSpec(
                                 sni = activeLearnedCombo.sni,
                                 masqueOverH2 = activeLearnedCombo.masqueOverH2,
@@ -1338,19 +1339,21 @@ class TunnelStartOrchestrator(
                 } else {
                     "${candidate.label} (failed)"
                 }
-                networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
-                if (learnedCombo != null && MasqueFallbackLadder.usesMasqueLadder(candidate.route, candidate.protocol)) {
-                    val learnedSpec = MasqueAttemptSpec(learnedCombo.sni, learnedCombo.masqueOverH2, learnedCombo.ipVersion)
-                    if (step.matchesCombo(learnedSpec)) {
-                        runCatching {
-                            settingsRepo.updateSettings { s ->
-                                s.copy(
-                                    learnedMasqueCombos = LearnedComboPolicy.recordFailure(
-                                        existing = s.learnedMasqueCombos,
-                                        networkOperatorKey = networkOperatorKey,
-                                        failedSpec = step
+                if (isNetworkOnline()) {
+                    networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
+                    if (learnedCombo != null && MasqueFallbackLadder.usesMasqueLadder(candidate.route, candidate.protocol)) {
+                        val learnedSpec = MasqueAttemptSpec(learnedCombo.sni, learnedCombo.masqueOverH2, learnedCombo.ipVersion)
+                        if (step.matchesCombo(learnedSpec)) {
+                            runCatching {
+                                settingsRepo.updateSettings { s ->
+                                    s.copy(
+                                        learnedMasqueCombos = LearnedComboPolicy.recordFailure(
+                                            existing = s.learnedMasqueCombos,
+                                            networkOperatorKey = networkOperatorKey,
+                                            failedSpec = step
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -1627,6 +1630,11 @@ class TunnelStartOrchestrator(
             )
             Fx.registerSession(fx)
             coreManager.attachExternalHandle(fx)
+            val initCm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+            val initCaps = ConnectivityHelper.underlyingNetworkCapabilities(initCm)
+            if (initCaps == null || !ConnectivityHelper.isNotSuspended(initCaps)) {
+                fx.sendControl("NET 0")
+            }
 
             if (!fx.awaitApi(20_000L)) {
                 logFailureDiagnostics("awaitApi timed out or exited")

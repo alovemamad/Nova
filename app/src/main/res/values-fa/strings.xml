@@ -7,7 +7,6 @@
     <string name="nav_stats">آمار</string>
     <string name="nav_settings">تنظیمات</string>
     <string name="tile_label">Nova</string>
-    <string name="widget_description">اتصال یا توقف سریع Nova از صفحه اصلی</string>
     <string name="notif_channel_vpn">وضعیت اتصال VPN</string>
     <string name="notif_channel_vpn_desc">نمایش وضعیت اتصال، سرعت لحظه‌ای و دکمه‌های کنترل سریع</string>
     <string name="notif_channel_alerts">هشدارهای سیستمی VPN</string>
@@ -18,6 +17,7 @@
     <string name="action_disconnect_completely">قطع کامل</string>
     <string name="notif_action_pause">توقف موقت</string>
     <string name="notif_action_resume">ادامه</string>
+    <string name="notif_action_reconnect">اتصال مجدد</string>
     <string name="status_disconnected">قطع‌شده</string>
     <string name="status_connecting">در حال اتصال…</string>
     <string name="status_connected">متصل</string>
@@ -365,7 +365,6 @@
     <string name="about_variant_phone">گوشی</string>
     <string name="about_variant_tv">تلویزیون</string>
     <string name="about_abi">معماری فعال (ABI)</string>
-    <string name="about_device_type">نوع دستگاه</string>
     <string name="update_target_asset">فایل نصبی مقصد: %1$s (%2$s) · %3$s</string>
     <string name="update_target_asset_nosize">فایل نصبی مقصد: %1$s (%2$s)</string>
     <string name="update_platform_phone">گوشی</string>
@@ -600,26 +599,6 @@
     <string name="auto_heal_aggressive">سریع</string>
     <string name="auto_heal_battery_saver">کم‌مصرف</string>
     <string name="settings_dynamic_color_requires_android_12">نیازمند اندروید ۱۲ به بالا</string>
-    <string name="settings_replay_tour">نمایش مجدد راهنمای برنامه</string>
-    <string name="settings_replay_tour_desc">مرور سریع دکمه اتصال، توقف موقت، پروفایل‌ها، عیب‌یابی و افزونه‌ها</string>
-
-    <string name="tour_skip">رد شدن</string>
-    <string name="tour_next">بعدی</string>
-    <string name="tour_back">قبلی</string>
-    <string name="tour_done">پایان</string>
-    <string name="tour_step_counter">مرحله %1$d از %2$d</string>
-    <string name="tour_power_title">دکمه اصلی اتصال</string>
-    <string name="tour_power_body">دکمه گرد بزرگ وسط صفحه برای روشن یا قطع کامل VPN است.</string>
-    <string name="tour_pause_title">توقف موقت و ادامه</string>
-    <string name="tour_pause_body">دکمه توقف موقت دقیقاً زیر دکمه اتصال قرار دارد و تونل را موقتاً می‌بندد تا با یک لمس دوباره وصل شوید.</string>
-    <string name="tour_route_title">مسیر هوشمند و نشانگر هسته</string>
-    <string name="tour_route_body">اینجا هسته فعال (sing-box یا hev-socks5) را می‌بینید؛ در صورت اختلال هر هسته، برنامه خودکار به جایگزین می‌رود.</string>
-    <string name="tour_profiles_title">پروفایل‌ها و انتخاب کشور</string>
-    <string name="tour_profiles_body">در بخش پروفایل‌ها کشور خروجی یا تنظیمات اتصال را عوض کنید تا تونل خودکار با تنظیمات جدید متصل شود.</string>
-    <string name="tour_stats_title">آمار و عیب‌یابی</string>
-    <string name="tour_stats_body">مصرف ترافیک، تاریخچه همه هسته‌ها، تست نشت DNS/IPv6 و ۵ تصمیم اخیر ترمیم خودکار را اینجا ببینید.</string>
-    <string name="tour_settings_title">تنظیمات و فروشگاه افزونه‌ها</string>
-    <string name="tour_settings_body">انتخاب هسته، رنگ پویا از پس‌زمینه (اندروید ۱۲+)، فایل‌های جغرافیایی نامحدود و افزونه‌های آماده اینجاست.</string>
 
     <string name="diag_auto_heal_title">۵ تصمیم اخیر ترمیم خودکار</string>
     <string name="diag_auto_heal_empty">در این نشست هنوز نیاز به ترمیم خودکار نبوده است.</string>
@@ -841,8 +820,18 @@
     <string name="fx_accounts_cached_notice">فعلاً دسترسی به سرور موزیلا برقرار نشد؛ حساب‌های ذخیره‌شده نمایش داده می‌شوند.</string>
     <string name="prof_ip_version">نسخه IP</string>
     <string name="settings_wallpaper_photo">عکس پس‌زمینه</string>
+    <string name="settings_wallpaper_pick_gallery">انتخاب از گالری</string>
+    <string name="settings_wallpaper_pick_gallery_desc">انتخاب عکس از گالری دستگاه (ذخیره خصوصی در برنامه)</string>
+    <string name="settings_wallpaper_importing">در حال پردازش تصویر…</string>
     <string name="settings_wallpaper_none">بدون عکس</string>
     <string name="settings_wallpaper_item_desc">پس‌زمینه %1$d</string>
+    <string name="settings_wallpaper_delete">حذف عکس</string>
+    <string name="settings_wallpaper_delete_title">حذف عکس پس‌زمینه؟</string>
+    <string name="settings_wallpaper_delete_body">این عکس از پس‌زمینهٔ Nova VPN حذف می‌شود.</string>
+    <string name="settings_wallpaper_err_too_large">حجم تصویر بیش از ۳۰ مگابایت است.</string>
+    <string name="settings_wallpaper_err_invalid">فایل انتخاب‌شده تصویر معتبری نیست.</string>
+    <string name="settings_wallpaper_err_io">ذخیرهٔ عکس پس‌زمینه با خطا مواجه شد.</string>
+    <string name="settings_wallpaper_err_picker_unavailable">ابزار انتخاب تصویر روی این دستگاه در دسترس نیست.</string>
     <string name="settings_wallpaper_sync_theme">همگام‌سازی رنگ تم با عکس</string>
     <string name="settings_wallpaper_sync_theme_desc">رنگ‌های برنامه از عکس انتخاب‌شده گرفته می‌شود و خوانایی متن‌ها خودکار تنظیم می‌شود.</string>
     <string name="settings_wallpaper_reduce_transparency_hint">با فعال بودن کاهش شفافیت، عکس برای حفظ وضوح کارت‌ها تیره‌تر نمایش داده می‌شود.</string>
@@ -894,4 +883,8 @@
     <string name="profile_opener_desc">پیش‌فرض خودکار است و نباید تغییر کند مگر برای عیب‌یابی</string>
     <string name="profile_opener_auto">خودکار (پیش‌فرض)</string>
     <string name="profile_opener_off">خاموش</string>
+
+    <!-- GeoResources UI Polish -->
+    <string name="geo_batch_progress">به‌روزرسانی %1$d از %2$d: %3$s</string>
+    <string name="geo_dismiss_error">بستن خطا</string>
 </resources>

@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -191,9 +192,10 @@ class WallpaperAdaptiveThemeTest {
             tertiary = Color(0xFF4CAF50)
         )
         val palette = computeWallpaperPalette(IntArray(64 * 64) { 0xFF00C853.toInt() })
+        val sampleId = "user:user_1734090000000.webp"
         val baseLook = computeGlassLook(
             isDark = true,
-            glassPrefs = GlassPrefs(tint = GlassTint.TEAL, wallpaperImage = "01", wallpaperSyncTheme = true),
+            glassPrefs = GlassPrefs(tint = GlassTint.TEAL, wallpaperImage = sampleId, wallpaperSyncTheme = true),
             dynamicColor = true,
             colorScheme = scheme
         )
@@ -210,7 +212,7 @@ class WallpaperAdaptiveThemeTest {
 
         val syncedLook = computeGlassLook(
             isDark = true,
-            glassPrefs = GlassPrefs(tint = GlassTint.TEAL, wallpaperImage = "01", wallpaperSyncTheme = true),
+            glassPrefs = GlassPrefs(tint = GlassTint.TEAL, wallpaperImage = sampleId, wallpaperSyncTheme = true),
             dynamicColor = true,
             colorScheme = scheme,
             wallpaperTheme = override
@@ -250,5 +252,35 @@ class WallpaperAdaptiveThemeTest {
         val migrated = SettingsMigrator.migrateSettingsJson(legacyJson, null, false)
         assertEquals("", migrated.glass.wallpaperImage)
         assertTrue(migrated.glass.wallpaperSyncTheme)
+    }
+
+    @Test
+    fun `sanitizeWallpaperId accepts only safe private user webp identifiers`() {
+        assertEquals(
+            "user:user_1734090000000.webp",
+            sanitizeWallpaperId("user:user_1734090000000.webp")
+        )
+        assertEquals(
+            "user:user_42.webp",
+            sanitizeWallpaperId("  user:user_42.webp  ")
+        )
+        assertNull(sanitizeWallpaperId(""))
+        assertNull(sanitizeWallpaperId("01"))
+        assertNull(sanitizeWallpaperId("06"))
+        assertNull(sanitizeWallpaperId("user_1734090000000.webp"))
+        assertNull(sanitizeWallpaperId("user:../secret.webp"))
+        assertNull(sanitizeWallpaperId("user:subdir/user_1.webp"))
+        assertNull(sanitizeWallpaperId("user:user_1.png"))
+        assertNull(sanitizeWallpaperId("user:user_abc.webp"))
+    }
+
+    @Test
+    fun `calculateInSampleSize computes power-of-two OOM-safe downsampling`() {
+        assertEquals(1, calculateInSampleSize(1200, 800, 1600))
+        assertEquals(1, calculateInSampleSize(2400, 1800, 1600))
+        assertEquals(2, calculateInSampleSize(4000, 3000, 1600))
+        assertEquals(4, calculateInSampleSize(8000, 6000, 1600))
+        assertEquals(1, calculateInSampleSize(0, 1000, 1600))
+        assertEquals(1, calculateInSampleSize(1000, 0, 1600))
     }
 }

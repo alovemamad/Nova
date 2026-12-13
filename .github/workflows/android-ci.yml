@@ -214,6 +214,7 @@ jobs:
       - name: Build libfxcore.so (${{ matrix.abi }})
         run: |
           set -euo pipefail
+          [ -s fxcore/extra-roots.pem ] || { echo "::error::fxcore/extra-roots.pem is missing or empty"; exit 1; }
           mkdir -p fx-src/core/cmd/fxcore
           cp fxcore/main.go fxcore/extra-roots.pem fx-src/core/cmd/fxcore/
           d="$GITHUB_WORKSPACE/stage/jni/${{ matrix.abi }}"

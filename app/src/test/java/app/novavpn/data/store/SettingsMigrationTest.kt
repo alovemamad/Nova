@@ -391,4 +391,62 @@ class SettingsMigrationTest {
         assertEquals(listOf("example.org", "cdn.example.net"), preservedV14.settings.sniFallbackList)
         assertEquals(VpnProfile.DEFAULT_MASQUE_SNI, preservedV14.profiles.first { it.id == "custom-v14-default" }.masqueSni)
     }
+
+    @Test
+    fun `migrates legacy bundled wallpaper ids to empty while preserving user gallery ids and sync toggle`() {
+        val legacyBundledJson = """
+            {
+              "schemaVersion": ${AppSettings.CURRENT_SCHEMA_VERSION},
+              "activeProfileId": "${AppSettings.DEFAULT_PROFILE_ID}",
+              "glass": {
+                "material": "TINTED",
+                "wallpaperImage": "03",
+                "wallpaperSyncTheme": false
+              }
+            }
+        """.trimIndent()
+
+        val migratedBundled = SettingsMigrator.migrateSettingsAndProfiles(
+            rawSettingsJson = legacyBundledJson,
+            rawProfilesJson = null,
+            legacyVpnMode = null,
+            legacyWasOn = false
+        )
+        assertTrue(migratedBundled.changed)
+        assertEquals("", migratedBundled.settings.glass.wallpaperImage)
+        assertFalse(migratedBundled.settings.glass.wallpaperSyncTheme)
+
+        val traversalJson = """
+            {
+              "schemaVersion": ${AppSettings.CURRENT_SCHEMA_VERSION},
+              "activeProfileId": "${AppSettings.DEFAULT_PROFILE_ID}",
+              "glass": {
+                "wallpaperImage": "user:../evil.webp",
+                "wallpaperSyncTheme": true
+              }
+            }
+        """.trimIndent()
+        val migratedTraversal = SettingsMigrator.migrateSettingsJson(traversalJson, null, false)
+        assertEquals("", migratedTraversal.glass.wallpaperImage)
+        assertTrue(migratedTraversal.glass.wallpaperSyncTheme)
+
+        val validGalleryJson = """
+            {
+              "schemaVersion": ${AppSettings.CURRENT_SCHEMA_VERSION},
+              "activeProfileId": "${AppSettings.DEFAULT_PROFILE_ID}",
+              "glass": {
+                "wallpaperImage": "user:user_1734090000000.webp",
+                "wallpaperSyncTheme": true
+              }
+            }
+        """.trimIndent()
+        val preservedGallery = SettingsMigrator.migrateSettingsAndProfiles(
+            rawSettingsJson = validGalleryJson,
+            rawProfilesJson = "[]",
+            legacyVpnMode = null,
+            legacyWasOn = false
+        )
+        assertEquals("user:user_1734090000000.webp", preservedGallery.settings.glass.wallpaperImage)
+        assertTrue(preservedGallery.settings.glass.wallpaperSyncTheme)
+    }
 }

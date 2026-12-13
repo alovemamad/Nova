@@ -7,7 +7,6 @@
     <string name="nav_stats">Stats</string>
     <string name="nav_settings">Settings</string>
     <string name="tile_label">Nova</string>
-    <string name="widget_description">Quickly connect or pause Nova from your home screen</string>
     <string name="notif_channel_vpn">VPN Connection</string>
     <string name="notif_channel_vpn_desc">Persistent status, live speed, and quick controls while Nova is active</string>
     <string name="notif_channel_alerts">VPN System Alerts</string>
@@ -18,6 +17,7 @@
     <string name="action_disconnect_completely">Disconnect completely</string>
     <string name="notif_action_pause">Pause</string>
     <string name="notif_action_resume">Resume</string>
+    <string name="notif_action_reconnect">Reconnect</string>
     <string name="status_disconnected">Disconnected</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_connected">Connected</string>
@@ -365,7 +365,6 @@
     <string name="about_variant_phone">Phone</string>
     <string name="about_variant_tv">TV</string>
     <string name="about_abi">Running ABI</string>
-    <string name="about_device_type">Device Type</string>
     <string name="update_target_asset">Target APK: %1$s (%2$s) · %3$s</string>
     <string name="update_target_asset_nosize">Target APK: %1$s (%2$s)</string>
     <string name="update_platform_phone">phone</string>
@@ -600,26 +599,6 @@
     <string name="auto_heal_aggressive">Aggressive</string>
     <string name="auto_heal_battery_saver">Battery saver</string>
     <string name="settings_dynamic_color_requires_android_12">Needs Android 12+</string>
-    <string name="settings_replay_tour">Replay Feature Tour</string>
-    <string name="settings_replay_tour_desc">Walk through the power button, pause, profiles, diagnostics, and geo extensions</string>
-
-    <string name="tour_skip">Skip</string>
-    <string name="tour_next">Next</string>
-    <string name="tour_back">Back</string>
-    <string name="tour_done">Done</string>
-    <string name="tour_step_counter">Step %1$d of %2$d</string>
-    <string name="tour_power_title">One Power Button</string>
-    <string name="tour_power_body">Tap the big round power button in the center to connect or completely disconnect your VPN.</string>
-    <string name="tour_pause_title">Pause &amp; Resume</string>
-    <string name="tour_pause_body">Right below the power button while connected, Pause temporarily turns off the tunnel and keeps your session ready to resume.</string>
-    <string name="tour_route_title">Smart Auto &amp; Engine Badges</string>
-    <string name="tour_route_body">Watch which route chain and TUN engine (sing-box or hev-socks5) is active—Nova fails over automatically if a core stalls.</string>
-    <string name="tour_profiles_title">Profiles &amp; Country Picker</string>
-    <string name="tour_profiles_body">Switch exit countries or import/edit profiles in the Profiles tab. Changes reconnect the active tunnel cleanly.</string>
-    <string name="tour_stats_title">Stats &amp; Diagnostics</string>
-    <string name="tour_stats_body">Inspect live traffic, session history across all cores, DNS/IPv6 leak checks, and the last 5 Auto-Heal actions.</string>
-    <string name="tour_settings_title">Settings &amp; Geo Extensions</string>
-    <string name="tour_settings_body">Manage TUN core selection, dynamic wallpaper colors (Android 12+), unlimited geo files, and the Extensions store.</string>
 
     <string name="diag_auto_heal_title">Recent Auto-Heal Decisions</string>
     <string name="diag_auto_heal_empty">No auto-heal recoveries triggered in the current session.</string>
@@ -841,8 +820,18 @@
     <string name="fx_accounts_cached_notice">Could not reach Mozilla right now; showing saved accounts.</string>
     <string name="prof_ip_version">IP Version</string>
     <string name="settings_wallpaper_photo">Photo Wallpaper</string>
+    <string name="settings_wallpaper_pick_gallery">Choose from gallery</string>
+    <string name="settings_wallpaper_pick_gallery_desc">Pick a photo from your device (stored privately inside app)</string>
+    <string name="settings_wallpaper_importing">Processing image…</string>
     <string name="settings_wallpaper_none">No Photo</string>
     <string name="settings_wallpaper_item_desc">Wallpaper %1$d</string>
+    <string name="settings_wallpaper_delete">Delete photo</string>
+    <string name="settings_wallpaper_delete_title">Remove selected wallpaper?</string>
+    <string name="settings_wallpaper_delete_body">This photo will be removed from Nova VPN.</string>
+    <string name="settings_wallpaper_err_too_large">Image is larger than 30 MB.</string>
+    <string name="settings_wallpaper_err_invalid">Could not read the selected image.</string>
+    <string name="settings_wallpaper_err_io">Failed to save wallpaper image.</string>
+    <string name="settings_wallpaper_err_picker_unavailable">No gallery or image picker available on this device.</string>
     <string name="settings_wallpaper_sync_theme">Sync Theme Colors with Photo</string>
     <string name="settings_wallpaper_sync_theme_desc">App colors are extracted from the selected photo and text legibility is adjusted automatically.</string>
     <string name="settings_wallpaper_reduce_transparency_hint">Reduce Transparency is on — the photo is dimmed further so solid cards stay crisp.</string>
@@ -894,4 +883,8 @@
     <string name="profile_opener_desc">Defaults to automatic and should not be changed except for troubleshooting</string>
     <string name="profile_opener_auto">Auto (Default)</string>
     <string name="profile_opener_off">Off</string>
+
+    <!-- GeoResources UI Polish -->
+    <string name="geo_batch_progress">Updating %1$d of %2$d: %3$s</string>
+    <string name="geo_dismiss_error">Dismiss error</string>
 </resources>

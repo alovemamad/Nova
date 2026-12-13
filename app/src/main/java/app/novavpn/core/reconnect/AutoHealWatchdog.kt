@@ -509,8 +509,101 @@ class NetworkIdentityPolicy(
         return NetworkIdentityAction.ScheduleIdentityConfirm(settleMs - heldFor)
     }
 
+    /**
+     * Evaluates a capability update alongside a [NetworkLinkTracker.Event].
+     * When [linkEvent] is [NetworkLinkTracker.Event.LinkRecovered], bypasses the
+     * same-handle `NoOp` guard so suspended/lost links returning on the same handle
+     * still trigger a quick reconnect.
+     */
+    fun evaluateWithLinkTracker(
+        current: PhysicalNetworkSnapshot?,
+        isValidated: Boolean,
+        linkEvent: NetworkLinkTracker.Event
+    ): NetworkIdentityAction {
+        if (linkEvent is NetworkLinkTracker.Event.LinkRecovered &&
+            current != null &&
+            current.isPresent &&
+            isValidated
+        ) {
+            lastValidated = current
+            waitingForNetwork = false
+            pendingCandidate = null
+            pendingSinceMs = 0L
+            return NetworkIdentityAction.TriggerReconnect("link_recovered:${linkEvent.reason}")
+        }
+        return onNetworkEvaluated(current, isValidated)
+    }
+
     companion object {
         const val IDENTITY_CHANGE_SETTLE_MS = 0L
+    }
+}
+
+/**
+ * Safety net for normal VPN mode: triggers a quick reconnect if state is CONNECTED,
+ * RX stays at 0 bps for [stallThresholdMs] (default 25s), and the physical network is
+ * validated and not suspended (catching cases where OS callbacks are missed).
+ * Enforces exponential backoff and at most [maxTriggersInWindow] within [windowMs].
+ */
+class ZeroRxSafetyNet(
+    private val stallThresholdMs: Long = DEFAULT_STALL_THRESHOLD_MS,
+    private val maxTriggersInWindow: Int = DEFAULT_MAX_TRIGGERS_IN_WINDOW,
+    private val windowMs: Long = DEFAULT_WINDOW_MS,
+    private val backoffScheduleMs: List<Long> = DEFAULT_BACKOFF_SCHEDULE_MS
+) {
+    private var zeroRxSinceMs: Long = -1L
+    private var lastTriggerMs: Long = Long.MIN_VALUE / 4
+    private val recentTriggersMs = ArrayDeque<Long>()
+
+    fun reset() {
+        zeroRxSinceMs = -1L
+    }
+
+    fun resetSession() {
+        zeroRxSinceMs = -1L
+        lastTriggerMs = Long.MIN_VALUE / 4
+        recentTriggersMs.clear()
+    }
+
+    fun evaluate(
+        nowElapsedMs: Long,
+        isNormalConnected: Boolean,
+        physicalHealthy: Boolean,
+        rxBps: Long
+    ): Boolean {
+        if (!isNormalConnected || !physicalHealthy || rxBps > 0L) {
+            zeroRxSinceMs = -1L
+            return false
+        }
+        if (zeroRxSinceMs < 0L) {
+            zeroRxSinceMs = nowElapsedMs
+            return false
+        }
+        if (nowElapsedMs - zeroRxSinceMs < stallThresholdMs) {
+            return false
+        }
+        while (recentTriggersMs.isNotEmpty() && nowElapsedMs - recentTriggersMs.first() > windowMs) {
+            recentTriggersMs.removeFirst()
+        }
+        if (recentTriggersMs.size >= maxTriggersInWindow) {
+            return false
+        }
+        val backoffIdx = recentTriggersMs.size.coerceAtMost(backoffScheduleMs.lastIndex)
+        val requiredCooldown = backoffScheduleMs.getOrElse(backoffIdx) { 60_000L }
+        if (nowElapsedMs - lastTriggerMs < requiredCooldown) {
+            return false
+        }
+        zeroRxSinceMs = nowElapsedMs
+        lastTriggerMs = nowElapsedMs
+        recentTriggersMs.addLast(nowElapsedMs)
+        return true
+    }
+
+    companion object {
+        const val DEFAULT_STALL_THRESHOLD_MS = 25_000L
+        const val DEFAULT_MAX_TRIGGERS_IN_WINDOW = 3
+        const val DEFAULT_WINDOW_MS = 300_000L
+        val DEFAULT_BACKOFF_SCHEDULE_MS = listOf(15_000L, 30_000L, 60_000L)
     }
 }
 

@@ -1,0 +1,39 @@
+نقش تو: مهندس ارشد Android (Kotlin) روی Nova VPN (alovemamad/Nova، main، v2.0.19). یک باگ مشخص را اصلاح کن.
+
+══════════ قوانین ثابت ══════════
+1. UI فارسی، اصطلاحات فنی انگلیسی. تو Gradle اجرا نمی‌کنی و فایل پاک نمی‌کنی؛ هر فایل تغییرکرده را **کامل** بده، declaration تکراری نساز (قبل از افزودن نام، جست‌وجو کن)، stringهای جدید هم در values و هم values-fa. اگر خروجی نصفه ماند صریح بگو تا کجا رسیدی.
+2. فایل‌های دیگر را بی‌دلیل تغییر نده.
+
+══════════ مشکل (از لاگ یک کاربر) ══════════
+کاربر در پروفایل MASQUE «کشور خروجی» (exitCountryH3) را روی روسیه/مسکو گذاشته؛ اتصال همیشه روی IR می‌ماند و برنامه «مغایرت کشور» (err_exit_country_mismatch) نشان می‌دهد. لاگ:
+```
+[TunnelStart] attempt 1/16: sni=chatgpt.com carrier=h2 ip=4 (quick reconnect)
+[CoreAdapter] exit country ignored: carrier=h2
+aether --masque --h2 --masque-sni chatgpt.com --quick-reconnect --turbo -4 ...   (بدون --handshake-via)
+[aether::exitloc] masque exit: 104.28.x.x, IR via FRA, ... warp on
+[TunnelStart] learned: sni=chatgpt.com carrier=h2 ip=4 net=wifi|rightel
+```
+ریشه‌ها:
+(الف) `MasqueFallbackLadder.buildLadder` (core/tun/MasqueFallbackLadder.kt ~خط ۱۰۰–۱۹۰) اول «learnedCombo» (که روی این شبکه h2 یاد گرفته شده) را می‌گذارد و بعد `primaryH2 = profile.masqueOverH2`. در Aether 2.5.0 فقط روی **H3** پرچم `--handshake-via <CC>` کار می‌کند؛ `CoreAdapter.buildExitArgs` (core/process/CoreAdapter.kt ~۱۹۸–۲۲۴) روی h2 آن را «ignored» می‌کند. پس کشور هرگز اعمال نمی‌شود، ولی اتصال «موفق» حساب می‌شود و h2 دوباره یاد گرفته می‌شود (حلقهٔ معیوب).
+(ب) وقتی کشور اعمال نشده، خروجی واقعی IR است و بعداً با کشور درخواستی مقایسه می‌شود → پیام «مغایرت» گمراه‌کننده می‌شود (علت واقعی «H3 استفاده نشد» است).
+(ج) `--handshake-via CC` از helper Psiphon استفاده می‌کند؛ Psiphon فقط از کشورهای محدودی می‌تواند خارج شود. لاگ Aether: `psiphon can leave from: AT AU BE CA CH CZ DE DK ES FI FR GB ID IE IN IT JP NL NO PL RO RS SE SG US` — **RU در این فهرست نیست**. پس برای RU (مسکو) حتی با H3 هم اعمال نمی‌شود و کاربر باید همان لحظه بفهمد.
+
+══════════ کارهای لازم ══════════
+۱) ترتیب ladder وقتی کشور خروجی تنظیم شده:
+در `buildLadder` (و هر جای دیگری که combo اول را می‌سازد، مثل SmartAuto در TunnelStartOrchestrator و `candidateSupportsH3Exit`)، اگر `normalizeExitCountry(profile.exitCountryH3).isNotEmpty()` و مسیر Aether MASQUE-family و حالت IPv6-only نیست:
+ - learnedCombo با `masqueOverH2 = true` را برای شروع **نادیده بگیر** (در لیست نگه‌دار ولی بعد از stepهای H3).
+ - stepهای اول: همان SNIها با `masqueOverH2 = false` (H3)، `--opener` طبق پروفایل (پیش‌فرض auto که در 2.5.0 UDP-cut را دور می‌زند).
+ - فقط بعد از شکست همهٔ stepهای H3، به h2 برگرد.
+ - `profile.masqueOverH2 = true` دستی کاربر را در این حالت override نکن مگر اینکه صراحتاً «H2 اجباری» فعال باشد؛ در آن حالت کشور قابل اعمال نیست (مورد ۳).
+۲) quick-reconnect/learned: وقتی کشور درخواست شده، combo که با H2 موفق شد را به‌عنوان «learned» برای شبکه ثبت نکن (و یک learned جدا برای `exitCountry` نگه دار یا اصلاً ثبت نکن)، تا بعد از آن برنامه دوباره روی h2 شروع نکند. (`LearnedComboPolicy`، `handleSingleRouteSuccess`.)
+۳) فرق «اعمال نشد» و «مغایرت»: اگر آخر کار به h2 فال‌بک شد یا `exit country ignored` رخ داد، نتیجه موفق با **اعلان واضح** باشد، نه خطای مغایرت: «کشور خروجی اعمال نشد: روی این شبکه H3 کار نکرد (کشور فقط با H3 ممکن است)». از `onExitCountryIgnored` / `onExitCountryFallbackNotice` که از قبل هست استفاده کن و آن را به UI (Snackbar/نوار وضعیت/ردیف وضعیت اتصال) برسان تا کاربر ببیند؛ چیزی که الان فقط در لاگ است. پیام مغایرت فقط وقتی بیاید که `--handshake-via` واقعاً فرستاده شد و خروجی واقعی (از خط `masque exit: ..., XX via ...`) با درخواست نمی‌خواند.
+۴) کشورهای قابل‌اعمال: یک مجموعهٔ پیش‌فرض `PSIPHON_EXIT_COUNTRIES = AT AU BE CA CH CZ DE DK ES FI FR GB ID IE IN IT JP NL NO PL RO RS SE SG US` (در یک object کوچک، مثلاً `ExitCountryCatalog`)، و parse خط لاگ Aether `psiphon can leave from: ...` در `CoreProcessManager` برای به‌روزرسانی آن مجموعه در runtime (ذخیره در prefs تا اجرای بعدی). در UI انتخاب کشور (پروفایل → کشور خروجی H3):
+ - کشورهای خارج از مجموعه را غیرفعال/با برچسب «پشتیبانی نمی‌شود» نشان بده یا هنگام ذخیره هشدار بده (`InputValidators` را هم به‌روز کن: کد معتبر ولی غیرقابل‌اعمال → warning نه error).
+ - اگر کاربر RU (یا هر کدِ خارج از مجموعه) انتخاب کرد، قبل از شروع اتصال بی‌صدا نادیده نگیر: اعلان «این کشور از Psiphon پشتیبانی نمی‌شود؛ نزدیک‌ترین کشور پشتیبانی‌شده پیشنهاد می‌شود» و اتصال با کشور خالی (یا کشور انتخابی جایگزین) ادامه یابد.
+ - توجه: ممکن است مجموعه با نسخه‌های بعدی Aether فرق کند؛ بنابراین هیچ‌چیز را سخت‌گیرانه بلاک نکن مگر اینکه لاگ runtime همان مجموعه را گزارش کرده باشد.
+۵) لاگ: هنگام شروع اتصال یک خط `ExitCountry: requested=XX carrier=h3|h2 applied=true|false reason=...` ثبت کن (tag `ExitCountry`) برای تحلیل بعدی.
+۶) تست‌ها: `MasqueFallbackLadderTest` — با exitCountry تنظیم‌شده و learned=h2، اولین step باید H3 باشد؛ بدون exitCountry رفتار فعلی دست‌نخورده بماند. تست برای parse خط `psiphon can leave from`. تست برای اینکه h2-success هنگام درخواست کشور learned ثبت نمی‌شود.
+۷) هیچ تغییری در رفتار وقتی `exitCountryH3` خالی است نده.
+
+══════════ خروجی ══════════
+فهرست فایل‌های تغییرکرده (یک خط برای هر کدام) + همهٔ آن‌ها کامل + «NOTES» (چیزی که نتوانستی تأیید کنی) + ۳–۵ خط Release notes فارسی برای CHANGELOG.

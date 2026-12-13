@@ -8,6 +8,7 @@ import app.novavpn.core.firefox.CoreHandle
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.ExitCountryCatalog
 import app.novavpn.domain.validation.InputValidators
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -413,6 +414,7 @@ class CoreProcessManager(
                             LogRepository.i(stageName, line)
                             if (stageName == AetherCoreAdapter.id) {
                                 AetherCoreAdapter.captureVersionFromLine(line)
+                                ExitCountryCatalog.parsePsiphonCanLeaveFromLine(line, context)
                             }
                             if (AetherCoreAdapter.isPsiphonDatastoreError(line)) {
                                 psiphonSlot = (psiphonSlot + 1) % 8

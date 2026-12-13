@@ -887,4 +887,7 @@
     <!-- GeoResources UI Polish -->
     <string name="geo_batch_progress">Updating %1$d of %2$d: %3$s</string>
     <string name="geo_dismiss_error">Dismiss error</string>
+    <string name="exit_country_unsupported_psiphon">Country %1$s is not supported by Psiphon; nearest supported country (%2$s) suggested</string>
+    <string name="exit_country_not_applied_notice">Exit country not applied: H3 did not work on this network</string>
+    <string name="exit_country_not_applied_badge">Exit not applied</string>
 </resources>

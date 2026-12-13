@@ -209,7 +209,12 @@ object AetherCoreAdapter : CoreAdapter {
                 ipMode == MasqueIpVersion.V6 -> "ip=ipv6-only"
                 else -> null
             }
-            if (ignoreReason == null) {
+            val carrierTag = if (useH2) "h2" else "h3"
+            val isApplied = ignoreReason == null
+            val reasonCode = ignoreReason ?: "applied"
+            LogRepository.i("ExitCountry", "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag applied=$isApplied reason=$reasonCode")
+
+            if (isApplied) {
                 args.addAll(listOf("--handshake-via", cleanExitCountry))
                 if (cleanExitCountry.matches(Regex("^[A-Za-z]{2}$")) && !hasExplicitNativeLibDir) {
                     args.addAll(listOf("--native-lib-dir", nativeDir.absolutePath))

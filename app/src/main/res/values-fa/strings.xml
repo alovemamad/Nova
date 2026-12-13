@@ -887,4 +887,7 @@
     <!-- GeoResources UI Polish -->
     <string name="geo_batch_progress">به‌روزرسانی %1$d از %2$d: %3$s</string>
     <string name="geo_dismiss_error">بستن خطا</string>
+    <string name="exit_country_unsupported_psiphon">کشور %1$s از Psiphon پشتیبانی نمی‌شود؛ نزدیک‌ترین کشور پشتیبانی‌شده (%2$s) پیشنهاد می‌شود</string>
+    <string name="exit_country_not_applied_notice">کشور خروجی اعمال نشد: روی این شبکه H3 کار نکرد (کشور فقط با H3 ممکن است)</string>
+    <string name="exit_country_not_applied_badge">کشور اعمال نشد</string>
 </resources>

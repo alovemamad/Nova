@@ -1,0 +1,43 @@
+نقش تو: مهندس ارشد Android (Kotlin / Compose / coroutines) روی Nova VPN (alovemamad/Nova، main). عیب‌یابی (Diagnostics) باید SNI مناسب همین اپراتور/شبکه را **خودش پیدا کند و جایگزین کند**.
+
+══════════ قوانین ثابت ══════════
+1. UI فارسی، اصطلاحات فنی انگلیسی. تو Gradle اجرا نمی‌کنی و فایل پاک نمی‌کنی؛ هر فایل تغییرکرده را **کامل** بده. declaration تکراری نساز (قبل از هر نام جدید جست‌وجو کن). stringهای جدید هم در values و values-fa. اگر خروجی نصفه ماند بگو تا کجا رسیدی.
+2. رفتار کاربرانی که SNI را دستی گذاشته‌اند و عیب‌یابی را اجرا نمی‌کنند بدون رضایت‌شان عوض نشود (جزئیات در مورد ۵).
+3. اگر پرامپت قبلی «SNI بر اساس اپراتور» اعمال شده باشد (`OperatorSniHints`، `VpnProfile.SUGGESTED_SNI_LIST`)، از آن‌ها استفاده کن؛ اگر نشده، همان‌ها را خودت به‌شکل کوچک تعریف کن (قبلش جست‌وجو کن).
+
+══════════ وضعیت فعلی (از کد) ══════════
+`core/net/DiagnosticsEngine.kt`:
+- `runMasqueSniCheck` (~خط ۱۲۲۷) فقط وقتی **VPN قطع است** اجرا می‌شود، با `evaluateSniCandidates` (~۲۶۶۱) روی `VpnProfile.DIAGNOSTIC_SNI_CANDIDATES` (فقط ۷ مورد)، concurrency=3، هر کدام ۴ث، کل ۲۵ث.
+- `probeTlsSniCandidate` (~۱۲۸۱): TCP به **IP ثابت `162.159.193.1:443`** + TLS handshake با SNI؛ هر استثنا (از جمله alert سرور یا خطای گواهی) یعنی «BLOCKED».
+- `buildSniDiagnosticRow` (~۲۷۱۸): اگر SNI فعلی باز است هیچ کاری نمی‌کند؛ اگر بسته و یک جایگزین باز باشد `fixAction = REPLACE_BLOCKED_SNI` با `fixValue` (کاربر باید دستی دکمهٔ رفع را بزند)؛ وگرنه MANUAL.
+- اعمال fix در `ui/NovaVpnViewModel.kt` (~۱۴۷۹–۱۵۷۶، tag `DiagnosticsFix`). در لاگ کاربر: «۰ مورد رفع شد، ۲ مورد نیاز به اقدام دستی دارد».
+مشکلات این طراحی:
+ (۱) IP ثابت و غیرواقعی‌ست؛ Aether به gateway اسکن‌شده/کش‌شده (162.159.x.x با پورت‌های 443/500/1701/4500/4443/8443/8095) وصل می‌شود، نه این IP.
+ (۲) طبقه‌بندی غلط: وقتی سرور واقعاً جواب می‌دهد ولی handshake با **alert** یا خطای گواهی می‌شکند (چون SNI برای آن edge ناشناخته است)، یعنی DPI قطعش نکرده و SNI از دید فیلتر **باز** است؛ ولی کد آن را BLOCKED می‌شمارد. برعکس، قطع واقعی فیلتر = timeout / connection reset / EOF حین handshake.
+ (۳) لیست کاندیدا کوتاه است و ترتیبش به اپراتور وابسته نیست؛ جایگزین = «اولین باز» نه بهترین.
+ (۴) فقط دستی و فقط با VPN قطع اجرا می‌شود؛ نتیجه برای شبکه/اپراتور ذخیره نمی‌شود.
+
+══════════ کارها ══════════
+۱) پروب دقیق‌تر در DiagnosticsEngine (یا فایل جدید `core/net/SniProbe.kt`؛ نام را جست‌وجو کن):
+ - `enum class SniProbeResult { REACHABLE, BLOCKED, INCONCLUSIVE }` و تابع خالص `classifyProbeFailure(t: Throwable): SniProbeResult`:
+   • handshake کامل شد → REACHABLE.
+   • `SSLHandshakeException`/`SSLException` که پیامش نشان می‌دهد **alert از سرور** گرفته شده («Received fatal alert», «handshake_failure», «unrecognized_name», «certificate_unknown», خطای CertPath/trust/hostname) → REACHABLE (سرور پاسخ داده، فیلتر قطع نکرده).
+   • `SocketTimeoutException`، `ConnectException` بعد از اتصال TCP، `SocketException` با «Connection reset»/«Software caused connection abort»/«Broken pipe»، `EOFException`/«Connection closed by peer» حین handshake → BLOCKED.
+   • خطای قبل از ارسال ClientHello (مثلاً `UnknownHost`, `Network is unreachable`, نبود شبکه) → INCONCLUSIVE (نه BLOCKED).
+ - به‌جای IP ثابت، لیست edge: (الف) gateway کش‌شدهٔ Aether اگر قابل‌خواندن است (`aether-masque.toml`/endpoint ذخیره‌شده/`quickCache` در settings — جست‌وجو کن کجا نگه‌داری می‌شود)، (ب) `162.159.193.1`, `162.159.192.1`, `162.159.36.1`. پورت 443 و در صورت داشتن gateway کش‌شده همان پورت. هر کاندیدا را روی edge اول امتحان کن و اگر INCONCLUSIVE بود روی edge بعدی.
+ - TLS probe با TrustManager «قبول همه» **فقط برای همین پروب** (هیچ داده‌ای رد و بدل نمی‌شود) تا خطای گواهی قاطی نشود؛ endpointIdentificationAlgorithm = null؛ ALPN h2. هر سوکت در `activeDiagnosticSockets` ثبت و بسته شود (مثل الان).
+ - RTT هر کاندیدای REACHABLE را اندازه بگیر (زمان تا پایان handshake یا alert).
+۲) لیست و ترتیب کاندیداها: `[SNI فعلی پروفایل] + OperatorSniHints.preferredSni(...) + SUGGESTED_SNI_LIST (۱۶ مورد گروه Aether: chatgpt.com, grok.com, www.chatgpt.com, www.cloudflare.com, cloudflare.com, www.google.com, google.com, www.microsoft.com, www.apple.com, chess.com, www.speedtest.net, discord.com, www.discord.com, www.amazon.com, www.spotify.com, www.netflix.com) + DIAGNOSTIC_SNI_CANDIDATES`، بدون تکرار. concurrency=4، هر کاندیدا ۳.۵ث، سقف کل ۳۰ث؛ با اولین مجموعهٔ کافی (۳ REACHABLE) می‌تواند زودتر تمام شود (ولی هم‌زمان‌های در حال اجرا را cancel کند).
+۳) انتخاب بهترین: از بین REACHABLEها: اگر SNI فعلی REACHABLE است → همان (تغییری نده). وگرنه اگر SNI پیشنهادی اپراتور REACHABLE و RTT آن ≤ ۱.۵× بهترین RTT است → آن؛ وگرنه کمترین RTT. ساختار نتیجه (`SniEvaluationResult`) را با `bestSni`, `rankedReachable` و ... گسترش بده و `buildSniDiagnosticRow` را به‌روز کن. اگر همه BLOCKED بودند → MANUAL با پیام فعلی؛ اگر بیشترشان INCONCLUSIVE بودند → پیام «شبکه در دسترس نیست / نتیجه نامطمئن» (نه «همه مسدود»).
+۴) اجرا با VPN وصل: الان «برای بررسی SNI، VPN را قطع کنید». این را عوض نکن (پروب با tunnel بی‌معنی است) ولی در UI عیب‌یابی یک دکمهٔ «یافتن SNI مناسب» اضافه کن که اگر VPN وصل است با تأیید آن را موقتاً قطع نکند؛ فقط راهنما بدهد. (ساده نگه دار.)
+۵) جایگزینی خودکار:
+ - تنظیم جدید در AppSettings: `autoSniRepair: Boolean = true` (نام را جست‌وجو کن)، با سوییچ در تنظیمات/عیب‌یابی («یافتن و جایگزینی خودکار SNI»). migration/ default مطابق الگوی موجود DataStore.
+ - وقتی عیب‌یابی SNI اجرا می‌شود و نتیجه `REPLACE_BLOCKED_SNI` است و autoSniRepair روشن است → بدون نیاز به کلیک، همان منطق fix فعلی را اعمال کن (SNI پروفایل فعال را عوض کن)، یک Snackbar/ردیف نتیجه «SNI از X به Y تغییر کرد» نشان بده، و لاگ `DiagnosticsFix: SNI auto-replaced X -> Y (operator=..., rtt=..ms)`. اگر خاموش است رفتار فعلی (دکمهٔ دستی) بماند.
+ - نتیجه را برای کلید شبکه (`ConnectivityHelper.currentNetworkOperatorKey`) ذخیره کن: `learnedMasqueCombos[networkOperatorKey]` را با sni جدید به‌روز کن (carrier و ipVersion قبلی را حفظ کن؛ اگر نبود carrier پروفایل)، تا ladder (`MasqueFallbackLadder.buildSequence`، learned combo اول) همان را اول امتحان کند. در ضمن اگر پروفایل `exitCountryH3` دارد carrier را به h2 تغییر نده (فقط SNI را عوض کن).
+۶) اجرای خودکار بعد از شکست اتصال: در `TunnelStartOrchestrator` وقتی همهٔ attemptهای MASQUE-ladder شکست خوردند (و علتش مغایرت کشور/خطای کانفیگ نیست) و autoSniRepair روشن است و VPN وصل نیست → یک بار در پس‌زمینه پروب SNI را اجرا کن، حداکثر یک بار در هر ۲۰ دقیقه برای هر `networkOperatorKey`، با لغو در صورت cancel کاربر. اگر `bestSni` متفاوت پیدا شد، طبق مورد ۵ جایگزین کن و یک retry خودکار (همان مکانیزم retry موجود) انجام بده؛ در غیر این صورت پیام خطای نهایی فعلی (+ پیشنهاد SNI/Firefox اگر هست) را نشان بده. هیچ حلقهٔ بی‌نهایتی نسازد.
+۷) پروفایل‌های بدون MASQUE (Psiphon/Tor/Firefox) هیچ‌کدام از این‌ها را اجرا نکنند (`usesMasqueLadder`).
+۸) لاگ: tag `SniProbe` برای خلاصهٔ هر اجرا: `SniProbe: operator=IRANCELL net=mobile|irancell tested=N reachable=[chatgpt.com:210ms, ...] blocked=[...] inconclusive=[...] best=...`.
+۹) تست‌ها: `classifyProbeFailure` برای هر نوع استثنا؛ انتخاب بهترین (فعلی باز → بدون تغییر؛ ترجیح اپراتور با تلورانس RTT؛ کمترین RTT؛ همه BLOCKED؛ بیشترشان INCONCLUSIVE)؛ rate-limit ۲۰ دقیقه‌ای؛ به‌روزرسانی learned combo با حفظ carrier. تست‌های موجود `DiagnosticsEngine*Test` را با ساختار جدید `SniEvaluationResult` به‌روز کن.
+
+══════════ خروجی ══════════
+فهرست فایل‌های تغییرکرده (یک خط برای هر کدام)، همهٔ آن‌ها کامل، «NOTES» (چیزی که نتوانستی تأیید کنی؛ مثلاً محل ذخیرهٔ gateway کش‌شده)، و ۳–۴ خط Release notes فارسی برای CHANGELOG.

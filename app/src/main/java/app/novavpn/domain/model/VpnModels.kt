@@ -449,7 +449,10 @@ data class VpnRuntimeStatus(
     val applyingChanges: Boolean = false,
     val autoHealDecisions: List<AutoHealDecision> = emptyList(),
     val lastClassifiedExitReason: String? = null,
-    val isFirefoxSession: Boolean = false
+    val isFirefoxSession: Boolean = false,
+    val exitCountryEnforced: Boolean = false,
+    val exitCountryNotice: String? = null,
+    val exitCountryRequested: String? = null
 )
 
 @Serializable

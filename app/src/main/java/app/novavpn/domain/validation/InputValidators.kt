@@ -1,14 +1,17 @@
 package app.novavpn.domain.validation
 
+import android.content.Context
+import app.novavpn.domain.model.ExitCountryCatalog
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 
 sealed class ValidationResult {
     data object Valid : ValidationResult()
+    data class Warning(val code: String, val suggested: String, val reason: String) : ValidationResult()
     data class Invalid(val reason: String) : ValidationResult()
 
-    val isValid: Boolean get() = this is Valid
+    val isValid: Boolean get() = this is Valid || this is Warning
 }
 
 object InputValidators {
@@ -337,6 +340,30 @@ object InputValidators {
             }
         }
         return ""
+    }
+
+    fun validateExitCountry(raw: String, context: Context? = null): ValidationResult {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ValidationResult.Valid
+        if (trimmed.matches(Regex("""^[A-Za-z]{2}$"""))) {
+            val code = trimmed.uppercase()
+            return if (ExitCountryCatalog.isCountrySupported(code, context)) {
+                ValidationResult.Valid
+            } else {
+                val suggested = ExitCountryCatalog.nearestSuggestedCountry(code, context)
+                ValidationResult.Warning(code, suggested, "Country $code is not supported by Psiphon; suggestion: $suggested")
+            }
+        }
+        if (trimmed.startsWith("socks5://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+            val scheme = if (trimmed.startsWith("socks5://", ignoreCase = true)) "socks5://" else "http://"
+            val rest = trimmed.substring(scheme.length)
+            val hostPort = rest.substringAfterLast('@').substringBefore('/')
+            if (validateEndpoint(hostPort, allowEmpty = false).isValid) {
+                return ValidationResult.Valid
+            }
+            return ValidationResult.Invalid("Helper proxy URL must start with socks5:// or http:// and have a valid host:port")
+        }
+        return ValidationResult.Invalid("Enter a valid 2-letter ISO country code (e.g. DE) or proxy URI")
     }
 
     fun normalizeNat64(raw: String): String {

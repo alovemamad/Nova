@@ -8,6 +8,7 @@ import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.process.AetherCommandBuilder
+import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.BuiltLaunchPlan
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.process.CoreStartResult
@@ -199,7 +200,8 @@ class TunnelStartOrchestrator(
         hasGlobalIpv6: Boolean = false,
         isAutomaticRestart: Boolean = false,
         initialAttemptSpec: MasqueAttemptSpec? = null,
-        firefoxSettingsOverride: FirefoxSettings? = null
+        firefoxSettingsOverride: FirefoxSettings? = null,
+        onExitCountryFallbackNotice: ((String) -> Unit)? = null
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
         val isFirefoxSession = RouteChain.isFirefoxRoute(profile.routeChain) || firefoxSettingsOverride != null
@@ -254,7 +256,8 @@ class TunnelStartOrchestrator(
                 networkOperatorKey = networkOperatorKey,
                 hasGlobalIpv6 = hasGlobalIpv6,
                 isAutomaticRestart = isAutomaticRestart,
-                initialAttemptSpec = initialAttemptSpec
+                initialAttemptSpec = initialAttemptSpec,
+                onExitCountryFallbackNotice = onExitCountryFallbackNotice
             )
         }
 
@@ -528,7 +531,109 @@ class TunnelStartOrchestrator(
             hasGlobalIpv6 = hasGlobalIpv6,
             isAutomaticRestart = isAutomaticRestart,
             initialAttemptSpec = initialAttemptSpec,
-            fxSettings = resolvedFxSettings
+            fxSettings = resolvedFxSettings,
+            onExitCountryFallbackNotice = onExitCountryFallbackNotice
+        )
+    }
+
+    private fun formatExitCountryMismatchError(requestedExit: String): String {
+        val label = requestedExit.ifBlank { "?" }
+        return context?.getString(R.string.err_exit_country_mismatch, label)
+            ?: "کشور خروجی درخواستی ($label) در این شبکه در دسترس نبود؛ کشور دیگری انتخاب کنید یا خاموش کنید"
+    }
+
+    private fun formatExitCountryAutoFallbackNotice(requestedExit: String): String {
+        val label = requestedExit.ifBlank { "?" }
+        return context?.getString(R.string.notice_exit_country_auto_fallback, label)
+            ?: "کشور خروجی ($label) در دسترس نبود؛ یک بار بدون اجبار کشور امتحان می‌شود"
+    }
+
+    private fun candidateSupportsH3Exit(candidate: SmartAutoCandidate): Boolean {
+        if (candidate.route == RouteChain.PSIPHON_ONLY ||
+            candidate.route == RouteChain.TOR_ONLY ||
+            candidate.route == RouteChain.PSIPHON_REVERSE ||
+            candidate.route == RouteChain.TOR_REVERSE ||
+            candidate.route == RouteChain.FIREFOX ||
+            candidate.route == RouteChain.AETHER_FIREFOX
+        ) {
+            return false
+        }
+        val isMasqueFamily = candidate.protocol == AetherProtocol.MASQUE ||
+            candidate.protocol == AetherProtocol.WARP_IN_MASQUE ||
+            candidate.protocol == AetherProtocol.MASQUE_IN_MASQUE
+        return isMasqueFamily && !candidate.masqueOverH2
+    }
+
+    private suspend fun handleSingleRouteSuccess(
+        res: SmartCandidateResult.Success,
+        attemptProfile: VpnProfile,
+        step: MasqueAttemptSpec,
+        usesLadder: Boolean,
+        networkKey: String,
+        networkOperatorKey: String,
+        modeLabel: String,
+        sniLabel: String,
+        carrierTag: String,
+        startOverallMs: Long,
+        compiledGeo: GeoDatParser.CompiledProfileGeoRules,
+        fxSettings: FirefoxSettings?
+    ): CoreProbeOutcome.Ready {
+        val winningProfile = res.effectiveProfile ?: attemptProfile
+        val carrierDesc = describeCarrier(res.route, winningProfile, fxSettings)
+        val totalPhaseMs = (elapsedMsProvider() - startOverallMs).coerceAtLeast(0L)
+        LogRepository.i("Timing", "Total core phase completed in ${totalPhaseMs}ms")
+        val activeEp = res.detectedEndpoint
+        val nowEpochMs = nowMsProvider()
+        runCatching {
+            settingsRepo.updateSettings { s ->
+                val nextCombos = if (usesLadder) {
+                    LearnedComboPolicy.recordSuccess(
+                        existing = s.learnedMasqueCombos,
+                        networkOperatorKey = networkOperatorKey,
+                        spec = step,
+                        nowMs = nowEpochMs
+                    )
+                } else {
+                    s.learnedMasqueCombos
+                }
+                s.copy(
+                    learnedMasqueCombos = nextCombos,
+                    lastKnownGoodEndpoint = activeEp ?: s.lastKnownGoodEndpoint,
+                    lastKnownGoodEndpointProtocol = if (activeEp != null) winningProfile.aetherProtocol else s.lastKnownGoodEndpointProtocol,
+                    lastKnownGoodEndpointNetworkKey = if (activeEp != null) networkKey else s.lastKnownGoodEndpointNetworkKey,
+                    lastKnownGoodEndpointSavedAtMs = if (activeEp != null) nowEpochMs else s.lastKnownGoodEndpointSavedAtMs,
+                    lastSuccessfulNetworkKey = networkKey,
+                    lastConnectFailed = false,
+                    lastConnectError = "",
+                    lastCoreReadyMs = res.connectElapsedMs
+                )
+            }
+        }
+        if (usesLadder) {
+            LogRepository.i(
+                "TunnelStart",
+                "learned: sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} net=$networkOperatorKey"
+            )
+        }
+        return CoreProbeOutcome.Ready(
+            route = res.route,
+            plan = res.plan,
+            socksPort = res.socksPort,
+            httpPort = res.httpPort,
+            auth = res.auth,
+            initialPingMs = null,
+            compiledGeoRules = compiledGeo,
+            carrierLabel = carrierDesc,
+            usedSavedEndpoint = false,
+            usedQuickCache = res.usedQuickCache,
+            winningCandidate = "${res.route.name} ($modeLabel)",
+            cachedStatus = if (res.usedQuickCache) "used" else "skipped",
+            hedgeStatus = "no",
+            scanMs = res.connectElapsedMs,
+            validationMs = 0L,
+            winnerLabel = "${res.route.name}/$carrierDesc/$modeLabel",
+            sessionProfile = winningProfile,
+            sessionAttemptSpec = step
         )
     }
 
@@ -549,10 +654,14 @@ class TunnelStartOrchestrator(
         hasGlobalIpv6: Boolean = false,
         isAutomaticRestart: Boolean = false,
         initialAttemptSpec: MasqueAttemptSpec? = null,
-        fxSettings: FirefoxSettings? = null
+        fxSettings: FirefoxSettings? = null,
+        onExitCountryFallbackNotice: ((String) -> Unit)? = null
     ): CoreProbeOutcome {
         val usesLadder = MasqueFallbackLadder.usesMasqueLadder(profile.routeChain, profile.aetherProtocol)
         val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
+        var activeProfileForRun = profile
+        var consecutiveExitMismatchFailures = 0
+        var retriedWithoutExitCountry = false
         var cycleIndex = 0
         var cycleFreshScan = useFreshScan
         var activeLearnedCombo = if (usesLadder) settings.learnedMasqueCombos[networkOperatorKey] else null
@@ -563,7 +672,7 @@ class TunnelStartOrchestrator(
         while (true) {
             val steps: List<MasqueAttemptSpec> = if (usesLadder) {
                 val baseSeq = MasqueFallbackLadder.buildSequence(
-                    profile = profile,
+                    profile = activeProfileForRun,
                     fallbackList = settings.sniFallbackList,
                     hasGlobalIpv6 = hasGlobalIpv6,
                     learnedCombo = if (cycleIndex == 0) activeLearnedCombo else null,
@@ -576,9 +685,9 @@ class TunnelStartOrchestrator(
                 }
             } else {
                 val baseSpec = MasqueAttemptSpec(
-                    sni = profile.masqueSni.trim(),
-                    masqueOverH2 = profile.masqueOverH2,
-                    ipVersion = MasqueFallbackLadder.baseIpVersion(profile),
+                    sni = activeProfileForRun.masqueSni.trim(),
+                    masqueOverH2 = activeProfileForRun.masqueOverH2,
+                    ipVersion = MasqueFallbackLadder.baseIpVersion(activeProfileForRun),
                     useFreshScan = cycleFreshScan
                 )
                 List(ATTEMPTS_PER_CYCLE) { baseSpec }
@@ -607,7 +716,7 @@ class TunnelStartOrchestrator(
                 }
 
                 val attemptFresh = cycleFreshScan || step.useFreshScan
-                val attemptProfile = if (usesLadder) step.applyToProfile(profile) else profile
+                val attemptProfile = if (usesLadder) step.applyToProfile(activeProfileForRun) else activeProfileForRun
                 val carrierTag = step.carrierTag(attemptProfile.aetherProtocol, attemptProfile.routeChain)
                 val sniLabel = step.sni.ifEmpty { "default" }
                 val modeLabel = if (attemptFresh) "fresh scan" else "quick reconnect"
@@ -626,62 +735,19 @@ class TunnelStartOrchestrator(
 
                 when (val res = backend.runAttemptWithSpec(useFreshScan = attemptFresh, attemptProfile = attemptProfile)) {
                     is SmartCandidateResult.Success -> {
-                        val winningProfile = res.effectiveProfile ?: attemptProfile
-                        val carrierDesc = describeCarrier(res.route, winningProfile, fxSettings)
-                        val totalPhaseMs = (elapsedMsProvider() - startOverallMs).coerceAtLeast(0L)
-                        LogRepository.i("Timing", "Total core phase completed in ${totalPhaseMs}ms")
-                        val activeEp = res.detectedEndpoint
-                        val nowEpochMs = nowMsProvider()
-                        runCatching {
-                            settingsRepo.updateSettings { s ->
-                                val nextCombos = if (usesLadder) {
-                                    LearnedComboPolicy.recordSuccess(
-                                        existing = s.learnedMasqueCombos,
-                                        networkOperatorKey = networkOperatorKey,
-                                        spec = step,
-                                        nowMs = nowEpochMs
-                                    )
-                                } else {
-                                    s.learnedMasqueCombos
-                                }
-                                s.copy(
-                                    learnedMasqueCombos = nextCombos,
-                                    lastKnownGoodEndpoint = activeEp ?: s.lastKnownGoodEndpoint,
-                                    lastKnownGoodEndpointProtocol = if (activeEp != null) winningProfile.aetherProtocol else s.lastKnownGoodEndpointProtocol,
-                                    lastKnownGoodEndpointNetworkKey = if (activeEp != null) networkKey else s.lastKnownGoodEndpointNetworkKey,
-                                    lastKnownGoodEndpointSavedAtMs = if (activeEp != null) nowEpochMs else s.lastKnownGoodEndpointSavedAtMs,
-                                    lastSuccessfulNetworkKey = networkKey,
-                                    lastConnectFailed = false,
-                                    lastConnectError = "",
-                                    lastCoreReadyMs = res.connectElapsedMs
-                                )
-                            }
-                        }
-                        if (usesLadder) {
-                            LogRepository.i(
-                                "TunnelStart",
-                                "learned: sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} net=$networkOperatorKey"
-                            )
-                        }
-                        return CoreProbeOutcome.Ready(
-                            route = res.route,
-                            plan = res.plan,
-                            socksPort = res.socksPort,
-                            httpPort = res.httpPort,
-                            auth = res.auth,
-                            initialPingMs = null,
-                            compiledGeoRules = compiledGeo,
-                            carrierLabel = carrierDesc,
-                            usedSavedEndpoint = false,
-                            usedQuickCache = res.usedQuickCache,
-                            winningCandidate = "${res.route.name} ($modeLabel)",
-                            cachedStatus = if (res.usedQuickCache) "used" else "skipped",
-                            hedgeStatus = "no",
-                            scanMs = res.connectElapsedMs,
-                            validationMs = 0L,
-                            winnerLabel = "${res.route.name}/$carrierDesc/$modeLabel",
-                            sessionProfile = winningProfile,
-                            sessionAttemptSpec = step
+                        return handleSingleRouteSuccess(
+                            res = res,
+                            attemptProfile = attemptProfile,
+                            step = step,
+                            usesLadder = usesLadder,
+                            networkKey = networkKey,
+                            networkOperatorKey = networkOperatorKey,
+                            modeLabel = modeLabel,
+                            sniLabel = sniLabel,
+                            carrierTag = carrierTag,
+                            startOverallMs = startOverallMs,
+                            compiledGeo = compiledGeo,
+                            fxSettings = fxSettings
                         )
                     }
                     is SmartCandidateResult.MissingBinary -> {
@@ -692,6 +758,7 @@ class TunnelStartOrchestrator(
                         )
                     }
                     is SmartCandidateResult.PortConflict -> {
+                        consecutiveExitMismatchFailures = 0
                         if (allowFixedPortError) {
                             return CoreProbeOutcome.Failure(
                                 dropReason = DropReason.PORT_CONFLICT,
@@ -708,9 +775,23 @@ class TunnelStartOrchestrator(
                         }
                     }
                     is SmartCandidateResult.Failed -> {
-                        lastError = res.reason
-                        lastDropReason = res.dropReason
-                        lastSuggestedFix = res.suggestedFix
+                        val isExitMismatch = AetherCoreAdapter.isExitCountryMismatchLine(res.reason)
+                        if (isExitMismatch) {
+                            val requested = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
+                                .ifEmpty { InputValidators.normalizeExitCountry(profile.exitCountryH3) }
+                                .ifEmpty { profile.exitCountryH3.trim() }
+                            lastError = formatExitCountryMismatchError(requested)
+                            lastDropReason = DropReason.CORE_EXITED
+                            lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
+                            LogRepository.w("TunnelStart", "Exit country mismatch ($requested): ${res.reason}")
+                            consecutiveExitMismatchFailures++
+                        } else {
+                            consecutiveExitMismatchFailures = 0
+                            lastError = res.reason
+                            lastDropReason = res.dropReason
+                            lastSuggestedFix = res.suggestedFix
+                        }
+
                         if (usesLadder && activeLearnedCombo != null) {
                             val learnedSpec = MasqueAttemptSpec(
                                 sni = activeLearnedCombo.sni,
@@ -735,6 +816,64 @@ class TunnelStartOrchestrator(
                         if (res.dropReason == DropReason.INVALID_CONFIG) {
                             return CoreProbeOutcome.Failure(lastDropReason, lastError, lastSuggestedFix)
                         }
+
+                        if (isExitMismatch &&
+                            !retriedWithoutExitCountry &&
+                            consecutiveExitMismatchFailures >= 2 &&
+                            InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3).isNotEmpty()
+                        ) {
+                            val requested = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
+                            retriedWithoutExitCountry = true
+                            activeProfileForRun = activeProfileForRun.copy(exitCountryH3 = "")
+                            val notice = formatExitCountryAutoFallbackNotice(requested)
+                            LogRepository.w("TunnelStart", notice)
+                            onExitCountryFallbackNotice?.invoke(notice)
+                            onProbeProgress(notice)
+                            if (!isCancelled()) {
+                                delayFn(RETRY_PAUSE_MS)
+                                val fallbackProfile = attemptProfile.copy(exitCountryH3 = "")
+                                when (val fbRes = backend.runAttemptWithSpec(useFreshScan = true, attemptProfile = fallbackProfile)) {
+                                    is SmartCandidateResult.Success -> {
+                                        return handleSingleRouteSuccess(
+                                            res = fbRes,
+                                            attemptProfile = fallbackProfile,
+                                            step = step,
+                                            usesLadder = usesLadder,
+                                            networkKey = networkKey,
+                                            networkOperatorKey = networkOperatorKey,
+                                            modeLabel = "fresh scan",
+                                            sniLabel = sniLabel,
+                                            carrierTag = carrierTag,
+                                            startOverallMs = startOverallMs,
+                                            compiledGeo = compiledGeo,
+                                            fxSettings = fxSettings
+                                        )
+                                    }
+                                    is SmartCandidateResult.MissingBinary -> {
+                                        return CoreProbeOutcome.Failure(
+                                            dropReason = DropReason.MISSING_BINARY,
+                                            errorMessage = "Native binary missing: ${fbRes.binaryName} (${fbRes.expectedPath}).",
+                                            suggestedFix = SuggestedFixAction.NONE
+                                        )
+                                    }
+                                    is SmartCandidateResult.PortConflict -> {
+                                        if (allowFixedPortError) {
+                                            return CoreProbeOutcome.Failure(
+                                                dropReason = DropReason.PORT_CONFLICT,
+                                                errorMessage = "Custom local port ${fbRes.port} is already in use by another process.",
+                                                suggestedFix = SuggestedFixAction.NONE
+                                            )
+                                        }
+                                    }
+                                    is SmartCandidateResult.Failed -> {
+                                        lastError = fbRes.reason
+                                        lastDropReason = fbRes.dropReason
+                                        lastSuggestedFix = fbRes.suggestedFix
+                                    }
+                                }
+                            }
+                        }
+
                         if (attemptNum < totalAttempts && !isCancelled()) {
                             delayFn(RETRY_PAUSE_MS)
                         }
@@ -943,7 +1082,8 @@ class TunnelStartOrchestrator(
         networkOperatorKey: String = networkKey,
         hasGlobalIpv6: Boolean = false,
         isAutomaticRestart: Boolean = false,
-        initialAttemptSpec: MasqueAttemptSpec? = null
+        initialAttemptSpec: MasqueAttemptSpec? = null,
+        onExitCountryFallbackNotice: ((String) -> Unit)? = null
     ): CoreProbeOutcome {
         val nowMs = nowMsProvider()
         val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
@@ -969,6 +1109,9 @@ class TunnelStartOrchestrator(
         val extraFallbackSnis = sanitizedFallback.filterNot { it == primarySni }
 
         val rememberedWinner = SmartAutoScorer.selectBestNonDemotedFastCandidate(ranked, networkScores, nowMs)
+        var activeProfileForRun = profile
+        var consecutiveExitMismatchFailures = 0
+        var retriedWithoutExitCountry = false
         var forceFreshAll = useFreshScan
         val alternativesTried = mutableListOf<String>()
         var lastError = "Failed to establish tunnel core"
@@ -977,7 +1120,7 @@ class TunnelStartOrchestrator(
 
         suspend fun runCandidateAttempt(
             candidate: SmartAutoCandidate,
-            attemptProfile: VpnProfile,
+            attemptProfileRaw: VpnProfile,
             step: MasqueAttemptSpec,
             attemptIndex: Int,
             totalPlanned: Int
@@ -993,9 +1136,18 @@ class TunnelStartOrchestrator(
                 }
             }
 
+            val attemptProfile = if (activeProfileForRun.exitCountryH3.isEmpty() && attemptProfileRaw.exitCountryH3.isNotEmpty()) {
+                attemptProfileRaw.copy(exitCountryH3 = "")
+            } else {
+                attemptProfileRaw
+            }
+            val requestedExit = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+            val exitCountryNotApplied = requestedExit.isNotEmpty() && !candidateSupportsH3Exit(candidate)
+            val usesExitHelper = AetherCommandBuilder.usesH3ExitCountryHelper(candidate.route, attemptProfile)
+            val capBase = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS + if (usesExitHelper) AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS else 0L
             val candidateCapMs = minOf(
-                AetherCommandBuilder.readinessTimeoutForRoute(candidate.route),
-                SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS
+                AetherCommandBuilder.effectiveReadinessTimeoutMs(candidate.route, attemptProfile),
+                capBase
             )
             val tryQuickFirst = !forceFreshAll &&
                 candidate == rememberedWinner &&
@@ -1012,9 +1164,10 @@ class TunnelStartOrchestrator(
                 val modeTag = if (useQuick) "quick reconnect" else "fresh scan"
                 val carrierTag = step.carrierTag(candidate.protocol, candidate.route)
                 val sniLabel = step.sni.ifEmpty { "default" }
+                val exitNote = if (exitCountryNotApplied) ", exit country not applied" else ""
                 LogRepository.i(
                     "SmartAuto",
-                    "attempt $attemptIndex/$totalPlanned: ${candidate.label} sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} ($modeTag, timeout=${candidateCapMs / 1000}s)"
+                    "attempt $attemptIndex/$totalPlanned: ${candidate.label} sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} ($modeTag, timeout=${candidateCapMs / 1000}s$exitNote)"
                 )
                 onProbeProgress("Trying: ${candidate.label}…")
 
@@ -1039,9 +1192,11 @@ class TunnelStartOrchestrator(
                             networkScores.firstOrNull { candidate.matches(it) },
                             nowMs
                         )
+                        val baseModeLabel = if (useQuick) "cached ${elapsedSec}s" else "sequential ${elapsedSec}s"
+                        val fullModeLabel = if (exitCountryNotApplied) "$baseModeLabel · exit country not applied" else baseModeLabel
                         val why = SmartAutoScorer.formatDecisionReason(
                             winner = candidate,
-                            modeLabel = if (useQuick) "cached ${elapsedSec}s" else "sequential ${elapsedSec}s",
+                            modeLabel = fullModeLabel,
                             score = scoreVal,
                             alternativesTried = alternativesTried
                         )
@@ -1067,6 +1222,7 @@ class TunnelStartOrchestrator(
                         )
                     }
                     is SmartCandidateResult.PortConflict -> {
+                        consecutiveExitMismatchFailures = 0
                         if (allowFixedPortError) {
                             return CoreProbeOutcome.Failure(
                                 dropReason = DropReason.PORT_CONFLICT,
@@ -1081,17 +1237,107 @@ class TunnelStartOrchestrator(
                         backend.stopAll(killOrphans = true)
                     }
                     is SmartCandidateResult.Failed -> {
-                        lastError = res.reason
-                        lastDropReason = res.dropReason
-                        lastSuggestedFix = res.suggestedFix
+                        val isExitMismatch = AetherCoreAdapter.isExitCountryMismatchLine(res.reason)
+                        if (isExitMismatch) {
+                            val req = requestedExit.ifEmpty { activeProfileForRun.exitCountryH3.trim() }
+                            lastError = formatExitCountryMismatchError(req)
+                            lastDropReason = DropReason.CORE_EXITED
+                            lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
+                            LogRepository.w("SmartAuto", "Exit country mismatch ($req) on ${candidate.label}: ${res.reason}")
+                            consecutiveExitMismatchFailures++
+                        } else {
+                            consecutiveExitMismatchFailures = 0
+                            lastError = res.reason
+                            lastDropReason = res.dropReason
+                            lastSuggestedFix = res.suggestedFix
+                        }
                         candidateFailed = true
                         backend.stopAll(killOrphans = true)
+
+                        if (isExitMismatch &&
+                            !retriedWithoutExitCountry &&
+                            consecutiveExitMismatchFailures >= 2 &&
+                            InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3).isNotEmpty()
+                        ) {
+                            val req = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
+                            retriedWithoutExitCountry = true
+                            activeProfileForRun = activeProfileForRun.copy(exitCountryH3 = "")
+                            val notice = formatExitCountryAutoFallbackNotice(req)
+                            LogRepository.w("SmartAuto", notice)
+                            onExitCountryFallbackNotice?.invoke(notice)
+                            onProbeProgress(notice)
+                            if (!isCancelled()) {
+                                delayFn(RETRY_PAUSE_MS)
+                                val fbProfile = attemptProfile.copy(exitCountryH3 = "")
+                                val fbRes = backend.runCandidate(
+                                    candidate = candidate,
+                                    profile = fbProfile,
+                                    useQuickCache = false,
+                                    readinessTimeoutOverrideMs = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS
+                                )
+                                when (fbRes) {
+                                    is SmartCandidateResult.Success -> {
+                                        val elapsedSec = String.format(Locale.US, "%.1f", fbRes.connectElapsedMs / 1000.0)
+                                        networkScores = SmartAutoScorer.recordSuccess(
+                                            existing = networkScores,
+                                            candidate = candidate,
+                                            connectTimeMs = fbRes.connectElapsedMs,
+                                            probeLatencyMs = fbRes.pingMs ?: 120,
+                                            nowMs = nowMs
+                                        )
+                                        val scoreVal = SmartAutoScorer.computeScore(
+                                            networkScores.firstOrNull { candidate.matches(it) },
+                                            nowMs
+                                        )
+                                        val why = SmartAutoScorer.formatDecisionReason(
+                                            winner = candidate,
+                                            modeLabel = "sequential ${elapsedSec}s · exit country not applied",
+                                            score = scoreVal,
+                                            alternativesTried = alternativesTried
+                                        )
+                                        return finalizeSuccess(
+                                            result = fbRes,
+                                            profile = fbProfile,
+                                            attemptSpec = step,
+                                            networkKey = networkKey,
+                                            networkOperatorKey = networkOperatorKey,
+                                            updatedNetworkScores = networkScores,
+                                            compiledGeo = compiledGeo,
+                                            smartAutoDecisionReason = why,
+                                            smartAutoScore = scoreVal,
+                                            startOverallMs = startOverallMs,
+                                            winnerSource = "scan"
+                                        )
+                                    }
+                                    is SmartCandidateResult.MissingBinary -> {
+                                        return CoreProbeOutcome.Failure(
+                                            dropReason = DropReason.MISSING_BINARY,
+                                            errorMessage = "Native binary missing: ${fbRes.binaryName} (${fbRes.expectedPath}).",
+                                            suggestedFix = SuggestedFixAction.NONE
+                                        )
+                                    }
+                                    is SmartCandidateResult.Failed -> {
+                                        lastError = fbRes.reason
+                                        lastDropReason = fbRes.dropReason
+                                        lastSuggestedFix = fbRes.suggestedFix
+                                        backend.stopAll(killOrphans = true)
+                                    }
+                                    is SmartCandidateResult.PortConflict -> {
+                                        backend.stopAll(killOrphans = true)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             if (candidateFailed) {
-                alternativesTried += "${candidate.label} (failed)"
+                alternativesTried += if (exitCountryNotApplied) {
+                    "${candidate.label} (exit country not applied)"
+                } else {
+                    "${candidate.label} (failed)"
+                }
                 networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
                 if (learnedCombo != null && MasqueFallbackLadder.usesMasqueLadder(candidate.route, candidate.protocol)) {
                     val learnedSpec = MasqueAttemptSpec(learnedCombo.sni, learnedCombo.masqueOverH2, learnedCombo.ipVersion)
@@ -1119,19 +1365,19 @@ class TunnelStartOrchestrator(
         while (true) {
             val primaryIpVersion = initialAttemptSpec?.ipVersion
                 ?: learnedCombo?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || hasGlobalIpv6 }
-                ?: MasqueFallbackLadder.baseIpVersion(profile)
+                ?: MasqueFallbackLadder.baseIpVersion(activeProfileForRun)
             val pass1Steps = ranked.map { cand ->
                 val isMasque = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol)
                 val step = MasqueAttemptSpec(
-                    sni = if (isMasque) primarySni else profile.masqueSni.trim(),
+                    sni = if (isMasque) primarySni else activeProfileForRun.masqueSni.trim(),
                     masqueOverH2 = cand.masqueOverH2,
-                    ipVersion = if (isMasque) primaryIpVersion else MasqueFallbackLadder.baseIpVersion(profile),
+                    ipVersion = if (isMasque) primaryIpVersion else MasqueFallbackLadder.baseIpVersion(activeProfileForRun),
                     useFreshScan = forceFreshAll
                 )
                 val candProf = if (isMasque) {
-                    step.applyToProfile(profile.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment))
+                    step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment))
                 } else {
-                    profile.copy(aetherProtocol = cand.protocol, masqueOverH2 = cand.masqueOverH2, tlsFragment = cand.tlsFragment)
+                    activeProfileForRun.copy(aetherProtocol = cand.protocol, masqueOverH2 = cand.masqueOverH2, tlsFragment = cand.tlsFragment)
                 }
                 Triple(cand, candProf, step)
             }
@@ -1143,20 +1389,20 @@ class TunnelStartOrchestrator(
                 masqueH2Cand?.let { cand ->
                     extraFallbackSnis.forEach { sni ->
                         val step = MasqueAttemptSpec(sni, masqueOverH2 = true, ipVersion = MasqueIpVersion.V4, useFreshScan = forceFreshAll)
-                        add(Triple(cand, step.applyToProfile(profile.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
+                        add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
                     }
                 }
                 masqueH3Cand?.let { cand ->
                     extraFallbackSnis.forEach { sni ->
                         val step = MasqueAttemptSpec(sni, masqueOverH2 = false, ipVersion = MasqueIpVersion.V4, useFreshScan = forceFreshAll)
-                        add(Triple(cand, step.applyToProfile(profile.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
+                        add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
                     }
                 }
                 // IPv6 --dual and -6 when device has a global IPv6 address
                 if (hasGlobalIpv6 && masqueH2Cand != null) {
                     listOf(MasqueIpVersion.DUAL, MasqueIpVersion.V6).forEach { ipVer ->
-                        val step = MasqueAttemptSpec(profile.masqueSni.trim(), masqueOverH2 = true, ipVersion = ipVer, useFreshScan = forceFreshAll)
-                        add(Triple(masqueH2Cand, step.applyToProfile(profile.copy(aetherProtocol = masqueH2Cand.protocol, tlsFragment = masqueH2Cand.tlsFragment)), step))
+                        val step = MasqueAttemptSpec(activeProfileForRun.masqueSni.trim(), masqueOverH2 = true, ipVersion = ipVer, useFreshScan = forceFreshAll)
+                        add(Triple(masqueH2Cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = masqueH2Cand.protocol, tlsFragment = masqueH2Cand.tlsFragment)), step))
                     }
                 }
             }

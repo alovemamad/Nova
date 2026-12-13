@@ -80,7 +80,7 @@ object MasqueFallbackLadder {
         val t = raw.trim()
         return when {
             t.isEmpty() || t.equals("auto", ignoreCase = true) -> VpnProfile.DEFAULT_MASQUE_SNI
-            t.equals("base", ignoreCase = true) -> VpnProfile.BASE_MASQUE_SNI
+            t.equals("base", ignoreCase = true) -> VpnProfile.LEGACY_DEFAULT_SNI
             else -> t
         }
     }
@@ -213,14 +213,14 @@ object MasqueFallbackLadder {
         )
         if (sequence.isEmpty()) {
             return MasqueAttemptSpec(
-                sni = profile.masqueSni.trim(),
+                sni = normalizeSniToken(profile.masqueSni),
                 masqueOverH2 = !profile.masqueOverH2,
                 ipVersion = baseIpVersion(profile),
                 useFreshScan = true
             )
         }
         val active = current ?: MasqueAttemptSpec(
-            sni = profile.masqueSni.trim(),
+            sni = normalizeSniToken(profile.masqueSni),
             masqueOverH2 = profile.masqueOverH2,
             ipVersion = baseIpVersion(profile),
             useFreshScan = true

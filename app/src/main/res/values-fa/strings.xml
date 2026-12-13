@@ -190,7 +190,7 @@
     <string name="updates_check_now">بررسی الان</string>
     <string name="about_version">نسخه برنامه</string>
     <string name="about_engines">هسته‌های ارتباطی</string>
-    <string name="about_engines_list">Aether v2.4.8 · Firefox Core · sing-box · Psiphon · Tor / lyrebird · hev-socks5-tunnel</string>
+    <string name="about_engines_list">Aether v2.5.0 · Firefox Core · sing-box · Psiphon · Tor / lyrebird · hev-socks5-tunnel</string>
     <string name="about_github">مخزن گیت‌هاب پروژه</string>
     <string name="about_github_url">https://github.com/alovemamad/Nova</string>
 
@@ -624,9 +624,9 @@
     <string name="diag_auto_heal_title">۵ تصمیم اخیر ترمیم خودکار</string>
     <string name="diag_auto_heal_empty">در این نشست هنوز نیاز به ترمیم خودکار نبوده است.</string>
     <string name="diag_geo_aether_limit_title">محدودیت ۹۶ کیلوبایتی قوانین در هسته Aether</string>
-    <string name="diag_geo_aether_limit_body">در مجموع %1$d قانون کامپایل شد، اما Aether v2.4.8 از طریق خط فرمان حداکثر حدود %2$d قانون (۹۶ کیلوبایت) را می‌پذیرد. برای اعمال نامحدود از sing-box استفاده کنید.</string>
+    <string name="diag_geo_aether_limit_body">در مجموع %1$d قانون کامپایل شد، اما Aether v2.5.0 از طریق خط فرمان حداکثر حدود %2$d قانون (۹۶ کیلوبایت) را می‌پذیرد. برای اعمال نامحدود از sing-box استفاده کنید.</string>
 
-    <string name="geo_aether_limit_warning">%1$d قانون کامپایل شد، اما هسته Aether v2.4.8 فقط حدود %2$d قانون (سقف ۹۶ کیلوبایت) را می‌پذیرد. برای اعمال کامل، موتور TUN را روی sing-box بگذارید.</string>
+    <string name="geo_aether_limit_warning">%1$d قانون کامپایل شد، اما هسته Aether v2.5.0 فقط حدود %2$d قانون (سقف ۹۶ کیلوبایت) را می‌پذیرد. برای اعمال کامل، موتور TUN را روی sing-box بگذارید.</string>
     <string name="geo_extensions_one_line_hint">برای نصب یک‌کلیکی لیست‌های Chocolate4U یا bootmortis بخش افزونه‌ها را باز کنید.</string>
 
     <string name="ext_custom_url_title">آدرس لینک دلخواه منبع Geo</string>
@@ -869,4 +869,29 @@
     <string name="widget_stat_duration">مدت اتصال</string>
     <string name="widget_stat_exit">خروجی</string>
     <string name="widget_fx_auto_country">خودکار</string>
+
+    <!-- Aether 2.5.0 Exit Country, NAT64 & Opener -->
+    <string name="exit_country_title">کشور خروجی (HTTP/3)</string>
+    <string name="exit_country_desc">اتصال از طریق مسیر مستقیم شما می‌رود، ولی کشور خروجی همان کشور انتخابی می‌ماند (هندشیک اولیه از یک سرور خارج انجام می‌شود). فقط روی h3.</string>
+    <string name="exit_country_off">خاموش (پیش‌فرض)</string>
+    <string name="exit_country_other_code">کد دیگر…</string>
+    <string name="exit_country_other_code_hint">کد دو حرفی کشور (مثلاً DE)</string>
+    <string name="exit_country_other_code_invalid">کد کشور باید دقیقاً ۲ حرف انگلیسی باشد (مثلاً DE)</string>
+    <string name="exit_country_proxy_advanced">پروکسی (پیشرفته)</string>
+    <string name="exit_country_proxy_hint">فقط socks5://host:port یا http://host:port</string>
+    <string name="exit_country_proxy_invalid">آدرس پروکسی فقط باید با socks5:// یا http:// شروع شود و host:port معتبر داشته باشد</string>
+    <string name="exit_country_needs_h3">نیاز به HTTP/3</string>
+    <string name="exit_country_psiphon_note">شروع اتصال کمی طولانی‌تر می‌شود و به Psiphon نیاز دارد</string>
+    <string name="exit_country_mismatch_badge">مغایرت کشور خروجی</string>
+    <string name="err_exit_country_mismatch">کشور خروجی درخواستی (%1$s) در این شبکه در دسترس نبود؛ کشور دیگری انتخاب کنید یا خاموش کنید</string>
+    <string name="notice_exit_country_auto_fallback">کشور خروجی (%1$s) دو بار رد شد؛ یک بار بدون اجبار کشور امتحان می‌شود</string>
+    <string name="gool_nat64_title">کشور خروجی WARP-in-MASQUE (gool)</string>
+    <string name="gool_nat64_desc">عبور WireGuard داخلی از NAT64 برای انتخاب کشور خروجی (یا off برای مسیر مستقیم)</string>
+    <string name="gool_nat64_auto">خودکار (پیش‌فرض)</string>
+    <string name="gool_nat64_off">مستقیم (off)</string>
+    <string name="profiles_section_advanced">پیشرفته</string>
+    <string name="profile_opener_title">Opener (پیشرفته)</string>
+    <string name="profile_opener_desc">پیش‌فرض خودکار است و نباید تغییر کند مگر برای عیب‌یابی</string>
+    <string name="profile_opener_auto">خودکار (پیش‌فرض)</string>
+    <string name="profile_opener_off">خاموش</string>
 </resources>

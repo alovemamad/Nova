@@ -903,7 +903,8 @@ class NovaVpnService : VpnService() {
                     hasGlobalIpv6 = hasGlobalIpv6,
                     isAutomaticRestart = isAutoRestart,
                     initialAttemptSpec = initialSpec,
-                    firefoxSettingsOverride = fxOverride
+                    firefoxSettingsOverride = fxOverride,
+                    onExitCountryFallbackNotice = { notice -> controller.emitUserNotice(notice) }
                 )
 
                 return when (outcome) {

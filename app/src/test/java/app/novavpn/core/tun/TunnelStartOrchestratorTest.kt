@@ -595,4 +595,123 @@ class TunnelStartOrchestratorTest {
         assertEquals(app.novavpn.domain.model.DropReason.PORT_CONFLICT, manualFailure.dropReason)
         assertEquals(app.novavpn.domain.model.SuggestedFixAction.NONE, manualFailure.suggestedFix)
     }
+
+    @Test
+    fun `executeSingleRouteRetry retries once without exitCountryH3 and emits notice after 2 mismatch failures`() = kotlinx.coroutines.runBlocking {
+        val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
+        val diag = app.novavpn.core.net.DiagnosticsEngine()
+        val orchestrator = TunnelStartOrchestrator(
+            settingsRepo = repo,
+            diagnostics = diag,
+            delayFn = {}
+        )
+        val profile = VpnProfile(
+            id = "exit-fallback",
+            name = "Exit Fallback",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = false,
+            masqueSni = "chatgpt.com",
+            exitCountryH3 = "DE"
+        )
+        val settings = AppSettings(sniFallbackList = listOf("chatgpt.com"))
+        val recordedExits = mutableListOf<String>()
+        val notices = mutableListOf<String>()
+
+        val backend = object : TunnelStartOrchestrator.SingleRouteBackend {
+            override suspend fun stopAll(killOrphans: Boolean) {}
+            override suspend fun runAttempt(useFreshScan: Boolean): TunnelStartOrchestrator.SmartCandidateResult =
+                error("Expected runAttemptWithSpec")
+
+            override suspend fun runAttemptWithSpec(
+                useFreshScan: Boolean,
+                attemptProfile: VpnProfile
+            ): TunnelStartOrchestrator.SmartCandidateResult {
+                recordedExits += attemptProfile.exitCountryH3
+                val cand = SmartAutoCandidate(RouteChain.AETHER, AetherProtocol.MASQUE, attemptProfile.masqueOverH2, false)
+                return if (attemptProfile.exitCountryH3.isNotBlank()) {
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                        cand,
+                        "[-] exit country mismatch: expected DE"
+                    )
+                } else {
+                    TunnelStartOrchestrator.SmartCandidateResult.Success(
+                        candidate = cand,
+                        route = RouteChain.AETHER,
+                        plan = app.novavpn.core.process.BuiltLaunchPlan(
+                            effectiveRoute = RouteChain.AETHER,
+                            stages = emptyList(),
+                            finalSocksPort = 24808,
+                            finalHttpPort = null,
+                            internalChainPort = null,
+                            sessionAuth = null,
+                            generatedConfigFiles = emptyList()
+                        ),
+                        socksPort = 24808,
+                        httpPort = null,
+                        auth = null,
+                        detectedEndpoint = "162.159.192.1:443",
+                        connectElapsedMs = 800L,
+                        pingMs = null,
+                        usedSavedEndpoint = false,
+                        usedQuickCache = false,
+                        effectiveProfile = attemptProfile
+                    )
+                }
+            }
+        }
+
+        val outcome = orchestrator.executeSingleRouteRetry(
+            backend = backend,
+            profile = profile,
+            networkKey = "wifi:exit",
+            useFreshScan = false,
+            hadBeenConnectedOnce = false,
+            compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 1_000L,
+            isCancelled = { false },
+            onProbeProgress = {},
+            settings = settings,
+            hasGlobalIpv6 = false,
+            onExitCountryFallbackNotice = { notices += it }
+        )
+
+        assertTrue(outcome is CoreProbeOutcome.Ready)
+        assertEquals(listOf("DE", "DE", ""), recordedExits)
+        assertEquals(1, notices.size)
+        assertTrue(notices.single().contains("DE"))
+    }
+
+    @Test
+    fun `effectiveReadinessTimeoutMs adds 20s extra wait only when H3 exit country helper applies`() {
+        val h3WithDe = VpnProfile(
+            id = "t1",
+            name = "H3 DE",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = false,
+            exitCountryH3 = "DE"
+        )
+        assertEquals(
+            AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS + AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS,
+            AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.AETHER, h3WithDe)
+        )
+        assertEquals(
+            90_000L + AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS,
+            AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.AETHER, h3WithDe, readinessTimeoutOverrideMs = 90_000L)
+        )
+        // Disabled on H2, empty exit country, and reverse routes
+        assertEquals(
+            AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS,
+            AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.AETHER, h3WithDe.copy(masqueOverH2 = true))
+        )
+        assertEquals(
+            AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS,
+            AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.AETHER, h3WithDe.copy(exitCountryH3 = ""))
+        )
+        assertEquals(
+            AetherCommandBuilder.PSIPHON_READINESS_TIMEOUT_MS,
+            AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.PSIPHON_REVERSE, h3WithDe)
+        )
+    }
 }

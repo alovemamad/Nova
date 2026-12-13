@@ -10,6 +10,8 @@ import app.novavpn.domain.routing.GeoRulePolicy
 import app.novavpn.domain.routing.RuleKind
 import app.novavpn.domain.routing.RoutingRuleParser
 import app.novavpn.domain.validation.InputValidators
+import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.MasqueIpVersion
 import java.io.File
 
 interface CoreAdapter {
@@ -20,12 +22,16 @@ interface CoreAdapter {
 }
 
 /**
- * Verified CLI contract for CluvexStudio/Aether v2.4.0 (`libaether.so`), aligned with 8VPN:
+ * Verified CLI contract for CluvexStudio/Aether v2.5.0 (`libaether.so`), aligned with 8VPN:
  * - `--config <path>` identity config path inside writable app files dir
  * - `--bind <host:port>` SOCKS5 listen address (no auth; loopback by default)
  * - `--http-proxy <host:port>` optional HTTP CONNECT listen address
  * - `--masque` | `--wg` | `--gool` | `--gool --gool-classic` | `--mim`
  * - `--h3` (QUIC/HTTP3) or `--h2` (HTTP/2 over TCP) + `--fragment` (TLS ClientHello fragmentation)
+ * - `--masque-sni <host[,host...]>` (auto internal list when omitted; "base" mapped to www.cloudflare.com)
+ * - `--handshake-via <CC|socks5://...|http://...>` + `--native-lib-dir <dir>` (H3 exit country)
+ * - `--nat64 <spec|off>` (`gool` WARP-in-MASQUE NAT64 exit selector)
+ * - `--opener <stun|quic-v2|off>` (H3 UDP handshake opener)
  * - `--noize <off|light|firewall|balanced|gfw|aggressive>` (omitted when obfuscation is AUTO)
  * - `--peer <ip:port>` / `--h2-peer <ip:port>` / `--wg-peer <ip:port>` / `--wiw-outer <ip:port>` / `--mim-outer <ip:port>`
  * - `--turbo` | `--balanced` | `--thorough`
@@ -42,7 +48,7 @@ object AetherCoreAdapter : CoreAdapter {
     override val id: String = "aether"
     override val requiredBinaryNames: List<String> = listOf("libaether.so")
 
-    const val DEFAULT_DISPLAY_VERSION = "Aether 2.4.8"
+    const val DEFAULT_DISPLAY_VERSION = "Aether 2.5.0"
     private val IPV4_ENDPOINT_REGEX = Regex("""(\d{1,3}(?:\.\d{1,3}){3}:\d{2,5})""")
     private val IPV6_ENDPOINT_REGEX = Regex("""(\[[0-9a-fA-F:]+]:\d{2,5})""")
     private val AETHER_VERSION_REGEX = Regex("""\bAether\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)""", RegexOption.IGNORE_CASE)
@@ -76,6 +82,163 @@ object AetherCoreAdapter : CoreAdapter {
             protocol == AetherProtocol.MASQUE_IN_MASQUE
     }
 
+    internal fun sanitizeExtraArgsFor250(extraArgs: List<String>): Pair<List<String>, String?> {
+        val cleaned = mutableListOf<String>()
+        var migratedList: String? = null
+        var i = 0
+        while (i < extraArgs.size) {
+            val token = extraArgs[i]
+            when {
+                token == "--masque-sni-list" -> {
+                    val value = extraArgs.getOrNull(i + 1)
+                    if (value != null && !value.startsWith("-")) {
+                        migratedList = value
+                        i += 2
+                        continue
+                    }
+                    i += 1
+                    continue
+                }
+                token.startsWith("--masque-sni-list=") -> {
+                    migratedList = token.substringAfter('=')
+                    i += 1
+                    continue
+                }
+                else -> {
+                    cleaned.add(token)
+                    i += 1
+                }
+            }
+        }
+        return cleaned to migratedList
+    }
+
+    fun buildMasqueSniArgs(
+        profileSni: String,
+        profileList: String,
+        extraArgs: List<String>,
+        onMigratedLegacyFlag: ((String) -> Unit)? = null
+    ): List<String> {
+        val hasExplicitSniArg = extraArgs.any { it == "--masque-sni" || it.startsWith("--masque-sni=") }
+        val (_, legacyListValue) = sanitizeExtraArgsFor250(extraArgs)
+        if (hasExplicitSniArg) {
+            if (legacyListValue != null) {
+                val msg = "Ignored deprecated --masque-sni-list because explicit --masque-sni is set"
+                onMigratedLegacyFlag?.invoke(msg)
+                LogRepository.i("CoreAdapter", msg)
+            }
+            return emptyList()
+        }
+        if (legacyListValue != null) {
+            val cleanMigrated = InputValidators.normalizeMasqueSniList(
+                legacyListValue.split(',').joinToString(",") { tok ->
+                    if (tok.trim().equals(VpnProfile.BASE_MASQUE_SNI, ignoreCase = true)) {
+                        VpnProfile.LEGACY_DEFAULT_SNI
+                    } else {
+                        tok
+                    }
+                }
+            )
+            val msg = "Migrated deprecated --masque-sni-list to --masque-sni"
+            onMigratedLegacyFlag?.invoke(msg)
+            LogRepository.i("CoreAdapter", msg)
+            return if (cleanMigrated.isNotEmpty()) listOf("--masque-sni", cleanMigrated) else emptyList()
+        }
+
+        val cleanSni = profileSni.trim()
+        val cleanList = InputValidators.normalizeMasqueSniList(profileList)
+        val isAutoSni = cleanSni.isEmpty() || cleanSni.equals(VpnProfile.AUTO_MASQUE_SNI, ignoreCase = true)
+        if (isAutoSni) {
+            return if (cleanList.isNotEmpty()) listOf("--masque-sni", cleanList) else emptyList()
+        }
+        if (cleanSni.equals(VpnProfile.BASE_MASQUE_SNI, ignoreCase = true)) {
+            return listOf("--masque-sni", VpnProfile.LEGACY_DEFAULT_SNI)
+        }
+        if (cleanSni.contains(',')) {
+            val sanitizedTokens = cleanSni.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(VpnProfile.AUTO_MASQUE_SNI, ignoreCase = true) }
+                .map {
+                    if (it.equals(VpnProfile.BASE_MASQUE_SNI, ignoreCase = true)) {
+                        VpnProfile.LEGACY_DEFAULT_SNI
+                    } else {
+                        it
+                    }
+                }
+                .distinct()
+            return when {
+                sanitizedTokens.isNotEmpty() -> listOf("--masque-sni", sanitizedTokens.joinToString(","))
+                cleanList.isNotEmpty() -> listOf("--masque-sni", cleanList)
+                else -> emptyList()
+            }
+        }
+        return listOf("--masque-sni", cleanSni)
+    }
+
+    fun buildExitArgs(
+        profile: VpnProfile,
+        routeChain: RouteChain,
+        effectiveProtocol: AetherProtocol,
+        useH2: Boolean,
+        ipMode: MasqueIpVersion,
+        nativeDir: File,
+        extraArgs: List<String>,
+        onExitCountryIgnored: ((String) -> Unit)? = null
+    ): List<String> {
+        val args = mutableListOf<String>()
+        val isReverseRoute = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
+        val isMasqueFamily = effectiveProtocol == AetherProtocol.MASQUE ||
+            effectiveProtocol == AetherProtocol.WARP_IN_MASQUE ||
+            effectiveProtocol == AetherProtocol.MASQUE_IN_MASQUE
+        val isAetherRoute = routeChain != RouteChain.PSIPHON_ONLY &&
+            routeChain != RouteChain.TOR_ONLY &&
+            routeChain != RouteChain.FIREFOX &&
+            !isReverseRoute
+
+        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val hasExplicitHandshakeVia = extraArgs.any { it == "--handshake-via" || it.startsWith("--handshake-via=") }
+        val hasExplicitNativeLibDir = extraArgs.any { it == "--native-lib-dir" || it.startsWith("--native-lib-dir=") }
+        if (cleanExitCountry.isNotEmpty() && !hasExplicitHandshakeVia) {
+            val ignoreReason = when {
+                routeChain == RouteChain.PSIPHON_ONLY ||
+                    routeChain == RouteChain.TOR_ONLY ||
+                    routeChain == RouteChain.FIREFOX -> "route=${routeChain.name}"
+                isReverseRoute -> "reverse_route_h2"
+                !isMasqueFamily -> "protocol=${effectiveProtocol.name}"
+                useH2 -> "carrier=h2"
+                ipMode == MasqueIpVersion.V6 -> "ip=ipv6-only"
+                else -> null
+            }
+            if (ignoreReason == null) {
+                args.addAll(listOf("--handshake-via", cleanExitCountry))
+                if (cleanExitCountry.matches(Regex("^[A-Za-z]{2}$")) && !hasExplicitNativeLibDir) {
+                    args.addAll(listOf("--native-lib-dir", nativeDir.absolutePath))
+                }
+            } else {
+                val msg = "exit country ignored: $ignoreReason"
+                onExitCountryIgnored?.invoke(msg)
+                LogRepository.i("CoreAdapter", msg)
+            }
+        }
+
+        val cleanNat64 = InputValidators.normalizeNat64(profile.goolNat64)
+        val hasExplicitNat64 = extraArgs.any { it == "--nat64" || it.startsWith("--nat64=") }
+        if (effectiveProtocol == AetherProtocol.WARP_IN_MASQUE &&
+            !isReverseRoute &&
+            cleanNat64.isNotEmpty() &&
+            !hasExplicitNat64
+        ) {
+            args.addAll(listOf("--nat64", cleanNat64))
+        }
+
+        val cleanOpener = InputValidators.normalizeOpener(profile.opener)
+        val hasExplicitOpener = extraArgs.any { it == "--opener" || it.startsWith("--opener=") }
+        if (!useH2 && isAetherRoute && isMasqueFamily && cleanOpener.isNotEmpty() && !hasExplicitOpener) {
+            args.addAll(listOf("--opener", cleanOpener))
+        }
+        return args
+    }
+
     fun buildTunnelArgs(
         nativeDir: File,
         workDir: File,
@@ -101,6 +264,8 @@ object AetherCoreAdapter : CoreAdapter {
         val configPath = File(workDir, "aether.toml").absolutePath
         val args = mutableListOf(bin, "--config", configPath)
 
+        val (sanitizedExtraArgs, _) = sanitizeExtraArgsFor250(extraArgs)
+
         when (routeChain) {
             RouteChain.PSIPHON_ONLY -> {
                 args.add("--psiphon-only")
@@ -112,12 +277,12 @@ object AetherCoreAdapter : CoreAdapter {
                     profile = profile,
                     bindOverride = null,
                     httpBind = httpBindAddress,
-                    extraArgs = extraArgs,
+                    extraArgs = sanitizedExtraArgs,
                     nonVpnDnsServers = nonVpnDnsServers,
                     psiphonSlot = psiphonSlot
                 )
                 appendUpstream(args, profile)
-                args.addAll(extraArgs)
+                args.addAll(sanitizedExtraArgs)
                 return args
             }
 
@@ -133,7 +298,7 @@ object AetherCoreAdapter : CoreAdapter {
                     httpBind = httpBindAddress
                 )
                 appendUpstream(args, profile)
-                args.addAll(extraArgs)
+                args.addAll(sanitizedExtraArgs)
                 return args
             }
 
@@ -215,8 +380,12 @@ object AetherCoreAdapter : CoreAdapter {
 
         val isReverseRoute = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
         val effectiveProtocol = if (isReverseRoute) AetherProtocol.MASQUE else profile.aetherProtocol
-        val hasExplicitCarrierArg = extraArgs.any { it == "--h2" || it == "--h3" }
-        val useH2 = if (isReverseRoute) true else (profile.masqueOverH2 || extraArgs.contains("--h2"))
+        val hasExplicitCarrierArg = sanitizedExtraArgs.any { it == "--h2" || it == "--h3" }
+        val useH2 = when {
+            isReverseRoute -> true
+            hasExplicitCarrierArg -> sanitizedExtraArgs.contains("--h2")
+            else -> profile.masqueOverH2
+        }
 
         // Core WARP/MASQUE transport selection (reverse routes force MASQUE over H2 per 8VPN)
         when (effectiveProtocol) {
@@ -243,20 +412,33 @@ object AetherCoreAdapter : CoreAdapter {
             }
         }
 
-        val cleanMasqueSni = profile.masqueSni.trim()
-        val cleanMasqueSniList = InputValidators.normalizeMasqueSniList(profile.masqueSniList)
-        val hasExplicitSniArg = extraArgs.any { it == "--masque-sni" || it.startsWith("--masque-sni=") }
-        val hasExplicitSniListArg = extraArgs.any { it == "--masque-sni-list" || it.startsWith("--masque-sni-list=") }
-        if (supportsMasqueSni(routeChain, effectiveProtocol)) {
-            val isAutoSni = cleanMasqueSni.isEmpty() || cleanMasqueSni.equals("auto", ignoreCase = true)
-            if (!isAutoSni && !hasExplicitSniArg) {
-                val flagValue = if (cleanMasqueSni.equals("base", ignoreCase = true)) "base" else cleanMasqueSni
-                args.addAll(listOf("--masque-sni", flagValue))
-            }
-            if (isAutoSni && cleanMasqueSniList.isNotEmpty() && !hasExplicitSniListArg) {
-                args.addAll(listOf("--masque-sni-list", cleanMasqueSniList))
-            }
+        val ipMode = when {
+            profile.ipv4Enabled && profile.ipv6Enabled -> MasqueIpVersion.DUAL
+            !profile.ipv4Enabled && profile.ipv6Enabled -> MasqueIpVersion.V6
+            else -> MasqueIpVersion.V4
         }
+
+        if (supportsMasqueSni(routeChain, effectiveProtocol)) {
+            args.addAll(
+                buildMasqueSniArgs(
+                    profileSni = profile.masqueSni,
+                    profileList = profile.masqueSniList,
+                    extraArgs = extraArgs
+                )
+            )
+        }
+
+        args.addAll(
+            buildExitArgs(
+                profile = profile,
+                routeChain = routeChain,
+                effectiveProtocol = effectiveProtocol,
+                useH2 = useH2,
+                ipMode = ipMode,
+                nativeDir = nativeDir,
+                extraArgs = sanitizedExtraArgs
+            )
+        )
 
         if (profile.tlsFragment && !extraArgs.contains("--fragment")) {
             args.add("--fragment")
@@ -345,7 +527,7 @@ object AetherCoreAdapter : CoreAdapter {
             args.addAll(listOf("--route-block", blockCsv))
         }
 
-        args.addAll(extraArgs)
+        args.addAll(sanitizedExtraArgs)
         return args
     }
 
@@ -615,6 +797,41 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("no ping response") ||
             lower.contains("data-plane validation timed out") ||
             lower.contains("no longer responds; rescanning")
+    }
+
+    fun isExitCountryMismatchLine(line: String): Boolean {
+        val lower = line.lowercase()
+        return lower.contains("exit country mismatch") ||
+            (lower.contains("exit-loc") && (lower.contains("mismatch") || lower.contains("did not match") || lower.contains("failed") || lower.contains("rejected") || lower.contains("refused"))) ||
+            (lower.contains("exit country") && (lower.contains("mismatch") || lower.contains("did not match"))) ||
+            (lower.contains("exit_loc") && (lower.contains("mismatch") || lower.contains("did not match")))
+    }
+
+    /**
+     * Deletes Aether 2.5.0 sibling cache files (e.g., lastconn / chosen SNI files written
+     * beside `aether.toml`) while keeping core identity config (`aether.toml`) and other engines intact.
+     */
+    fun clearAetherStateCacheFiles(workDir: File) {
+        runCatching {
+            if (!workDir.exists() || !workDir.isDirectory) return
+            workDir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                val lower = f.name.lowercase()
+                val isAetherCacheSibling = lower != "aether.toml" && (
+                    lower.startsWith("aether.toml.") ||
+                        lower == "lastconn" ||
+                        lower.startsWith("lastconn") ||
+                        lower.endsWith(".lastconn") ||
+                        lower.contains("last_sni") ||
+                        lower.contains("last-sni") ||
+                        lower.contains("masque_sni") ||
+                        lower.contains("sni_cache")
+                    )
+                if (isAetherCacheSibling) {
+                    f.delete()
+                }
+            }
+        }
     }
 
     override fun extractEndpoint(line: String): String? {

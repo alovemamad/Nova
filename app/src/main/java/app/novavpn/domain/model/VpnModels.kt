@@ -280,6 +280,9 @@ data class VpnProfile(
     val customDnsPrimary: String = "https://cloudflare-dns.com/dns-query",
     val customDnsSecondary: String = "1.1.1.1",
     val upstreamProxyUri: String = "",
+    val exitCountryH3: String = "",
+    val goolNat64: String = "",
+    val opener: String = "",
     val directRules: String = "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir",
     val blockRules: String = "geosite:category-ads-all",
     val updatedAtEpochMs: Long = System.currentTimeMillis()

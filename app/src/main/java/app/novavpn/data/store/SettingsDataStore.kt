@@ -20,6 +20,7 @@ import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.validation.InputValidators
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -386,7 +387,10 @@ object SettingsMigrator {
             scanLevel = migratedScan,
             obfuscation = migratedObfuscation,
             masqueSni = migratedSni,
-            masqueSniList = profile.masqueSniList.trim()
+            masqueSniList = InputValidators.normalizeMasqueSniList(profile.masqueSniList),
+            exitCountryH3 = InputValidators.normalizeExitCountry(profile.exitCountryH3),
+            goolNat64 = InputValidators.normalizeNat64(profile.goolNat64),
+            opener = InputValidators.normalizeOpener(profile.opener)
         )
     }
 
@@ -709,7 +713,14 @@ class SettingsRepository(
                 )
                 val list = result.profiles.toMutableList()
                 val idx = list.indexOfFirst { it.id == profile.id }
-                val stamped = profile.copy(updatedAtEpochMs = System.currentTimeMillis())
+                val stamped = profile.copy(
+                    masqueSni = profile.masqueSni.trim(),
+                    masqueSniList = InputValidators.normalizeMasqueSniList(profile.masqueSniList),
+                    exitCountryH3 = InputValidators.normalizeExitCountry(profile.exitCountryH3),
+                    goolNat64 = InputValidators.normalizeNat64(profile.goolNat64),
+                    opener = InputValidators.normalizeOpener(profile.opener),
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
                 if (idx >= 0) list[idx] = stamped else list.add(stamped)
                 prefs[Keys.PROFILES_JSON] = json.encodeToString(list)
                 val nextSettings = if (setActive) {
@@ -773,7 +784,17 @@ class SettingsRepository(
         val payload = json.decodeFromString<NovaBackupPayload>(raw)
         mutex.withLock {
             context.novaDataStore.edit { prefs ->
-                val filtered = payload.profiles.filterNot { RouteChain.isFirefoxRoute(it.routeChain) }
+                val filtered = payload.profiles
+                    .filterNot { RouteChain.isFirefoxRoute(it.routeChain) }
+                    .map { p ->
+                        p.copy(
+                            masqueSni = p.masqueSni.trim(),
+                            masqueSniList = InputValidators.normalizeMasqueSniList(p.masqueSniList),
+                            exitCountryH3 = InputValidators.normalizeExitCountry(p.exitCountryH3),
+                            goolNat64 = InputValidators.normalizeNat64(p.goolNat64),
+                            opener = InputValidators.normalizeOpener(p.opener)
+                        )
+                    }
                 val validProfiles = filtered.ifEmpty { SettingsMigrator.defaultProfiles() }
                 val activeId = if (validProfiles.any { it.id == payload.settings.activeProfileId }) {
                     payload.settings.activeProfileId

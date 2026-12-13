@@ -5,8 +5,8 @@
 Nova VPN incorporates or adapts components from the following open-source projects:
 
 - **Aether (`libaether.so`, `libpsiphon.so`, `liblyrebird.so`)**
-  - Repository: https://github.com/clubapp8/Aether
-  - Pinned CI Commit: `d80921a279c44706eb8aaa16bede0809f09e3119`
+  - Repository: https://github.com/CluvexStudio/Aether
+  - Pinned CI Commit: `88393a60b4976f334446ce59f125fa7426fa4ec7`
   - License: GNU Affero General Public License v3.0 (AGPL-3.0)
 
 - **Arman VPN Client (`libfxcore.so`)**

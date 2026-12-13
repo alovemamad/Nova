@@ -70,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -1643,6 +1644,7 @@ fun GlassOptionPill(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val look = LocalGlassLook.current
@@ -1650,6 +1652,7 @@ fun GlassOptionPill(
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 36.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
             .background(if (selected) look.accent.copy(alpha = 0.24f) else look.fill2)
             .border(
@@ -1657,7 +1660,13 @@ fun GlassOptionPill(
                 color = if (selected) look.accent.copy(alpha = 0.65f) else look.separator,
                 shape = shape
             )
-            .tvFocusable(shape = shape, scaleOnFocus = 1.05f, onClick = onClick)
+            .then(
+                if (enabled) {
+                    Modifier.tvFocusable(shape = shape, scaleOnFocus = 1.05f, onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

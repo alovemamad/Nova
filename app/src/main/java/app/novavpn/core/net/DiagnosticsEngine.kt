@@ -2636,10 +2636,12 @@ class DiagnosticsEngine {
 
         internal fun normalizeProfileSniForCheck(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()
-            return if (trimmed.isEmpty() || trimmed.equals(VpnProfile.AUTO_MASQUE_SNI, ignoreCase = true)) {
-                VpnProfile.DEFAULT_MASQUE_SNI
-            } else {
-                trimmed
+            return when {
+                trimmed.isEmpty() || trimmed.equals(VpnProfile.AUTO_MASQUE_SNI, ignoreCase = true) ->
+                    VpnProfile.DEFAULT_MASQUE_SNI
+                trimmed.equals("base", ignoreCase = true) ->
+                    VpnProfile.LEGACY_DEFAULT_SNI
+                else -> trimmed
             }
         }
 

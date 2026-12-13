@@ -785,27 +785,51 @@ fun HomeScreen(
                                 }
                             } else null
 
+                            val requestedExitCc = activeProfile?.exitCountryH3
+                                ?.trim()
+                                ?.takeIf { it.matches(Regex("^[A-Za-z]{2}$")) }
+                                ?.uppercase()
+                            val actualExitCc = status.exitCountryCode
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                                ?.uppercase()
+                            val showExitMismatch = requestedExitCc != null &&
+                                actualExitCc != null &&
+                                requestedExitCc != actualExitCc
+
                             GlassRow(
                                 title = exitTitle,
                                 subtitle = exitSub,
                                 icon = GlassIcons.Globe,
-                                iconTint = look.secondaryAccent,
+                                iconTint = if (showExitMismatch) look.warning else look.secondaryAccent,
                                 onClick = onRefreshTelemetry
                             ) {
-                                when {
-                                    testingTelemetry -> {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = look.accent
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (showExitMismatch) {
+                                        GlassBadge(
+                                            text = stringResource(R.string.exit_country_mismatch_badge),
+                                            color = look.warning,
+                                            modifier = Modifier.testTag("home_exit_mismatch_badge")
                                         )
                                     }
-                                    agoText != null -> {
-                                        Text(
-                                            text = agoText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = look.textMuted
-                                        )
+                                    when {
+                                        testingTelemetry -> {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = look.accent
+                                            )
+                                        }
+                                        agoText != null -> {
+                                            Text(
+                                                text = agoText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = look.textMuted
+                                            )
+                                        }
                                     }
                                 }
                             }

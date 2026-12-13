@@ -45,7 +45,7 @@ Device Apps ──▶ Android VpnService TUN (tun0)
 ```
 
 - **موتورهای TUN**: به‌صورت پیش‌فرض در حالت `Auto` در صورت وجود `libbox.aar` از `sing-box` و در غیر این صورت یا هنگام خطا از `hev-socks5-tunnel` (`2.20.0`) استفاده می‌کند. امکان انتخاب `hev` (با و بدون UDP) و `sing-box` در تنظیمات وجود دارد.
-- **مسیرهای اتصال**: `SMART_AUTO`، `AETHER`، `AETHER_PSIPHON`، `AETHER_TOR`، `PSIPHON_ONLY`، `TOR_ONLY` و پروفایل‌های `MASQUE` / `WireGuard` / `WARP-in-MASQUE` از هسته **Aether** با پیش‌فرض SNI روی `chatgpt.com` و **تشخیص و جایگزینی خودکار SNI مسدودشده** در بخش عیب‌یابی.
+- **مسیرهای اتصال**: `SMART_AUTO`، `AETHER`، `AETHER_PSIPHON`، `AETHER_TOR`، `PSIPHON_ONLY`، `TOR_ONLY` و پروفایل‌های `MASQUE` / `WireGuard` / `WARP-in-MASQUE` از هسته **Aether 2.5.0** با پیش‌فرض SNI روی `chatgpt.com`، **تشخیص و جایگزینی خودکار SNI مسدودشده** در بخش عیب‌یابی، و **انتخاب کشور خروجی روی H3 (`--handshake-via`) و gool (`--nat64`)** همراه با تنظیم پیشرفتهٔ `--opener`.
 - **بخش مستقل Firefox VPN**: اتصال از طریق حساب شخصی موزیلا (`libfxcore.so`) با قابلیت انتخاب و پینگ سرورها (ذخیرهٔ پینگ در نشست جاری با زمان آخرین تست)، پشتیبانی از چند حساب با چرخش خودکار، همگام‌سازی مصرف روزانه (`/api/usage`)، پشتیبان‌گیری رمزنگاری‌شدهٔ محلی و امکان عبور از Aether (غیررسمی و بدون وابستگی به موزیلا).
 - **ترمیم خودکار و مسیریابی جغرافیایی**: پایش مداوم اتصال (Auto-Heal)، تست سرعت دوطرفه، فروشگاه افزونه‌ها برای قوانین ایران (`sing-box` بدون محدودیت و `Aether` با هشدار ۹۶ کیلوبایت)، اشتراک پروکسی در LAN و پشتیبانی کامل از RTL فارسی و انگلیسی.
 
@@ -96,7 +96,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 | جزء / پروژه | مخزن | کاربرد در Nova VPN | مجوز |
 | --- | --- | --- | --- |
-| **Aether (`libaether.so`, `libpsiphon.so`, `liblyrebird.so`)** | [clubapp8/Aether](https://github.com/clubapp8/Aether) | هسته MASQUE / WireGuard / Psiphon / Tor (`d80921a`) | AGPL-3.0 |
+| **Aether (`libaether.so`, `libpsiphon.so`, `liblyrebird.so`)** | [CluvexStudio/Aether](https://github.com/CluvexStudio/Aether) | هسته MASQUE / WireGuard / Psiphon / Tor (`88393a6`) | AGPL-3.0 |
 | **arman-vpn-client (`libfxcore.so`)** | [armanlife/arman-vpn-client](https://github.com/armanlife/arman-vpn-client) | هستهٔ کلاینت Firefox VPN (`984fcea`) | GPL-3.0 |
 | **8VPN** | [clubapp8/8vpn](https://github.com/clubapp8/8vpn) | الگوی رابط کاربری و مدیریت حساب Firefox VPN | AGPL-3.0 |
 | **sing-box (`libbox.aar`)** | [SagerNet/sing-box](https://github.com/SagerNet/sing-box) | موتور TUN اختیاری با SNI/HTTP Sniffing (`v1.12.25` CI / `v1.14.0` اسکریپت) | GPL-3.0-or-later |

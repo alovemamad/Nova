@@ -190,7 +190,7 @@
     <string name="updates_check_now">Check Now</string>
     <string name="about_version">App Version</string>
     <string name="about_engines">Core Engines</string>
-    <string name="about_engines_list">Aether v2.4.8 · Firefox Core · sing-box · Psiphon · Tor / lyrebird · hev-socks5-tunnel</string>
+    <string name="about_engines_list">Aether v2.5.0 · Firefox Core · sing-box · Psiphon · Tor / lyrebird · hev-socks5-tunnel</string>
     <string name="about_github">GitHub Repository</string>
     <string name="about_github_url">https://github.com/alovemamad/Nova</string>
 
@@ -624,9 +624,9 @@
     <string name="diag_auto_heal_title">Recent Auto-Heal Decisions</string>
     <string name="diag_auto_heal_empty">No auto-heal recoveries triggered in the current session.</string>
     <string name="diag_geo_aether_limit_title">Aether Core 96 KB Rule Limit Reached</string>
-    <string name="diag_geo_aether_limit_body">Compiled %1$d total geo rules, but Aether v2.4.8 CLI flags only accept ~%2$d rules (96 KB). Switch TUN Engine to sing-box for unlimited local JSON rule-sets.</string>
+    <string name="diag_geo_aether_limit_body">Compiled %1$d total geo rules, but Aether v2.5.0 CLI flags only accept ~%2$d rules (96 KB). Switch TUN Engine to sing-box for unlimited local JSON rule-sets.</string>
 
-    <string name="geo_aether_limit_warning">Compiled %1$d rules, but Aether v2.4.8 CLI flags only load ~%2$d rules (96 KB limit). Use sing-box to apply all rules without clipping.</string>
+    <string name="geo_aether_limit_warning">Compiled %1$d rules, but Aether v2.5.0 CLI flags only load ~%2$d rules (96 KB limit). Use sing-box to apply all rules without clipping.</string>
     <string name="geo_extensions_one_line_hint">Want one-tap rule lists from Chocolate4U or bootmortis? Open Extensions below.</string>
 
     <string name="ext_custom_url_title">Custom Geo-Resource URL</string>
@@ -869,4 +869,29 @@
     <string name="widget_stat_duration">Uptime</string>
     <string name="widget_stat_exit">Exit</string>
     <string name="widget_fx_auto_country">Auto</string>
+
+    <!-- Aether 2.5.0 Exit Country, NAT64 & Opener -->
+    <string name="exit_country_title">Exit Country (HTTP/3)</string>
+    <string name="exit_country_desc">Traffic goes direct over your internet, while the exit IP stays in the chosen country (initial handshake via external helper). HTTP/3 only.</string>
+    <string name="exit_country_off">Off (Default)</string>
+    <string name="exit_country_other_code">Other code…</string>
+    <string name="exit_country_other_code_hint">2-letter country code (e.g. DE)</string>
+    <string name="exit_country_other_code_invalid">Enter a 2-letter ISO country code (e.g. DE)</string>
+    <string name="exit_country_proxy_advanced">Proxy (Advanced)</string>
+    <string name="exit_country_proxy_hint">socks5://host:port or http://host:port</string>
+    <string name="exit_country_proxy_invalid">Helper proxy URL must start with socks5:// or http:// and have a valid host:port</string>
+    <string name="exit_country_needs_h3">Requires HTTP/3</string>
+    <string name="exit_country_psiphon_note">Connection startup takes slightly longer and requires Psiphon</string>
+    <string name="exit_country_mismatch_badge">Exit mismatch</string>
+    <string name="err_exit_country_mismatch">Requested exit country (%1$s) was unavailable on this network; choose another country or turn it off</string>
+    <string name="notice_exit_country_auto_fallback">Exit country (%1$s) failed twice; retrying once without exit-country enforcement</string>
+    <string name="gool_nat64_title">WARP-in-MASQUE (gool) Exit Country</string>
+    <string name="gool_nat64_desc">Routes internal WireGuard over public NAT64 to force exit country (NL, GB, FI, US, or off for direct)</string>
+    <string name="gool_nat64_auto">Auto (Default)</string>
+    <string name="gool_nat64_off">Direct (off)</string>
+    <string name="profiles_section_advanced">Advanced</string>
+    <string name="profile_opener_title">Opener (Advanced)</string>
+    <string name="profile_opener_desc">Defaults to automatic and should not be changed except for troubleshooting</string>
+    <string name="profile_opener_auto">Auto (Default)</string>
+    <string name="profile_opener_off">Off</string>
 </resources>

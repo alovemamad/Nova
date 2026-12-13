@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -123,6 +124,51 @@ fun ProfileEditorDialog(
     var directRules by remember { mutableStateOf(initial?.directRules ?: "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir") }
     var blockRules by remember { mutableStateOf(initial?.blockRules ?: "geosite:category-ads-all") }
 
+    val presetExitCountries = remember {
+        listOf("DE", "NL", "GB", "FI", "US", "FR", "SE", "CH", "AT", "CA", "JP", "SG")
+    }
+    val initialExitNorm = remember(initial) {
+        InputValidators.normalizeExitCountry(initial?.exitCountryH3.orEmpty())
+    }
+    var exitMode by remember {
+        mutableStateOf(
+            when {
+                initialExitNorm.isEmpty() -> ExitCountryUiMode.OFF
+                initialExitNorm in presetExitCountries -> ExitCountryUiMode.PRESET
+                initialExitNorm.matches(Regex("^[A-Za-z]{2}$")) -> ExitCountryUiMode.OTHER_CODE
+                else -> ExitCountryUiMode.PROXY
+            }
+        )
+    }
+    var exitPresetCode by remember {
+        mutableStateOf(if (initialExitNorm in presetExitCountries) initialExitNorm else "")
+    }
+    var exitCustomCode by remember {
+        mutableStateOf(
+            if (initialExitNorm.matches(Regex("^[A-Za-z]{2}$")) && initialExitNorm !in presetExitCountries) {
+                initialExitNorm
+            } else {
+                ""
+            }
+        )
+    }
+    var exitProxyUrl by remember {
+        mutableStateOf(
+            if (initialExitNorm.startsWith("socks5://") || initialExitNorm.startsWith("http://")) {
+                initialExitNorm
+            } else {
+                ""
+            }
+        )
+    }
+    var goolNat64 by remember {
+        mutableStateOf(InputValidators.normalizeNat64(initial?.goolNat64.orEmpty()))
+    }
+    var opener by remember {
+        mutableStateOf(InputValidators.normalizeOpener(initial?.opener.orEmpty()))
+    }
+    var advancedExpanded by remember { mutableStateOf(opener.isNotEmpty()) }
+
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val validateAndSave = save@{
@@ -188,6 +234,27 @@ fun ProfileEditorDialog(
             return@save
         }
 
+        val resolvedExitH3 = when (exitMode) {
+            ExitCountryUiMode.OFF -> ""
+            ExitCountryUiMode.PRESET -> InputValidators.normalizeExitCountry(exitPresetCode)
+            ExitCountryUiMode.OTHER_CODE -> {
+                val trimmedCode = exitCustomCode.trim()
+                if (!trimmedCode.matches(Regex("^[A-Za-z]{2}$"))) {
+                    validationError = context.getString(R.string.exit_country_other_code_invalid)
+                    return@save
+                }
+                trimmedCode.uppercase()
+            }
+            ExitCountryUiMode.PROXY -> {
+                val normProxy = InputValidators.normalizeExitCountry(exitProxyUrl)
+                if (normProxy.isEmpty() || !normProxy.contains("://")) {
+                    validationError = context.getString(R.string.exit_country_proxy_invalid)
+                    return@save
+                }
+                normProxy
+            }
+        }
+
         val isReverseRoute = routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE
         onSave(
             VpnProfile(
@@ -217,7 +284,10 @@ fun ProfileEditorDialog(
                 customDnsSecondary = dnsSecondary.trim(),
                 upstreamProxyUri = upstreamProxy.trim(),
                 directRules = directRules,
-                blockRules = blockRules
+                blockRules = blockRules,
+                exitCountryH3 = resolvedExitH3,
+                goolNat64 = InputValidators.normalizeNat64(goolNat64),
+                opener = InputValidators.normalizeOpener(opener)
             )
         )
     }
@@ -485,6 +555,194 @@ fun ProfileEditorDialog(
                                             masqueSni = value
                                             validationError = null
                                         }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val isMasqueFamily = !isReverseRouteSelected && (
+                        protocol == AetherProtocol.MASQUE ||
+                            protocol == AetherProtocol.WARP_IN_MASQUE ||
+                            protocol == AetherProtocol.MASQUE_IN_MASQUE
+                        )
+                    val routeAllowsH3Exit = routeChain == RouteChain.AETHER ||
+                        routeChain == RouteChain.SMART_AUTO ||
+                        routeChain == RouteChain.AETHER_PSIPHON ||
+                        routeChain == RouteChain.AETHER_TOR
+                    val ipv6Only = !ipv4 && ipv6
+                    val exitH3Compatible = isMasqueFamily && !masqueOverH2 && !ipv6Only && routeAllowsH3Exit
+
+                    GlassDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("exit_country_section"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.exit_country_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = look.textSecondary
+                            )
+                            if (!exitH3Compatible) {
+                                Text(
+                                    text = stringResource(R.string.exit_country_needs_h3),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = look.warning,
+                                    modifier = Modifier.testTag("exit_country_requires_h3_note")
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.exit_country_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textSecondary
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item(key = "exit_off") {
+                                GlassOptionPill(
+                                    label = stringResource(R.string.exit_country_off),
+                                    selected = exitMode == ExitCountryUiMode.OFF,
+                                    enabled = exitH3Compatible,
+                                    modifier = Modifier.testTag("exit_country_off_pill"),
+                                    onClick = {
+                                        exitMode = ExitCountryUiMode.OFF
+                                        validationError = null
+                                    }
+                                )
+                            }
+                            items(presetExitCountries, key = { "exit_$it" }) { code ->
+                                val info = PsiphonRegions.find(code)
+                                val label = if (faUi) "${countryCodeToFlag(code)} ${info.nameFa} ($code)"
+                                else "${countryCodeToFlag(code)} $code"
+                                GlassOptionPill(
+                                    label = label,
+                                    selected = exitMode == ExitCountryUiMode.PRESET && exitPresetCode == code,
+                                    enabled = exitH3Compatible,
+                                    modifier = Modifier.testTag("exit_country_pill_$code"),
+                                    onClick = {
+                                        exitMode = ExitCountryUiMode.PRESET
+                                        exitPresetCode = code
+                                        validationError = null
+                                    }
+                                )
+                            }
+                            item(key = "exit_other") {
+                                GlassOptionPill(
+                                    label = stringResource(R.string.exit_country_other_code),
+                                    selected = exitMode == ExitCountryUiMode.OTHER_CODE,
+                                    enabled = exitH3Compatible,
+                                    modifier = Modifier.testTag("exit_country_other_pill"),
+                                    onClick = {
+                                        exitMode = ExitCountryUiMode.OTHER_CODE
+                                        validationError = null
+                                    }
+                                )
+                            }
+                            item(key = "exit_proxy") {
+                                GlassOptionPill(
+                                    label = stringResource(R.string.exit_country_proxy_advanced),
+                                    selected = exitMode == ExitCountryUiMode.PROXY,
+                                    enabled = exitH3Compatible,
+                                    modifier = Modifier.testTag("exit_country_proxy_pill"),
+                                    onClick = {
+                                        exitMode = ExitCountryUiMode.PROXY
+                                        validationError = null
+                                    }
+                                )
+                            }
+                        }
+                        AnimatedVisibility(visible = exitH3Compatible && exitMode == ExitCountryUiMode.OTHER_CODE) {
+                            OutlinedTextField(
+                                value = exitCustomCode,
+                                onValueChange = {
+                                    exitCustomCode = it.take(2).uppercase()
+                                    validationError = null
+                                },
+                                label = { Text(stringResource(R.string.exit_country_other_code_hint)) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = novaOutlinedTextFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusVisual(RoundedCornerShape(14.dp), 1.01f)
+                                    .testTag("exit_country_other_input")
+                            )
+                        }
+                        AnimatedVisibility(visible = exitH3Compatible && exitMode == ExitCountryUiMode.PROXY) {
+                            OutlinedTextField(
+                                value = exitProxyUrl,
+                                onValueChange = {
+                                    exitProxyUrl = it
+                                    validationError = null
+                                },
+                                label = { Text(stringResource(R.string.exit_country_proxy_hint)) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = novaOutlinedTextFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusVisual(RoundedCornerShape(14.dp), 1.01f)
+                                    .testTag("exit_country_proxy_input")
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.exit_country_psiphon_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textMuted
+                        )
+                    }
+
+                    AnimatedVisibility(visible = !isReverseRouteSelected && protocol == AetherProtocol.WARP_IN_MASQUE) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gool_nat64_section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GlassDivider()
+                            Text(
+                                text = stringResource(R.string.gool_nat64_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = look.textSecondary
+                            )
+                            Text(
+                                text = stringResource(R.string.gool_nat64_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                            val natPresets = listOf(
+                                "" to stringResource(R.string.gool_nat64_auto),
+                                "NL" to "${countryCodeToFlag("NL")} NL",
+                                "GB" to "${countryCodeToFlag("GB")} GB",
+                                "FI" to "${countryCodeToFlag("FI")} FI",
+                                "US" to "${countryCodeToFlag("US")} US",
+                                "off" to stringResource(R.string.gool_nat64_off)
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                natPresets.forEach { (value, label) ->
+                                    GlassOptionPill(
+                                        label = label,
+                                        selected = goolNat64.equals(value, ignoreCase = true) ||
+                                            (value.isEmpty() && goolNat64.isEmpty()),
+                                        modifier = Modifier.testTag("gool_nat64_pill_${value.ifEmpty { "auto" }}"),
+                                        onClick = { goolNat64 = value }
+                                    )
+                                }
+                                if (goolNat64.isNotEmpty() && natPresets.none { it.first.equals(goolNat64, ignoreCase = true) }) {
+                                    GlassOptionPill(
+                                        label = goolNat64,
+                                        selected = true,
+                                        onClick = {}
                                     )
                                 }
                             }
@@ -761,6 +1019,73 @@ fun ProfileEditorDialog(
                 }
             }
 
+            // Collapsible Advanced section (Opener)
+            GlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .tvFocusable(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f) {
+                                advancedExpanded = !advancedExpanded
+                            }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("profile_advanced_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.profiles_section_advanced),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = look.textPrimary
+                        )
+                        Icon(
+                            imageVector = if (advancedExpanded) GlassIcons.Up else GlassIcons.Down,
+                            contentDescription = null,
+                            tint = look.textSecondary
+                        )
+                    }
+                    AnimatedVisibility(visible = advancedExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.profile_opener_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = look.textSecondary
+                            )
+                            Text(
+                                text = stringResource(R.string.profile_opener_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.warning
+                            )
+                            val openerOptions = listOf(
+                                "" to stringResource(R.string.profile_opener_auto),
+                                "stun" to "stun",
+                                "quic-v2" to "quic-v2",
+                                "off" to stringResource(R.string.profile_opener_off)
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                openerOptions.forEach { (value, label) ->
+                                    GlassOptionPill(
+                                        label = label,
+                                        selected = opener == value,
+                                        modifier = Modifier.testTag("opener_pill_${value.ifEmpty { "auto" }}"),
+                                        onClick = { opener = value }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Section 5: Split Rules
             GlassSectionHeader(title = stringResource(R.string.profiles_section_rules))
             GlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
@@ -821,4 +1146,11 @@ fun ProfileEditorDialog(
             )
         }
     }
+}
+
+private enum class ExitCountryUiMode {
+    OFF,
+    PRESET,
+    OTHER_CODE,
+    PROXY
 }

@@ -5,6 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+
+### English
+#### Added & Changed
+- **Upgraded Aether Core to Official `v2.5.0` (`CluvexStudio/Aether`)**: Switched SNI list passing to `--masque-sni` with comma-separated lists and auto-migration from legacy `--masque-sni-list`, mapped legacy `"base"` SNI to `www.cloudflare.com`, upgraded CI to Go 1.26 and Android NDK PIE builds for `lyrebird` and `psiphon-tunnel-core` (with Linux fallback), and updated version references across docs and UI.
+- **Exit Country on H3 (`--handshake-via`) & `gool` (`--nat64`) + `--opener`**: Added HTTP/3 exit country selection (via Psiphon helper or custom `socks5://`/`http://` handshake proxy + `--native-lib-dir`), `WARP-in-MASQUE` (`gool`) NAT64 exit country selector (`NL`, `GB`, `FI`, `US`, `off`), and advanced `--opener` control (`auto`, `stun`, `quic-v2`, `off`) with full H2 fallback compatibility and exit-location mismatch recovery.
+
+### فارسی
+#### افزوده‌شده و تغییرات
+- **ارتقای هستهٔ Aether به نسخهٔ رسمی `2.5.0` (`CluvexStudio/Aether`)**: ارسال فهرست SNI از طریق `--masque-sni` و مهاجرت خودکار از `--masque-sni-list` حذف‌شده، نگاشت `"base"` به `www.cloudflare.com`، ساخت PIE با Go 1.26 و NDK برای `psiphon-tunnel-core` و `lyrebird` در CI (همراه با مسیر fallback لینوکس) و به‌روزرسانی ارجاع‌های نسخه.
+- **انتخاب کشور خروجی روی H3 (`--handshake-via`) و gool (`--nat64`) با Aether 2.5.0 + `--opener`**: افزودن انتخاب کشور خروجی برای HTTP/3 (با کمک Psiphon یا URL پروکسی و `--native-lib-dir`)، انتخابگر کشور خروجی NAT64 در `WARP-in-MASQUE` (`NL`، `GB`، `FI`، `US`، `off`)، و تنظیم پیشرفتهٔ `--opener` (`auto`، `stun`، `quic-v2`، `off`) با سازگاری کامل هنگام fallback به H2 و مدیریت خطای عدم تطابق کشور خروجی.
+
+---
+
 ## [v2.0.0]
 
 ### English

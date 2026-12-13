@@ -98,4 +98,51 @@ class InputValidatorsTest {
         assertTrue(InputValidators.parseAndValidateSniFallbackList("chatgpt.com\n1.1.1.1").isFailure)
         assertTrue(InputValidators.parseAndValidateSniFallbackList("chatgpt.com\n*.bad.com").isFailure)
     }
+
+    @Test
+    fun `validateMasqueSni supports auto, base, and comma-separated lists and maps base in fallback list`() {
+        assertTrue(InputValidators.validateMasqueSni("auto").isValid)
+        assertTrue(InputValidators.validateMasqueSni("base").isValid)
+        assertTrue(InputValidators.validateMasqueSni("chatgpt.com, base, www.cloudflare.com").isValid)
+        assertFalse(InputValidators.validateMasqueSni("chatgpt.com, 1.1.1.1").isValid)
+
+        assertEquals("a.com,b.com", InputValidators.normalizeMasqueSniList(" a.com , auto , b.com , a.com "))
+        val mappedFallback = InputValidators.parseAndValidateSniFallbackList("base\nchatgpt.com").getOrThrow()
+        assertEquals(listOf("www.cloudflare.com", "chatgpt.com"), mappedFallback)
+    }
+
+    @Test
+    fun `normalizeExitCountry validates 2-letter codes and helper proxy URIs`() {
+        assertEquals("DE", InputValidators.normalizeExitCountry(" de "))
+        assertEquals("socks5://127.0.0.1:1080", InputValidators.normalizeExitCountry("  socks5://127.0.0.1:1080 "))
+        assertEquals("http://127.0.0.1:8080", InputValidators.normalizeExitCountry("http://127.0.0.1:8080"))
+
+        assertEquals("", InputValidators.normalizeExitCountry(""))
+        assertEquals("", InputValidators.normalizeExitCountry("DEU"))
+        assertEquals("", InputValidators.normalizeExitCountry("1D"))
+        assertEquals("", InputValidators.normalizeExitCountry("ftp://127.0.0.1:21"))
+        assertEquals("", InputValidators.normalizeExitCountry("socks5://127.0.0.1:99999"))
+        assertEquals("", InputValidators.normalizeExitCountry("socks5://no-port"))
+    }
+
+    @Test
+    fun `normalizeNat64 validates allowed countries, off, and 96-bit IPv6 prefixes`() {
+        assertEquals("", InputValidators.normalizeNat64("  "))
+        assertEquals("off", InputValidators.normalizeNat64(" OFF "))
+        assertEquals("NL,GB", InputValidators.normalizeNat64("nl, xx, gb, nl"))
+        assertEquals("2a00:1098:2b::/96", InputValidators.normalizeNat64(" 2a00:1098:2b::/96 "))
+
+        assertEquals("", InputValidators.normalizeNat64("DE"))
+        assertEquals("", InputValidators.normalizeNat64("2a00:1098:2b::/64"))
+        assertEquals("", InputValidators.normalizeNat64("not-a-prefix/96"))
+    }
+
+    @Test
+    fun `normalizeOpener accepts stun, quic-v2, off, and rejects unknown values`() {
+        assertEquals("stun", InputValidators.normalizeOpener(" STUN "))
+        assertEquals("quic-v2", InputValidators.normalizeOpener("quic-v2"))
+        assertEquals("off", InputValidators.normalizeOpener("off"))
+        assertEquals("", InputValidators.normalizeOpener(""))
+        assertEquals("", InputValidators.normalizeOpener("tcp"))
+    }
 }

@@ -364,6 +364,7 @@ class CoreProcessManager(
             val startElapsedMs = elapsedMsFn()
             val readinessDeadlineMs = startElapsedMs + stage.readinessTimeoutMs
             val lastErrorLine = AtomicReference<String?>(null)
+            val exitCountryMismatchLine = AtomicReference<String?>(null)
             val effectiveDir = (effectivePlan.workDir ?: workDir()).apply { mkdirs() }
 
             // Log the full Aether command line once per attempt (redacting secrets), matching 8VPN.
@@ -415,6 +416,12 @@ class CoreProcessManager(
                             }
                             if (AetherCoreAdapter.isPsiphonDatastoreError(line)) {
                                 psiphonSlot = (psiphonSlot + 1) % 8
+                            }
+                            if (AetherCoreAdapter.isExitCountryMismatchLine(line)) {
+                                exitCountryMismatchLine.compareAndSet(
+                                    null,
+                                    InputValidators.redactSensitiveForLog(line.trim())
+                                )
                             }
                             if (line.contains("Error:", ignoreCase = true) ||
                                 line.contains("[-]", ignoreCase = false) ||
@@ -505,7 +512,8 @@ class CoreProcessManager(
                     !shuttingDown &&
                     managed.generation == activeGeneration.get()
                 if (!readySignaled) {
-                    val detail = lastErrorLine.get()?.let { ": $it" } ?: ""
+                    val errorDetail = exitCountryMismatchLine.get() ?: lastErrorLine.get()
+                    val detail = errorDetail?.let { ": $it" } ?: ""
                     readyDeferred.complete(
                         Result.failure(IllegalStateException("$stageName exited before ready (code=$code$why)$detail"))
                     )
@@ -567,7 +575,13 @@ class CoreProcessManager(
 
             if (readyResult == null) {
                 stopInternal(killOrphans = cleanupOrphans)
-                return@withLock CoreStartResult.TimedOut("$stageName timed out waiting for readiness")
+                val mismatch = exitCountryMismatchLine.get()
+                val timeoutMsg = if (mismatch != null) {
+                    "$stageName timed out waiting for readiness: $mismatch"
+                } else {
+                    "$stageName timed out waiting for readiness"
+                }
+                return@withLock CoreStartResult.TimedOut(timeoutMsg)
             }
             if (readyResult.isFailure) {
                 val ex = readyResult.exceptionOrNull()

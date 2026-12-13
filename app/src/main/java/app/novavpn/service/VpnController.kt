@@ -727,7 +727,8 @@ class VpnController(
                 networkOperatorKey = networkOperatorKey,
                 hasGlobalIpv6 = hasGlobalIpv6,
                 isAutomaticRestart = isAutomaticRestart || useFreshScan,
-                firefoxSettingsOverride = fxSettingsOverride
+                firefoxSettingsOverride = fxSettingsOverride,
+                onExitCountryFallbackNotice = { notice -> emitUserNotice(notice) }
             )
         } catch (ce: CancellationException) {
             withContext(NonCancellable) {

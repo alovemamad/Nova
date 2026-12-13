@@ -22,6 +22,7 @@ import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.net.SharedHttpClient
+import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.tun.LearnedComboPolicy
 import app.novavpn.core.tun.MasqueAttemptSpec
 import app.novavpn.core.tun.MasqueFallbackLadder
@@ -1472,6 +1473,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         lastConnectError = ""
                     )
                 }
+                AetherCoreAdapter.clearAetherStateCacheFiles(File(appCtx.filesDir, "nova_core"))
                 val msg = if (isFa) {
                     "دروازه ذخیره‌شده پاک شد و اسکن تازه آغاز می‌شود."
                 } else {
@@ -1567,6 +1569,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     lastSmartAutoDecisionReason = ""
                 )
             }
+            AetherCoreAdapter.clearAetherStateCacheFiles(File(appCtx.filesDir, "nova_core"))
             _uiMessage.value = appCtx.getString(R.string.msg_learned_settings_reset)
         }
     }

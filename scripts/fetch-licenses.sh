@@ -19,7 +19,7 @@ fetch_file \
 
 # Third-party upstream licenses pinned to commits/tags used in CI & build scripts
 fetch_file \
-  "https://raw.githubusercontent.com/clubapp8/Aether/d80921a279c44706eb8aaa16bede0809f09e3119/LICENSE" \
+  "https://raw.githubusercontent.com/CluvexStudio/Aether/88393a60b4976f334446ce59f125fa7426fa4ec7/LICENSE" \
   "${THIRD_PARTY_DIR}/Aether-LICENSE.txt"
 
 fetch_file \

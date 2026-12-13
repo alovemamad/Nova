@@ -256,6 +256,18 @@ object InputValidators {
         if (trimmed.equals("auto", ignoreCase = true) || trimmed.equals("base", ignoreCase = true)) {
             return ValidationResult.Valid
         }
+        if (trimmed.contains(',')) {
+            val items = trimmed.split(',').map { it.trim() }
+            if (items.any { it.isEmpty() }) {
+                return ValidationResult.Invalid("MASQUE SNI list contains an empty entry")
+            }
+            for (item in items) {
+                if (item.equals("auto", ignoreCase = true) || item.equals("base", ignoreCase = true)) continue
+                val check = validateMasqueHostname(item)
+                if (check is ValidationResult.Invalid) return check
+            }
+            return ValidationResult.Valid
+        }
         return validateMasqueHostname(trimmed)
     }
 
@@ -303,9 +315,54 @@ object InputValidators {
         if (trimmed.isEmpty()) return ""
         return trimmed.split(',')
             .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !it.equals("auto", ignoreCase = true) }
             .distinct()
             .joinToString(",")
+    }
+
+    fun normalizeExitCountry(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.matches(Regex("""^[A-Za-z]{2}$"""))) {
+            return trimmed.uppercase()
+        }
+        if (trimmed.startsWith("socks5://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+        ) {
+            val scheme = if (trimmed.startsWith("socks5://", ignoreCase = true)) "socks5://" else "http://"
+            val rest = trimmed.substring(scheme.length)
+            val hostPort = rest.substringAfterLast('@').substringBefore('/')
+            if (validateEndpoint(hostPort, allowEmpty = false).isValid) {
+                return "$scheme$rest"
+            }
+        }
+        return ""
+    }
+
+    fun normalizeNat64(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true)) return ""
+        if (trimmed.equals("off", ignoreCase = true)) return "off"
+        if (trimmed.contains('/')) {
+            val parts = trimmed.split('/')
+            if (parts.size == 2 && parts[1] == "96" && isValidIpv6(parts[0])) {
+                return trimmed
+            }
+        }
+        val allowed = setOf("NL", "GB", "FI", "US")
+        val items = trimmed.split(',')
+            .map { it.trim().uppercase() }
+            .filter { it in allowed }
+            .distinct()
+        return if (items.isNotEmpty()) items.joinToString(",") else ""
+    }
+
+    fun normalizeOpener(raw: String): String {
+        val trimmed = raw.trim().lowercase()
+        return when (trimmed) {
+            "stun", "quic-v2", "off" -> trimmed
+            else -> ""
+        }
     }
 
     fun parseAndValidateSniFallbackList(raw: String): Result<List<String>> {
@@ -315,7 +372,7 @@ object InputValidators {
             .map {
                 when {
                     it.equals("auto", ignoreCase = true) -> "auto"
-                    it.equals("base", ignoreCase = true) -> "base"
+                    it.equals("base", ignoreCase = true) -> "www.cloudflare.com"
                     else -> it
                 }
             }

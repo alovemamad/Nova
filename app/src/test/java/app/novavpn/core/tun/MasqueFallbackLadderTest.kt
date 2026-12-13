@@ -123,4 +123,58 @@ class MasqueFallbackLadderTest {
         assertFalse(ConnectivityHelper.isGlobalIpv6Address(InetAddress.getByName("ff02::1")))
         assertFalse(ConnectivityHelper.isGlobalIpv6Address(InetAddress.getByName("1.1.1.1")))
     }
+
+    @Test
+    fun `stepping from H3 to H2 omits --handshake-via on the H2 step while keeping it on H3`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("ladder-h3-h2").toFile()
+        try {
+            val h3Profile = VpnProfile(
+                id = "h3-exit",
+                name = "H3 Exit",
+                routeChain = RouteChain.AETHER,
+                aetherProtocol = AetherProtocol.MASQUE,
+                masqueOverH2 = false,
+                masqueSni = "chatgpt.com",
+                exitCountryH3 = "DE"
+            )
+            val fallback = listOf("chatgpt.com")
+            val seq = MasqueFallbackLadder.buildSequence(
+                profile = h3Profile,
+                fallbackList = fallback,
+                hasGlobalIpv6 = false,
+                learnedCombo = null
+            )
+            // H2 comes first, then H3
+            val h2Spec = seq.first { it.masqueOverH2 }
+            val h3Spec = seq.first { !it.masqueOverH2 }
+
+            val h3Args = app.novavpn.core.process.AetherCoreAdapter.buildTunnelArgs(
+                nativeDir = tempRoot,
+                workDir = tempRoot,
+                socksBindAddress = "127.0.0.1:24808",
+                httpBindAddress = null,
+                profile = h3Spec.applyToProfile(h3Profile),
+                settings = app.novavpn.domain.model.AppSettings(),
+                useFreshScan = h3Spec.useFreshScan,
+                extraArgs = emptyList(),
+                routeChain = RouteChain.AETHER
+            )
+            val h2Args = app.novavpn.core.process.AetherCoreAdapter.buildTunnelArgs(
+                nativeDir = tempRoot,
+                workDir = tempRoot,
+                socksBindAddress = "127.0.0.1:24808",
+                httpBindAddress = null,
+                profile = h2Spec.applyToProfile(h3Profile),
+                settings = app.novavpn.domain.model.AppSettings(),
+                useFreshScan = h2Spec.useFreshScan,
+                extraArgs = emptyList(),
+                routeChain = RouteChain.AETHER
+            )
+            assertTrue(h3Args.containsAll(listOf("--handshake-via", "DE", "--native-lib-dir", tempRoot.absolutePath)))
+            assertFalse(h2Args.contains("--handshake-via"))
+            assertFalse(h2Args.contains("--native-lib-dir"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

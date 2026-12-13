@@ -234,6 +234,33 @@ class AutoHealWatchdogTest {
                 baseProfile.copy(masqueSni = "www.cloudflare.com")
             )
         )
+        assertEquals(
+            ReconnectRequirement.RESTART_CORE,
+            SettingsReconnectPolicy.requiresReconnect(
+                baseSettings,
+                baseSettings,
+                baseProfile,
+                baseProfile.copy(exitCountryH3 = "DE")
+            )
+        )
+        assertEquals(
+            ReconnectRequirement.RESTART_CORE,
+            SettingsReconnectPolicy.requiresReconnect(
+                baseSettings,
+                baseSettings,
+                baseProfile,
+                baseProfile.copy(goolNat64 = "NL")
+            )
+        )
+        assertEquals(
+            ReconnectRequirement.RESTART_CORE,
+            SettingsReconnectPolicy.requiresReconnect(
+                baseSettings,
+                baseSettings,
+                baseProfile,
+                baseProfile.copy(opener = "stun")
+            )
+        )
     }
 
     @Test

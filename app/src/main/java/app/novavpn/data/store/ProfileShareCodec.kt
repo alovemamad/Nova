@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.util.Base64
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.validation.InputValidators
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
@@ -48,7 +49,10 @@ object ProfileShareCodec {
             id = UUID.randomUUID().toString(),
             name = decoded.name.ifBlank { "Imported Profile" },
             masqueSni = decoded.masqueSni.trim().ifBlank { VpnProfile.DEFAULT_MASQUE_SNI },
-            masqueSniList = decoded.masqueSniList.trim(),
+            masqueSniList = InputValidators.normalizeMasqueSniList(decoded.masqueSniList),
+            exitCountryH3 = InputValidators.normalizeExitCountry(decoded.exitCountryH3),
+            goolNat64 = InputValidators.normalizeNat64(decoded.goolNat64),
+            opener = InputValidators.normalizeOpener(decoded.opener),
             updatedAtEpochMs = System.currentTimeMillis()
         )
     }

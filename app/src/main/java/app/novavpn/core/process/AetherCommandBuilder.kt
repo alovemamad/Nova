@@ -1,6 +1,7 @@
 package app.novavpn.core.process
 
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.VpnMode
@@ -48,6 +49,7 @@ object AetherCommandBuilder {
     const val TOR_READINESS_TIMEOUT_MS = 720_000L
     const val FIREFOX_READINESS_TIMEOUT_MS = 150_000L
     const val PSIPHON_WAIT_FALLBACK_MS = 60_000L
+    const val EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS = 20_000L
 
     private val ENV_TOKEN_REGEX = Regex("""^[A-Z][A-Z0-9_]*=.*""")
 
@@ -56,6 +58,34 @@ object AetherCommandBuilder {
         RouteChain.PSIPHON_ONLY, RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_REVERSE -> PSIPHON_READINESS_TIMEOUT_MS
         RouteChain.TOR_ONLY, RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE -> TOR_READINESS_TIMEOUT_MS
         RouteChain.FIREFOX, RouteChain.AETHER_FIREFOX -> FIREFOX_READINESS_TIMEOUT_MS
+    }
+
+    fun usesH3ExitCountryHelper(route: RouteChain, profile: VpnProfile): Boolean {
+        if (route == RouteChain.PSIPHON_ONLY ||
+            route == RouteChain.TOR_ONLY ||
+            route == RouteChain.PSIPHON_REVERSE ||
+            route == RouteChain.TOR_REVERSE ||
+            route == RouteChain.FIREFOX ||
+            route == RouteChain.AETHER_FIREFOX
+        ) {
+            return false
+        }
+        val supportsH3 = profile.aetherProtocol == AetherProtocol.MASQUE ||
+            profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+            profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+        val ipv6Only = !profile.ipv4Enabled && profile.ipv6Enabled
+        val cleanExit = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        return supportsH3 && !profile.masqueOverH2 && !ipv6Only && cleanExit.isNotEmpty()
+    }
+
+    fun effectiveReadinessTimeoutMs(
+        route: RouteChain,
+        profile: VpnProfile,
+        readinessTimeoutOverrideMs: Long? = null
+    ): Long {
+        val base = readinessTimeoutOverrideMs ?: readinessTimeoutForRoute(route)
+        val extra = if (usesH3ExitCountryHelper(route, profile)) EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS else 0L
+        return base + extra
     }
 
     fun build(
@@ -149,7 +179,11 @@ object AetherCommandBuilder {
             }
         }
 
-        val defaultTimeoutMs = readinessTimeoutOverrideMs ?: readinessTimeoutForRoute(resolvedRoute)
+        val defaultTimeoutMs = effectiveReadinessTimeoutMs(
+            route = resolvedRoute,
+            profile = profile,
+            readinessTimeoutOverrideMs = readinessTimeoutOverrideMs
+        )
         val usesInternalPort = resolvedRoute == RouteChain.AETHER_PSIPHON ||
             resolvedRoute == RouteChain.PSIPHON_REVERSE ||
             resolvedRoute == RouteChain.AETHER_TOR ||

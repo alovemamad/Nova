@@ -15,11 +15,11 @@ on:
       aether_repo:
         description: "Aether repository (owner/name)"
         required: false
-        default: "clubapp8/Aether"
+        default: "CluvexStudio/Aether"
       aether_ref:
         description: "Aether git ref/commit"
         required: false
-        default: "d80921a279c44706eb8aaa16bede0809f09e3119"
+        default: "88393a60b4976f334446ce59f125fa7426fa4ec7"
       fxcore_repo:
         description: "Firefox VPN core repository (owner/name)"
         required: false
@@ -44,22 +44,25 @@ jobs:
             target: aarch64-linux-android
             goarch: arm64
             goarm: ""
+            ndk_clang: aarch64-linux-android26-clang
           - abi: armeabi-v7a
             target: armv7-linux-androideabi
             goarch: arm
             goarm: "7"
+            ndk_clang: armv7a-linux-androideabi26-clang
           - abi: x86_64
             target: x86_64-linux-android
             goarch: amd64
             goarm: ""
+            ndk_clang: x86_64-linux-android26-clang
     env:
-      AETHER_REPO: ${{ github.event.inputs.aether_repo || 'clubapp8/Aether' }}
-      AETHER_REF: ${{ github.event.inputs.aether_ref || 'd80921a279c44706eb8aaa16bede0809f09e3119' }}
+      AETHER_REPO: ${{ github.event.inputs.aether_repo || 'CluvexStudio/Aether' }}
+      AETHER_REF: ${{ github.event.inputs.aether_ref || '88393a60b4976f334446ce59f125fa7426fa4ec7' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Checkout Aether fork
+      - name: Checkout Aether
         uses: actions/checkout@v5
         with:
           repository: ${{ env.AETHER_REPO }}
@@ -72,10 +75,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Set up Go 1.22
+      - name: Set up Go 1.26
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26'
 
       - name: Install CMake
         uses: lukka/get-cmake@latest
@@ -94,8 +97,50 @@ jobs:
           set -euo pipefail
           out="$GITHUB_WORKSPACE/stage/pt"
           mkdir -p "$out"
-          bash aether-src/pt-build.sh linux ${{ matrix.goarch }} "$out" "${{ matrix.goarm }}"
-          bash aether-src/psiphon-build.sh linux ${{ matrix.goarch }} "$out" "${{ matrix.goarm }}"
+          cc_bin="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.ndk_clang }}"
+          psiphon_fallback=false
+          lyrebird_fallback=false
+          build_go_transport() {
+            local script="$1"
+            local kind="$2"
+            if [[ -x "$script" || -f "$script" ]]; then
+              echo "Building $kind with GOOS=android and CC=$cc_bin..."
+              if CC="$cc_bin" GOOS=android GOARCH="${{ matrix.goarch }}" GOARM="${{ matrix.goarm }}" CGO_ENABLED=1 bash "$script" android "${{ matrix.goarch }}" "$out" "${{ matrix.goarm }}"; then
+                echo "Android PIE build succeeded for $kind"
+                return 0
+              fi
+            fi
+            echo "::warning::Android build for $script failed; falling back to linux (GOOS=linux CGO=0) for $kind"
+            if [[ "$kind" == "lyrebird" ]]; then
+              lyrebird_fallback=true
+            else
+              psiphon_fallback=true
+            fi
+            bash "$script" linux "${{ matrix.goarch }}" "$out" "${{ matrix.goarm }}"
+          }
+          build_go_transport "aether-src/pt-build.sh" "lyrebird"
+          build_go_transport "aether-src/psiphon-build.sh" "psiphon-tunnel-core"
+          check_pie() {
+            local bin_file="$1"
+            local is_fallback="$2"
+            if [[ ! -f "$bin_file" ]]; then
+              echo "ERROR: Missing expected transport binary $bin_file"
+              exit 1
+            fi
+            local elf_type
+            elf_type=$(readelf -h "$bin_file" | grep 'Type:' || true)
+            echo "$bin_file ($elf_type, fallback=$is_fallback)"
+            if ! echo "$elf_type" | grep -Fq 'DYN'; then
+              if [[ "$is_fallback" == "true" ]]; then
+                echo "::warning::$bin_file is not DYN ELF (built via linux fallback)"
+              else
+                echo "ERROR: $bin_file built for Android is not PIE shared library (DYN)"
+                exit 1
+              fi
+            fi
+          }
+          check_pie "$out/lyrebird" "$lyrebird_fallback"
+          check_pie "$out/psiphon-tunnel-core" "$psiphon_fallback"
 
       - name: Build Aether (Rust, with Tor)
         working-directory: aether-src/aether
@@ -295,7 +340,7 @@ jobs:
           merge-multiple: false
           path: ci-fxcore
 
-      - name: Stage and verify native cores (Aether 2.4.8 & fxcore)
+      - name: Stage and verify native cores (Aether 2.5.0 & fxcore)
         run: |
           set -euo pipefail
           for abi in arm64-v8a armeabi-v7a x86_64; do
@@ -308,12 +353,16 @@ jobs:
             test -f "app/src/main/jniLibs/${abi}/libfxcore.so"
             ls -lh "app/src/main/jniLibs/${abi}/"
           done
-          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni-list"; then
-            echo "ERROR: libaether.so does not contain masque-sni-list"
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni"; then
+            echo "ERROR: libaether.so does not contain masque-sni"
             exit 1
           fi
-          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.4.8"; then
-            echo "ERROR: libaether.so does not contain 2.4.8"
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.5.0"; then
+            echo "ERROR: libaether.so does not contain 2.5.0"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "handshake-via"; then
+            echo "ERROR: libaether.so does not contain handshake-via"
             exit 1
           fi
           rm -rf ci-native ci-fxcore
@@ -455,7 +504,7 @@ jobs:
           merge-multiple: false
           path: ci-fxcore
 
-      - name: Stage and verify native cores (Aether 2.4.8 & fxcore)
+      - name: Stage and verify native cores (Aether 2.5.0 & fxcore)
         run: |
           set -euo pipefail
           for abi in arm64-v8a armeabi-v7a x86_64; do
@@ -468,12 +517,16 @@ jobs:
             test -f "app/src/main/jniLibs/${abi}/libfxcore.so"
             ls -lh "app/src/main/jniLibs/${abi}/"
           done
-          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni-list"; then
-            echo "ERROR: libaether.so does not contain masque-sni-list"
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni"; then
+            echo "ERROR: libaether.so does not contain masque-sni"
             exit 1
           fi
-          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.4.8"; then
-            echo "ERROR: libaether.so does not contain 2.4.8"
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.5.0"; then
+            echo "ERROR: libaether.so does not contain 2.5.0"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "handshake-via"; then
+            echo "ERROR: libaether.so does not contain handshake-via"
             exit 1
           fi
           rm -rf ci-native ci-fxcore

@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.tun.SingBoxTunEngine
@@ -182,6 +183,8 @@ fun SettingsScreen(
     onRetryInstallUpdate: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onVerifyBatteryOptimization: () -> Unit = {},
+    onOpenXiaomiAutoStart: () -> Unit = {},
     onDismissTvBuildHint: () -> Unit = {},
     onClearGeoError: () -> Unit = {},
     onAddGeoFromUri: (Uri) -> Unit = {},
@@ -721,6 +724,60 @@ fun SettingsScreen(
                         tint = if (batteryOptimizationIgnored) look.success else look.warning,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+                if (!batteryOptimizationIgnored) {
+                    val isXiaomi = remember { BatteryOptimizationPlanner.isXiaomiOrHyperOs() }
+                    GlassDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("settings_battery_oem_guide"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isXiaomi) {
+                            Text(
+                                text = stringResource(R.string.battery_xiaomi_manual_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = look.warning
+                            )
+                            Text(
+                                text = stringResource(R.string.battery_xiaomi_manual_steps),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.battery_oem_generic_steps),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isXiaomi) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.battery_xiaomi_autostart_btn),
+                                    icon = GlassIcons.Shield,
+                                    onClick = onOpenXiaomiAutoStart,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("settings_battery_xiaomi_autostart_btn")
+                                )
+                            }
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.settings_battery_verify_btn),
+                                icon = GlassIcons.CheckCircle,
+                                prominent = true,
+                                onClick = onVerifyBatteryOptimization,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("settings_battery_verify_btn")
+                            )
+                        }
+                    }
                 }
             }
         }

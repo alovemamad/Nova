@@ -458,4 +458,57 @@ class DiagnosticsEngineTest {
         assertTrue(faSummary.contains("with_clash_api"))
         assertTrue(faSummary.contains("sing-box"))
     }
+
+    @Test
+    fun `diagnostic report prints before after evidence and error and never marks unverified warning as fixed`() = runBlocking {
+        val rowBefore = DiagnosticCheckRow(
+            id = DiagnosticCheckId.DEVICE_BATTERY,
+            title = "Battery Optimization",
+            status = DiagnosticCheckStatus.WARNING,
+            summary = "Restricted by OEM battery saver"
+        )
+        val initialReport = DiagnosticReport(checks = listOf(rowBefore))
+        val updatedReport = DiagnosticsEngine().runSingleDiagnosticCheck(
+            checkId = DiagnosticCheckId.DEVICE_BATTERY,
+            context = null,
+            profile = app.novavpn.domain.model.VpnProfile(id = "p1", name = "Test"),
+            appSettings = app.novavpn.domain.model.AppSettings(),
+            runtimeStatus = app.novavpn.domain.model.VpnRuntimeStatus(),
+            geoRepo = null,
+            socksPort = null,
+            auth = null,
+            vpnConnected = false,
+            languageCode = "en",
+            currentReport = initialReport,
+            markFixedIfOk = true,
+            beforeSummary = rowBefore.summary,
+            fixEvidence = "User opened settings"
+        )
+        // With null context runBatteryOptimizationCheck returns OK ("Battery optimization is disabled" or similar)
+        val refreshed = updatedReport.checks.single()
+        assertEquals("Restricted by OEM battery saver", refreshed.beforeSummary)
+        assertEquals("User opened settings", refreshed.fixEvidence)
+        assertTrue(refreshed.fixApplied)
+
+        val unfixedWithErr = DiagnosticCheckRow(
+            id = DiagnosticCheckId.DNS_LEAK,
+            title = "DNS Leak",
+            status = DiagnosticCheckStatus.FAIL,
+            summary = "DNS timeout after DoH switch",
+            fixApplied = false,
+            beforeSummary = "Plain UDP blocked",
+            afterSummary = "DoH timed out",
+            fixEvidence = "Switched to Cloudflare DoH",
+            fixError = "Post-fix probe failed: timeout"
+        )
+        val plain = DiagnosticsEngine.formatPlainTextReport(
+            DiagnosticReport(checks = listOf(unfixedWithErr), timestampMs = 1_750_000_000_000L),
+            logLines = emptyList(),
+            languageCode = "en"
+        )
+        assertTrue(plain.contains("Before: Plain UDP blocked"))
+        assertTrue(plain.contains("After: DoH timed out"))
+        assertTrue(plain.contains("Evidence: Switched to Cloudflare DoH"))
+        assertTrue(plain.contains("FixError: Post-fix probe failed: timeout"))
+    }
 }

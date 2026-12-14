@@ -21,6 +21,7 @@ import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
+import app.novavpn.core.net.OperatorDetector
 import app.novavpn.core.net.SharedHttpClient
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.tun.LearnedComboPolicy
@@ -55,6 +56,7 @@ import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
+import app.novavpn.domain.model.OperatorId
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.TunEnginePreference
@@ -176,8 +178,14 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }.distinctUntilChanged(),
         geoResources,
         runtimeStatus.map {
-            val connecting = it.state == VpnState.CONNECTING || it.state == VpnState.RECONNECTING
-            val connectedRoute = if (it.state == VpnState.CONNECTED) it.activeRoute else null
+            val connecting = it.state == VpnState.CONNECTING ||
+                it.state == VpnState.VALIDATING ||
+                it.state == VpnState.RECONNECTING
+            val connectedRoute = if (it.state == VpnState.CONNECTED || it.state == VpnState.DEGRADED) {
+                it.activeRoute
+            } else {
+                null
+            }
             Triple(connectedRoute, connecting, it.isFirefoxSession)
         }.distinctUntilChanged(),
         firefoxSettings.map { listOf(it.viaAether, it.mode, it.country) }.distinctUntilChanged()
@@ -356,9 +364,26 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         updateSettings { it.copy(autoHealSensitivity = sensitivity) }
     }
 
+    fun setManualOperatorOverride(operatorId: OperatorId) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(manualOperatorOverride = operatorId) }
+            val info = OperatorDetector.detect(appCtx, operatorId)
+            val isFa = activeLanguageCode().startsWith("fa")
+            val label = OperatorDetector.displayLabel(info.operatorId, info.carrierName, isFa)
+            vpnController.updateRuntimeStatus {
+                it.copy(
+                    activeOperator = info.operatorId,
+                    activeOperatorName = label
+                )
+            }
+        }
+    }
+
     private fun isTunnelActiveForAutoReconnect(state: VpnState): Boolean =
         state == VpnState.CONNECTED ||
+            state == VpnState.DEGRADED ||
             state == VpnState.CONNECTING ||
+            state == VpnState.VALIDATING ||
             state == VpnState.RECONNECTING ||
             state == VpnState.RECOVERING ||
             state == VpnState.PAUSED
@@ -526,6 +551,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val normalized = regionCode.trim().uppercase().ifBlank { "AUTO" }
             val wasConnecting = runtimeStatus.value.state == VpnState.CONNECTING ||
+                runtimeStatus.value.state == VpnState.VALIDATING ||
                 runtimeStatus.value.state == VpnState.RECONNECTING
             if (wasConnecting) {
                 vpnController.cancelInFlightConnectAndWait()
@@ -535,8 +561,12 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             if (current.isCountryIndependent) {
                 if (normalized == "AUTO") {
                     when (runtimeStatus.value.state) {
-                        VpnState.CONNECTED, VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.PAUSED ->
-                            vpnController.reconnectFreshScan()
+                        VpnState.CONNECTED,
+                        VpnState.DEGRADED,
+                        VpnState.CONNECTING,
+                        VpnState.VALIDATING,
+                        VpnState.RECONNECTING,
+                        VpnState.PAUSED -> vpnController.reconnectFreshScan()
                         else -> vpnController.connect(useFreshScan = false)
                     }
                     return@launch
@@ -569,8 +599,12 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 settingsRepo.saveProfile(updated, setActive = true)
             }
             when (runtimeStatus.value.state) {
-                VpnState.CONNECTED, VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.PAUSED ->
-                    vpnController.reconnectFreshScan()
+                VpnState.CONNECTED,
+                VpnState.DEGRADED,
+                VpnState.CONNECTING,
+                VpnState.VALIDATING,
+                VpnState.RECONNECTING,
+                VpnState.PAUSED -> vpnController.reconnectFreshScan()
                 else -> vpnController.connect(useFreshScan = true)
             }
         }
@@ -1084,7 +1118,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     settingsRepo.getActiveProfile()
                 }
                 val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
-                val isConnected = status.state == VpnState.CONNECTED
+                val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
                 val effectiveRoute = if (isConnected) status.activeRoute else prof.routeChain
                 val port = if (isConnected) status.socksPort else null
                 val auth = if (isConnected) vpnController.currentProxyAuth() else null
@@ -1155,7 +1189,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 settingsRepo.getActiveProfile()
             }
             val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
-            val isConnected = status.state == VpnState.CONNECTED
+            val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
             val port = if (isConnected) status.socksPort else null
             val auth = if (isConnected) vpnController.currentProxyAuth() else null
             val report = diagnosticsEngine.runFullDiagnostics(
@@ -1210,7 +1244,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 settingsRepo.getActiveProfile()
             }
             val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
-            val isConnected = status.state == VpnState.CONNECTED
+            val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
             val port = if (isConnected) status.socksPort else null
             val auth = if (isConnected) vpnController.currentProxyAuth() else null
             val report = diagnosticsEngine.runFullDiagnostics(
@@ -1263,7 +1297,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 speedTestError = null
             )
             val status = runtimeStatus.value
-            val isConnected = status.state == VpnState.CONNECTED
+            val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
             val port = if (isConnected) status.socksPort else null
             val auth = if (isConnected) vpnController.currentProxyAuth() else null
             val result = diagnosticsEngine.runSpeedAndBufferbloatTest(
@@ -1371,8 +1405,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun rerunSingleDiagnosticCheckLocked(
         checkId: DiagnosticCheckId,
-        markFixedIfOk: Boolean = true
-    ) {
+        markFixedIfOk: Boolean = true,
+        beforeSummary: String? = null,
+        fixEvidence: String? = null
+    ): DiagnosticCheckRow? {
         val status = runtimeStatus.value
         val prof = if (status.isFirefoxSession && status.state != VpnState.DISCONNECTED) {
             firefoxSettings.value.toTransientProfile()
@@ -1380,7 +1416,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             settingsRepo.getActiveProfile()
         }
         val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
-        val isConnected = status.state == VpnState.CONNECTED
+        val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
         val port = if (isConnected) status.socksPort else null
         val auth = if (isConnected) vpnController.currentProxyAuth() else null
         val updated = diagnosticsEngine.runSingleDiagnosticCheck(
@@ -1395,9 +1431,12 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             vpnConnected = isConnected,
             languageCode = resolveLanguageCode(currentSettings.language),
             currentReport = _diagnosticReport.value,
-            markFixedIfOk = markFixedIfOk
+            markFixedIfOk = markFixedIfOk,
+            beforeSummary = beforeSummary,
+            fixEvidence = fixEvidence
         )
         _diagnosticReport.value = updated
+        return updated.checks.firstOrNull { it.id == checkId }
     }
 
     fun applyDiagnosticFix(
@@ -1437,11 +1476,24 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             val prof = settingsRepo.getActiveProfile()
             val fixedResult = applySingleSafeFixToState(prof, row.fixAction, row.fixValue, isFa)
             if (fixedResult.changed) {
-                rerunSingleDiagnosticCheckLocked(row.id, markFixedIfOk = true)
-                _diagnosticReport.value = _diagnosticReport.value.copy(
-                    safeFixAppliedNote = fixedResult.logSummary
+                val refreshed = rerunSingleDiagnosticCheckLocked(
+                    checkId = row.id,
+                    markFixedIfOk = true,
+                    beforeSummary = row.summary,
+                    fixEvidence = fixedResult.logSummary
                 )
-                _uiMessage.value = fixedResult.logSummary
+                val message = if (refreshed?.status == DiagnosticCheckStatus.OK && refreshed.fixApplied) {
+                    fixedResult.logSummary
+                } else {
+                    val err = refreshed?.fixError?.takeIf { it.isNotBlank() }
+                    if (isFa) {
+                        "تغییر اعمال شد اما مشکل هنوز باقی است${err?.let { ": $it" } ?: ""}"
+                    } else {
+                        "Change applied, but issue persists after re-probe${err?.let { ": $it" } ?: ""}"
+                    }
+                }
+                _diagnosticReport.value = _diagnosticReport.value.copy(safeFixAppliedNote = message)
+                _uiMessage.value = message
             }
         }
     }
@@ -1463,8 +1515,17 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     val currentProf = settingsRepo.getActiveProfile()
                     val res = applySingleSafeFixToState(currentProf, row.fixAction, row.fixValue, isFa)
                     if (res.changed) {
-                        fixedCount++
-                        rerunSingleDiagnosticCheckLocked(row.id, markFixedIfOk = true)
+                        val refreshed = rerunSingleDiagnosticCheckLocked(
+                            checkId = row.id,
+                            markFixedIfOk = true,
+                            beforeSummary = row.summary,
+                            fixEvidence = res.logSummary
+                        )
+                        if (refreshed?.status == DiagnosticCheckStatus.OK && refreshed.fixApplied) {
+                            fixedCount++
+                        } else {
+                            manualCount++
+                        }
                     } else {
                         manualCount++
                     }
@@ -1532,7 +1593,12 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 }
                 LogRepository.i("DiagnosticsFix", "CLEAR_STALE_GATEWAY_RECONNECT: cleared cached endpoint")
                 val state = runtimeStatus.value.state
-                if (state == VpnState.CONNECTED || state == VpnState.RECONNECTING) {
+                if (state == VpnState.CONNECTED ||
+                    state == VpnState.VALIDATING ||
+                    state == VpnState.DEGRADED ||
+                    state == VpnState.RECONNECTING ||
+                    state == VpnState.RECOVERING
+                ) {
                     vpnController.reconnectFreshScan()
                 }
                 SingleFixApplyOutcome(true, msg)
@@ -1867,6 +1933,24 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         if (!DevicePlatform.safeStartActivity(appCtx, fallback)) {
             _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
         }
+    }
+
+    fun verifyBatteryOptimizationStatus() {
+        val ignored = BatteryOptimizationPlanner.isIgnoringBatteryOptimizations(appCtx)
+        _batteryOptimizationIgnored.value = ignored
+        refreshBatteryOptimizationCheckIfPresent()
+        _uiMessage.value = appCtx.getString(
+            if (ignored) R.string.settings_battery_verify_ok else R.string.settings_battery_verify_failed
+        )
+    }
+
+    fun openXiaomiAutoStartSettings() {
+        val intents = BatteryOptimizationPlanner.buildXiaomiCustomIntents(appCtx) +
+            BatteryOptimizationPlanner.appDetailsIntent(appCtx.packageName)
+        for (intent in intents) {
+            if (DevicePlatform.safeStartActivity(appCtx, intent)) return
+        }
+        _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
     }
 
     companion object {

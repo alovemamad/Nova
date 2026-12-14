@@ -16,7 +16,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.ProtocolException
 import java.net.Proxy
+import java.net.UnknownServiceException
 import java.util.concurrent.TimeUnit
 
 data class SingBoxTrafficSnapshot(
@@ -30,8 +32,8 @@ data class SingBoxTrafficSnapshot(
  * Reads app-level TUN throughput from sing-box's loopback Clash API (`/traffic`),
  * streaming one JSON object (`{"up":<bytes>,"down":<bytes>}`) per second.
  *
- * Avoids counting intra-app `127.0.0.1` loopback hops between sing-box, Aether, and Psiphon
- * that inflate `TrafficStats.getUidRxBytes/TxBytes`.
+ * Includes a circuit breaker so permanent protocol/4xx/cleartext errors stop
+ * retrying instead of flooding logs and sockets every few seconds.
  */
 class SingBoxTrafficReader(
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
@@ -46,6 +48,8 @@ class SingBoxTrafficReader(
     private var lastSampleAtMs: Long = 0L
     private var sampleCount: Long = 0L
     private var running: Boolean = false
+    private var consecutiveFailures: Int = 0
+    private var permanentFailureReason: String? = null
 
     @Volatile
     private var streamJob: Job? = null
@@ -71,6 +75,8 @@ class SingBoxTrafficReader(
             latestDownBps = 0L
             lastSampleAtMs = 0L
             sampleCount = 0L
+            consecutiveFailures = 0
+            permanentFailureReason = null
         }
     }
 
@@ -91,6 +97,8 @@ class SingBoxTrafficReader(
                 lastSampleAtMs = 0L
                 sampleCount = 0L
             }
+            consecutiveFailures = 0
+            permanentFailureReason = null
             running = true
         }
         val request = Request.Builder()
@@ -102,30 +110,70 @@ class SingBoxTrafficReader(
         streamJob = scope.launch(Dispatchers.IO) {
             var retryDelayMs = INITIAL_RETRY_DELAY_MS
             while (isActive && isRunningInternal()) {
-                val receivedAnyLine = runStreamOnce(request)
+                val outcome = runStreamOnce(request)
                 if (!isActive || !isRunningInternal()) break
-                if (receivedAnyLine) {
-                    retryDelayMs = INITIAL_RETRY_DELAY_MS
-                } else {
-                    retryDelayMs = (retryDelayMs * 2L).coerceAtMost(MAX_RETRY_DELAY_MS)
+                when (outcome) {
+                    StreamAttemptOutcome.PERMANENT_FAILURE -> {
+                        synchronized(stateLock) { running = false }
+                        break
+                    }
+                    StreamAttemptOutcome.RECEIVED_DATA -> {
+                        synchronized(stateLock) { consecutiveFailures = 0 }
+                        retryDelayMs = INITIAL_RETRY_DELAY_MS
+                    }
+                    StreamAttemptOutcome.TRANSIENT_FAILURE -> {
+                        val failures = synchronized(stateLock) {
+                            consecutiveFailures += 1
+                            consecutiveFailures
+                        }
+                        if (failures >= MAX_CONSECUTIVE_FAILURES) {
+                            synchronized(stateLock) {
+                                permanentFailureReason = permanentFailureReason
+                                    ?: "Clash /traffic unreachable after $failures attempts"
+                                running = false
+                            }
+                            LogRepository.w(
+                                "SingBoxTraffic",
+                                "Circuit breaker tripped on Clash /traffic after $failures failed attempts; stopping telemetry stream"
+                            )
+                            break
+                        }
+                        retryDelayMs = (retryDelayMs * 2L).coerceAtMost(MAX_RETRY_DELAY_MS)
+                    }
                 }
-                val delayMs = if (receivedAnyLine) INITIAL_RETRY_DELAY_MS else retryDelayMs
-                delay(delayMs)
+                delay(retryDelayMs)
             }
         }
     }
 
-    private fun runStreamOnce(request: Request): Boolean {
+    private enum class StreamAttemptOutcome {
+        RECEIVED_DATA,
+        TRANSIENT_FAILURE,
+        PERMANENT_FAILURE
+    }
+
+    private fun runStreamOnce(request: Request): StreamAttemptOutcome {
         var gotValidSample = false
         val call = streamClient.newCall(request)
         activeCall = call
         try {
             call.execute().use { response ->
+                val code = response.code
                 if (!response.isSuccessful) {
-                    LogRepository.d("SingBoxTraffic", "Clash /traffic HTTP ${response.code}")
-                    return false
+                    if (isPermanentHttpFailure(code)) {
+                        synchronized(stateLock) {
+                            permanentFailureReason = "HTTP $code from Clash /traffic"
+                        }
+                        LogRepository.w(
+                            "SingBoxTraffic",
+                            "Clash /traffic permanent HTTP $code; tripping circuit breaker"
+                        )
+                        return StreamAttemptOutcome.PERMANENT_FAILURE
+                    }
+                    LogRepository.d("SingBoxTraffic", "Clash /traffic HTTP $code")
+                    return StreamAttemptOutcome.TRANSIENT_FAILURE
                 }
-                val source = response.body?.source() ?: return false
+                val source = response.body?.source() ?: return StreamAttemptOutcome.TRANSIENT_FAILURE
                 while (isRunningInternal()) {
                     val line = source.readUtf8Line() ?: break
                     val parsed = parseTrafficLine(line) ?: continue
@@ -133,7 +181,7 @@ class SingBoxTrafficReader(
                     gotValidSample = true
                     val now = nowMs()
                     synchronized(stateLock) {
-                        if (!running) return gotValidSample
+                        if (!running) return StreamAttemptOutcome.RECEIVED_DATA
                         if (sampleCount == 0L) {
                             LogRepository.i("SingBoxTraffic", "stream ok (first sample)")
                         }
@@ -143,11 +191,24 @@ class SingBoxTrafficReader(
                         totalDownBytes += down
                         lastSampleAtMs = now
                         sampleCount += 1L
+                        consecutiveFailures = 0
                     }
                 }
             }
         } catch (c: CancellationException) {
             throw c
+        } catch (u: UnknownServiceException) {
+            synchronized(stateLock) {
+                permanentFailureReason = u.message ?: "UnknownServiceException"
+            }
+            LogRepository.w("SingBoxTraffic", "Clash /traffic permanent protocol failure: ${u.message}")
+            return StreamAttemptOutcome.PERMANENT_FAILURE
+        } catch (p: ProtocolException) {
+            synchronized(stateLock) {
+                permanentFailureReason = p.message ?: "ProtocolException"
+            }
+            LogRepository.w("SingBoxTraffic", "Clash /traffic protocol failure: ${p.message}")
+            return StreamAttemptOutcome.PERMANENT_FAILURE
         } catch (t: Throwable) {
             if (isRunningInternal()) {
                 LogRepository.d("SingBoxTraffic", "Clash /traffic stream closed: ${t::class.java.simpleName}")
@@ -158,7 +219,7 @@ class SingBoxTrafficReader(
             }
             runCatching { call.cancel() }
         }
-        return gotValidSample
+        return if (gotValidSample) StreamAttemptOutcome.RECEIVED_DATA else StreamAttemptOutcome.TRANSIENT_FAILURE
     }
 
     fun stop() {
@@ -179,6 +240,12 @@ class SingBoxTrafficReader(
             running && lastSampleAtMs > 0L && (now - lastSampleAtMs) <= UNAVAILABLE_STALE_MS
         }
     }
+
+    fun isPermanentlyUnavailable(): Boolean = synchronized(stateLock) {
+        permanentFailureReason != null
+    }
+
+    fun unavailableReason(): String? = synchronized(stateLock) { permanentFailureReason }
 
     fun snapshotIfAvailable(): SingBoxTrafficSnapshot? {
         val now = nowMs()
@@ -206,7 +273,11 @@ class SingBoxTrafficReader(
         const val INITIAL_RETRY_DELAY_MS = 2_000L
         const val MAX_RETRY_DELAY_MS = 16_000L
         const val UNAVAILABLE_STALE_MS = 3_000L
+        const val MAX_CONSECUTIVE_FAILURES = 5
         private const val CONNECT_TIMEOUT_MS = 2_000L
+
+        internal fun isPermanentHttpFailure(httpCode: Int): Boolean =
+            httpCode in 400..499 && httpCode != 408 && httpCode != 429
 
         internal fun parseTrafficLine(line: String): Pair<Long, Long>? {
             val trimmed = line.trim()

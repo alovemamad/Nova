@@ -97,4 +97,52 @@ class SmartAutoScorerTest {
         assertTrue(SmartAutoScorer.isDegraded(1_200, establishedBaseline, nowMs))
         assertTrue(SmartAutoScorer.isDegraded(8_500, establishedBaseline, nowMs))
     }
+
+    @Test
+    fun `scoring rewards stability confidence low DNS latency and low error ratio while enforcing switch hysteresis and cooldown`() {
+        val nowMs = 1_750_000_000_000L
+        assertEquals(SampleConfidence.LOW, SmartAutoScorer.sampleConfidence(1))
+        assertEquals(SampleConfidence.MEDIUM, SmartAutoScorer.sampleConfidence(2))
+        assertEquals(SampleConfidence.HIGH, SmartAutoScorer.sampleConfidence(5))
+
+        val steadyHighConfidence = SmartAutoRouteScore(
+            route = RouteChain.AETHER,
+            protocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            lastSuccessMs = nowMs - 5_000L,
+            connectTimeMs = 1_000L,
+            probeLatencyMs = 90,
+            dnsLatencyMs = 30,
+            totalSuccessCount = 10,
+            errorCount = 0,
+            stabilitySeconds = 1_200L,
+            sampleCount = 6,
+            lastSwitchedAtMs = nowMs - 20_000L
+        )
+        val noisyRoute = steadyHighConfidence.copy(
+            masqueOverH2 = false,
+            dnsLatencyMs = 1_500,
+            totalSuccessCount = 2,
+            errorCount = 6,
+            stabilitySeconds = 30L,
+            sampleCount = 1
+        )
+        assertTrue(SmartAutoScorer.computeScore(steadyHighConfidence, nowMs) > SmartAutoScorer.computeScore(noisyRoute, nowMs))
+
+        // Within cooldown (< 120s) -> never switch away from healthy non-demoted route
+        val muchFasterCandidate = steadyHighConfidence.copy(connectTimeMs = 100L, probeLatencyMs = 10, dnsLatencyMs = 5, sampleCount = 10)
+        assertFalse(SmartAutoScorer.shouldSwitchRoute(steadyHighConfidence, muchFasterCandidate, nowMs))
+
+        // After cooldown expired -> small delta blocked by hysteresis, large delta allowed
+        val expiredCurrent = steadyHighConfidence.copy(
+            probeLatencyMs = 2_000,
+            dnsLatencyMs = 1_200,
+            totalSuccessCount = 3,
+            errorCount = 5,
+            lastSwitchedAtMs = nowMs - SmartAutoScorer.SWITCH_COOLDOWN_MS - 5_000L
+        )
+        val marginalBetter = expiredCurrent.copy(probeLatencyMs = 1_950)
+        assertFalse(SmartAutoScorer.shouldSwitchRoute(expiredCurrent, marginalBetter, nowMs))
+        assertTrue(SmartAutoScorer.shouldSwitchRoute(expiredCurrent, steadyHighConfidence, nowMs))
+    }
 }

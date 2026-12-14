@@ -788,7 +788,22 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("bootstrapped 100%")
     }
 
+    fun isSingleFlowResetLine(line: String): Boolean {
+        val lower = line.lowercase()
+        if (lower.contains("tunnel considered dead") || lower.contains("no valid data from peer")) {
+            return false
+        }
+        return lower.contains("software caused connection abort") ||
+            lower.contains("econnaborted") ||
+            lower.contains("connection aborted") ||
+            lower.contains("connection reset by peer") ||
+            lower.contains("econnreset") ||
+            lower.contains("broken pipe") ||
+            lower.contains("unexpected eof")
+    }
+
     fun isFatalTunnelLine(line: String): Boolean {
+        if (isSingleFlowResetLine(line)) return false
         val lower = line.lowercase()
         return lower.contains("tunnel considered dead") ||
             lower.contains("no valid data from peer") ||
@@ -797,6 +812,7 @@ object AetherCoreAdapter : CoreAdapter {
     }
 
     fun isFastWatchdogSignal(line: String): Boolean {
+        if (isSingleFlowResetLine(line)) return false
         val lower = line.lowercase()
         return lower.contains("keepalive timeout") ||
             lower.contains("no ping response") ||

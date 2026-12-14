@@ -20,6 +20,8 @@ import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.OperatorConfigCatalog
+import app.novavpn.core.net.OperatorDetector
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.AutoHealPolicy
@@ -128,7 +130,8 @@ class VpnController(
         scope = scope,
         onUnexpectedExit = { code, bin ->
             scope.launch {
-                if (!proxyUserCancelled && _status.value.state == VpnState.CONNECTED) {
+                val st = _status.value.state
+                if (!proxyUserCancelled && (st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.VALIDATING)) {
                     LogRepository.w("ProxyMode", "$bin exited ($code), disconnecting proxy mode")
                     stateMutex.withLock {
                         handleProxyStopLocked(DropReason.CORE_EXITED, "Core exited (code $code)", SuggestedFixAction.RUN_DIAGNOSTICS)
@@ -138,7 +141,8 @@ class VpnController(
         },
         onFatalTunnelError = { summary ->
             scope.launch {
-                if (!proxyUserCancelled && _status.value.state == VpnState.CONNECTED) {
+                val st = _status.value.state
+                if (!proxyUserCancelled && (st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.VALIDATING)) {
                     LogRepository.w("ProxyMode", "Fatal tunnel error ($summary), stopping proxy mode")
                     runCatching {
                         val redacted = app.novavpn.domain.validation.InputValidators.redactSensitiveForLog(summary)
@@ -416,7 +420,7 @@ class VpnController(
     ) {
         scope.launch {
             val curState = _status.value.state
-            if (curState == VpnState.CONNECTING) {
+            if (curState == VpnState.CONNECTING || curState == VpnState.VALIDATING) {
                 val existing = pendingSettingsReconnect
                 pendingSettingsReconnect = if (existing == null) {
                     PendingSettingsReconnect(tunOnly, forceFreshTunRebuild, useFreshScan)
@@ -431,6 +435,7 @@ class VpnController(
                 return@launch
             }
             if (curState != VpnState.CONNECTED &&
+                curState != VpnState.DEGRADED &&
                 curState != VpnState.RECONNECTING &&
                 curState != VpnState.RECOVERING &&
                 curState != VpnState.PAUSED
@@ -453,7 +458,7 @@ class VpnController(
         if (settings.vpnMode == VpnMode.VPN) {
             if (needsVpnPermission(settings)) {
                 if (isFx) connectFirefoxInternal(fx, useFreshScan = useFreshScan) else connectInternal(useFreshScan = useFreshScan)
-            } else if (tunOnly && _status.value.state == VpnState.CONNECTED) {
+            } else if (tunOnly && (_status.value.state == VpnState.CONNECTED || _status.value.state == VpnState.DEGRADED)) {
                 sendServiceAction(action = NovaVpnService.ACTION_RESTART_TUN_ONLY)
             } else {
                 sendServiceAction(
@@ -496,20 +501,25 @@ class VpnController(
         scope.launch {
             try {
                 val st = _status.value
-                if (st.state != VpnState.CONNECTED) return@launch
+                if (st.state != VpnState.CONNECTED && st.state != VpnState.DEGRADED) return@launch
                 val auth = currentSessionAuth
                 coroutineScope {
                     val pingDeferred = async { diagnostics.verifyRealHttpsConnectivity(st.socksPort, auth) }
                     val geoDeferred = async { diagnostics.fetchExitIpInfo(st.socksPort, auth) }
                     val pingMs = pingDeferred.await().getOrNull()
                     val geo = geoDeferred.await()
-                    if (_status.value.state == VpnState.CONNECTED) {
+                    val curState = _status.value.state
+                    if (curState == VpnState.CONNECTED || curState == VpnState.DEGRADED) {
+                        val promotedState = if (curState == VpnState.DEGRADED && pingMs != null) VpnState.CONNECTED else curState
                         _status.update { cur ->
                             cur.copy(
+                                state = promotedState,
                                 pingMs = pingMs ?: cur.pingMs,
                                 exitIp = geo?.ip ?: cur.exitIp,
                                 exitCountryCode = geo?.countryCode ?: cur.exitCountryCode,
-                                exitCity = geo?.city ?: cur.exitCity
+                                exitCountryVerified = !geo?.countryCode.isNullOrBlank() || cur.exitCountryVerified,
+                                exitCity = geo?.city ?: cur.exitCity,
+                                tunnelValidationNote = if (promotedState == VpnState.CONNECTED) null else cur.tunnelValidationNote
                             )
                         }
                         _telemetryUpdatedAtMs.value = System.currentTimeMillis()
@@ -549,13 +559,22 @@ class VpnController(
         stopActiveOtherSessionIfNeeded(targetIsFirefox = false)
         stateMutex.withLock {
             val current = _status.value.state
-            if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
+            if (current == VpnState.CONNECTING ||
+                current == VpnState.VALIDATING ||
+                current == VpnState.CONNECTED ||
+                current == VpnState.DEGRADED
+            ) {
+                return@withLock
+            }
 
             proxyUserCancelled = false
             proxyIsFirefoxSession = false
             proxyFirefoxSettings = null
             val settings = settingsRepo.getSettings()
             val profile = settingsRepo.getActiveProfile()
+            val opInfo = OperatorDetector.detect(context, settings.manualOperatorOverride)
+            val isFa = Locale.getDefault().language.equals("fa", ignoreCase = true)
+            val opLabel = OperatorDetector.displayLabel(opInfo.operatorId, opInfo.carrierName, isFa)
 
             if (settings.vpnMode == VpnMode.VPN && VpnService.prepare(context) != null) {
                 _status.update {
@@ -589,10 +608,16 @@ class VpnController(
                     sessionUpBytes = 0L,
                     downSpeedBps = 0L,
                     upSpeedBps = 0L,
+                    trafficStatsAvailable = false,
+                    trafficStatsSource = "",
                     pingMs = null,
                     exitIp = null,
                     exitCountryCode = null,
-                    exitCity = null
+                    exitCountryVerified = false,
+                    exitCity = null,
+                    activeOperator = opInfo.operatorId,
+                    activeOperatorName = opLabel,
+                    tunnelValidationNote = null
                 )
             }
             notifySystemSurfaces()
@@ -621,12 +646,21 @@ class VpnController(
         stopActiveOtherSessionIfNeeded(targetIsFirefox = true)
         stateMutex.withLock {
             val current = _status.value.state
-            if (current == VpnState.CONNECTING || current == VpnState.CONNECTED) return@withLock
+            if (current == VpnState.CONNECTING ||
+                current == VpnState.VALIDATING ||
+                current == VpnState.CONNECTED ||
+                current == VpnState.DEGRADED
+            ) {
+                return@withLock
+            }
 
             proxyUserCancelled = false
             val resolvedFx = (fxSettings ?: firefoxSettingsRepo?.getSettings() ?: FirefoxSettings()).normalized()
             val settings = settingsRepo.getSettings()
             val fxProfile = resolvedFx.toTransientProfile()
+            val opInfo = OperatorDetector.detect(context, settings.manualOperatorOverride)
+            val isFa = Locale.getDefault().language.equals("fa", ignoreCase = true)
+            val opLabel = OperatorDetector.displayLabel(opInfo.operatorId, opInfo.carrierName, isFa)
             proxyIsFirefoxSession = true
             proxyFirefoxSettings = resolvedFx
             if (!isAutomaticRestart) {
@@ -666,10 +700,16 @@ class VpnController(
                     sessionUpBytes = 0L,
                     downSpeedBps = 0L,
                     upSpeedBps = 0L,
+                    trafficStatsAvailable = false,
+                    trafficStatsSource = "",
                     pingMs = null,
                     exitIp = null,
                     exitCountryCode = null,
-                    exitCity = null
+                    exitCountryVerified = false,
+                    exitCity = null,
+                    activeOperator = opInfo.operatorId,
+                    activeOperatorName = opLabel,
+                    tunnelValidationNote = null
                 )
             }
             notifySystemSurfaces()
@@ -754,7 +794,8 @@ class VpnController(
     ) {
         val connectStartMs = SystemClock.elapsedRealtime()
         val networkKey = ConnectivityHelper.currentNetworkKey(context)
-        val networkOperatorKey = ConnectivityHelper.currentNetworkOperatorKey(context)
+        val opInfo = OperatorDetector.detect(context, settings.manualOperatorOverride)
+        val networkOperatorKey = ConnectivityHelper.currentNetworkOperatorKey(context, settings.manualOperatorOverride)
         val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(context)
         val outcome = try {
             orchestrator.startCoreAndProbe(
@@ -832,15 +873,14 @@ class VpnController(
                 }
                 _status.update {
                     it.copy(
-                        state = VpnState.CONNECTED,
+                        state = VpnState.VALIDATING,
                         activeProfileName = if (isFxSession) FirefoxSettings.TRANSIENT_PROFILE_NAME else profile.name,
                         activeRoute = outcome.route,
                         activeProtocol = winningProfile.aetherProtocol,
                         activeSni = activeSniValue,
                         activeTunEngine = TunEngineType.NONE,
                         isFirefoxSession = isFxSession,
-                        pingMs = outcome.initialPingMs,
-                        smartProbeStatus = null,
+                        smartProbeStatus = context.getString(R.string.status_validating),
                         smartAutoDecisionReason = outcome.smartAutoDecisionReason,
                         applyingChanges = false,
                         waitingForNetwork = false,
@@ -848,12 +888,46 @@ class VpnController(
                         httpPort = outcome.httpPort,
                         lanShareActive = latestSettings.shareProxyOnLan,
                         sessionProxyUser = outcome.auth?.username,
-                        sessionProxyPass = outcome.auth?.password
+                        sessionProxyPass = outcome.auth?.password,
+                        activeOperator = opInfo.operatorId,
+                        activeOperatorName = OperatorDetector.displayLabel(
+                            opInfo.operatorId,
+                            opInfo.carrierName,
+                            Locale.getDefault().language.equals("fa", ignoreCase = true)
+                        ),
+                        exitCountryVerified = false,
+                        trafficStatsAvailable = false,
+                        trafficStatsSource = ""
+                    )
+                }
+                notifySystemSurfaces()
+                val probeRes = diagnostics.verifyRealHttpsConnectivity(
+                    socksPort = outcome.socksPort,
+                    auth = outcome.auth,
+                    timeoutMs = 5_000L
+                )
+                if (proxyUserCancelled) {
+                    handleProxyStopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE)
+                    return
+                }
+                val finalState = if (probeRes.isSuccess) VpnState.CONNECTED else VpnState.DEGRADED
+                val validationNote = if (probeRes.isSuccess) null else (probeRes.exceptionOrNull()?.message ?: "HTTPS probe timed out")
+                val validatedPing = probeRes.getOrNull() ?: outcome.initialPingMs
+                _status.update {
+                    it.copy(
+                        state = finalState,
+                        pingMs = validatedPing,
+                        smartProbeStatus = null,
+                        tunnelValidationNote = validationNote,
+                        trafficStatsAvailable = true,
+                        trafficStatsSource = "uid_proxy"
                     )
                 }
                 NovaProxyForegroundService.startOrUpdate(
                     context,
-                    context.getString(R.string.status_connected) + " · ${outcome.route.name}"
+                    context.getString(
+                        if (finalState == VpnState.DEGRADED) R.string.status_degraded else R.string.status_connected
+                    ) + " · ${outcome.route.name}"
                 )
                 notifySystemSurfaces()
                 startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, winningProfile, fxSettingsOverride)
@@ -915,14 +989,19 @@ class VpnController(
                 val geo = diagnostics.fetchExitIpInfo(socksPort, auth)
                 if (geo != null) {
                     _status.update {
-                        it.copy(exitIp = geo.ip, exitCountryCode = geo.countryCode, exitCity = geo.city)
+                        it.copy(
+                            exitIp = geo.ip,
+                            exitCountryCode = geo.countryCode,
+                            exitCountryVerified = !geo.countryCode.isNullOrBlank(),
+                            exitCity = geo.city
+                        )
                     }
                     _telemetryUpdatedAtMs.value = System.currentTimeMillis()
                 }
             }
 
             var pingProbeInFlight = false
-            while (isActive && _status.value.state == VpnState.CONNECTED) {
+            while (isActive && (_status.value.state == VpnState.CONNECTED || _status.value.state == VpnState.DEGRADED)) {
                 delay(1000)
                 tick++
                 val nowRx = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
@@ -942,7 +1021,9 @@ class VpnController(
                         downSpeedBps = downBps,
                         upSpeedBps = upBps,
                         sessionDownBytes = totalDown,
-                        sessionUpBytes = totalUp
+                        sessionUpBytes = totalUp,
+                        trafficStatsAvailable = true,
+                        trafficStatsSource = "uid_proxy"
                     )
                 }
                 if (tick % 2 == 0) {
@@ -1072,8 +1153,20 @@ class VpnController(
                             } else {
                                 diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs).getOrNull()
                             }
-                            if (_status.value.state == VpnState.CONNECTED) {
-                                _status.update { it.copy(pingMs = ping) }
+                            val curState = _status.value.state
+                            if (curState == VpnState.CONNECTED || curState == VpnState.DEGRADED) {
+                                _status.update { st ->
+                                    val nextState = when {
+                                        fxSettings != null -> st.state
+                                        ping != null -> VpnState.CONNECTED
+                                        else -> VpnState.DEGRADED
+                                    }
+                                    st.copy(
+                                        state = nextState,
+                                        pingMs = ping,
+                                        tunnelValidationNote = if (nextState == VpnState.CONNECTED) null else st.tunnelValidationNote
+                                    )
+                                }
                                 if (ping != null) {
                                     _telemetryUpdatedAtMs.value = System.currentTimeMillis()
                                 }
@@ -1166,7 +1259,9 @@ class VpnController(
         ) {
             _telemetryUpdatedAtMs.value = System.currentTimeMillis()
         }
-        if (before.state == VpnState.CONNECTING && after.state == VpnState.CONNECTED) {
+        if ((before.state == VpnState.CONNECTING || before.state == VpnState.VALIDATING) &&
+            (after.state == VpnState.CONNECTED || after.state == VpnState.DEGRADED)
+        ) {
             val queued = pendingSettingsReconnect
             if (queued != null) {
                 pendingSettingsReconnect = null
@@ -1261,10 +1356,13 @@ class VpnController(
             VpnState.DISCONNECTED,
             VpnState.ERROR -> ToggleAction.CONNECT
             VpnState.CONNECTED,
+            VpnState.DEGRADED,
             VpnState.PAUSED,
             VpnState.CONNECTING,
+            VpnState.VALIDATING,
             VpnState.RECONNECTING,
-            VpnState.RECOVERING -> ToggleAction.DISCONNECT
+            VpnState.RECOVERING,
+            VpnState.DISCONNECTING -> ToggleAction.DISCONNECT
         }
     }
 }

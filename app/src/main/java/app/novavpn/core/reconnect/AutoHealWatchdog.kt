@@ -120,7 +120,8 @@ class AutoHealPolicy(
         rxGrew: Boolean = false,
         isPhysicalValidated: Boolean = true,
         sessionAgeMs: Long = 120_000L,
-        route: RouteChain = RouteChain.SMART_AUTO
+        route: RouteChain = RouteChain.SMART_AUTO,
+        sensitivity: AutoHealSensitivity = AutoHealSensitivity.NORMAL
     ): ProbeResultDecision {
         if (!enabled || connectInProgress || isPaused) {
             return ProbeResultDecision(WatchdogTrigger.NONE, skipReason = "inactive_or_connecting")
@@ -130,9 +131,12 @@ class AutoHealPolicy(
             return ProbeResultDecision(WatchdogTrigger.NONE, skipReason = "physical_unvalidated_or_suspended")
         }
 
-        val isWarmup = sessionAgeMs < WARMUP_DURATION_MS
-        val isSlow = isSlowRoute(route) && isWarmup
-        val effectiveFailureLimit = if (isSlow) maxOf(failureLimit, SLOW_MIN_FAILURE_LIMIT) else FAST_FAILURE_LIMIT
+        val effectiveFailureLimit = monitorFailureThreshold(
+            route = route,
+            profileFailureLimit = failureLimit,
+            sessionAgeMs = sessionAgeMs,
+            sensitivity = sensitivity
+        )
 
         if (success) {
             consecutiveFailures = 0
@@ -174,12 +178,16 @@ class AutoHealPolicy(
     companion object {
         const val DEFAULT_FAILURE_LIMIT = 2
         const val FAST_FAILURE_LIMIT = 2
+        const val BATTERY_SAVER_FAILURE_LIMIT = 4
         const val PROBE_TIMEOUT_MS = 6_000L
         const val SLOW_PROBE_TIMEOUT_MS = 25_000L
         const val ALIVE_DATA_WINDOW_MS = 8_000L
         const val SLOW_ALIVE_DATA_WINDOW_MS = 20_000L
         const val PROBE_INTERVAL_SCREEN_ON_MS = 5_000L
         const val PROBE_INTERVAL_SCREEN_OFF_MS = 10_000L
+        const val PROBE_INTERVAL_AGGRESSIVE_SCREEN_OFF_MS = 8_000L
+        const val PROBE_INTERVAL_BATTERY_SCREEN_ON_MS = 12_000L
+        const val PROBE_INTERVAL_BATTERY_SCREEN_OFF_MS = 25_000L
         const val SLOW_MIN_FAILURE_LIMIT = 5
         const val WARMUP_DURATION_MS = 60_000L
         const val MAX_DECISIONS = 5
@@ -196,13 +204,35 @@ class AutoHealPolicy(
         fun monitorProbeTimeoutMs(route: RouteChain, sessionAgeMs: Long = 120_000L): Long =
             if (isSlowRoute(route) && sessionAgeMs < WARMUP_DURATION_MS) SLOW_PROBE_TIMEOUT_MS else PROBE_TIMEOUT_MS
 
-        fun monitorFailureThreshold(route: RouteChain, profileFailureLimit: Int, sessionAgeMs: Long = 120_000L): Int {
+        fun monitorFailureThreshold(
+            route: RouteChain,
+            profileFailureLimit: Int,
+            sessionAgeMs: Long = 120_000L,
+            sensitivity: AutoHealSensitivity = AutoHealSensitivity.NORMAL
+        ): Int {
             val base = profileFailureLimit.coerceAtLeast(1)
-            return if (isSlowRoute(route) && sessionAgeMs < WARMUP_DURATION_MS) maxOf(base, SLOW_MIN_FAILURE_LIMIT) else FAST_FAILURE_LIMIT
+            val isSlowWarmup = isSlowRoute(route) && sessionAgeMs < WARMUP_DURATION_MS
+            return when (sensitivity) {
+                AutoHealSensitivity.AGGRESSIVE ->
+                    if (isSlowWarmup) maxOf(base, SLOW_MIN_FAILURE_LIMIT - 1) else FAST_FAILURE_LIMIT
+                AutoHealSensitivity.NORMAL ->
+                    if (isSlowWarmup) maxOf(base, SLOW_MIN_FAILURE_LIMIT) else FAST_FAILURE_LIMIT
+                AutoHealSensitivity.BATTERY_SAVER ->
+                    if (isSlowWarmup) maxOf(base, SLOW_MIN_FAILURE_LIMIT + 1) else maxOf(base, BATTERY_SAVER_FAILURE_LIMIT)
+            }
         }
 
-        fun monitorProbeIntervalMs(isScreenOn: Boolean): Long =
-            if (isScreenOn) PROBE_INTERVAL_SCREEN_ON_MS else PROBE_INTERVAL_SCREEN_OFF_MS
+        fun monitorProbeIntervalMs(
+            isScreenOn: Boolean,
+            sensitivity: AutoHealSensitivity = AutoHealSensitivity.NORMAL
+        ): Long = when (sensitivity) {
+            AutoHealSensitivity.AGGRESSIVE ->
+                if (isScreenOn) PROBE_INTERVAL_SCREEN_ON_MS else PROBE_INTERVAL_AGGRESSIVE_SCREEN_OFF_MS
+            AutoHealSensitivity.NORMAL ->
+                if (isScreenOn) PROBE_INTERVAL_SCREEN_ON_MS else PROBE_INTERVAL_SCREEN_OFF_MS
+            AutoHealSensitivity.BATTERY_SAVER ->
+                if (isScreenOn) PROBE_INTERVAL_BATTERY_SCREEN_ON_MS else PROBE_INTERVAL_BATTERY_SCREEN_OFF_MS
+        }
 
         fun monitorAliveWindowMs(route: RouteChain, sessionAgeMs: Long = 120_000L): Long =
             if (isSlowRoute(route) && sessionAgeMs < WARMUP_DURATION_MS) SLOW_ALIVE_DATA_WINDOW_MS else ALIVE_DATA_WINDOW_MS
@@ -213,7 +243,7 @@ class AutoHealPolicy(
             isPaused: Boolean
         ): Long? {
             if (isPaused) return null
-            return if (isScreenOn) PROBE_INTERVAL_SCREEN_ON_MS else PROBE_INTERVAL_SCREEN_OFF_MS
+            return monitorProbeIntervalMs(isScreenOn = isScreenOn, sensitivity = sensitivity)
         }
     }
 }

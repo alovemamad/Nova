@@ -38,16 +38,31 @@ data class SmartAutoCandidate(
             score.tlsFragment == tlsFragment
 }
 
+enum class SampleConfidence {
+    LOW,
+    MEDIUM,
+    HIGH
+}
+
 /**
  * Pure per-network Smart Auto candidate scoring, 24h decay, 3-failure/30-min demotion,
- * and degradation detection for candidate ordering (never includes Tor ahead of non-Tor).
+ * switch hysteresis/cooldown, and degradation detection for candidate ordering
+ * (never includes Tor ahead of non-Tor).
  */
 object SmartAutoScorer {
     const val HALF_LIFE_MS = 24L * 60L * 60L * 1000L
     const val DEMOTION_DURATION_MS = 30L * 60L * 1000L
     const val FAILURES_BEFORE_DEMOTION = 3
+    const val SWITCH_COOLDOWN_MS = 120_000L
+    const val DEFAULT_HYSTERESIS_MARGIN = 120.0
 
     private val TOR_ROUTES = setOf(RouteChain.TOR_ONLY, RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE)
+
+    fun sampleConfidence(sampleCount: Int): SampleConfidence = when {
+        sampleCount >= 5 -> SampleConfidence.HIGH
+        sampleCount >= 2 -> SampleConfidence.MEDIUM
+        else -> SampleConfidence.LOW
+    }
 
     fun buildCandidatePool(
         profile: VpnProfile,
@@ -114,7 +129,11 @@ object SmartAutoScorer {
 
         val connectPenalty = (record.connectTimeMs.coerceIn(0L, 15_000L) / 25.0)
         val latencyPenalty = (record.probeLatencyMs.coerceIn(0, 5_000) / 5.0)
-        val rawQuality = (1000.0 - connectPenalty - latencyPenalty).coerceAtLeast(120.0)
+        val dnsPenalty = (record.dnsLatencyMs.coerceIn(0, 3_000) / 15.0)
+        val stabilityBonus = (record.stabilitySeconds.coerceIn(0L, 1_800L) / 30.0)
+        val confidenceBonus = record.sampleCount.coerceIn(0, 10) * 8.0
+        val rawQuality = (1000.0 - connectPenalty - latencyPenalty - dnsPenalty + stabilityBonus + confidenceBonus)
+            .coerceAtLeast(120.0)
 
         val ageMs = (nowMs - record.lastSuccessMs).coerceAtLeast(0L)
         val decayWeight = if (record.lastSuccessMs > 0L) {
@@ -122,8 +141,31 @@ object SmartAutoScorer {
         } else {
             0.35
         }
-        val failurePenalty = record.consecutiveFailures * 220.0
+        val totalAttempts = record.totalSuccessCount + record.errorCount
+        val errorRatioPenalty = if (totalAttempts >= 2 && record.errorCount > 0) {
+            (record.errorCount.toDouble() / totalAttempts.toDouble()) * 250.0
+        } else {
+            0.0
+        }
+        val failurePenalty = (record.consecutiveFailures * 220.0) + errorRatioPenalty
         return (rawQuality * (0.35 + 0.65 * decayWeight)) - failurePenalty
+    }
+
+    fun shouldSwitchRoute(
+        currentScore: SmartAutoRouteScore?,
+        candidateScore: SmartAutoRouteScore?,
+        nowMs: Long,
+        hysteresisMargin: Double = DEFAULT_HYSTERESIS_MARGIN,
+        cooldownMs: Long = SWITCH_COOLDOWN_MS
+    ): Boolean {
+        if (candidateScore == null || isDemoted(candidateScore, nowMs)) return false
+        if (currentScore == null || isDemoted(currentScore, nowMs)) return true
+        if (currentScore.lastSwitchedAtMs > 0L && (nowMs - currentScore.lastSwitchedAtMs) < cooldownMs) {
+            return false
+        }
+        val currentVal = computeScore(currentScore, nowMs)
+        val candidateVal = computeScore(candidateScore, nowMs)
+        return (candidateVal - currentVal) >= hysteresisMargin
     }
 
     fun rankCandidates(
@@ -210,7 +252,10 @@ object SmartAutoScorer {
         connectTimeMs: Long,
         probeLatencyMs: Int,
         throughputKbps: Int = 0,
-        nowMs: Long
+        nowMs: Long,
+        dnsLatencyMs: Int = 0,
+        stabilitySeconds: Long = 0L,
+        switchedAtMs: Long? = null
     ): List<SmartAutoRouteScore> {
         val prev = existing.firstOrNull { candidate.matches(it) }
         val updated = SmartAutoRouteScore(
@@ -221,8 +266,13 @@ object SmartAutoScorer {
             lastSuccessMs = nowMs,
             connectTimeMs = connectTimeMs.coerceAtLeast(1L),
             probeLatencyMs = probeLatencyMs.coerceAtLeast(1),
+            dnsLatencyMs = if (dnsLatencyMs > 0) dnsLatencyMs else (prev?.dnsLatencyMs ?: 0),
             throughputKbps = throughputKbps.coerceAtLeast(0),
             consecutiveFailures = 0,
+            errorCount = prev?.errorCount ?: 0,
+            totalSuccessCount = (prev?.totalSuccessCount ?: 0) + 1,
+            stabilitySeconds = maxOf(prev?.stabilitySeconds ?: 0L, stabilitySeconds.coerceAtLeast(0L)),
+            lastSwitchedAtMs = switchedAtMs ?: (prev?.lastSwitchedAtMs ?: 0L),
             demotedUntilMs = 0L,
             sampleCount = (prev?.sampleCount ?: 0) + 1
         )
@@ -250,6 +300,7 @@ object SmartAutoScorer {
             tlsFragment = candidate.tlsFragment
         )).copy(
             consecutiveFailures = failures,
+            errorCount = (prev?.errorCount ?: 0) + 1,
             demotedUntilMs = demotedUntil
         )
         return (existing.filterNot { candidate.matches(it) } + updated).take(12)
@@ -269,6 +320,7 @@ object SmartAutoScorer {
             tlsFragment = candidate.tlsFragment
         )).copy(
             consecutiveFailures = failures,
+            errorCount = (prev?.errorCount ?: 0) + 1,
             demotedUntilMs = nowMs + DEMOTION_DURATION_MS
         )
         return (existing.filterNot { candidate.matches(it) } + updated).take(12)

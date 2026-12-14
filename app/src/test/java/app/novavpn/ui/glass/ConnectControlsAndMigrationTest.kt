@@ -73,12 +73,15 @@ class ConnectControlsAndMigrationTest {
     fun `ConnectControlPolicy enables non-busy states and computes drag thresholds`() {
         assertTrue(ConnectControlPolicy.isControlEnabled(VpnState.DISCONNECTED))
         assertTrue(ConnectControlPolicy.isControlEnabled(VpnState.CONNECTED))
+        assertTrue(ConnectControlPolicy.isControlEnabled(VpnState.DEGRADED))
         assertTrue(ConnectControlPolicy.isControlEnabled(VpnState.PAUSED))
         assertTrue(ConnectControlPolicy.isControlEnabled(VpnState.ERROR))
 
         assertFalse(ConnectControlPolicy.isControlEnabled(VpnState.CONNECTING))
+        assertFalse(ConnectControlPolicy.isControlEnabled(VpnState.VALIDATING))
         assertFalse(ConnectControlPolicy.isControlEnabled(VpnState.RECONNECTING))
         assertFalse(ConnectControlPolicy.isControlEnabled(VpnState.RECOVERING))
+        assertFalse(ConnectControlPolicy.isControlEnabled(VpnState.DISCONNECTING))
 
         assertTrue(ConnectControlPolicy.shouldTriggerSlider(dragDeltaPx = 150f, maxOffsetPx = 300f, currentlyActive = false))
         assertFalse(ConnectControlPolicy.shouldTriggerSlider(dragDeltaPx = 50f, maxOffsetPx = 300f, currentlyActive = false))

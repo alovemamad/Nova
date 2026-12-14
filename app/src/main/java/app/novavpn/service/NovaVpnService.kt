@@ -28,6 +28,8 @@ import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.OperatorConfigCatalog
+import app.novavpn.core.net.OperatorDetector
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.AutoHealPolicy
@@ -66,6 +68,7 @@ import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.FirefoxSettings
+import app.novavpn.domain.model.OperatorId
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.SuggestedFixAction
@@ -74,6 +77,7 @@ import app.novavpn.domain.model.TunEngineType
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
 import app.novavpn.domain.routing.GeoDatParser
+import app.novavpn.domain.validation.InputValidators
 import com.example.MainActivity
 import com.example.R
 import kotlinx.serialization.json.Json
@@ -195,6 +199,7 @@ class NovaVpnService : VpnService() {
     private var consistencyJob: Job? = null
     private var dropRecoveryJob: Job? = null
     private var reconnectJob: Job? = null
+    private var autoRestartJob: Job? = null
     private var networkDebounceJob: Job? = null
     private var linkDownDebounceJob: Job? = null
     private var pauseAutoStopJob: Job? = null
@@ -303,7 +308,11 @@ class NovaVpnService : VpnService() {
                     serviceScope.launch {
                         coordinator.stop(DropReason.CORE_EXITED, errorMessage = null, stopService = true)
                     }
-                } else if (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.RECOVERING) {
+                } else if (coordinator.state == VpnState.CONNECTED ||
+                    coordinator.state == VpnState.DEGRADED ||
+                    coordinator.state == VpnState.VALIDATING ||
+                    coordinator.state == VpnState.RECOVERING
+                ) {
                     triggerDropRecovery(DropReason.CORE_EXITED, "core_exit:$binaryName($exitCode)")
                 }
             },
@@ -327,7 +336,11 @@ class NovaVpnService : VpnService() {
                     serviceScope.launch {
                         coordinator.stop(DropReason.CORE_EXITED, errorMessage = null, stopService = true)
                     }
-                } else if (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.RECOVERING) {
+                } else if (coordinator.state == VpnState.CONNECTED ||
+                    coordinator.state == VpnState.DEGRADED ||
+                    coordinator.state == VpnState.VALIDATING ||
+                    coordinator.state == VpnState.RECOVERING
+                ) {
                     LogRepository.w("NovaVpnService", "Fatal tunnel error ($summary); handling drop")
                     serviceScope.launch {
                         runCatching {
@@ -376,6 +389,8 @@ class NovaVpnService : VpnService() {
                 isAutomaticRestartInFlight = false
                 reconnectJob?.cancel()
                 reconnectJob = null
+                autoRestartJob?.cancel()
+                autoRestartJob = null
                 dropRecoveryJob?.cancel()
                 dropRecoveryJob = null
                 serviceScope.launch {
@@ -412,6 +427,8 @@ class NovaVpnService : VpnService() {
                     when {
                         !sessionKindChanged && (
                             coordinator.state == VpnState.CONNECTED ||
+                                coordinator.state == VpnState.DEGRADED ||
+                                coordinator.state == VpnState.VALIDATING ||
                                 coordinator.state == VpnState.RECONNECTING ||
                                 coordinator.state == VpnState.RECOVERING ||
                                 (forceFreshTun && (coordinator.state == VpnState.PAUSED || coordinator.state == VpnState.CONNECTING))
@@ -422,7 +439,8 @@ class NovaVpnService : VpnService() {
                                 forceFreshStart = forceFreshTun
                             )
                         }
-                        coordinator.state != VpnState.CONNECTING -> {
+                        coordinator.state != VpnState.CONNECTING &&
+                            coordinator.state != VpnState.VALIDATING -> {
                             hadBeenConnectedOnce = false
                             tunFailoverTracker.resetSession()
                             coordinator.start(
@@ -436,7 +454,10 @@ class NovaVpnService : VpnService() {
             ACTION_RESTART_TUN_ONLY -> {
                 serviceScope.launch {
                     val settings = ServiceLocator.settingsRepository.getSettings()
-                    if (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.RECOVERING) {
+                    if (coordinator.state == VpnState.CONNECTED ||
+                        coordinator.state == VpnState.DEGRADED ||
+                        coordinator.state == VpnState.RECOVERING
+                    ) {
                         val pref = tunFailoverTracker.effectivePreferenceForSession(
                             settings.tunEnginePreference,
                             SingBoxTunEngine.isAvailable()
@@ -472,6 +493,8 @@ class NovaVpnService : VpnService() {
             ACTION_PAUSE -> {
                 reconnectJob?.cancel()
                 reconnectJob = null
+                autoRestartJob?.cancel()
+                autoRestartJob = null
                 telemetryJob?.cancel()
                 telemetryJob = null
                 singBoxTrafficReader.stop()
@@ -493,6 +516,8 @@ class NovaVpnService : VpnService() {
                             coordinator.resume()
                         }
                     } else if (coordinator.state == VpnState.CONNECTED ||
+                        coordinator.state == VpnState.DEGRADED ||
+                        coordinator.state == VpnState.VALIDATING ||
                         coordinator.state == VpnState.RECONNECTING ||
                         coordinator.state == VpnState.RECOVERING
                     ) {
@@ -513,14 +538,12 @@ class NovaVpnService : VpnService() {
                                     return@launch
                                 }
                             }
-                            if (!isAutomaticRestartInFlight && !coordinator.isUserStopping && !coordinator.isPaused) {
-                                isAutomaticRestartInFlight = true
-                                executeFreshScanReconnect(
-                                    useFreshScan = false,
-                                    keepTunOpen = settings.keepTunOnReconnect,
-                                    forceFreshStart = false
-                                )
-                            }
+                            requestSerializedAutoRestart(
+                                trigger = "ACTION_RECONNECT_NOW",
+                                useFreshScan = false,
+                                keepTunOpen = settings.keepTunOnReconnect,
+                                forceFreshStart = false
+                            )
                         }
                     }
                 }
@@ -834,6 +857,9 @@ class NovaVpnService : VpnService() {
         singBoxTrafficReader.stop()
         reconnectJob?.cancel()
         reconnectJob = null
+        autoRestartJob?.cancel()
+        autoRestartJob = null
+        isAutomaticRestartInFlight = false
         networkDebounceJob?.cancel()
         networkDebounceJob = null
         linkDownDebounceJob?.cancel()
@@ -843,6 +869,62 @@ class NovaVpnService : VpnService() {
         }
         firefoxNetObserver?.stop()
         firefoxNetObserver = null
+    }
+
+    private fun requestSerializedAutoRestart(
+        trigger: String,
+        useFreshScan: Boolean,
+        keepTunOpen: Boolean,
+        forceFreshStart: Boolean,
+        enableStage2Escalation: Boolean = false
+    ) {
+        if (coordinator.isUserStopping || coordinator.isPaused) return
+        if (isAutomaticRestartInFlight && autoRestartJob?.isActive == true) {
+            LogRepository.i("NovaVpnService", "Auto-restart [$trigger] deduplicated (already in flight)")
+            return
+        }
+        isAutomaticRestartInFlight = true
+        val epoch = coordinator.currentStopEpoch()
+        autoRestartJob = serviceScope.launch {
+            try {
+                if (coordinator.isUserStopping || coordinator.isPaused || coordinator.currentStopEpoch() != epoch) {
+                    return@launch
+                }
+                LogRepository.i(
+                    "NovaVpnService",
+                    "Auto-restart [$trigger] starting (freshScan=$useFreshScan, keepTunOpen=$keepTunOpen, freshStart=$forceFreshStart)"
+                )
+                executeFreshScanReconnect(
+                    useFreshScan = useFreshScan,
+                    keepTunOpen = keepTunOpen,
+                    forceFreshStart = forceFreshStart
+                )
+                if (enableStage2Escalation &&
+                    !coordinator.isUserStopping &&
+                    !coordinator.isPaused &&
+                    coordinator.currentStopEpoch() == epoch
+                ) {
+                    delay(20_000L)
+                    if (!coordinator.isUserStopping &&
+                        !coordinator.isPaused &&
+                        coordinator.currentStopEpoch() == epoch &&
+                        coordinator.state != VpnState.CONNECTED
+                    ) {
+                        LogRepository.w(
+                            "Watchdog",
+                            "Auto-restart [$trigger] still unrecovered after stage1 -> stage2 full restart"
+                        )
+                        executeFreshScanReconnect(
+                            useFreshScan = true,
+                            keepTunOpen = false,
+                            forceFreshStart = true
+                        )
+                    }
+                }
+            } finally {
+                isAutomaticRestartInFlight = false
+            }
+        }
     }
 
     private fun createLifecycleOps(): TunnelLifecycleCoordinator.Ops {
@@ -898,6 +980,102 @@ class NovaVpnService : VpnService() {
                     )
                 }
                 updateNotification(getString(R.string.status_connecting), isPaused = false)
+            }
+
+            override suspend fun onValidating(route: RouteChain, tunEngine: TunEngineType) {
+                controller.updateRuntimeStatus {
+                    it.copy(
+                        state = VpnState.VALIDATING,
+                        activeRoute = route,
+                        activeTunEngine = tunEngine,
+                        smartProbeStatus = getString(R.string.status_validating),
+                        tunnelValidationNote = null
+                    )
+                }
+                updateNotification(getString(R.string.status_validating), isPaused = false)
+            }
+
+            override suspend fun validateConnectedTunnel(
+                route: RouteChain,
+                tunEngine: TunEngineType,
+                socksPort: Int,
+                auth: SessionProxyAuth?,
+                isUserStopping: () -> Boolean
+            ): TunnelLifecycleCoordinator.TunnelValidationResult {
+                if (isUserStopping()) {
+                    return TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
+                        reason = DropReason.USER_DISCONNECTED,
+                        errorMessage = "Stopped by user",
+                        suggestedFix = SuggestedFixAction.NONE
+                    )
+                }
+                if (tunInterface == null || !tunManager.isRunning()) {
+                    return TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
+                        reason = DropReason.TUN_START_FAILED,
+                        errorMessage = "TUN interface is not running after startup",
+                        suggestedFix = SuggestedFixAction.SWITCH_TO_HEV_TUN
+                    )
+                }
+                val isSlow = AutoHealPolicy.isSlowRoute(route)
+                val probeTimeout = if (isSlow) 8_000L else 4_500L
+                val probe = ServiceLocator.diagnosticsEngine.verifyRealHttpsConnectivity(
+                    socksPort = socksPort,
+                    auth = auth,
+                    timeoutMs = probeTimeout
+                )
+                if (isUserStopping()) {
+                    return TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
+                        reason = DropReason.USER_DISCONNECTED,
+                        errorMessage = "Stopped by user",
+                        suggestedFix = SuggestedFixAction.NONE
+                    )
+                }
+                return if (probe.isSuccess) {
+                    TunnelLifecycleCoordinator.TunnelValidationResult.Valid(pingMs = probe.getOrNull())
+                } else {
+                    val reason = probe.exceptionOrNull()?.message
+                        ?.let { InputValidators.redactSensitiveForLog(it) }
+                        ?.take(120)
+                        ?: "End-to-end HTTPS probe did not complete"
+                    TunnelLifecycleCoordinator.TunnelValidationResult.Degraded(
+                        reason = reason,
+                        pingMs = null
+                    )
+                }
+            }
+
+            override suspend fun onDegraded(
+                route: RouteChain,
+                tunEngine: TunEngineType,
+                reason: String,
+                pingMs: Int?
+            ) {
+                LogRepository.w("NovaVpnService", "Tunnel entered DEGRADED state ($route/$tunEngine): $reason")
+                controller.updateRuntimeStatus {
+                    it.copy(
+                        state = VpnState.DEGRADED,
+                        activeRoute = route,
+                        activeTunEngine = tunEngine,
+                        tunnelValidationNote = reason,
+                        pingMs = pingMs ?: it.pingMs,
+                        smartProbeStatus = getString(R.string.status_degraded)
+                    )
+                }
+                updateNotification(getString(R.string.status_degraded), isPaused = false)
+            }
+
+            override suspend fun onDisconnecting() {
+                telemetryJob?.cancel()
+                telemetryJob = null
+                controller.updateRuntimeStatus {
+                    it.copy(
+                        state = VpnState.DISCONNECTING,
+                        downSpeedBps = 0L,
+                        upSpeedBps = 0L,
+                        smartProbeStatus = getString(R.string.status_disconnecting)
+                    )
+                }
+                updateNotification(getString(R.string.status_disconnecting), isPaused = false, allowWhileStopping = true)
             }
 
             override suspend fun onRecovering() {
@@ -1285,6 +1463,20 @@ class NovaVpnService : VpnService() {
                 refreshUnderlyingNetworks()
                 val cm = getSystemService(ConnectivityManager::class.java)
                 networkIdentityPolicy.onConnected(PausedNetworkPolicy.capturePhysicalNetworkSnapshot(cm))
+                val operatorInfo = OperatorDetector.detect(applicationContext, settings.manualOperatorOverride)
+                val operatorLabel = OperatorDetector.displayLabel(
+                    operatorId = operatorInfo.operatorId,
+                    detectedCarrier = operatorInfo.carrierName,
+                    isFa = settings.language.name == "FA"
+                )
+                LogRepository.i(
+                    "SessionHeader",
+                    InputValidators.redactSensitiveForLog(
+                        "operator=${operatorInfo.operatorId.name} carrier=${operatorInfo.carrierName.ifBlank { "none" }} " +
+                            "transport=${operatorInfo.transport} route=${route.name} engine=${tunEngine.shortTag()} " +
+                            "mtu=${profile.mtu} ech=off connect_ms=$elapsedMs resumed=$resumed"
+                    )
+                )
 
                 controller.updateSessionProxyAuth(auth)
                 controller.updateRuntimeStatus {
@@ -1299,6 +1491,10 @@ class NovaVpnService : VpnService() {
                         pingMs = pingMs ?: it.pingMs,
                         smartProbeStatus = null,
                         smartAutoDecisionReason = probeMeta?.smartAutoDecisionReason ?: it.smartAutoDecisionReason,
+                        tunnelValidationNote = null,
+                        activeOperator = operatorInfo.operatorId,
+                        activeOperatorName = operatorLabel,
+                        exitCountryVerified = if (resumed) it.exitCountryVerified else false,
                         reconnectAttempt = 0,
                         socksPort = socksPort,
                         httpPort = httpPort,
@@ -1495,6 +1691,10 @@ class NovaVpnService : VpnService() {
                         isFirefoxSession = false,
                         downSpeedBps = 0L,
                         upSpeedBps = 0L,
+                        trafficStatsAvailable = false,
+                        trafficStatsSource = "",
+                        exitCountryVerified = false,
+                        tunnelValidationNote = null,
                         smartProbeStatus = null,
                         waitingForNetwork = false,
                         optimizingConnection = false,
@@ -1538,15 +1738,11 @@ class NovaVpnService : VpnService() {
         val sessionStartRealtime = SystemClock.elapsedRealtime()
 
         telemetryJob = serviceScope.launch {
-            var lastUidRx = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
-            var lastUidTx = TrafficStats.getUidTxBytes(Process.myUid()).coerceAtLeast(0L)
-            val startUidRx = lastUidRx
-            val startUidTx = lastUidTx
-
             var lastHevRx = -1L
             var lastHevTx = -1L
             var totalHevDown = 0L
             var totalHevUp = 0L
+            var totalClashDown = 0L
             var lastProbeRx = 0L
             var lastRxAtMs = SystemClock.elapsedRealtime()
             var tick = 0
@@ -1559,7 +1755,12 @@ class NovaVpnService : VpnService() {
                     val geo = diagnostics.fetchExitIpInfo(socksPort, auth)
                     if (geo != null) {
                         controller.updateRuntimeStatus {
-                            it.copy(exitIp = geo.ip, exitCountryCode = geo.countryCode, exitCity = geo.city)
+                            it.copy(
+                                exitIp = geo.ip,
+                                exitCountryCode = geo.countryCode,
+                                exitCity = geo.city,
+                                exitCountryVerified = !geo.countryCode.isNullOrBlank()
+                            )
                         }
                         break
                     }
@@ -1604,22 +1805,10 @@ class NovaVpnService : VpnService() {
                     totalDown = totalHevDown
                     totalUp = totalHevUp
                 } else {
-                    val nowRx = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
-                    val nowTx = TrafficStats.getUidTxBytes(Process.myUid()).coerceAtLeast(0L)
-                    downBps = (nowRx - lastUidRx).coerceAtLeast(0L)
-                    upBps = (nowTx - lastUidTx).coerceAtLeast(0L)
-                    lastUidRx = nowRx
-                    lastUidTx = nowTx
-                    totalDown = (nowRx - startUidRx).coerceAtLeast(0L)
-                    totalUp = (nowTx - startUidTx).coerceAtLeast(0L)
-                    lastSessionUidDownBytes = maxOf(
-                        lastSessionUidDownBytes,
-                        if (sessionUidBaselineCaptured) (nowRx - sessionStartUidRxBytes).coerceAtLeast(0L) else totalDown
-                    )
-                    lastSessionUidUpBytes = maxOf(
-                        lastSessionUidUpBytes,
-                        if (sessionUidBaselineCaptured) (nowTx - sessionStartUidTxBytes).coerceAtLeast(0L) else totalUp
-                    )
+                    downBps = 0L
+                    upBps = 0L
+                    totalDown = 0L
+                    totalUp = 0L
                 }
 
                 val readerSnap = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
@@ -1627,13 +1816,65 @@ class NovaVpnService : VpnService() {
                 } else {
                     null
                 }
-                val displayDownBps = readerSnap?.downBps ?: downBps
-                val displayUpBps = readerSnap?.upBps ?: upBps
-                val displayTotalDown = readerSnap?.totalDown ?: totalDown
-                val displayTotalUp = readerSnap?.totalUp ?: totalUp
+                val clashCfg = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
+                    tunManager.getSingBoxClashApiConfig()
+                } else {
+                    null
+                }
+                val coreSample = tunnelHealthSampler.sample(
+                    clashPort = clashCfg?.port,
+                    clashSecret = clashCfg?.secret,
+                    preferredDownBps = readerSnap?.downBps ?: if (hevStats != null) downBps else null,
+                    preferDirectStatsAvailable = hevStats != null || readerSnap != null
+                )
+                val coreProxyRx = coreSample.coreRxBytesPerSec
+                if (coreSample.source == "clash_connections" && coreProxyRx > 0L) {
+                    totalClashDown += coreProxyRx
+                }
 
-                latestDownBps = maxOf(downBps, displayDownBps)
-                latestTotalDown = maxOf(totalDown, displayTotalDown)
+                val displayDownBps: Long
+                val displayUpBps: Long
+                val displayTotalDown: Long
+                val displayTotalUp: Long
+                val statsSource: String
+                val statsAvailable: Boolean
+                when {
+                    hevStats != null -> {
+                        displayDownBps = downBps
+                        displayUpBps = upBps
+                        displayTotalDown = totalDown
+                        displayTotalUp = totalUp
+                        statsSource = "hev_tun_jni"
+                        statsAvailable = true
+                    }
+                    readerSnap != null -> {
+                        displayDownBps = readerSnap.downBps
+                        displayUpBps = readerSnap.upBps
+                        displayTotalDown = readerSnap.totalDown
+                        displayTotalUp = readerSnap.totalUp
+                        statsSource = "singbox_traffic"
+                        statsAvailable = true
+                    }
+                    coreSample.source == "clash_connections" -> {
+                        displayDownBps = coreProxyRx
+                        displayUpBps = 0L
+                        displayTotalDown = totalClashDown
+                        displayTotalUp = 0L
+                        statsSource = "clash_connections"
+                        statsAvailable = true
+                    }
+                    else -> {
+                        displayDownBps = 0L
+                        displayUpBps = 0L
+                        displayTotalDown = 0L
+                        displayTotalUp = 0L
+                        statsSource = "unavailable"
+                        statsAvailable = false
+                    }
+                }
+
+                latestDownBps = maxOf(displayDownBps, coreProxyRx)
+                latestTotalDown = displayTotalDown
                 if (latestDownBps > 0L) {
                     lastRxAtMs = now
                     latestRxAtMs = now
@@ -1642,20 +1883,19 @@ class NovaVpnService : VpnService() {
                 val uptime = sessionDurationTracker.currentUptimeSeconds()
                 val isScreenOn = powerManager?.isInteractive != false
                 val sessionAgeMs = now - sessionStartRealtime
+                val currentSettings = ServiceLocator.settingsRepository.getSettings()
+                val sensitivity = currentSettings.autoHealSensitivity
                 val probeTimeoutMs = AutoHealPolicy.monitorProbeTimeoutMs(resolvedRoute, sessionAgeMs)
                 val aliveWindowMs = AutoHealPolicy.monitorAliveWindowMs(resolvedRoute, sessionAgeMs)
-                val failureThreshold = AutoHealPolicy.monitorFailureThreshold(resolvedRoute, profile.pingFailureLimit, sessionAgeMs)
-                val effectiveIntervalSec = ((AutoHealPolicy.monitorProbeIntervalMs(isScreenOn)) / 1000L)
+                val failureThreshold = AutoHealPolicy.monitorFailureThreshold(
+                    route = resolvedRoute,
+                    profileFailureLimit = profile.pingFailureLimit,
+                    sessionAgeMs = sessionAgeMs,
+                    sensitivity = sensitivity
+                )
+                val effectiveIntervalSec = (AutoHealPolicy.monitorProbeIntervalMs(isScreenOn, sensitivity) / 1000L)
                     .toInt()
                     .coerceIn(1, 120)
-
-                val clashCfg = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) tunManager.getSingBoxClashApiConfig() else null
-                val coreSample = tunnelHealthSampler.sample(clashCfg?.port, clashCfg?.secret, downBps)
-                val coreProxyRx = coreSample.coreRxBytesPerSec
-                if (coreProxyRx > 0L) {
-                    lastRxAtMs = now
-                    latestRxAtMs = now
-                }
 
                 if (isScreenOn || tick % 5 == 0) {
                     controller.pushSpeedSample(displayDownBps, displayUpBps)
@@ -1665,18 +1905,23 @@ class NovaVpnService : VpnService() {
                             downSpeedBps = displayDownBps,
                             upSpeedBps = displayUpBps,
                             sessionDownBytes = displayTotalDown,
-                            sessionUpBytes = displayTotalUp
+                            sessionUpBytes = displayTotalUp,
+                            trafficStatsAvailable = statsAvailable,
+                            trafficStatsSource = statsSource
                         )
                     }
                 }
 
                 if (tick % 4 == 0 && isScreenOn) {
-                    val speedSummary = "↓ ${formatCompactRate(displayDownBps)} · ↑ ${formatCompactRate(displayUpBps)}"
+                    val speedSummary = if (statsAvailable) {
+                        "↓ ${formatCompactRate(displayDownBps)} · ↑ ${formatCompactRate(displayUpBps)}"
+                    } else {
+                        getString(R.string.status_connected)
+                    }
                     updateNotification(speedSummary, isPaused = false)
                 }
 
                 val isFxSession = activeSessionIsFirefox || RouteChain.isFirefoxRoute(resolvedRoute)
-                val currentSettings = ServiceLocator.settingsRepository.getSettings()
                 if (!isFxSession && zeroRxSafetyNet.evaluate(
                         nowElapsedMs = now,
                         isNormalConnected = coordinator.state == VpnState.CONNECTED &&
@@ -1685,21 +1930,17 @@ class NovaVpnService : VpnService() {
                             !isAutomaticRestartInFlight &&
                             !physicalLinkTracker.isCurrentlyDown,
                         physicalHealthy = hasHealthyValidatedPhysicalNetworkNow(),
-                        rxBps = displayDownBps
+                        rxBps = if (statsAvailable) displayDownBps else -1L
                     )
                 ) {
                     LogRepository.w("NetEvent", "Zero-RX safety net triggered (25s rx=0 with healthy network); quick-reconnecting")
-                    isAutomaticRestartInFlight = true
                     refreshUnderlyingNetworks()
-                    serviceScope.launch {
-                        if (!coordinator.isUserStopping && !coordinator.isPaused) {
-                            executeFreshScanReconnect(
-                                useFreshScan = false,
-                                keepTunOpen = currentSettings.keepTunOnReconnect,
-                                forceFreshStart = false
-                            )
-                        }
-                    }
+                    requestSerializedAutoRestart(
+                        trigger = "zero_rx_safety_net",
+                        useFreshScan = false,
+                        keepTunOpen = currentSettings.keepTunOnReconnect,
+                        forceFreshStart = false
+                    )
                     break
                 }
                 if (isFxSession && (tick == 8 || tick % 60 == 0)) {
@@ -1760,17 +2001,13 @@ class NovaVpnService : VpnService() {
                                     LogRepository.i("FirefoxStuck", "fxcore soft /retry succeeded; keeping session alive")
                                     return@launch
                                 }
-                                isAutomaticRestartInFlight = true
                                 telemetryJob?.cancel()
-                                serviceScope.launch {
-                                    if (!coordinator.isUserStopping && !coordinator.isPaused) {
-                                        executeFreshScanReconnect(
-                                            useFreshScan = false,
-                                            keepTunOpen = currentSettings.keepTunOnReconnect,
-                                            forceFreshStart = false
-                                        )
-                                    }
-                                }
+                                requestSerializedAutoRestart(
+                                    trigger = "fx_stuck_once",
+                                    useFreshScan = false,
+                                    keepTunOpen = currentSettings.keepTunOnReconnect,
+                                    forceFreshStart = false
+                                )
                             }
                             is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
                                 LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#2); attempting /proxy/restart before fresh chain restart")
@@ -1781,31 +2018,23 @@ class NovaVpnService : VpnService() {
                                     LogRepository.i("FirefoxStuck", "fxcore soft /proxy/restart succeeded; keeping session alive")
                                     return@launch
                                 }
-                                isAutomaticRestartInFlight = true
                                 telemetryJob?.cancel()
-                                serviceScope.launch {
-                                    if (!coordinator.isUserStopping && !coordinator.isPaused) {
-                                        executeFreshScanReconnect(
-                                            useFreshScan = false,
-                                            keepTunOpen = false,
-                                            forceFreshStart = true
-                                        )
-                                    }
-                                }
+                                requestSerializedAutoRestart(
+                                    trigger = "fx_stuck_fresh",
+                                    useFreshScan = false,
+                                    keepTunOpen = false,
+                                    forceFreshStart = true
+                                )
                             }
                             is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
                                 LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#3+); rotating chain/upstream")
-                                isAutomaticRestartInFlight = true
                                 telemetryJob?.cancel()
-                                serviceScope.launch {
-                                    if (!coordinator.isUserStopping && !coordinator.isPaused) {
-                                        executeFreshScanReconnect(
-                                            useFreshScan = true,
-                                            keepTunOpen = false,
-                                            forceFreshStart = true
-                                        )
-                                    }
-                                }
+                                requestSerializedAutoRestart(
+                                    trigger = "fx_stuck_rotate",
+                                    useFreshScan = true,
+                                    keepTunOpen = false,
+                                    forceFreshStart = true
+                                )
                             }
                             is FirefoxStuckAction.BACKOFF_WAIT -> {
                                 LogRepository.i("FirefoxStuck", "Firefox stuck backoff wait in progress")
@@ -1834,7 +2063,7 @@ class NovaVpnService : VpnService() {
                     }
                 } else if (!isFxSession &&
                     currentSettings.autoHealEnabled &&
-                    coordinator.state == VpnState.CONNECTED &&
+                    (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.DEGRADED) &&
                     tick % effectiveIntervalSec == 0 &&
                     hasPhysicalNetworkNow() &&
                     !physicalLinkTracker.isCurrentlyDown &&
@@ -1842,7 +2071,10 @@ class NovaVpnService : VpnService() {
                 ) {
                     pingProbeJob = launch {
                         val result = diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs)
-                        if (coordinator.isPaused || coordinator.isUserStopping || coordinator.state != VpnState.CONNECTED) {
+                        if (coordinator.isPaused ||
+                            coordinator.isUserStopping ||
+                            (coordinator.state != VpnState.CONNECTED && coordinator.state != VpnState.DEGRADED)
+                        ) {
                             return@launch
                         }
                         val nowAfterProbe = SystemClock.elapsedRealtime()
@@ -1862,65 +2094,32 @@ class NovaVpnService : VpnService() {
                         if (result.isSuccess) {
                             consecutiveProbeFailures = 0
                             reconnectMachine.onPingSucceeded()
-                            controller.updateRuntimeStatus { it.copy(pingMs = latency) }
+                            controller.updateRuntimeStatus { it.copy(pingMs = latency, tunnelValidationNote = null) }
                             deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
+                            if (coordinator.state == VpnState.DEGRADED) {
+                                serviceScope.launch {
+                                    coordinator.promoteDegradedToConnected(tunEngine, latency)
+                                }
+                            }
                         } else if (rxGrew) {
                             consecutiveProbeFailures = 0
                             reconnectMachine.onPingSucceeded()
                             controller.updateRuntimeStatus { it.copy(pingMs = null) }
                             deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
-                        } else {
-                            consecutiveProbeFailures++
-                        }
-
-                        val deadStall = StallDetector.shouldTriggerStall(nowAfterProbe, latestRxAtMs, consecutiveProbeFailures, coreSample.isCoreProxyRx) ||
-                            (consecutiveProbeFailures >= failureThreshold)
-
-                        if (deadStall) {
-                            if (!deadTunnelRecoveryTracker.canRecover(nowAfterProbe)) {
-                                LogRepository.w("Watchdog", "Watchdog: dead tunnel detected but recovery rate-limited / on cooldown")
-                                return@launch
-                            }
-                            if (coordinator.isUserStopping || coordinator.isPaused || isAutomaticRestartInFlight) {
-                                return@launch
-                            }
-                            deadTunnelRecoveryTracker.recordRecovery(nowAfterProbe)
-                            isAutomaticRestartInFlight = true
-                            telemetryJob?.cancel()
-
-                            LogRepository.w(
-                                "Watchdog",
-                                "Watchdog: dead tunnel (probeFail=$consecutiveProbeFailures, coreRx=${formatCompactRate(coreProxyRx)}/12s, physical=validated) -> stage1 soft restart"
-                            )
-
-                            serviceScope.launch {
-                                if (!coordinator.isUserStopping && !coordinator.isPaused) {
-                                    // Stage 1: soft restart keeping TUN open
-                                    executeFreshScanReconnect(
-                                        useFreshScan = false,
-                                        keepTunOpen = true,
-                                        forceFreshStart = false
-                                    )
-                                    // Stage 2 check after 20s if still dead
-                                    delay(20_000L)
-                                    if (!coordinator.isUserStopping && !coordinator.isPaused && coordinator.state != VpnState.CONNECTED) {
-                                        LogRepository.w("Watchdog", "Watchdog: dead tunnel still unrecovered after stage1 -> stage2 full restart with fresh scan")
-                                        executeFreshScanReconnect(
-                                            useFreshScan = true,
-                                            keepTunOpen = false,
-                                            forceFreshStart = true
-                                        )
-                                    }
+                            if (coordinator.state == VpnState.DEGRADED) {
+                                serviceScope.launch {
+                                    coordinator.promoteDegradedToConnected(tunEngine, null)
                                 }
                             }
-                            return@launch
+                        } else {
+                            consecutiveProbeFailures++
                         }
 
                         val decision = autoHealPolicy.onProbeResult(
                             success = result.isSuccess,
                             latencyMs = latency,
                             enabled = true,
-                            connectInProgress = coordinator.state != VpnState.CONNECTED,
+                            connectInProgress = false,
                             isPaused = coordinator.isPaused,
                             isScreenOn = isScreenOn,
                             failureLimit = failureThreshold,
@@ -1929,34 +2128,43 @@ class NovaVpnService : VpnService() {
                             sessionAgeMs = sessionAgeMs,
                             route = resolvedRoute
                         )
-                        if (decision.trigger == WatchdogTrigger.RECOVER_DEAD) {
+                        val deadStall = StallDetector.shouldTriggerStall(
+                            nowMs = nowAfterProbe,
+                            lastCoreProxyRxAtMs = latestRxAtMs,
+                            consecutiveProbeFailures = consecutiveProbeFailures,
+                            isCoreProxyRxValid = coreSample.isCoreProxyRx
+                        ) || decision.trigger == WatchdogTrigger.RECOVER_DEAD
+
+                        if (!result.isSuccess && !rxGrew && !deadStall && coordinator.state == VpnState.CONNECTED) {
+                            val failReason = result.exceptionOrNull()?.message
+                                ?.let { InputValidators.redactSensitiveForLog(it) }
+                                ?.take(120)
+                                ?: "Live connectivity probe timed out"
+                            serviceScope.launch {
+                                coordinator.enterDegraded(tunEngine, failReason, null)
+                            }
+                        } else if (deadStall) {
                             if (!deadTunnelRecoveryTracker.canRecover(nowAfterProbe)) {
+                                LogRepository.w("Watchdog", "Watchdog: dead tunnel detected but recovery rate-limited / on cooldown")
+                                return@launch
+                            }
+                            if (coordinator.isUserStopping || coordinator.isPaused || isAutomaticRestartInFlight) {
                                 return@launch
                             }
                             deadTunnelRecoveryTracker.recordRecovery(nowAfterProbe)
-                            isAutomaticRestartInFlight = true
                             LogRepository.w(
                                 "Watchdog",
-                                "Watchdog: dead tunnel (probeFail=$consecutiveProbeFailures, coreRx=${formatCompactRate(coreProxyRx)}/12s, physical=validated) -> stage1 soft restart"
+                                "Watchdog: dead tunnel (probeFail=$consecutiveProbeFailures, coreRx=${formatCompactRate(coreProxyRx)}, physical=validated) -> stage1 soft restart"
                             )
                             telemetryJob?.cancel()
-                            serviceScope.launch {
-                                if (!coordinator.isUserStopping && !coordinator.isPaused) {
-                                    executeFreshScanReconnect(
-                                        useFreshScan = false,
-                                        keepTunOpen = true,
-                                        forceFreshStart = false
-                                    )
-                                    delay(20_000L)
-                                    if (!coordinator.isUserStopping && !coordinator.isPaused && coordinator.state != VpnState.CONNECTED) {
-                                        executeFreshScanReconnect(
-                                            useFreshScan = true,
-                                            keepTunOpen = false,
-                                            forceFreshStart = true
-                                        )
-                                    }
-                                }
-                            }
+                            requestSerializedAutoRestart(
+                                trigger = "watchdog_dead_tunnel",
+                                useFreshScan = false,
+                                keepTunOpen = true,
+                                forceFreshStart = false,
+                                enableStage2Escalation = true
+                            )
+                            return@launch
                         }
                     }
                 }
@@ -1977,87 +2185,97 @@ class NovaVpnService : VpnService() {
         telemetryJob = null
         singBoxTrafficReader.stop()
         isAutomaticRestartInFlight = true
+        try {
+            val controller = ServiceLocator.vpnController
+            val settings = ServiceLocator.settingsRepository.getSettings()
+            val profile = activeSessionProfile ?: ServiceLocator.settingsRepository.getActiveProfile()
+            val activeRoute = currentConnectedRoute ?: profile.routeChain
 
-        val controller = ServiceLocator.vpnController
-        val settings = ServiceLocator.settingsRepository.getSettings()
-        val profile = activeSessionProfile ?: ServiceLocator.settingsRepository.getActiveProfile()
-        val activeRoute = currentConnectedRoute ?: profile.routeChain
-
-        if (!activeSessionIsFirefox) {
-            val linkHealthyForFailureAccounting = hasPhysicalNetworkNow() && !physicalLinkTracker.isCurrentlyDown
-            val usesLadder = MasqueFallbackLadder.usesMasqueLadder(activeRoute, profile.aetherProtocol)
-            if (!linkHealthyForFailureAccounting) {
-                LogRepository.i("NetEvent", "Skipping failure accounting during LinkDown ($summary)")
-            } else if (nextAttemptSpecOverride == null && usesLadder) {
-                val networkOpKey = ConnectivityHelper.currentNetworkOperatorKey(applicationContext)
-                val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(applicationContext)
-                val currentAttempt = activeSessionAttemptSpec
-                runCatching {
-                    ServiceLocator.settingsRepository.updateSettings { s ->
-                        s.copy(
-                            learnedMasqueCombos = LearnedComboPolicy.recordFailure(
-                                existing = s.learnedMasqueCombos,
-                                networkOperatorKey = networkOpKey,
-                                failedSpec = currentAttempt
+            if (!activeSessionIsFirefox) {
+                val linkHealthyForFailureAccounting = hasPhysicalNetworkNow() && !physicalLinkTracker.isCurrentlyDown
+                val usesLadder = MasqueFallbackLadder.usesMasqueLadder(activeRoute, profile.aetherProtocol)
+                if (!linkHealthyForFailureAccounting) {
+                    LogRepository.i("NetEvent", "Skipping failure accounting during LinkDown ($summary)")
+                } else if (nextAttemptSpecOverride == null && usesLadder) {
+                    val networkOpKey = ConnectivityHelper.currentNetworkOperatorKey(
+                        applicationContext,
+                        settings.manualOperatorOverride
+                    )
+                    val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(applicationContext)
+                    val currentAttempt = activeSessionAttemptSpec
+                    runCatching {
+                        ServiceLocator.settingsRepository.updateSettings { s ->
+                            s.copy(
+                                learnedMasqueCombos = LearnedComboPolicy.recordFailure(
+                                    existing = s.learnedMasqueCombos,
+                                    networkOperatorKey = networkOpKey,
+                                    failedSpec = currentAttempt
+                                )
                             )
-                        )
+                        }
                     }
-                }
-                val nextSpec = MasqueFallbackLadder.nextOnDropOrStall(
-                    current = currentAttempt,
-                    profile = profile.copy(routeChain = activeRoute),
-                    fallbackList = settings.sniFallbackList,
-                    hasGlobalIpv6 = hasGlobalIpv6
-                )
-                nextAttemptSpecOverride = nextSpec
-                if (profile.routeChain != RouteChain.SMART_AUTO) {
-                    sessionMasqueOverH2Override = nextSpec.masqueOverH2
-                }
-                LogRepository.i(
-                    "NovaVpnService",
-                    "Link dropped ($summary) -> next: sni=${nextSpec.sni.ifEmpty { "default" }} carrier=${nextSpec.carrierTag(profile.aetherProtocol, activeRoute)} ip=${nextSpec.ipVersion.logTag}"
-                )
-            } else if (nextAttemptSpecOverride == null) {
-                val currentH2 = sessionMasqueOverH2Override ?: profile.masqueOverH2
-                val nextH2 = DropCarrierPolicy.nextMasqueOverH2OnDrop(
-                    currentMasqueOverH2 = currentH2,
-                    protocol = profile.aetherProtocol,
-                    route = activeRoute
-                )
-                if (nextH2 != null && profile.routeChain != RouteChain.SMART_AUTO) {
-                    sessionMasqueOverH2Override = nextH2
+                    val mergedFallback = OperatorConfigCatalog.mergeSniFallbackForOperator(
+                        operatorId = settings.manualOperatorOverride,
+                        userFallbackList = settings.sniFallbackList
+                    )
+                    val nextSpec = MasqueFallbackLadder.nextOnDropOrStall(
+                        current = currentAttempt,
+                        profile = profile.copy(routeChain = activeRoute),
+                        fallbackList = mergedFallback,
+                        hasGlobalIpv6 = hasGlobalIpv6
+                    )
+                    nextAttemptSpecOverride = nextSpec
+                    if (profile.routeChain != RouteChain.SMART_AUTO) {
+                        sessionMasqueOverH2Override = nextSpec.masqueOverH2
+                    }
                     LogRepository.i(
                         "NovaVpnService",
-                        if (nextH2) "Link dropped. Trying H2 on the next attempt" else "Link dropped. Trying H3 on the next attempt"
+                        "Link dropped ($summary) -> next: sni=${nextSpec.sni.ifEmpty { "default" }} carrier=${nextSpec.carrierTag(profile.aetherProtocol, activeRoute)} ip=${nextSpec.ipVersion.logTag}"
                     )
-                } else {
-                    LogRepository.w("NovaVpnService", "Tunnel dropped ($summary); reconnecting (freshAfterDrop=${settings.freshAfterDrop})")
+                } else if (nextAttemptSpecOverride == null) {
+                    val currentH2 = sessionMasqueOverH2Override ?: profile.masqueOverH2
+                    val nextH2 = DropCarrierPolicy.nextMasqueOverH2OnDrop(
+                        currentMasqueOverH2 = currentH2,
+                        protocol = profile.aetherProtocol,
+                        route = activeRoute
+                    )
+                    if (nextH2 != null && profile.routeChain != RouteChain.SMART_AUTO) {
+                        sessionMasqueOverH2Override = nextH2
+                        LogRepository.i(
+                            "NovaVpnService",
+                            if (nextH2) "Link dropped. Trying H2 on the next attempt" else "Link dropped. Trying H3 on the next attempt"
+                        )
+                    } else {
+                        LogRepository.w("NovaVpnService", "Tunnel dropped ($summary); reconnecting (freshAfterDrop=${settings.freshAfterDrop})")
+                    }
                 }
+            } else {
+                LogRepository.w("NovaVpnService", "Firefox tunnel dropped ($summary); reconnecting")
             }
-        } else {
-            LogRepository.w("NovaVpnService", "Firefox tunnel dropped ($summary); reconnecting")
-        }
 
-        val updatedDecisions = autoHealPolicy.recordDecision(summary, "drop_reconnect", "reconnecting")
-        controller.updateRuntimeStatus {
-            it.copy(
-                state = VpnState.RECONNECTING,
-                lastDropReason = reason,
-                optimizingConnection = false,
-                autoHealDecisions = updatedDecisions
+            val updatedDecisions = autoHealPolicy.recordDecision(summary, "drop_reconnect", "reconnecting")
+            controller.updateRuntimeStatus {
+                it.copy(
+                    state = VpnState.RECONNECTING,
+                    lastDropReason = reason,
+                    optimizingConnection = false,
+                    autoHealDecisions = updatedDecisions
+                )
+            }
+
+            if (!hasPhysicalNetworkNow()) {
+                waitUntilPhysicalNetworkAvailable()
+            }
+            if (coordinator.isUserStopping || coordinator.isPaused) return@withLock
+
+            executeFreshScanReconnect(
+                useFreshScan = settings.freshAfterDrop,
+                keepTunOpen = settings.keepTunOnReconnect,
+                forceFreshStart = false
             )
+        } finally {
+            isAutomaticRestartInFlight = false
         }
-
-        if (!hasPhysicalNetworkNow()) {
-            waitUntilPhysicalNetworkAvailable()
-        }
-        if (coordinator.isUserStopping || coordinator.isPaused) return@withLock
-
-        executeFreshScanReconnect(
-            useFreshScan = settings.freshAfterDrop,
-            keepTunOpen = settings.keepTunOnReconnect,
-            forceFreshStart = false
-        )
     }
 
     private fun signalPhysicalNetworkAvailable() {
@@ -2500,7 +2718,7 @@ class NovaVpnService : VpnService() {
                     return false
                 }
                 val st = coordinator.state
-                if (st != VpnState.CONNECTED && st != VpnState.RECONNECTING && st != VpnState.RECOVERING) {
+                if (st != VpnState.CONNECTED && st != VpnState.DEGRADED && st != VpnState.RECONNECTING && st != VpnState.RECOVERING) {
                     return false
                 }
                 refreshUnderlyingNetworks(network)
@@ -2509,25 +2727,22 @@ class NovaVpnService : VpnService() {
                 if (action !is NetworkIdentityAction.TriggerReconnect) {
                     return false
                 }
-                if (isAutomaticRestartInFlight) {
+                if (isAutomaticRestartInFlight && autoRestartJob?.isActive == true) {
                     LogRepository.i("NetEvent", "LinkRecovered ignored duplicate restart (already in flight)")
                     return true
                 }
-                isAutomaticRestartInFlight = true
                 reconnectJob?.cancel()
                 reconnectJob = null
                 dropRecoveryJob?.cancel()
                 dropRecoveryJob = null
                 networkDebounceJob?.cancel()
                 networkDebounceJob = serviceScope.launch {
-                    if (coordinator.isUserStopping || coordinator.isPaused) {
-                        isAutomaticRestartInFlight = false
-                        return@launch
-                    }
+                    if (coordinator.isUserStopping || coordinator.isPaused) return@launch
                     LogRepository.i("NetEvent", "LinkRecovered reconnect started (${action.reason})")
                     ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                     val settings = ServiceLocator.settingsRepository.getSettings()
-                    executeFreshScanReconnect(
+                    requestSerializedAutoRestart(
+                        trigger = "link_recovered",
                         useFreshScan = false,
                         keepTunOpen = settings.keepTunOnReconnect,
                         forceFreshStart = false
@@ -2615,12 +2830,10 @@ class NovaVpnService : VpnService() {
                             refreshUnderlyingNetworks()
                             ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                             val st = coordinator.state
-                            if (!isAutomaticRestartInFlight &&
-                                (st == VpnState.CONNECTED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING)
-                            ) {
-                                isAutomaticRestartInFlight = true
+                            if (st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
                                 val settings = ServiceLocator.settingsRepository.getSettings()
-                                executeFreshScanReconnect(
+                                requestSerializedAutoRestart(
+                                    trigger = "identity_confirmed",
                                     useFreshScan = false,
                                     keepTunOpen = settings.keepTunOnReconnect,
                                     forceFreshStart = false
@@ -2639,12 +2852,10 @@ class NovaVpnService : VpnService() {
                     refreshUnderlyingNetworks(network)
                     ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                     val st = coordinator.state
-                    if (!isAutomaticRestartInFlight &&
-                        (st == VpnState.CONNECTED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING)
-                    ) {
-                        isAutomaticRestartInFlight = true
+                    if (st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
                         val settings = ServiceLocator.settingsRepository.getSettings()
-                        executeFreshScanReconnect(
+                        requestSerializedAutoRestart(
+                            trigger = "identity_trigger_reconnect",
                             useFreshScan = false,
                             keepTunOpen = settings.keepTunOnReconnect,
                             forceFreshStart = false
@@ -2740,7 +2951,7 @@ class NovaVpnService : VpnService() {
             return
         }
         val st = coordinator.state
-        if (st != VpnState.CONNECTED && st != VpnState.RECONNECTING && st != VpnState.RECOVERING) {
+        if (st != VpnState.CONNECTED && st != VpnState.DEGRADED && st != VpnState.RECONNECTING && st != VpnState.RECOVERING) {
             LogRepository.i("FirefoxNet", "Firefox physical network change ignored because state=${st.name}, network=$currentKey")
             return
         }
@@ -2772,14 +2983,12 @@ class NovaVpnService : VpnService() {
                 }
             }
             LogRepository.i("FirefoxNet", "Firefox viaAether network change: SOCKS probe passed=$probeOk, reconnect failed or skipped -> chain restart (chain restart)")
-            if (!isAutomaticRestartInFlight) {
-                isAutomaticRestartInFlight = true
-                executeFreshScanReconnect(
-                    useFreshScan = false,
-                    keepTunOpen = settings.keepTunOnReconnect,
-                    forceFreshStart = false
-                )
-            }
+            requestSerializedAutoRestart(
+                trigger = "firefox_via_aether_net_change",
+                useFreshScan = false,
+                keepTunOpen = settings.keepTunOnReconnect,
+                forceFreshStart = false
+            )
         } else {
             val reconnected = runCatching {
                 Fx.session?.reconnect()?.ok == true || Fx.session?.retryProxy()?.ok == true
@@ -2789,14 +2998,12 @@ class NovaVpnService : VpnService() {
                 return
             }
             LogRepository.i("FirefoxNet", "Firefox Direct reconnect failed -> chain restart (chain restart)")
-            if (!isAutomaticRestartInFlight) {
-                isAutomaticRestartInFlight = true
-                executeFreshScanReconnect(
-                    useFreshScan = false,
-                    keepTunOpen = settings.keepTunOnReconnect,
-                    forceFreshStart = false
-                )
-            }
+            requestSerializedAutoRestart(
+                trigger = "firefox_direct_net_change",
+                useFreshScan = false,
+                keepTunOpen = settings.keepTunOnReconnect,
+                forceFreshStart = false
+            )
         }
     }
 

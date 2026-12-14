@@ -233,8 +233,11 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             if (prev != curr) {
                 previousVpnState = curr
                 val wasActive = prev == VpnState.CONNECTED ||
+                    prev == VpnState.DEGRADED ||
                     prev == VpnState.CONNECTING ||
+                    prev == VpnState.VALIDATING ||
                     prev == VpnState.RECONNECTING ||
+                    prev == VpnState.RECOVERING ||
                     prev == VpnState.PAUSED
                 if (wasActive && curr == VpnState.DISCONNECTED) {
                     Toast.makeText(
@@ -608,6 +611,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onDisconnectCompletely = { viewModel.disconnectCompletely() },
                                                         onSelectProfileClick = { navigateTo(NovaDestination.Profiles) },
                                                         onSelectCountryAndConnect = handleSelectCountryAndConnect,
+                                                        onSelectOperatorOverride = { op -> viewModel.setManualOperatorOverride(op) },
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {
                                                                 SuggestedFixAction.GRANT_VPN_PERMISSION -> handleConnectOrFix()
@@ -748,6 +752,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onRetryInstallUpdate = { viewModel.retryInstallDownloadedApk() },
                                                         onOpenVpnSettings = { viewModel.openVpnSystemSettings() },
                                                         onOpenBatterySettings = handleRequestBatteryExemption,
+                                                        onVerifyBatteryOptimization = { viewModel.verifyBatteryOptimizationStatus() },
+                                                        onOpenXiaomiAutoStart = { viewModel.openXiaomiAutoStartSettings() },
                                                         onDismissTvBuildHint = { viewModel.dismissTvBuildHint() },
                                                         onClearGeoError = { viewModel.clearGeoActionError() },
                                                         onAddGeoFromUri = { uri -> viewModel.addGeoResourceFromUri(uri) },

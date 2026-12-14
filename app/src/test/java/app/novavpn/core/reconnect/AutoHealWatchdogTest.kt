@@ -250,4 +250,58 @@ class AutoHealWatchdogTest {
         now += 25_000L
         assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
     }
+
+    @Test
+    fun `AutoHealSensitivity configures intervals and consecutive failure thresholds distinctly`() {
+        assertEquals(
+            8_000L,
+            AutoHealPolicy.monitorProbeIntervalMs(isScreenOn = false, sensitivity = AutoHealSensitivity.AGGRESSIVE)
+        )
+        assertEquals(
+            12_000L,
+            AutoHealPolicy.monitorProbeIntervalMs(isScreenOn = true, sensitivity = AutoHealSensitivity.BATTERY_SAVER)
+        )
+        assertEquals(
+            25_000L,
+            AutoHealPolicy.monitorProbeIntervalMs(isScreenOn = false, sensitivity = AutoHealSensitivity.BATTERY_SAVER)
+        )
+        assertEquals(
+            4,
+            AutoHealPolicy.monitorFailureThreshold(
+                route = RouteChain.AETHER,
+                profileFailureLimit = 2,
+                sessionAgeMs = 120_000L,
+                sensitivity = AutoHealSensitivity.BATTERY_SAVER
+            )
+        )
+
+        var now = 200_000L
+        val batteryPolicy = AutoHealPolicy(nowMs = { now })
+        repeat(3) {
+            assertEquals(
+                WatchdogTrigger.NONE,
+                batteryPolicy.onProbeResult(
+                    success = false,
+                    latencyMs = null,
+                    enabled = true,
+                    connectInProgress = false,
+                    isPaused = false,
+                    isScreenOn = true,
+                    sessionAgeMs = 120_000L,
+                    sensitivity = AutoHealSensitivity.BATTERY_SAVER
+                ).trigger
+            )
+        }
+        val fourth = batteryPolicy.onProbeResult(
+            success = false,
+            latencyMs = null,
+            enabled = true,
+            connectInProgress = false,
+            isPaused = false,
+            isScreenOn = true,
+            sessionAgeMs = 120_000L,
+            sensitivity = AutoHealSensitivity.BATTERY_SAVER
+        )
+        assertEquals(WatchdogTrigger.RECOVER_DEAD, fourth.trigger)
+    }
 }

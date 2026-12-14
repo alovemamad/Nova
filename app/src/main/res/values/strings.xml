@@ -890,4 +890,34 @@
     <string name="exit_country_unsupported_psiphon">Country %1$s is not supported by Psiphon; nearest supported country (%2$s) suggested</string>
     <string name="exit_country_not_applied_notice">Exit country not applied: H3 did not work on this network</string>
     <string name="exit_country_not_applied_badge">Exit not applied</string>
+
+    <!-- Validation, Degraded States, Operator Profile, Honest Telemetry & Fix Evidence -->
+    <string name="status_validating">Validating…</string>
+    <string name="status_degraded">Degraded</string>
+    <string name="home_validating_tagline">Checking real DNS and HTTPS reachability through tunnel…</string>
+    <string name="home_degraded_tagline">Tunnel is open, but internet or DNS probes are unstable</string>
+    <string name="home_traffic_unavailable">Live throughput unavailable on this core</string>
+    <string name="home_operator_label">Mobile Operator</string>
+    <string name="home_operator_auto">Auto</string>
+    <string name="home_operator_mci">MCI (Hamrah-e Aval)</string>
+    <string name="home_operator_irancell">Irancell</string>
+    <string name="home_operator_rightel">Rightel</string>
+    <string name="home_operator_other">Other</string>
+    <string name="home_operator_exit_country_hint">SIM operator optimizes the local transport; exit country stays separate under Advanced.</string>
+    <string name="home_exit_country_unverified">Exit country unverified</string>
+    <string name="home_technical_details">Technical Details</string>
+    <string name="diag_before_summary">Before: %1$s</string>
+    <string name="diag_after_summary">After: %1$s</string>
+    <string name="diag_fix_evidence">Evidence: %1$s</string>
+    <string name="diag_fix_error">Error: %1$s</string>
+    <string name="diag_fix_timestamp">Verified at: %1$s</string>
+    <string name="battery_xiaomi_autostart_btn">Open MIUI AutoStart</string>
+    <string name="battery_xiaomi_manual_title">Xiaomi / HyperOS Battery Steps</string>
+    <string name="battery_xiaomi_manual_steps">1. Tap App info -> Battery saver -> No restrictions.\n2. Security app -> Permissions -> Autostart -> Enable Nova.\n3. Recents -> Lock Nova app card.</string>
+    <string name="battery_oem_generic_steps">Set Battery usage to Unrestricted in system settings and return to re-verify status.</string>
+    <string name="settings_battery_verify_failed">System still restricts Nova battery usage. Follow the manual guide below.</string>
+    <string name="settings_battery_verify_ok">Verified: Nova is unrestricted by Android battery optimization.</string>
+    <string name="settings_battery_verify_btn">Verify Status</string>
+    <string name="routing_geo_optional_ads_missing_note">Ad-blocking is NOT active (optional geosite:category-ads-all database is not downloaded yet; install it in Geo-Resources or import iran.dat).</string>
+    <string name="mtu_mismatch_warning">MTU compatibility warning: %1$s</string>
 </resources>

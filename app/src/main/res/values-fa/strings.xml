@@ -890,4 +890,34 @@
     <string name="exit_country_unsupported_psiphon">کشور %1$s از Psiphon پشتیبانی نمی‌شود؛ نزدیک‌ترین کشور پشتیبانی‌شده (%2$s) پیشنهاد می‌شود</string>
     <string name="exit_country_not_applied_notice">کشور خروجی اعمال نشد: روی این شبکه H3 کار نکرد (کشور فقط با H3 ممکن است)</string>
     <string name="exit_country_not_applied_badge">کشور اعمال نشد</string>
+
+    <!-- Validation, Degraded States, Operator Profile, Honest Telemetry & Fix Evidence -->
+    <string name="status_validating">در حال اعتبارسنجی…</string>
+    <string name="status_degraded">اتصال ناپایدار (Degraded)</string>
+    <string name="home_validating_tagline">در حال بررسی واقعی DNS و دسترسی اینترنت از داخل تونل…</string>
+    <string name="home_degraded_tagline">تونل برقرار است اما تست اینترنت یا DNS با اختلال مواجه شد</string>
+    <string name="home_traffic_unavailable">آمار ترافیک در این موتور در دسترس نیست</string>
+    <string name="home_operator_label">اپراتور سیم‌کارت</string>
+    <string name="home_operator_auto">خودکار</string>
+    <string name="home_operator_mci">همراه اول</string>
+    <string name="home_operator_irancell">ایرانسل</string>
+    <string name="home_operator_rightel">رایتل</string>
+    <string name="home_operator_other">سایر</string>
+    <string name="home_operator_exit_country_hint">اپراتور سیم‌کارت فقط مسیر محلی اتصال را بهینه می‌کند و با کشور خروجی (در بخش پیشرفته) متفاوت است.</string>
+    <string name="home_exit_country_unverified">کشور خروجی هنوز تأیید نشده است</string>
+    <string name="home_technical_details">جزئیات فنی و پیشرفته</string>
+    <string name="diag_before_summary">وضعیت قبل: %1$s</string>
+    <string name="diag_after_summary">وضعیت بعد: %1$s</string>
+    <string name="diag_fix_evidence">شواهد بررسی مجدد: %1$s</string>
+    <string name="diag_fix_error">علت باقی‌ماندن خطا: %1$s</string>
+    <string name="diag_fix_timestamp">زمان بررسی مجدد: %1$s</string>
+    <string name="battery_xiaomi_autostart_btn">باز کردن AutoStart شیائومی</string>
+    <string name="battery_xiaomi_manual_title">راهنمای دستی شیائومی / HyperOS</string>
+    <string name="battery_xiaomi_manual_steps">۱. در اطلاعات برنامه -> صرفه‌جویی باتری -> بدون محدودیت (No restrictions) را بزنید.\n۲. در برنامه Security -> مجوزها -> Autostart -> برنامه Nova را فعال کنید.\n۳. در صفحه برنامه‌های اخیر، کارت Nova را قفل کنید.</string>
+    <string name="battery_oem_generic_steps">در تنظیمات سیستم، مصرف باتری Nova را روی Unrestricted بگذارید و سپس به برنامه برگردید تا وضعیت بررسی شود.</string>
+    <string name="settings_battery_verify_failed">سیستم هنوز محدودیت باتری را برنداشته است؛ مراحل دستی زیر را انجام دهید.</string>
+    <string name="settings_battery_verify_ok">تأیید شد: بهینه‌سازی باتری برای Nova واقعاً غیرفعال است.</string>
+    <string name="settings_battery_verify_btn">بررسی مجدد وضعیت</string>
+    <string name="routing_geo_optional_ads_missing_note">مسدودسازی تبلیغات فعال نیست (دیتابیس اختیاری geosite:category-ads-all دانلود نشده است؛ برای فعال‌سازی از بخش منابع Geo یا iran.dat نصب کنید).</string>
+    <string name="mtu_mismatch_warning">هشدار ناسازگاری MTU: %1$s</string>
 </resources>

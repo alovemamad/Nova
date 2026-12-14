@@ -96,6 +96,12 @@ fun FirefoxScreen(
     val stateLabel = when {
         status.isFirefoxSession && status.state == VpnState.CONNECTED ->
             stringResource(R.string.status_connected)
+        status.isFirefoxSession && status.state == VpnState.VALIDATING ->
+            stringResource(R.string.status_validating)
+        status.isFirefoxSession && status.state == VpnState.DEGRADED ->
+            stringResource(R.string.status_degraded)
+        status.isFirefoxSession && status.state == VpnState.DISCONNECTING ->
+            stringResource(R.string.status_disconnecting)
         status.isFirefoxSession && (
             status.state == VpnState.CONNECTING ||
                 status.state == VpnState.RECONNECTING ||
@@ -111,9 +117,12 @@ fun FirefoxScreen(
     val stateColor = when {
         status.isFirefoxSession && status.state == VpnState.CONNECTED -> look.success
         status.isFirefoxSession && (
-            status.state == VpnState.CONNECTING ||
+            status.state == VpnState.VALIDATING ||
+                status.state == VpnState.CONNECTING ||
                 status.state == VpnState.RECONNECTING ||
                 status.state == VpnState.RECOVERING ||
+                status.state == VpnState.DISCONNECTING ||
+                status.state == VpnState.DEGRADED ||
                 status.state == VpnState.PAUSED
             ) -> look.warning
         status.isFirefoxSession && status.state == VpnState.ERROR -> look.danger
@@ -241,9 +250,13 @@ fun FirefoxScreen(
                 modifier = Modifier.testTag("fx_connection_state_badge")
             )
 
-            if (status.isFirefoxSession && status.state == VpnState.CONNECTED) {
+            if (status.isFirefoxSession && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED)) {
                 Text(
-                    text = fmtDigits("↓ ${formatSpeedRate(status.downSpeedBps)}   ↑ ${formatSpeedRate(status.upSpeedBps)}"),
+                    text = if (status.trafficStatsAvailable) {
+                        fmtDigits("↓ ${formatSpeedRate(status.downSpeedBps)}   ↑ ${formatSpeedRate(status.upSpeedBps)}")
+                    } else {
+                        stringResource(R.string.home_traffic_unavailable)
+                    },
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
                     color = look.accent,
                     textAlign = TextAlign.Center,

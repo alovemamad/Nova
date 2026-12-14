@@ -341,4 +341,28 @@ class CoreAdapterTest {
             h3WithDe
         )
     }
+
+    @Test
+    fun `single-flow connection aborts do not masquerade as tunnel-wide fatal errors`() {
+        val singleFlow = "connection upload closed: read tcp 10.0.0.2:54321->1.1.1.1:443: software caused connection abort"
+        assertTrue(AetherCoreAdapter.isSingleFlowResetLine(singleFlow))
+        assertFalse(AetherCoreAdapter.isFatalTunnelLine(singleFlow))
+        assertFalse(AetherCoreAdapter.isFastWatchdogSignal(singleFlow))
+
+        val tunnelDead = "tunnel considered dead: no valid data from peer, unexpected eof"
+        assertFalse(AetherCoreAdapter.isSingleFlowResetLine(tunnelDead))
+        assertTrue(AetherCoreAdapter.isFatalTunnelLine(tunnelDead))
+        assertTrue(AetherCoreAdapter.isFastWatchdogSignal("keepalive timeout; no ping response"))
+    }
+
+    @Test
+    fun `checkTunMtuCompatibility flags TUN MTU exceeding QUIC or override bounds`() {
+        val warnOver1360 = AetherCommandBuilder.checkTunMtuCompatibility(tunMtu = 1500, aetherMtuOverride = null, usesMasque = true)
+        assertTrue(warnOver1360 != null && warnOver1360.contains("1500"))
+
+        val warnOverride = AetherCommandBuilder.checkTunMtuCompatibility(tunMtu = 1350, aetherMtuOverride = 1280, usesMasque = true)
+        assertTrue(warnOverride != null && warnOverride.contains("1280"))
+
+        assertEquals(null, AetherCommandBuilder.checkTunMtuCompatibility(tunMtu = 1280, aetherMtuOverride = 1280, usesMasque = true))
+    }
 }

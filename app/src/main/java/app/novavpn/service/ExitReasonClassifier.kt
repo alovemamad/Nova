@@ -110,8 +110,13 @@ object TunnelConsistencyEvaluator {
         hasTunInterface: Boolean,
         isRecoveryLadderActive: Boolean
     ): TunnelConsistencyAction {
-        if (isUserStopping) return TunnelConsistencyAction.NO_OP
-        if (state == VpnState.DISCONNECTED || state == VpnState.ERROR || state == VpnState.CONNECTING) {
+        if (isUserStopping ||
+            state == VpnState.DISCONNECTED ||
+            state == VpnState.ERROR ||
+            state == VpnState.CONNECTING ||
+            state == VpnState.VALIDATING ||
+            state == VpnState.DISCONNECTING
+        ) {
             return TunnelConsistencyAction.NO_OP
         }
         if (isPaused || state == VpnState.PAUSED) {
@@ -122,7 +127,7 @@ object TunnelConsistencyEvaluator {
             }
         }
 
-        // state is CONNECTED, RECONNECTING, or RECOVERING
+        // state is CONNECTED, DEGRADED, RECONNECTING, or RECOVERING
         val broken = coreDeadDurationMs > CORE_DEAD_GRACE_MS || !tunEngineRunning || !hasTunInterface
         if (!broken) {
             return TunnelConsistencyAction.NO_OP

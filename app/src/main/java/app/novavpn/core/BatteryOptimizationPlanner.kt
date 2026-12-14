@@ -1,8 +1,10 @@
 package app.novavpn.core
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 
@@ -15,6 +17,41 @@ enum class BatteryExemptResolution {
 }
 
 object BatteryOptimizationPlanner {
+
+    fun isXiaomiOrHyperOs(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean {
+        val combined = "$manufacturer $brand".lowercase()
+        return combined.contains("xiaomi") ||
+            combined.contains("redmi") ||
+            combined.contains("poco")
+    }
+
+    fun xiaomiAutoStartIntents(packageName: String): List<Intent> = listOf(
+        Intent().apply {
+            component = ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"
+            )
+            putExtra("package_name", packageName)
+        },
+        Intent("miui.intent.action.OP_AUTO_START").apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            putExtra("package_name", packageName)
+        }
+    )
+
+    fun xiaomiPowerKeeperIntents(packageName: String): List<Intent> = listOf(
+        Intent().apply {
+            component = ComponentName(
+                "com.miui.powerkeeper",
+                "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+            )
+            putExtra("package_name", packageName)
+            putExtra("package_label", packageName)
+        }
+    )
 
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = runCatching { context.getSystemService(PowerManager::class.java) }.getOrNull()
@@ -49,12 +86,19 @@ object BatteryOptimizationPlanner {
     fun canResolve(context: Context, intent: Intent): Boolean =
         runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
 
+    fun buildXiaomiCustomIntents(context: Context): List<Intent> {
+        val pkg = context.packageName
+        return (xiaomiPowerKeeperIntents(pkg) + xiaomiAutoStartIntents(pkg))
+            .filter { canResolve(context, it) }
+    }
+
     fun buildCandidateIntents(context: Context): List<Intent> {
         val pkg = context.packageName
         val isTv = DevicePlatform.isTv(context)
         val direct = directRequestIntent(pkg)
         val list = ignoreListIntent()
         val details = appDetailsIntent(pkg)
+        val oemExtras = if (isXiaomiOrHyperOs()) buildXiaomiCustomIntents(context) else emptyList()
         val resolution = resolveAction(
             isTv = isTv,
             isAlreadyExempt = isIgnoringBatteryOptimizations(context),
@@ -64,10 +108,10 @@ object BatteryOptimizationPlanner {
         )
         return when (resolution) {
             BatteryExemptResolution.ALREADY_EXEMPT -> emptyList()
-            BatteryExemptResolution.LAUNCH_DIRECT_REQUEST -> listOf(direct, list, details)
-            BatteryExemptResolution.FALLBACK_IGNORE_LIST -> listOf(list, details)
-            BatteryExemptResolution.FALLBACK_APP_DETAILS -> listOf(details)
-            BatteryExemptResolution.UNAVAILABLE -> emptyList()
+            BatteryExemptResolution.LAUNCH_DIRECT_REQUEST -> listOf(direct) + oemExtras + listOf(list, details)
+            BatteryExemptResolution.FALLBACK_IGNORE_LIST -> oemExtras + listOf(list, details)
+            BatteryExemptResolution.FALLBACK_APP_DETAILS -> oemExtras + listOf(details)
+            BatteryExemptResolution.UNAVAILABLE -> oemExtras
         }
     }
 }

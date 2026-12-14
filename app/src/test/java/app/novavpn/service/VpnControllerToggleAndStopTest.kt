@@ -24,10 +24,13 @@ class VpnControllerToggleAndStopTest {
         assertEquals(ToggleAction.CONNECT, VpnController.decideToggleAction(VpnState.ERROR))
 
         assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.CONNECTED))
+        assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.DEGRADED))
         assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.PAUSED))
         assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.CONNECTING))
+        assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.VALIDATING))
         assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.RECONNECTING))
         assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.RECOVERING))
+        assertEquals(ToggleAction.DISCONNECT, VpnController.decideToggleAction(VpnState.DISCONNECTING))
     }
 
     @Test

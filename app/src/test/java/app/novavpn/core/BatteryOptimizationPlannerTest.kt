@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -116,5 +117,18 @@ class BatteryOptimizationPlannerTest {
         assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, details.action)
         assertEquals("package:${ctx.packageName}", details.data.toString())
         assertTrue(BatteryOptimizationPlanner.directRequestIntent("app.novavpn").dataString == "package:app.novavpn")
+    }
+
+    @Test
+    fun `isXiaomiOrHyperOs and Xiaomi OEM intent helpers match manufacturer and component targets`() {
+        assertTrue(BatteryOptimizationPlanner.isXiaomiOrHyperOs("Xiaomi", "Redmi"))
+        assertTrue(BatteryOptimizationPlanner.isXiaomiOrHyperOs("POCO", "poco"))
+        assertFalse(BatteryOptimizationPlanner.isXiaomiOrHyperOs("samsung", "galaxy"))
+
+        val autoStart = BatteryOptimizationPlanner.xiaomiAutoStartIntents("app.novavpn")
+        assertTrue(autoStart.any { it.component?.packageName == "com.miui.securitycenter" })
+
+        val powerKeeper = BatteryOptimizationPlanner.xiaomiPowerKeeperIntents("app.novavpn")
+        assertTrue(powerKeeper.any { it.component?.packageName == "com.miui.powerkeeper" })
     }
 }

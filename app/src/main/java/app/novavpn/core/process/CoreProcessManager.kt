@@ -88,6 +88,9 @@ internal class ConnectionResetTracker(
         fun detectFailureKind(line: String): String? {
             val lower = line.lowercase()
             return when {
+                lower.contains("software caused connection abort") ||
+                    lower.contains("econnaborted") ||
+                    lower.contains("connection aborted") -> "connection abort"
                 lower.contains("connection reset") || lower.contains("econnreset") || lower.contains("reset by peer") -> "connection reset"
                 lower.contains("broken pipe") -> "broken pipe"
                 lower.contains("unexpected eof") -> "unexpected EOF"

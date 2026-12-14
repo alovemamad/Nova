@@ -132,16 +132,14 @@ object ConnectivityHelper {
         }
     }
 
-    fun currentNetworkOperatorKey(context: Context): String {
+    fun currentNetworkOperatorKey(
+        context: Context,
+        manualOverride: app.novavpn.domain.model.OperatorId = app.novavpn.domain.model.OperatorId.AUTO
+    ): String {
         val netKey = currentNetworkKey(context)
-        val op = runCatching {
-            val tm = context.applicationContext.getSystemService(TelephonyManager::class.java)
-            tm?.networkOperatorName?.trim().orEmpty()
-                .lowercase()
-                .replace(Regex("[^a-z0-9_-]"), "_")
-                .trim('_')
-        }.getOrDefault("")
-        return if (op.isNotBlank()) "$netKey|$op" else netKey
+        val detected = OperatorDetector.detect(context, manualOverride)
+        val token = detected.cacheKeyToken()
+        return if (token.isNotBlank() && token != "other") "$netKey|$token" else netKey
     }
 
     fun hasGlobalIpv6Address(context: Context): Boolean = runCatching {

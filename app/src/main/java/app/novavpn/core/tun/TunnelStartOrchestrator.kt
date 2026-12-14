@@ -8,6 +8,8 @@ import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.OperatorConfigCatalog
+import app.novavpn.core.net.OperatorDetector
 import app.novavpn.core.process.AetherCommandBuilder
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.BuiltLaunchPlan
@@ -23,6 +25,7 @@ import app.novavpn.domain.model.CarrierHint
 import app.novavpn.domain.model.DropReason
 import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.MasqueIpVersion
+import app.novavpn.domain.model.OperatorId
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SmartAutoRouteScore
 import app.novavpn.domain.model.SuggestedFixAction
@@ -33,6 +36,8 @@ import app.novavpn.domain.validation.InputValidators
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -91,6 +96,9 @@ class TunnelStartOrchestrator(
     private val context: Context? = null,
     private val firefoxSettingsRepo: FirefoxSettingsRepository? = null
 ) {
+    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var fxWarmupJob: Job? = null
     internal sealed class SmartCandidateResult {
         data class Success(
             val candidate: SmartAutoCandidate,
@@ -670,11 +678,19 @@ class TunnelStartOrchestrator(
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
 
+        val operatorId = context?.let {
+            OperatorDetector.detect(it, settings.manualOperatorOverride).operatorId
+        } ?: settings.manualOperatorOverride
+        val effectiveFallbackSnis = OperatorConfigCatalog.mergeSniFallbackForOperator(
+            operatorId = operatorId,
+            userFallbackList = settings.sniFallbackList
+        )
+
         while (true) {
             val steps: List<MasqueAttemptSpec> = if (usesLadder) {
                 val baseSeq = MasqueFallbackLadder.buildSequence(
                     profile = activeProfileForRun,
-                    fallbackList = settings.sniFallbackList,
+                    fallbackList = effectiveFallbackSnis,
                     hasGlobalIpv6 = hasGlobalIpv6,
                     learnedCombo = if (cycleIndex == 0) activeLearnedCombo else null,
                     initialFreshScan = cycleFreshScan
@@ -1101,8 +1117,15 @@ class TunnelStartOrchestrator(
         }
 
         val learnedCombo = settings.learnedMasqueCombos[networkOperatorKey]
+        val operatorId = context?.let {
+            OperatorDetector.detect(it, settings.manualOperatorOverride).operatorId
+        } ?: settings.manualOperatorOverride
+        val operatorMergedSniList = OperatorConfigCatalog.mergeSniFallbackForOperator(
+            operatorId = operatorId,
+            userFallbackList = settings.sniFallbackList
+        )
         val primarySni = (initialAttemptSpec?.sni ?: learnedCombo?.sni ?: profile.masqueSni).trim()
-        val sanitizedFallback = settings.sniFallbackList
+        val sanitizedFallback = operatorMergedSniList
             .map { it.trim() }
             .filter { it.isNotEmpty() && InputValidators.validateMasqueSni(it, allowEmpty = false).isValid }
             .distinct()
@@ -1684,7 +1707,8 @@ class TunnelStartOrchestrator(
                     if (snap.isReadyForConnect && CoreProcessManager.isTcpPortAccepting(probeHost, effectivePort)) {
                         val elapsed = (elapsedMsProvider() - attemptStartMs).coerceAtLeast(1L)
                         LogRepository.i("Timing", "Core ready (${route.name}) in ${elapsed}ms")
-                        CoroutineScope(Dispatchers.IO).launch {
+                        fxWarmupJob?.cancel()
+                        fxWarmupJob = warmupScope.launch {
                             runCatching {
                                 fx.accounts()?.let { list ->
                                     FxUsage.record(ctx, list, fxSettings.alertPercent, fxSettings.alertPercent > 0)

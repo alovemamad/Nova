@@ -207,4 +207,88 @@ class TunnelLifecycleCoordinatorTest {
             assertEquals(VpnState.CONNECTED, coordinator.state)
         }
     }
+
+    @Test
+    fun `start gates CONNECTED on VALIDATING and handles DEGRADED and Failed validation honestly`() = runBlocking {
+        var validatingCalled = 0
+        var degradedCalled = 0
+        var validationResult: TunnelLifecycleCoordinator.TunnelValidationResult =
+            TunnelLifecycleCoordinator.TunnelValidationResult.Degraded("DNS slow", pingMs = 240)
+
+        val ops = object : TunnelLifecycleCoordinator.Ops {
+            var tunOpen = false
+            var stopAllCalls = 0
+            override suspend fun onConnecting() {}
+            override suspend fun onValidating(route: RouteChain, tunEngine: TunEngineType) {
+                validatingCalled++
+            }
+            override suspend fun onDegraded(
+                route: RouteChain,
+                tunEngine: TunEngineType,
+                reason: String,
+                pingMs: Int?
+            ) {
+                degradedCalled++
+            }
+            override suspend fun startCoreAndProbe(
+                useFreshScan: Boolean,
+                isUserStopping: () -> Boolean
+            ) = TunnelLifecycleCoordinator.CoreStepResult.Ready(RouteChain.AETHER, 24808, null, null, 45)
+            override suspend fun hasTunOpen(): Boolean = tunOpen
+            override suspend fun openAndStartTun(
+                socksPort: Int,
+                auth: SessionProxyAuth?,
+                preferenceOverride: TunEnginePreference?
+            ): TunnelLifecycleCoordinator.TunStepResult {
+                tunOpen = true
+                return TunnelLifecycleCoordinator.TunStepResult.Ready(TunEngineType.SING_BOX_LIBBOX)
+            }
+            override suspend fun validateConnectedTunnel(
+                route: RouteChain,
+                tunEngine: TunEngineType,
+                socksPort: Int,
+                auth: SessionProxyAuth?,
+                isUserStopping: () -> Boolean
+            ) = validationResult
+            override suspend fun stopTunOnly(closeTunFd: Boolean) {
+                if (closeTunFd) tunOpen = false
+            }
+            override suspend fun stopAllCoreAndTun() {
+                stopAllCalls++
+                tunOpen = false
+            }
+            override suspend fun onConnected(
+                route: RouteChain,
+                tunEngine: TunEngineType,
+                socksPort: Int,
+                httpPort: Int?,
+                auth: SessionProxyAuth?,
+                pingMs: Int?,
+                resumed: Boolean
+            ) {}
+            override suspend fun onPaused() {}
+            override suspend fun onStopped(
+                reason: DropReason,
+                errorMessage: String?,
+                suggestedFix: SuggestedFixAction,
+                stopService: Boolean
+            ) {}
+        }
+
+        val coordinator = TunnelLifecycleCoordinator(ops)
+        withTimeout(2_000L) {
+            coordinator.start(useFreshScan = false)
+            assertEquals(1, validatingCalled)
+            assertEquals(1, degradedCalled)
+            assertEquals(VpnState.DEGRADED, coordinator.state)
+
+            validationResult = TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
+                DropReason.CORE_EXITED,
+                "All validation probes failed"
+            )
+            coordinator.reconnect(useFreshScan = false, keepTunOpen = false)
+            assertEquals(VpnState.ERROR, coordinator.state)
+            assertTrue(ops.stopAllCalls >= 1)
+        }
+    }
 }

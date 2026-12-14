@@ -1141,6 +1141,35 @@ private fun DiagnosticFindingItem(
             color = look.textPrimary
         )
 
+        if (!check.beforeSummary.isNullOrBlank()) {
+            Text(
+                text = fmtDigits(stringResource(R.string.diag_before_summary, check.beforeSummary)),
+                style = MaterialTheme.typography.bodySmall,
+                color = look.textMuted
+            )
+        }
+        if (!check.afterSummary.isNullOrBlank() && check.afterSummary != check.summary) {
+            Text(
+                text = fmtDigits(stringResource(R.string.diag_after_summary, check.afterSummary)),
+                style = MaterialTheme.typography.bodySmall,
+                color = look.textSecondary
+            )
+        }
+        if (!check.fixEvidence.isNullOrBlank()) {
+            Text(
+                text = fmtDigits(stringResource(R.string.diag_fix_evidence, check.fixEvidence)),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (check.fixApplied) look.success else look.textSecondary
+            )
+        }
+        if (!check.fixError.isNullOrBlank() && !check.fixApplied) {
+            Text(
+                text = fmtDigits(stringResource(R.string.diag_fix_error, check.fixError)),
+                style = MaterialTheme.typography.bodySmall,
+                color = look.danger
+            )
+        }
+
         if (check.status != DiagnosticCheckStatus.OK && check.explanation.isNotBlank()) {
             Text(
                 text = check.explanation,

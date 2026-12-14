@@ -93,7 +93,10 @@ data class WidgetStrings(
     val btnOpenFirefox: String,
     val btnOpenApp: String,
     val btnChangeCountry: String,
-    val fxAutoCountry: String
+    val fxAutoCountry: String,
+    val statusValidating: String = "Validating…",
+    val statusDegraded: String = "Degraded",
+    val statusDisconnecting: String = "Disconnecting…"
 )
 
 data class WidgetUiModel(
@@ -190,10 +193,13 @@ data class WidgetUiModel(
 
             val effectiveState = if (isSameKindSession) status.state else VpnState.DISCONNECTED
             val visualState = when (effectiveState) {
-                VpnState.CONNECTED -> WidgetVisualState.CONNECTED
+                VpnState.CONNECTED,
+                VpnState.DEGRADED -> WidgetVisualState.CONNECTED
                 VpnState.CONNECTING,
+                VpnState.VALIDATING,
                 VpnState.RECONNECTING,
-                VpnState.RECOVERING -> WidgetVisualState.CONNECTING
+                VpnState.RECOVERING,
+                VpnState.DISCONNECTING -> WidgetVisualState.CONNECTING
                 VpnState.PAUSED -> WidgetVisualState.PAUSED
                 VpnState.ERROR -> WidgetVisualState.ERROR
                 VpnState.DISCONNECTED -> WidgetVisualState.DISCONNECTED
@@ -202,9 +208,12 @@ data class WidgetUiModel(
             val clickAction = when {
                 effectiveState == VpnState.PAUSED -> WidgetClickAction.RESUME
                 effectiveState == VpnState.CONNECTED ||
+                    effectiveState == VpnState.DEGRADED ||
+                    effectiveState == VpnState.VALIDATING ||
                     effectiveState == VpnState.CONNECTING ||
                     effectiveState == VpnState.RECONNECTING ||
-                    effectiveState == VpnState.RECOVERING -> WidgetClickAction.DISCONNECT
+                    effectiveState == VpnState.RECOVERING ||
+                    effectiveState == VpnState.DISCONNECTING -> WidgetClickAction.DISCONNECT
                 kind == WidgetKind.FIREFOX && !hasFirefoxAccount -> WidgetClickAction.OPEN_FIREFOX
                 else -> WidgetClickAction.CONNECT
             }
@@ -221,6 +230,9 @@ data class WidgetUiModel(
 
             val statusText = when (effectiveState) {
                 VpnState.CONNECTED -> strings.statusConnected
+                VpnState.VALIDATING -> strings.statusValidating
+                VpnState.DEGRADED -> strings.statusDegraded
+                VpnState.DISCONNECTING -> strings.statusDisconnecting
                 VpnState.CONNECTING -> strings.statusConnecting
                 VpnState.RECONNECTING -> strings.statusReconnecting
                 VpnState.RECOVERING -> strings.statusRecovering
@@ -232,6 +244,8 @@ data class WidgetUiModel(
             val subtext = when {
                 effectiveState == VpnState.ERROR ->
                     status.errorMessage?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+                effectiveState == VpnState.DEGRADED ->
+                    status.tunnelValidationNote?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
                 visualState == WidgetVisualState.CONNECTING && status.waitingForNetwork ->
                     strings.waitingForNetwork
                 visualState == WidgetVisualState.DISCONNECTED &&
@@ -241,7 +255,7 @@ data class WidgetUiModel(
                 else -> null
             }
 
-            val isConnected = effectiveState == VpnState.CONNECTED
+            val isConnected = effectiveState == VpnState.CONNECTED || effectiveState == VpnState.DEGRADED
             val flagEmoji = if (isConnected) widgetCountryCodeToFlag(status.exitCountryCode) else "🌐"
             val upperCountry = status.exitCountryCode
                 ?.trim()
@@ -265,23 +279,23 @@ data class WidgetUiModel(
             val pingTone = classifyWidgetPingTone(validPing)
             val pingText = validPing?.let { formatWidgetDigits("$it ms", usePersianDigits) }
 
-            val downSpeedText = if (isConnected) {
+            val downSpeedText = if (isConnected && status.trafficStatsAvailable) {
                 formatWidgetDigits(formatWidgetSpeedRate(status.downSpeedBps), usePersianDigits)
             } else {
                 null
             }
-            val upSpeedText = if (isConnected) {
+            val upSpeedText = if (isConnected && status.trafficStatsAvailable) {
                 formatWidgetDigits(formatWidgetSpeedRate(status.upSpeedBps), usePersianDigits)
             } else {
                 null
             }
 
-            val sessionDownText = if (isConnected) {
+            val sessionDownText = if (isConnected && status.trafficStatsAvailable) {
                 formatWidgetDigits("↓ ${formatWidgetBytes(status.sessionDownBytes)}", usePersianDigits)
             } else {
                 null
             }
-            val sessionUpText = if (isConnected) {
+            val sessionUpText = if (isConnected && status.trafficStatsAvailable) {
                 formatWidgetDigits("↑ ${formatWidgetBytes(status.sessionUpBytes)}", usePersianDigits)
             } else {
                 null
@@ -294,7 +308,7 @@ data class WidgetUiModel(
             }
 
             val showPauseResumeAction = kind == WidgetKind.NOVA &&
-                (effectiveState == VpnState.CONNECTED || effectiveState == VpnState.PAUSED)
+                (effectiveState == VpnState.CONNECTED || effectiveState == VpnState.DEGRADED || effectiveState == VpnState.PAUSED)
             val pauseActionLabel = if (effectiveState == VpnState.PAUSED) {
                 strings.btnResume
             } else {
@@ -340,7 +354,7 @@ data class WidgetUiModel(
         ): String? = when (kind) {
             WidgetKind.NOVA -> {
                 if (!isOtherSessionActive && !status.isFirefoxSession &&
-                    (status.state == VpnState.CONNECTED || status.state == VpnState.CONNECTING || status.state == VpnState.PAUSED)
+                    (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.CONNECTING || status.state == VpnState.VALIDATING || status.state == VpnState.PAUSED)
                 ) {
                     "${status.activeRoute.name} · ${status.activeProtocol.name}"
                 } else {
@@ -359,7 +373,7 @@ data class WidgetUiModel(
                     val protoPart = fx.transport.uppercase(Locale.US)
                     "$countryPart · $pathPart · $protoPart"
                 } else if (!isOtherSessionActive && status.isFirefoxSession &&
-                    (status.state == VpnState.CONNECTED || status.state == VpnState.CONNECTING)
+                    (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.CONNECTING || status.state == VpnState.VALIDATING)
                 ) {
                     status.activeRoute.name
                 } else {
@@ -1066,6 +1080,9 @@ object NovaWidgetUpdater {
         btnOpenFirefox = context.getString(R.string.widget_btn_open_firefox),
         btnOpenApp = context.getString(R.string.widget_btn_open_app),
         btnChangeCountry = context.getString(R.string.widget_btn_change_country),
-        fxAutoCountry = context.getString(R.string.widget_fx_auto_country)
+        fxAutoCountry = context.getString(R.string.widget_fx_auto_country),
+        statusValidating = context.getString(R.string.status_validating),
+        statusDegraded = context.getString(R.string.status_degraded),
+        statusDisconnecting = context.getString(R.string.status_disconnecting)
     )
 }

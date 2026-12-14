@@ -1,6 +1,7 @@
 package app.novavpn.core.process
 
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.RouteChain
@@ -86,6 +87,20 @@ object AetherCommandBuilder {
         val base = readinessTimeoutOverrideMs ?: readinessTimeoutForRoute(route)
         val extra = if (usesH3ExitCountryHelper(route, profile)) EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS else 0L
         return base + extra
+    }
+
+    fun checkTunMtuCompatibility(
+        tunMtu: Int,
+        aetherMtuOverride: Int?,
+        usesMasque: Boolean
+    ): String? {
+        if (aetherMtuOverride != null && tunMtu > aetherMtuOverride) {
+            return "TUN MTU ($tunMtu) exceeds AETHER_MASQUE_MTU ($aetherMtuOverride); fragmentation likely"
+        }
+        if (usesMasque && tunMtu > 1360) {
+            return "TUN MTU ($tunMtu) may exceed QUIC/MASQUE overhead ceiling (recommended <= 1280)"
+        }
+        return null
     }
 
     fun build(
@@ -177,6 +192,13 @@ object AetherCommandBuilder {
                     put("AETHER_WG_VALIDATE_SECS", validateSecsValue.toString())
                 }
             }
+        }
+        val usesMasqueProtocol = profile.aetherProtocol == AetherProtocol.MASQUE ||
+            profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+            profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+        val aetherMtuOverride = extraEnvVars["AETHER_MASQUE_MTU"]?.toIntOrNull()
+        checkTunMtuCompatibility(mtuValue, aetherMtuOverride, usesMasqueProtocol)?.let { mtuWarn ->
+            LogRepository.w("CoreProcess", "MTU compatibility: $mtuWarn")
         }
 
         val defaultTimeoutMs = effectiveReadinessTimeoutMs(

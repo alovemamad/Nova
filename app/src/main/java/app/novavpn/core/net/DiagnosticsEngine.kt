@@ -12,6 +12,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.core.process.AetherCommandBuilder
 import app.novavpn.core.runCatchingCancellable
 import app.novavpn.core.tun.MasqueFallbackLadder
 import app.novavpn.core.tun.SingBoxTunEngine
@@ -21,6 +22,7 @@ import app.novavpn.core.tun.TunIpv6Policy
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.GeoResourceRepository
+import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.BufferbloatGrade
 import app.novavpn.domain.model.DiagnosticCheckId
@@ -769,29 +771,43 @@ class DiagnosticsEngine {
                             val t0 = System.currentTimeMillis()
                             val (recMtu, mtuSummary) = probeMtu(effectiveProxyPort, effectiveAuth, profile.mtu)
                             val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                            recMtuRef.set(recMtu)
-                            mtuSummaryRef.set(mtuSummary)
-                            // Emit MTU row ONLY when probed working MTU is strictly smaller than profile.mtu
-                            if (recMtu < profile.mtu) {
+                            val usesMasque = profile.aetherProtocol == AetherProtocol.MASQUE ||
+                                profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+                                profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+                            val compatWarn = AetherCommandBuilder.checkTunMtuCompatibility(
+                                tunMtu = profile.mtu,
+                                aetherMtuOverride = null,
+                                usesMasque = usesMasque
+                            )
+                            val targetMtu = if (compatWarn != null) minOf(recMtu, 1280) else recMtu
+                            recMtuRef.set(targetMtu)
+                            mtuSummaryRef.set(
+                                if (compatWarn != null) "$mtuSummary · $compatWarn" else mtuSummary
+                            )
+                            // Emit MTU row when probed working MTU < profile.mtu OR TUN/MASQUE MTU mismatch exists
+                            if (recMtu < profile.mtu || compatWarn != null) {
                                 DiagnosticCheckRow(
                                     id = DiagnosticCheckId.MTU_PROBE,
                                     title = checkTitle(DiagnosticCheckId.MTU_PROBE, isFa),
                                     status = DiagnosticCheckStatus.WARNING,
-                                    summary = mtuSummary,
-                                    explanation = if (isFa) {
-                                        "حداکثر MTU پایدار شبکه ($recMtu) کوچک‌تر از مقدار فعلی پروفایل (${profile.mtu}) است."
-                                    } else {
-                                        "Path working MTU ($recMtu) is smaller than profile MTU (${profile.mtu})."
+                                    summary = if (compatWarn != null) "$mtuSummary\n$compatWarn" else mtuSummary,
+                                    explanation = when {
+                                        compatWarn != null && recMtu < profile.mtu ->
+                                            if (isFa) "حداکثر MTU پایدار ($recMtu) کوچک‌تر از پروفایل (${profile.mtu}) است و با سربار MASQUE سازگار نیست."
+                                            else "Path MTU ($recMtu) is smaller than profile MTU (${profile.mtu}) and exceeds QUIC/MASQUE ceiling."
+                                        compatWarn != null -> compatWarn
+                                        isFa -> "حداکثر MTU پایدار شبکه ($recMtu) کوچک‌تر از مقدار فعلی پروفایل (${profile.mtu}) است."
+                                        else -> "Path working MTU ($recMtu) is smaller than profile MTU (${profile.mtu})."
                                     },
                                     suggestedFix = if (isFa) {
-                                        "مقدار MTU را روی $recMtu تنظیم کنید."
+                                        "مقدار MTU را روی $targetMtu تنظیم کنید."
                                     } else {
-                                        "Set profile MTU to $recMtu."
+                                        "Set profile MTU to $targetMtu."
                                     },
                                     durationMs = ms,
                                     group = DiagnosticGroup.CONNECTION,
                                     fixAction = DiagnosticFixAction.APPLY_PROBED_MTU,
-                                    fixValue = recMtu.toString()
+                                    fixValue = targetMtu.toString()
                                 )
                             } else {
                                 null
@@ -862,8 +878,14 @@ class DiagnosticsEngine {
         vpnConnected: Boolean,
         languageCode: String,
         currentReport: DiagnosticReport,
-        markFixedIfOk: Boolean = true
+        markFixedIfOk: Boolean = true,
+        beforeSummary: String? = null,
+        fixEvidence: String? = null,
+        fixTimestampMs: Long? = null,
+        fixErrorOverride: String? = null
     ): DiagnosticReport = withContext(Dispatchers.IO) {
+        val prevRow = currentReport.checks.firstOrNull { it.id == checkId }
+        val resolvedBeforeSummary = beforeSummary ?: prevRow?.summary
         val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
         val effectiveProxyPort = if (vpnConnected && socksPort != null && socksPort > 0) socksPort else null
         val effectiveAuth = if (effectiveProxyPort != null) auth else null
@@ -928,30 +950,42 @@ class DiagnosticsEngine {
             DiagnosticCheckId.MTU_PROBE -> {
                 val t0 = System.currentTimeMillis()
                 val (mtu, sum) = probeMtu(effectiveProxyPort, effectiveAuth, profile.mtu)
-                recMtu = mtu
-                mtuSummary = sum
-                if (mtu < profile.mtu) {
+                val usesMasque = profile.aetherProtocol == AetherProtocol.MASQUE ||
+                    profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+                    profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+                val compatWarn = AetherCommandBuilder.checkTunMtuCompatibility(
+                    tunMtu = profile.mtu,
+                    aetherMtuOverride = null,
+                    usesMasque = usesMasque
+                )
+                val targetMtu = if (compatWarn != null) minOf(mtu, 1280) else mtu
+                recMtu = targetMtu
+                mtuSummary = if (compatWarn != null) "$sum · $compatWarn" else sum
+                if (mtu < profile.mtu || compatWarn != null) {
                     DiagnosticCheckRow(
                         id = DiagnosticCheckId.MTU_PROBE,
                         title = checkTitle(DiagnosticCheckId.MTU_PROBE, isFa),
                         status = DiagnosticCheckStatus.WARNING,
-                        summary = sum,
-                        explanation = if (isFa) "حداکثر MTU پایدار ($mtu) از پروفایل (${profile.mtu}) کمتر است." else "Path MTU ($mtu) is smaller than profile MTU (${profile.mtu}).",
-                        suggestedFix = if (isFa) "MTU را روی $mtu بگذارید." else "Set MTU to $mtu.",
+                        summary = if (compatWarn != null) "$sum\n$compatWarn" else sum,
+                        explanation = compatWarn ?: if (isFa) {
+                            "حداکثر MTU پایدار ($mtu) از پروفایل (${profile.mtu}) کمتر است."
+                        } else {
+                            "Path MTU ($mtu) is smaller than profile MTU (${profile.mtu})."
+                        },
+                        suggestedFix = if (isFa) "MTU را روی $targetMtu بگذارید." else "Set MTU to $targetMtu.",
                         durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
                         group = DiagnosticGroup.CONNECTION,
                         fixAction = DiagnosticFixAction.APPLY_PROBED_MTU,
-                        fixValue = mtu.toString()
+                        fixValue = targetMtu.toString()
                     )
                 } else {
                     DiagnosticCheckRow(
                         id = DiagnosticCheckId.MTU_PROBE,
                         title = checkTitle(DiagnosticCheckId.MTU_PROBE, isFa),
                         status = DiagnosticCheckStatus.OK,
-                        summary = if (isFa) "تغییر MTU اعمال شد (${profile.mtu})" else "MTU updated cleanly (${profile.mtu})",
+                        summary = if (isFa) "MTU سازگار است (${profile.mtu})" else "MTU verified compatible (${profile.mtu})",
                         durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
-                        group = DiagnosticGroup.CONNECTION,
-                        fixApplied = true
+                        group = DiagnosticGroup.CONNECTION
                     )
                 }
             }
@@ -959,7 +993,30 @@ class DiagnosticsEngine {
         }
 
         val finalRow = newRow?.let { r ->
-            if (markFixedIfOk && r.status == DiagnosticCheckStatus.OK) r.copy(fixApplied = true) else r
+            if (markFixedIfOk) {
+                val nowVerifiedMs = fixTimestampMs ?: System.currentTimeMillis()
+                if (r.status == DiagnosticCheckStatus.OK) {
+                    r.copy(
+                        fixApplied = true,
+                        beforeSummary = resolvedBeforeSummary,
+                        afterSummary = r.summary,
+                        fixTimestampMs = nowVerifiedMs,
+                        fixEvidence = fixEvidence ?: r.summary,
+                        fixError = null
+                    )
+                } else {
+                    r.copy(
+                        fixApplied = false,
+                        beforeSummary = resolvedBeforeSummary,
+                        afterSummary = r.summary,
+                        fixTimestampMs = nowVerifiedMs,
+                        fixEvidence = fixEvidence,
+                        fixError = fixErrorOverride ?: r.explanation.ifBlank { r.summary }
+                    )
+                }
+            } else {
+                r
+            }
         }
 
         val updatedChecks = buildList {
@@ -1518,9 +1575,17 @@ class DiagnosticsEngine {
             "$foreignLabel: ${if (isFa) "ناموفق" else "failed"}"
         }
 
-        val zeroWarning = if (zeroTokens.isNotEmpty()) {
-            if (isFa) "\nبرچسب‌های بدون مدخل (۰): ${zeroTokens.joinToString(", ")}"
-            else "\n0-entry tokens: ${zeroTokens.joinToString(", ")}"
+        val suggestPreset = geoDiag?.suggestIranDatPreset == true
+        val optionalAdsOnlyMissing = zeroTokens == listOf("geosite:category-ads-all") &&
+            blockCount == 0 &&
+            !suggestPreset
+        val nonOptionalZeroTokens = zeroTokens.filterNot {
+            it.equals("geosite:category-ads-all", ignoreCase = true)
+        }
+
+        val zeroWarning = if (nonOptionalZeroTokens.isNotEmpty()) {
+            if (isFa) "\nبرچسب‌های بدون مدخل (۰): ${nonOptionalZeroTokens.joinToString(", ")}"
+            else "\n0-entry tokens: ${nonOptionalZeroTokens.joinToString(", ")}"
         } else ""
 
         val chainNotice = when {
@@ -1538,8 +1603,14 @@ class DiagnosticsEngine {
         }
 
         val blockInactiveNote = if (blockCount == 0) {
-            if (isFa) "\nمسدودسازی تبلیغات غیرفعال است (block=0)"
-            else "\nAd-blocking inactive (block=0)"
+            when {
+                optionalAdsOnlyMissing -> if (isFa) {
+                    "\nمسدودسازی تبلیغات غیرفعال است (دیتابیس اختیاری geosite:category-ads-all دانلود نشده)"
+                } else {
+                    "\nAd-blocking INACTIVE (optional geosite:category-ads-all database not downloaded)"
+                }
+                else -> if (isFa) "\nمسدودسازی تبلیغات غیرفعال است (block=0)" else "\nAd-blocking inactive (block=0)"
+            }
         } else ""
 
         val summary = buildString {
@@ -1554,7 +1625,6 @@ class DiagnosticsEngine {
             append("\n$foreignStatusStr")
         }
 
-        val suggestPreset = geoDiag?.suggestIranDatPreset == true
         val status = when {
             vpnConnected && !foreignOk -> DiagnosticCheckStatus.FAIL
             suggestPreset || zeroTokens.isNotEmpty() || blockCount == 0 || irMs == null -> DiagnosticCheckStatus.WARNING
@@ -1571,7 +1641,14 @@ class DiagnosticsEngine {
                     "iran.dat tags (ads, ir, other) are imported, but profile rules aren't using them yet (ad-blocking inactive)."
                 }
             }
-            zeroTokens.isNotEmpty() -> {
+            optionalAdsOnlyMissing -> {
+                if (isFa) {
+                    "مسدودسازی تبلیغات فعال نیست زیرا دیتابیس اختیاری geosite:category-ads-all دانلود نشده است."
+                } else {
+                    "Ad-blocking is NOT active because optional geosite:category-ads-all is not downloaded yet."
+                }
+            }
+            nonOptionalZeroTokens.isNotEmpty() -> {
                 if (isFa) "برخی قوانین Geo با ۰ مدخل نادیده گرفته شدند." else "Some geo tokens matched 0 rules in .dat files."
             }
             blockCount == 0 -> {
@@ -1588,14 +1665,14 @@ class DiagnosticsEngine {
                 if (isFa) "اعمال الگوی iran.dat (تبلیغات -> ads، مستقیم -> ir, other)."
                 else "Apply iran.dat preset (block: ads, direct: ir, other)."
             )
-            zeroTokens.isNotEmpty() -> DiagnosticFixAction.MANUAL to (
+            nonOptionalZeroTokens.isNotEmpty() -> DiagnosticFixAction.MANUAL to (
                 if (isFa) "فایل .dat مناسب را در تنظیمات Geo-Resources وارد کنید." else "Import matching .dat file in Settings -> Geo-Resources."
             )
             vpnConnected && !foreignOk -> DiagnosticFixAction.CLEAR_STALE_GATEWAY_RECONNECT to (
                 if (isFa) "دروازه ذخیره‌شده را پاک کرده و با اسکن تازه متصل شوید." else "Clear saved gateway and reconnect with a fresh scan."
             )
             blockCount == 0 -> DiagnosticFixAction.MANUAL to (
-                if (isFa) "در پروفایل قوانین مسدودسازی یا فایل iran.dat را اضافه کنید." else "Import iran.dat or add block rules to your profile."
+                if (isFa) "فایل geosite یا iran.dat را از Settings -> Geo-Resources نصب کنید." else "Install geosite or iran.dat in Settings -> Geo-Resources."
             )
             else -> DiagnosticFixAction.NONE to null
         }
@@ -3076,6 +3153,18 @@ class DiagnosticsEngine {
                     }
                     if (!row.suggestedFix.isNullOrBlank()) {
                         appendLine("  Fix: ${row.suggestedFix}")
+                    }
+                    if (!row.beforeSummary.isNullOrBlank()) {
+                        appendLine("  Before: ${row.beforeSummary}")
+                    }
+                    if (!row.afterSummary.isNullOrBlank()) {
+                        appendLine("  After: ${row.afterSummary}")
+                    }
+                    if (!row.fixEvidence.isNullOrBlank()) {
+                        appendLine("  Evidence: ${row.fixEvidence}")
+                    }
+                    if (!row.fixError.isNullOrBlank()) {
+                        appendLine("  FixError: ${row.fixError}")
                     }
                 }
                 report.speedTestResult?.let { sp ->

@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -68,9 +69,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.novavpn.core.net.LanShareHelper
+import app.novavpn.core.net.OperatorConfigCatalog
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
+import app.novavpn.domain.model.OperatorId
 import app.novavpn.domain.model.PsiphonRegionInfo
 import app.novavpn.domain.model.PsiphonRegions
 import app.novavpn.domain.model.RouteChain
@@ -131,6 +134,7 @@ fun HomeScreen(
     onDisconnectCompletely: () -> Unit = onToggleConnect,
     onSelectProfileClick: () -> Unit,
     onSelectCountryAndConnect: (String) -> Unit,
+    onSelectOperatorOverride: (OperatorId) -> Unit = {},
     onSuggestedFixClick: (SuggestedFixAction) -> Unit,
     onDismissError: () -> Unit,
     onPostMessage: (String) -> Unit,
@@ -142,6 +146,7 @@ fun HomeScreen(
     val contentMaxWidth = if (isTv) 960.dp else 600.dp
     val faUi = isPersianUi()
     var showCountrySheet by remember { mutableStateOf(false) }
+    var technicalDetailsExpanded by remember { mutableStateOf(false) }
 
     val connectFocusRequester = remember { FocusRequester() }
     LaunchedEffect(isTv) {
@@ -155,7 +160,7 @@ fun HomeScreen(
     ReportScrollShrink(listState = listState, onShrinkChanged = onTabBarShrinkChanged)
 
     LaunchedEffect(status.state, status.lanShareActive, status.socksPort) {
-        if (status.lanShareActive && (status.state == VpnState.CONNECTED || status.state == VpnState.RECONNECTING)) {
+        if (status.lanShareActive && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.RECONNECTING)) {
             onRefreshLanAddresses()
         }
     }
@@ -172,8 +177,8 @@ fun HomeScreen(
 
     val stateColor = when (status.state) {
         VpnState.CONNECTED -> look.accent
-        VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.RECOVERING -> look.secondaryAccent
-        VpnState.PAUSED -> look.warning
+        VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING -> look.secondaryAccent
+        VpnState.DEGRADED, VpnState.PAUSED -> look.warning
         VpnState.ERROR -> look.danger
         VpnState.DISCONNECTED -> look.textSecondary
     }
@@ -181,6 +186,9 @@ fun HomeScreen(
     val stateLabel = when (status.state) {
         VpnState.CONNECTED -> stringResource(R.string.status_connected)
         VpnState.CONNECTING -> stringResource(R.string.status_connecting)
+        VpnState.VALIDATING -> stringResource(R.string.status_validating)
+        VpnState.DEGRADED -> stringResource(R.string.status_degraded)
+        VpnState.DISCONNECTING -> stringResource(R.string.status_disconnecting)
         VpnState.RECONNECTING -> stringResource(R.string.status_reconnecting_attempt, status.reconnectAttempt)
         VpnState.RECOVERING -> stringResource(R.string.status_recovering)
         VpnState.PAUSED -> stringResource(R.string.status_paused_tap_to_resume)
@@ -326,15 +334,25 @@ fun HomeScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = status.state == VpnState.CONNECTED,
+                    visible = status.state == VpnState.CONNECTED || status.state == VpnState.VALIDATING || status.state == VpnState.DEGRADED,
                     enter = fadeIn(tween(240)) + expandVertically(),
                     exit = fadeOut(tween(180)) + shrinkVertically()
                 ) {
+                    val taglineRes = when (status.state) {
+                        VpnState.VALIDATING -> R.string.home_validating_tagline
+                        VpnState.DEGRADED -> R.string.home_degraded_tagline
+                        else -> R.string.home_connected_tagline
+                    }
+                    val taglineColor = when (status.state) {
+                        VpnState.DEGRADED -> look.warning
+                        VpnState.VALIDATING -> look.secondaryAccent
+                        else -> look.accent
+                    }
                     Text(
-                        text = stringResource(R.string.home_connected_tagline),
+                        text = stringResource(taglineRes),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
-                        color = look.accent,
+                        color = taglineColor,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .padding(top = 8.dp, start = 16.dp, end = 16.dp)
@@ -343,7 +361,7 @@ fun HomeScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = settings.glass.homeTimer && (status.state == VpnState.CONNECTED || status.state == VpnState.PAUSED),
+                    visible = settings.glass.homeTimer && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED),
                     enter = fadeIn(tween(240)) + expandVertically(),
                     exit = fadeOut(tween(180)) + shrinkVertically()
                 ) {
@@ -367,7 +385,7 @@ fun HomeScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = status.state == VpnState.CONNECTED || status.state == VpnState.PAUSED,
+                    visible = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED,
                     enter = fadeIn(tween(240)) + expandVertically(),
                     exit = fadeOut(tween(180)) + shrinkVertically()
                 ) {
@@ -452,7 +470,7 @@ fun HomeScreen(
         val pass = status.sessionProxyPass
         val hasCreds = !user.isNullOrBlank() && !pass.isNullOrBlank()
         if ((settings.vpnMode == VpnMode.PROXY_ONLY || status.lanShareActive) &&
-            (status.state == VpnState.CONNECTED || status.state == VpnState.RECONNECTING)
+            (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.RECONNECTING)
         ) {
             item {
                 val bindHost = if (status.lanShareActive) "0.0.0.0" else "127.0.0.1"
@@ -687,6 +705,8 @@ fun HomeScreen(
 
                         if (settings.glass.homeSpeed) {
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                val statsLive = status.trafficStatsAvailable ||
+                                    (status.state != VpnState.CONNECTED && status.state != VpnState.DEGRADED)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -698,12 +718,12 @@ fun HomeScreen(
                                             Text(stringResource(R.string.home_download_tunnel), style = MaterialTheme.typography.labelMedium, color = look.textSecondary)
                                         }
                                         Text(
-                                            text = fmtDigits(formatSpeedRate(status.downSpeedBps)),
+                                            text = if (statsLive) fmtDigits(formatSpeedRate(status.downSpeedBps)) else "—",
                                             style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
                                             color = look.textPrimary
                                         )
                                         Text(
-                                            text = fmtDigits(formatBytes(status.sessionDownBytes)),
+                                            text = if (statsLive) fmtDigits(formatBytes(status.sessionDownBytes)) else "—",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = look.textMuted
                                         )
@@ -721,7 +741,11 @@ fun HomeScreen(
                                             color = look.pingColor(status.pingMs)
                                         )
                                         Text(
-                                            text = status.activeTunEngine.displayLabel(),
+                                            text = status.activeOperatorName.ifBlank {
+                                                OperatorConfigCatalog.presetFor(settings.manualOperatorOverride).let {
+                                                    if (faUi) it.displayNameFa else it.displayNameEn
+                                                }
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = look.textMuted,
                                             maxLines = 1,
@@ -736,19 +760,29 @@ fun HomeScreen(
                                             Text(stringResource(R.string.home_upload_tunnel), style = MaterialTheme.typography.labelMedium, color = look.textSecondary)
                                         }
                                         Text(
-                                            text = fmtDigits(formatSpeedRate(status.upSpeedBps)),
+                                            text = if (statsLive) fmtDigits(formatSpeedRate(status.upSpeedBps)) else "—",
                                             style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
                                             color = look.textPrimary
                                         )
                                         Text(
-                                            text = fmtDigits(formatBytes(status.sessionUpBytes)),
+                                            text = if (statsLive) fmtDigits(formatBytes(status.sessionUpBytes)) else "—",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = look.textMuted
                                         )
                                     }
                                 }
 
-                                if (speedHistory.size >= 2) {
+                                if (!statsLive) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.home_traffic_unavailable),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = look.warning,
+                                        modifier = Modifier.testTag("home_traffic_unavailable_text")
+                                    )
+                                }
+
+                                if (statsLive && speedHistory.size >= 2) {
                                     Spacer(modifier = Modifier.height(10.dp))
                                     SpeedSparkline(samples = speedHistory)
                                 }
@@ -757,16 +791,20 @@ fun HomeScreen(
 
                         if (settings.glass.homeCard) {
                             GlassDivider()
-                            val exitTitle = if (!status.exitIp.isNullOrBlank()) {
-                                "${countryCodeToFlag(status.exitCountryCode)} ${status.exitIp}"
-                            } else {
-                                stringResource(R.string.home_exit_ip_unknown)
+                            val exitTitle = when {
+                                !status.exitIp.isNullOrBlank() && status.exitCountryVerified ->
+                                    "${countryCodeToFlag(status.exitCountryCode)} ${status.exitIp}"
+                                !status.exitIp.isNullOrBlank() ->
+                                    "${status.exitIp} · ${stringResource(R.string.home_exit_country_unverified)}"
+                                (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED) ->
+                                    stringResource(R.string.home_exit_country_unverified)
+                                else -> stringResource(R.string.home_exit_ip_unknown)
                             }
                             val lastDropPrefix = if (status.lastDropReason != DropReason.NONE && status.lastDropReason != DropReason.USER_DISCONNECTED) {
                                 stringResource(R.string.home_last_drop, status.lastDropReason.name)
                             } else null
                             val exitSub = buildString {
-                                status.exitCity?.let { append("$it · ") }
+                                status.exitCity?.takeIf { status.exitCountryVerified }?.let { append("$it · ") }
                                 if (lastDropPrefix != null) {
                                     append(lastDropPrefix)
                                 } else {
@@ -791,7 +829,7 @@ fun HomeScreen(
                                 ?.uppercase()
                             val actualExitCc = status.exitCountryCode
                                 ?.trim()
-                                ?.takeIf { it.isNotEmpty() }
+                                ?.takeIf { status.exitCountryVerified && it.isNotEmpty() }
                                 ?.uppercase()
                             val showExitMismatch = requestedExitCc != null &&
                                 actualExitCc != null &&
@@ -833,6 +871,115 @@ fun HomeScreen(
                                     }
                                 }
                             }
+
+                            GlassDivider()
+                            GlassRow(
+                                title = stringResource(R.string.home_technical_details),
+                                subtitle = status.activeTunEngine.displayLabel(),
+                                icon = GlassIcons.Sliders,
+                                iconTint = look.textSecondary,
+                                onClick = { technicalDetailsExpanded = !technicalDetailsExpanded },
+                                modifier = Modifier.testTag("home_technical_details_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = GlassIcons.ChevronRight,
+                                    contentDescription = stringResource(R.string.home_technical_details),
+                                    tint = look.textMuted,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .rotate(if (technicalDetailsExpanded) 90f else 0f)
+                                )
+                            }
+                            AnimatedVisibility(visible = technicalDetailsExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "${status.activeRoute.name} · ${status.activeProtocol.name} · ${status.activeTunEngine.displayLabel()}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = look.textSecondary
+                                    )
+                                    if (!status.activeSni.isNullOrBlank()) {
+                                        Text(
+                                            text = "SNI: ${status.activeSni}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            color = look.textMuted
+                                        )
+                                    }
+                                    if (status.trafficStatsSource.isNotBlank()) {
+                                        Text(
+                                            text = "Stats: ${status.trafficStatsSource}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            color = look.textMuted
+                                        )
+                                    }
+                                    if (!status.tunnelValidationNote.isNullOrBlank()) {
+                                        Text(
+                                            text = status.tunnelValidationNote,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = look.warning
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Zone 3A-bis: Mobile Operator Selector (strictly separate from Exit Country)
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .widthIn(max = contentMaxWidth)
+                    .fillMaxWidth()
+                    .testTag("home_operator_picker")
+            ) {
+                Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.home_operator_label),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = look.textPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.home_operator_exit_country_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val operatorOptions = listOf(
+                            OperatorId.AUTO to R.string.home_operator_auto,
+                            OperatorId.MCI to R.string.home_operator_mci,
+                            OperatorId.IRANCELL to R.string.home_operator_irancell,
+                            OperatorId.RIGHTEL to R.string.home_operator_rightel,
+                            OperatorId.OTHER to R.string.home_operator_other
+                        )
+                        items(operatorOptions, key = { it.first.name }) { (opId, labelRes) ->
+                            GlassOptionPill(
+                                label = stringResource(labelRes),
+                                selected = settings.manualOperatorOverride == opId,
+                                onClick = { onSelectOperatorOverride(opId) },
+                                modifier = Modifier.testTag("home_operator_pill_${opId.name.lowercase()}")
+                            )
                         }
                     }
                 }

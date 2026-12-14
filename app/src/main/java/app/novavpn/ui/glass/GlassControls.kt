@@ -97,13 +97,18 @@ import kotlin.math.roundToInt
 object ConnectControlPolicy {
     fun isBusyState(state: VpnState): Boolean =
         state == VpnState.CONNECTING ||
+            state == VpnState.VALIDATING ||
             state == VpnState.RECONNECTING ||
-            state == VpnState.RECOVERING
+            state == VpnState.RECOVERING ||
+            state == VpnState.DISCONNECTING
 
     fun isControlEnabled(state: VpnState): Boolean = !isBusyState(state)
 
     fun isActiveVisual(state: VpnState): Boolean =
-        state == VpnState.CONNECTED || state == VpnState.PAUSED || isBusyState(state)
+        state == VpnState.CONNECTED ||
+            state == VpnState.DEGRADED ||
+            state == VpnState.PAUSED ||
+            isBusyState(state)
 
     fun sliderThresholdPx(maxOffsetPx: Float): Float = (maxOffsetPx * 0.42f).coerceAtLeast(1f)
 

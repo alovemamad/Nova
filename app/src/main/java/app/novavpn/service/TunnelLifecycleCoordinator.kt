@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
  * - Public entrypoints (`start`, `pause`, `resume`, `reconnect`, `restartTunOnly`, `stop`)
  *   acquire `lifecycleMutex` ONCE.
  * - Internal helpers (`*Locked`) NEVER acquire `lifecycleMutex`, eliminating re-entrant deadlocks.
+ * - End-to-end tunnel validation (`VALIDATING`) runs before claiming `CONNECTED` (or enters `DEGRADED`/`ERROR`).
  * - Cleanup runs under `withContext(NonCancellable)` so external cancellation cannot leave half-torn state.
  */
 class TunnelLifecycleCoordinator(
@@ -29,6 +30,14 @@ class TunnelLifecycleCoordinator(
 ) {
     interface Ops {
         suspend fun onConnecting()
+        suspend fun onValidating(route: RouteChain, tunEngine: TunEngineType) {}
+        suspend fun onDegraded(
+            route: RouteChain,
+            tunEngine: TunEngineType,
+            reason: String,
+            pingMs: Int? = null
+        ) {}
+        suspend fun onDisconnecting() {}
         suspend fun onRecovering() {}
         suspend fun startCoreAndProbe(
             useFreshScan: Boolean,
@@ -42,6 +51,14 @@ class TunnelLifecycleCoordinator(
             auth: SessionProxyAuth?,
             preferenceOverride: TunEnginePreference? = null
         ): TunStepResult
+
+        suspend fun validateConnectedTunnel(
+            route: RouteChain,
+            tunEngine: TunEngineType,
+            socksPort: Int,
+            auth: SessionProxyAuth?,
+            isUserStopping: () -> Boolean
+        ): TunnelValidationResult = TunnelValidationResult.Valid(pingMs = null)
 
         suspend fun stopTunOnly(closeTunFd: Boolean)
         suspend fun stopAllCoreAndTun()
@@ -88,6 +105,16 @@ class TunnelLifecycleCoordinator(
         ) : TunStepResult()
     }
 
+    sealed class TunnelValidationResult {
+        data class Valid(val pingMs: Int? = null) : TunnelValidationResult()
+        data class Degraded(val reason: String, val pingMs: Int? = null) : TunnelValidationResult()
+        data class Failed(
+            val reason: DropReason,
+            val errorMessage: String,
+            val suggestedFix: SuggestedFixAction = SuggestedFixAction.RUN_DIAGNOSTICS
+        ) : TunnelValidationResult()
+    }
+
     private val lifecycleMutex = Mutex()
     private val stopEpoch = AtomicLong(0L)
 
@@ -128,9 +155,45 @@ class TunnelLifecycleCoordinator(
     }
 
     suspend fun enterRecovering(): Boolean = lifecycleMutex.withLock {
-        if (isUserStopping || isPaused || state != VpnState.CONNECTED) return@withLock false
+        if (isUserStopping || isPaused ||
+            (state != VpnState.CONNECTED && state != VpnState.DEGRADED)
+        ) {
+            return@withLock false
+        }
         state = VpnState.RECOVERING
         ops.onRecovering()
+        true
+    }
+
+    suspend fun enterDegraded(engineType: TunEngineType, reason: String, pingMs: Int? = null): Boolean =
+        lifecycleMutex.withLock {
+            if (isUserStopping || isPaused ||
+                (state != VpnState.CONNECTED && state != VpnState.DEGRADED)
+            ) {
+                return@withLock false
+            }
+            state = VpnState.DEGRADED
+            ops.onDegraded(activeRoute, engineType, reason, pingMs)
+            true
+        }
+
+    suspend fun promoteDegradedToConnected(
+        engineType: TunEngineType,
+        pingMs: Int? = null
+    ): Boolean = lifecycleMutex.withLock {
+        if (isUserStopping || isPaused || state != VpnState.DEGRADED || !hasActiveCoreSession) {
+            return@withLock false
+        }
+        state = VpnState.CONNECTED
+        ops.onConnected(
+            route = activeRoute,
+            tunEngine = engineType,
+            socksPort = activeSocksPort,
+            httpPort = activeHttpPort,
+            auth = activeAuth,
+            pingMs = pingMs,
+            resumed = true
+        )
         true
     }
 
@@ -176,6 +239,7 @@ class TunnelLifecycleCoordinator(
         preferenceOverride: TunEnginePreference? = null,
         stopOnFailure: Boolean = false
     ): TunStepResult = lifecycleMutex.withLock {
+        val enqueueEpoch = stopEpoch.get()
         if (isUserStopping || isPaused || !hasActiveCoreSession) {
             return@withLock TunStepResult.Failed(
                 DropReason.TUN_START_FAILED,
@@ -194,21 +258,21 @@ class TunnelLifecycleCoordinator(
                 SuggestedFixAction.SWITCH_TO_HEV_TUN
             )
         }
-        if (isUserStopping) {
+        if (isUserStopping || stopEpoch.get() != enqueueEpoch) {
             stopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE, stopService = true)
             return@withLock TunStepResult.Failed(DropReason.USER_DISCONNECTED, "Stopped by user", SuggestedFixAction.NONE)
         }
         when (tunRes) {
             is TunStepResult.Ready -> {
-                state = VpnState.CONNECTED
-                ops.onConnected(
+                finalizeValidatedConnectionLocked(
                     route = activeRoute,
-                    tunEngine = tunRes.engineType,
+                    engineType = tunRes.engineType,
                     socksPort = activeSocksPort,
                     httpPort = activeHttpPort,
                     auth = auth,
-                    pingMs = null,
-                    resumed = true
+                    initialPingMs = null,
+                    resumed = true,
+                    enqueueEpoch = enqueueEpoch
                 )
             }
             is TunStepResult.Failed -> {
@@ -242,7 +306,11 @@ class TunnelLifecycleCoordinator(
     }
 
     suspend fun pause() = lifecycleMutex.withLock {
-        if (isPaused || (state != VpnState.CONNECTED && state != VpnState.RECOVERING)) return@withLock
+        if (isPaused ||
+            (state != VpnState.CONNECTED && state != VpnState.RECOVERING && state != VpnState.DEGRADED)
+        ) {
+            return@withLock
+        }
         isPaused = true
         state = VpnState.PAUSED
         withContext(NonCancellable) {
@@ -273,15 +341,15 @@ class TunnelLifecycleCoordinator(
         when (tunRes) {
             is TunStepResult.Ready -> {
                 isPaused = false
-                state = VpnState.CONNECTED
-                ops.onConnected(
+                finalizeValidatedConnectionLocked(
                     route = activeRoute,
-                    tunEngine = tunRes.engineType,
+                    engineType = tunRes.engineType,
                     socksPort = activeSocksPort,
                     httpPort = activeHttpPort,
                     auth = auth,
-                    pingMs = null,
-                    resumed = true
+                    initialPingMs = null,
+                    resumed = true,
+                    enqueueEpoch = enqueueEpoch
                 )
             }
             is TunStepResult.Failed -> {
@@ -298,6 +366,10 @@ class TunnelLifecycleCoordinator(
     ) {
         stopEpoch.incrementAndGet()
         isUserStopping = true
+        if (errorMessage == null && state != VpnState.DISCONNECTED && state != VpnState.ERROR) {
+            state = VpnState.DISCONNECTING
+            runCatchingCancellable { ops.onDisconnecting() }
+        }
         var stopExecuted = false
         val completedWithinTimeout = withTimeoutOrNull(6_500L) {
             lifecycleMutex.withLock {
@@ -385,21 +457,92 @@ class TunnelLifecycleCoordinator(
 
                 when (tunRes) {
                     is TunStepResult.Ready -> {
-                        state = VpnState.CONNECTED
-                        ops.onConnected(
+                        finalizeValidatedConnectionLocked(
                             route = coreRes.route,
-                            tunEngine = tunRes.engineType,
+                            engineType = tunRes.engineType,
                             socksPort = coreRes.socksPort,
                             httpPort = coreRes.httpPort,
                             auth = coreRes.auth,
-                            pingMs = coreRes.pingMs,
-                            resumed = false
+                            initialPingMs = coreRes.pingMs,
+                            resumed = false,
+                            enqueueEpoch = enqueueEpoch
                         )
                     }
                     is TunStepResult.Failed -> {
                         stopLocked(tunRes.reason, tunRes.errorMessage, tunRes.suggestedFix, stopService = true)
                     }
                 }
+            }
+        }
+    }
+
+    private suspend fun finalizeValidatedConnectionLocked(
+        route: RouteChain,
+        engineType: TunEngineType,
+        socksPort: Int,
+        httpPort: Int?,
+        auth: SessionProxyAuth?,
+        initialPingMs: Int?,
+        resumed: Boolean,
+        enqueueEpoch: Long
+    ) {
+        state = VpnState.VALIDATING
+        ops.onValidating(route, engineType)
+
+        val validation = runCatchingCancellable {
+            ops.validateConnectedTunnel(
+                route = route,
+                tunEngine = engineType,
+                socksPort = socksPort,
+                auth = auth,
+                isUserStopping = { isUserStopping || stopEpoch.get() != enqueueEpoch }
+            )
+        }.getOrElse {
+            TunnelValidationResult.Degraded(
+                reason = it.message ?: "Validation check failed",
+                pingMs = initialPingMs
+            )
+        }
+
+        if (isUserStopping || stopEpoch.get() != enqueueEpoch) {
+            stopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE, stopService = true)
+            return
+        }
+
+        when (validation) {
+            is TunnelValidationResult.Valid -> {
+                state = VpnState.CONNECTED
+                ops.onConnected(
+                    route = route,
+                    tunEngine = engineType,
+                    socksPort = socksPort,
+                    httpPort = httpPort,
+                    auth = auth,
+                    pingMs = validation.pingMs ?: initialPingMs,
+                    resumed = resumed
+                )
+            }
+            is TunnelValidationResult.Degraded -> {
+                state = VpnState.CONNECTED
+                ops.onConnected(
+                    route = route,
+                    tunEngine = engineType,
+                    socksPort = socksPort,
+                    httpPort = httpPort,
+                    auth = auth,
+                    pingMs = validation.pingMs ?: initialPingMs,
+                    resumed = resumed
+                )
+                state = VpnState.DEGRADED
+                ops.onDegraded(
+                    route = route,
+                    tunEngine = engineType,
+                    reason = validation.reason,
+                    pingMs = validation.pingMs ?: initialPingMs
+                )
+            }
+            is TunnelValidationResult.Failed -> {
+                stopLocked(validation.reason, validation.errorMessage, validation.suggestedFix, stopService = true)
             }
         }
     }

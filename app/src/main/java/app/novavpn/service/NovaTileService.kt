@@ -51,7 +51,7 @@ class NovaTileService : TileService() {
             } else {
                 controller.connect()
             }
-        } else {
+        } else if (status.state != VpnState.DISCONNECTING) {
             controller.disconnect()
         }
         refreshTile()
@@ -68,13 +68,21 @@ class NovaTileService : TileService() {
                     tile.subtitle = status.activeRoute.name
                 }
             }
-            VpnState.CONNECTING, VpnState.RECONNECTING, VpnState.RECOVERING -> {
+            VpnState.DEGRADED -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(
-                        if (status.state == VpnState.RECOVERING) R.string.status_recovering
-                        else R.string.status_connecting
-                    )
+                    tile.subtitle = getString(R.string.status_degraded)
+                }
+            }
+            VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING -> {
+                tile.state = Tile.STATE_ACTIVE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = when (status.state) {
+                        VpnState.RECOVERING -> getString(R.string.status_recovering)
+                        VpnState.VALIDATING -> getString(R.string.status_validating)
+                        VpnState.DISCONNECTING -> getString(R.string.status_disconnecting)
+                        else -> getString(R.string.status_connecting)
+                    }
                 }
             }
             VpnState.PAUSED -> {

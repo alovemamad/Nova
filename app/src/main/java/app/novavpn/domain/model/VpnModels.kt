@@ -6,10 +6,13 @@ import kotlinx.serialization.Serializable
 enum class VpnState {
     DISCONNECTED,
     CONNECTING,
+    VALIDATING,
     CONNECTED,
+    DEGRADED,
     PAUSED,
     RECONNECTING,
     RECOVERING,
+    DISCONNECTING,
     ERROR
 }
 
@@ -124,6 +127,15 @@ enum class AutoHealSensitivity {
     NORMAL,
     AGGRESSIVE,
     BATTERY_SAVER
+}
+
+@Serializable
+enum class OperatorId {
+    AUTO,
+    MCI,
+    IRANCELL,
+    RIGHTEL,
+    OTHER
 }
 
 enum class ReconnectRequirement {
@@ -394,6 +406,7 @@ data class AppSettings(
     val pauseAutoStopMinutes: Int = 10,
     val autoHealEnabled: Boolean = true,
     val autoHealSensitivity: AutoHealSensitivity = AutoHealSensitivity.NORMAL,
+    val manualOperatorOverride: OperatorId = OperatorId.AUTO,
     val tourCompleted: Boolean = false
 ) {
     companion object {
@@ -411,8 +424,13 @@ data class SmartAutoRouteScore(
     val lastSuccessMs: Long = 0L,
     val connectTimeMs: Long = 0L,
     val probeLatencyMs: Int = 0,
+    val dnsLatencyMs: Int = 0,
     val throughputKbps: Int = 0,
     val consecutiveFailures: Int = 0,
+    val errorCount: Int = 0,
+    val totalSuccessCount: Int = 0,
+    val stabilitySeconds: Long = 0L,
+    val lastSwitchedAtMs: Long = 0L,
     val demotedUntilMs: Long = 0L,
     val sampleCount: Int = 0
 )
@@ -430,9 +448,15 @@ data class VpnRuntimeStatus(
     val upSpeedBps: Long = 0L,
     val sessionDownBytes: Long = 0L,
     val sessionUpBytes: Long = 0L,
+    val trafficStatsAvailable: Boolean = true,
+    val trafficStatsSource: String = "",
     val exitIp: String? = null,
     val exitCountryCode: String? = null,
     val exitCity: String? = null,
+    val exitCountryVerified: Boolean = false,
+    val activeOperator: OperatorId = OperatorId.AUTO,
+    val activeOperatorName: String = "",
+    val tunnelValidationNote: String? = null,
     val lastDropReason: DropReason = DropReason.NONE,
     val errorMessage: String? = null,
     val suggestedFix: SuggestedFixAction = SuggestedFixAction.NONE,
@@ -551,7 +575,12 @@ data class DiagnosticCheckRow(
     val group: DiagnosticGroup = DiagnosticGroup.CONNECTION,
     val fixAction: DiagnosticFixAction = DiagnosticFixAction.NONE,
     val fixValue: String? = null,
-    val fixApplied: Boolean = false
+    val fixApplied: Boolean = false,
+    val beforeSummary: String? = null,
+    val afterSummary: String? = null,
+    val fixTimestampMs: Long? = null,
+    val fixEvidence: String? = null,
+    val fixError: String? = null
 )
 
 data class SpeedTestResult(

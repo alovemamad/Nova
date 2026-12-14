@@ -49,7 +49,7 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
     private suspend fun handleNovaPause(appCtx: Context) {
         val controller = ServiceLocator.vpnController
         val status = controller.status.value
-        if (!status.isFirefoxSession && status.state == VpnState.CONNECTED) {
+        if (!status.isFirefoxSession && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED)) {
             controller.pause()
         }
     }
@@ -115,9 +115,12 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
         val fxState = if (status.isFirefoxSession) status.state else VpnState.DISCONNECTED
         when (fxState) {
             VpnState.CONNECTED,
+            VpnState.DEGRADED,
             VpnState.CONNECTING,
+            VpnState.VALIDATING,
             VpnState.RECONNECTING,
-            VpnState.RECOVERING -> {
+            VpnState.RECOVERING,
+            VpnState.DISCONNECTING -> {
                 controller.toggleFirefoxConnect()
             }
             VpnState.PAUSED -> {

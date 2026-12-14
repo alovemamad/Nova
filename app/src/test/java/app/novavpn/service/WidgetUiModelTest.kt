@@ -41,9 +41,12 @@ class WidgetUiModelTest {
     fun `every VpnState maps to expected visual state for Nova and Firefox`() {
         val expected = mapOf(
             VpnState.CONNECTED to WidgetVisualState.CONNECTED,
+            VpnState.DEGRADED to WidgetVisualState.CONNECTED,
             VpnState.CONNECTING to WidgetVisualState.CONNECTING,
+            VpnState.VALIDATING to WidgetVisualState.CONNECTING,
             VpnState.RECONNECTING to WidgetVisualState.CONNECTING,
             VpnState.RECOVERING to WidgetVisualState.CONNECTING,
+            VpnState.DISCONNECTING to WidgetVisualState.CONNECTING,
             VpnState.PAUSED to WidgetVisualState.PAUSED,
             VpnState.ERROR to WidgetVisualState.ERROR,
             VpnState.DISCONNECTED to WidgetVisualState.DISCONNECTED

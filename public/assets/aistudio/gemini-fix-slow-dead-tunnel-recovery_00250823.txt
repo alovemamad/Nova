@@ -1,0 +1,36 @@
+نقش تو: مهندس ارشد Android (Kotlin / coroutines) روی Nova VPN (alovemamad/Nova، main، v2.0.20). باگ: وسط اتصال (حالت عادی؛ مسیرهای Psiphon / Masque) اگر اینترنت یهو بپرد یا آنتن برود و برگردد، تونل خودکار برنمی‌گردد و کاربر باید VPN را یک بار خاموش/روشن کند.
+
+══════════ قوانین ثابت ══════════
+1. UI فارسی، اصطلاحات فنی انگلیسی. تو Gradle اجرا نمی‌کنی و فایل پاک نمی‌کنی؛ هر فایل تغییرکرده را **کامل** بده. declaration تکراری نساز (قبل از هر نام جدید جست‌وجو کن). stringهای جدید هم در values و values-fa. اگر خروجی نصفه ماند صریح بگو تا کجا رسیدی و کدام فایل‌ها مانده.
+2. فایل XML جدید باید ارجاع‌شده باشد؛ چیزی دیگر در public/assets/aistudio/ اضافه نکن.
+
+══════════ یافته‌ها از کد ══════════
+(الف) **آمار ترافیک sing-box خراب است.** در لاگ کاربر پیوسته: `Clash /traffic stream closed: UnknownServiceException`. علت: `SingBoxTrafficReader` به `http://127.0.0.1:<port>/traffic` (cleartext) وصل می‌شود ولی در AndroidManifest هیچ `networkSecurityConfig` نیست و از API 28 cleartext ممنوع است. پس rx/tx زندهٔ موتور هیچ‌وقت نمی‌رسد و هر منطقی که به آن تکیه می‌کند (`StallDetector`، `ZeroRxSafetyNet` خط ~۱۶۶۶ NovaVpnService، alive-window) کور است یا روی fallback نادقیق می‌ماند.
+(ب) **زمان بازیابی برای مسیرهای «کند» بسیار طولانی است.** `AutoHealPolicy` (core/reconnect/AutoHealWatchdog.kt ~۱۳۵): برای `PSIPHON_ONLY / AETHER_PSIPHON / PSIPHON_REVERSE / TOR_*` → probe timeout ۲۵ث، حداقل فاصلهٔ probe ۸ث، **حداقل ۵ شکست پیاپی** (`SLOW_MIN_FAILURE_LIMIT=5`)، و `SLOW_ALIVE_DATA_WINDOW_MS=20s`: هر دادهٔ دریافتی در ۲۰ث اخیر probe را «زنده» حساب می‌کند. یعنی تا ۲–۳ دقیقه تا تشخیص و اگر ترافیک مستقیم/پس‌زمینه (مثلاً مقصدهای `*.ir` که direct می‌روند، DNS، FCM) rx تولید کند **هیچ‌وقت** تشخیص داده نمی‌شود. `StallDetector` هم `lastRxAtMs` را با هر rx به‌روز می‌کند (NovaVpnService ~۱۶۳۹) نه فقط rx عبوری از core.
+(ج) `ZeroRxSafetyNet` فقط وقتی کار می‌کند که rx **دقیقاً صفر** باشد؛ با ترافیک direct هیچ‌وقت صفر نمی‌شود.
+(د) **لاگ خودش مدرک را می‌خورد.** `LogRepository.MAX_ENTRIES = 800` و موتور libbox در حالت DEBUG هر اتصال را لاگ می‌کند (≈۷۵۰ خط در ۱ دقیقه)، پس لحظهٔ قطع/بازیابی از بافر بیرون می‌افتد و تحلیل ناممکن می‌شود.
+(هـ) اصلاح قبلی «برگشت شبکه» (NetworkLinkTracker، `handlePhysicalLinkEvent`) روی main هست؛ آن را خراب نکن. این پرامپت لایهٔ دوم است: تشخیص تونل مرده **بدون وابستگی به callbackهای اندروید**.
+
+══════════ کارها ══════════
+۱) **Cleartext لوکال**: فایل `res/xml/network_security_config.xml` با `<base-config cleartextTrafficPermitted="false">` و `<domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">127.0.0.1</domain><domain>localhost</domain></domain-config>`؛ در `<application>` مانیفست `android:networkSecurityConfig="@xml/network_security_config"`. نگذار با Firefox/fxcore/سایر loopbackها تداخل کند (بررسی کن آنها چگونه وصل می‌شوند). بعد از اولین sample موفق یک بار لاگ بزن: `SingBoxTraffic: stream ok (first sample)`. اگر پیش‌تر `usesCleartextTraffic` یا config مشابهی هست ادغام کن.
+۲) **لاگ**:
+ - خطوط Libbox سطح اتصال (`inbound connection`, `outbound connection`, `inbound packet connection`, `dns: exchanged`, `[number Nms]` الگوی) را به‌طور پیش‌فرض وارد LogRepository نکن؛ یک تنظیم «لاگ مفصل موتور» (پیش‌فرض خاموش) در تنظیمات/ابزارهای توسعه این‌ها را روشن کند. WARN/ERROR موتور همیشه ثبت شود.
+ - `MAX_ENTRIES` را به ~۳۰۰۰ برسان (حافظه را بسنج؛ LogEntry کوچک نگه‌داشته شود) و یک حلقهٔ جدا و «سنجاق‌شده» برای ۴۰۰ رویداد مهم (WARN/ERROR + tagهای `NetEvent`, `TunnelStart`, `NovaVpnService`, `ConnectSummary`, `Watchdog`, `AutoHeal`, `Reconnect`, `FirefoxStuck`, `SniProbe`, `ExitCountry`) که با ازدحام INFO/DEBUG پاک نمی‌شود؛ خروجی export/کپی هر دو را به‌ترتیب زمان ادغام کند.
+۳) **منبع واقعی سلامت**: یک کلاس کوچک `TunnelHealthSampler` (نام را جست‌وجو کن) که rx «عبوری از core» را بدهد: ترجیحاً از Clash `/connections` یا `/traffic` فقط outbound با نام `proxy` (نه `direct`)؛ اگر در دسترس نبود از fallback قبلی ولی با برچسب «کم‌اعتبار» . `StallDetector`/alive-window/`ZeroRxSafetyNet` فقط از همین ورودی استفاده کنند.
+۴) **probe از مسیر core و فشرده‌شدن آستانه‌ها (مسیرهای کند)**:
+ - probe هر ۵ث (وقتی صفحه روشن) یا ۱۰ث (خاموش)، از طریق SOCKS محلی core به یک URL سبک (`https://cp.cloudflare.com/generate_204` و دومی `http://connectivitycheck.gstatic.com/generate_204`)، timeout ۶ث (نه ۲۵ث) برای probeهای «سریع».
+ - تشخیص: ۲ شکست probe سریع پیاپی (≈۱۲–۱۵ث) **و** شبکهٔ فیزیکی validated و not-suspended **و** نبود rx عبوری از core در ۱۲ث اخیر → تونل مرده. alive-window فقط برای rx عبوری از core (نه direct) معتبر باشد و کوتاه‌تر شود (۸ث).
+ - آستانه‌های کند فعلی (۲۵ث / ۵ شکست) فقط در ۶۰ ثانیهٔ اول بعد از اتصال (گرم‌شدن Psiphon/Tor) اعمال شود؛ بعد از آن آستانه‌های سریع.
+ - اگر شبکهٔ فیزیکی unvalidated/suspended است شکست‌ها را **حساب نکن** و بعد از برگشت validated بلافاصله ۱ probe فوری بزن (بدون صبر برای فاصلهٔ ۵ث)؛ اگر ناموفق بود همان لحظه بازیابی کن.
+۵) **بازیابی پلکانی بعد از تشخیص تونل مرده** (برای همهٔ مسیرها در حالت عادی، نه Firefox):
+ - مرحله ۱ (فوری): restart نرم core با نگه‌داشتن TUN باز (`keepTunOpen = true`، quick-reconnect، `useFreshScan=false`).
+ - مرحله ۲ (اگر ۲۰ث بعد هنوز مرده): restart کامل با fresh scan (`useFreshScan=true`) و در صورت امکان carrier/SNI بعدی در ladder.
+ - مرحله ۳: همان `RECONNECT_WITH_DELAY` فعلی با backoff.
+ - ضدحلقه: حداکثر ۴ بازیابی در ۵ دقیقه، با cooldown صعودی (۰، ۱۵، ۳۰، ۶۰ث)؛ بعد از ۳ دقیقه سلامت شمارنده‌ها صفر شوند. اگر `isAutomaticRestartInFlight` یا کاربر در حال stop/pause است اجرا نکن. بازیابی «شکست مسیر» حساب نشود وقتی علت قطع شبکه بوده (`LearnedComboPolicy`/demote آلوده نشود).
+ - هر تشخیص/اقدام را با tag `Watchdog` لاگ کن: `Watchdog: dead tunnel (probeFail=2, coreRx=0B/12s, physical=validated) -> stage1 soft restart`.
+۶) **اعلان**: اگر اکشن «اتصال مجدد» در نوتیفیکیشن قبلاً هست، برای حالت RECONNECTING/«تونل پاسخ نمی‌دهد» هم نمایش داده شود؛ نبود → اضافه کن (`ACTION_RECONNECT_NOW`).
+۷) **Release builds**: همهٔ این‌ها بدون هیچ permission جدید.
+۸) تست‌ها: منطق خالص آستانه (۲ شکست × ۶ث، نادیده‌گرفتن شکست هنگام unvalidated، alive-window فقط core، ۶۰ث گرم‌شدن، ضدحلقه و backoff)، فیلتر لاگ (خطوط اتصال libbox حذف، WARN باقی)، و حلقهٔ سنجاق‌شده (ازدحام DEBUG رویداد NetEvent را پاک نمی‌کند). تست‌های موجود `AutoHealWatchdogTest`/`StallDetector*` را مطابق امضای جدید به‌روز کن.
+
+══════════ خروجی ══════════
+فهرست فایل‌های تغییرکرده (یک خط برای هر کدام)، همهٔ آن‌ها کامل (شامل فایل XML و مانیفست)، «NOTES» (چیزی که نتوانستی تأیید کنی؛ مثلاً اینکه Clash `/connections` در نسخهٔ libbox موجود است یا نه)، و ۴–۵ خط Release notes فارسی برای CHANGELOG. اگر جا کم آمد اولویت: ۱ ← ۲ ← ۴ ← ۵ ← ۳ ← ۶.

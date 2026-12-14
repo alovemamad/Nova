@@ -134,6 +134,9 @@ class SingBoxTrafficReader(
                     val now = nowMs()
                     synchronized(stateLock) {
                         if (!running) return gotValidSample
+                        if (sampleCount == 0L) {
+                            LogRepository.i("SingBoxTraffic", "stream ok (first sample)")
+                        }
                         latestUpBps = up
                         latestDownBps = down
                         totalUpBytes += up

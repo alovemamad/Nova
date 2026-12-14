@@ -15,6 +15,7 @@ import java.util.Locale
 enum class WatchdogTrigger {
     NONE,
     RECOVER_DEAD,
+    RECOVER_STAGE2_FULL,
     OPTIMIZE_QUALITY
 }
 
@@ -25,11 +26,53 @@ data class ProbeResultDecision(
     val skipReason: String? = null
 )
 
+class DeadTunnelRecoveryTracker(
+    private val nowMs: () -> Long = System::currentTimeMillis
+) {
+    private var lastRecoveryAtMs: Long = 0L
+    private val recoveryTimestamps = ArrayDeque<Long>()
+    private var lastHealthAtMs: Long = nowMs()
+
+    fun canRecover(now: Long): Boolean {
+        while (recoveryTimestamps.isNotEmpty() && now - recoveryTimestamps.first() > 300_000L) {
+            recoveryTimestamps.removeFirst()
+        }
+        if (recoveryTimestamps.size >= 4) return false
+
+        if (now - lastHealthAtMs > 180_000L) {
+            recoveryTimestamps.clear()
+        }
+
+        val count = recoveryTimestamps.size
+        val requiredCooldown = when (count) {
+            0 -> 0L
+            1 -> 15_000L
+            2 -> 30_000L
+            else -> 60_000L
+        }
+        return now - lastRecoveryAtMs >= requiredCooldown
+    }
+
+    fun recordRecovery(now: Long) {
+        lastRecoveryAtMs = now
+        recoveryTimestamps.addLast(now)
+    }
+
+    fun recordHealthy(now: Long) {
+        lastHealthAtMs = now
+    }
+
+    fun reset() {
+        lastRecoveryAtMs = 0L
+        recoveryTimestamps.clear()
+        lastHealthAtMs = nowMs()
+    }
+}
+
 /**
- * 8VPN-aligned connection monitor policy:
- * - Regular routes: 8s timeout, default 5s interval, 3 consecutive failed probes with no RX bytes arriving
- * - Slow routes (Psiphon/Tor): 25s timeout, min 8s interval, min 5 consecutive failed probes, any RX within 20s counts alive
- * - Never triggers quality/latency/single-probe restarts.
+ * Fast probes: 6s timeout, every 5s (screen on) or 10s (screen off).
+ * Warm-up period: first 60s after connection uses slow route thresholds, then fast thresholds.
+ * Ignored when physical network is unvalidated or suspended.
  */
 class AutoHealPolicy(
     private val nowMs: () -> Long = System::currentTimeMillis
@@ -66,19 +109,6 @@ class AutoHealPolicy(
         return decisions.toList()
     }
 
-    fun onFastSignal(reason: String) {
-        // Ignored: 8VPN never tears down a tunnel on log hints or single-probe failures.
-    }
-
-    fun onTrafficBytes(
-        txBytes: Long,
-        rxBytes: Long,
-        enabled: Boolean,
-        connectInProgress: Boolean,
-        isPaused: Boolean,
-        isScreenOn: Boolean
-    ): WatchdogTrigger = WatchdogTrigger.NONE
-
     fun onProbeResult(
         success: Boolean,
         latencyMs: Int?,
@@ -87,11 +117,22 @@ class AutoHealPolicy(
         isPaused: Boolean,
         isScreenOn: Boolean,
         failureLimit: Int = DEFAULT_FAILURE_LIMIT,
-        rxGrew: Boolean = false
+        rxGrew: Boolean = false,
+        isPhysicalValidated: Boolean = true,
+        sessionAgeMs: Long = 120_000L,
+        route: RouteChain = RouteChain.SMART_AUTO
     ): ProbeResultDecision {
         if (!enabled || connectInProgress || isPaused) {
             return ProbeResultDecision(WatchdogTrigger.NONE, skipReason = "inactive_or_connecting")
         }
+
+        if (!isPhysicalValidated) {
+            return ProbeResultDecision(WatchdogTrigger.NONE, skipReason = "physical_unvalidated_or_suspended")
+        }
+
+        val isWarmup = sessionAgeMs < WARMUP_DURATION_MS
+        val isSlow = isSlowRoute(route) && isWarmup
+        val effectiveFailureLimit = if (isSlow) maxOf(failureLimit, SLOW_MIN_FAILURE_LIMIT) else FAST_FAILURE_LIMIT
 
         if (success) {
             consecutiveFailures = 0
@@ -113,7 +154,7 @@ class AutoHealPolicy(
         }
 
         consecutiveFailures++
-        val threshold = failureLimit.coerceAtLeast(1)
+        val threshold = effectiveFailureLimit.coerceAtLeast(1)
         return if (consecutiveFailures >= threshold) {
             consecutiveFailures = 0
             ProbeResultDecision(
@@ -131,12 +172,16 @@ class AutoHealPolicy(
     }
 
     companion object {
-        const val DEFAULT_FAILURE_LIMIT = 3
-        const val PROBE_TIMEOUT_MS = 8_000L
+        const val DEFAULT_FAILURE_LIMIT = 2
+        const val FAST_FAILURE_LIMIT = 2
+        const val PROBE_TIMEOUT_MS = 6_000L
         const val SLOW_PROBE_TIMEOUT_MS = 25_000L
+        const val ALIVE_DATA_WINDOW_MS = 8_000L
         const val SLOW_ALIVE_DATA_WINDOW_MS = 20_000L
-        const val SLOW_MIN_PROBE_INTERVAL_MS = 8_000L
+        const val PROBE_INTERVAL_SCREEN_ON_MS = 5_000L
+        const val PROBE_INTERVAL_SCREEN_OFF_MS = 10_000L
         const val SLOW_MIN_FAILURE_LIMIT = 5
+        const val WARMUP_DURATION_MS = 60_000L
         const val MAX_DECISIONS = 5
 
         fun isSlowRoute(route: RouteChain): Boolean = route in setOf(
@@ -148,21 +193,19 @@ class AutoHealPolicy(
             RouteChain.TOR_REVERSE
         )
 
-        fun monitorProbeTimeoutMs(route: RouteChain): Long =
-            if (isSlowRoute(route)) SLOW_PROBE_TIMEOUT_MS else PROBE_TIMEOUT_MS
+        fun monitorProbeTimeoutMs(route: RouteChain, sessionAgeMs: Long = 120_000L): Long =
+            if (isSlowRoute(route) && sessionAgeMs < WARMUP_DURATION_MS) SLOW_PROBE_TIMEOUT_MS else PROBE_TIMEOUT_MS
 
-        fun monitorFailureThreshold(route: RouteChain, profileFailureLimit: Int): Int {
+        fun monitorFailureThreshold(route: RouteChain, profileFailureLimit: Int, sessionAgeMs: Long = 120_000L): Int {
             val base = profileFailureLimit.coerceAtLeast(1)
-            return if (isSlowRoute(route)) maxOf(base, SLOW_MIN_FAILURE_LIMIT) else base
+            return if (isSlowRoute(route) && sessionAgeMs < WARMUP_DURATION_MS) maxOf(base, SLOW_MIN_FAILURE_LIMIT) else FAST_FAILURE_LIMIT
         }
 
-        fun monitorProbeIntervalMs(route: RouteChain, profileIntervalSec: Int): Long {
-            val baseMs = profileIntervalSec.coerceAtLeast(1) * 1000L
-            return if (isSlowRoute(route)) maxOf(baseMs, SLOW_MIN_PROBE_INTERVAL_MS) else baseMs
-        }
+        fun monitorProbeIntervalMs(isScreenOn: Boolean): Long =
+            if (isScreenOn) PROBE_INTERVAL_SCREEN_ON_MS else PROBE_INTERVAL_SCREEN_OFF_MS
 
-        fun monitorAliveWindowMs(route: RouteChain): Long =
-            if (isSlowRoute(route)) SLOW_ALIVE_DATA_WINDOW_MS else 0L
+        fun monitorAliveWindowMs(route: RouteChain, sessionAgeMs: Long = 120_000L): Long =
+            if (isSlowRoute(route) && sessionAgeMs < WARMUP_DURATION_MS) SLOW_ALIVE_DATA_WINDOW_MS else ALIVE_DATA_WINDOW_MS
 
         fun probeIntervalMs(
             sensitivity: AutoHealSensitivity,
@@ -170,7 +213,7 @@ class AutoHealPolicy(
             isPaused: Boolean
         ): Long? {
             if (isPaused) return null
-            return 5_000L
+            return if (isScreenOn) PROBE_INTERVAL_SCREEN_ON_MS else PROBE_INTERVAL_SCREEN_OFF_MS
         }
     }
 }
@@ -198,16 +241,18 @@ object DropCarrierPolicy {
 }
 
 object StallDetector {
-    const val STALL_NO_RX_MS = 15_000L
+    const val STALL_NO_RX_MS = 12_000L
     const val STALL_PROBE_FAILURES = 2
 
     fun shouldTriggerStall(
         nowMs: Long,
-        lastRxAtMs: Long,
-        consecutiveProbeFailures: Int
+        lastCoreProxyRxAtMs: Long,
+        consecutiveProbeFailures: Int,
+        isCoreProxyRxValid: Boolean = true
     ): Boolean {
-        val elapsedNoRxMs = (nowMs - lastRxAtMs).coerceAtLeast(0L)
-        return elapsedNoRxMs >= STALL_NO_RX_MS && consecutiveProbeFailures >= STALL_PROBE_FAILURES
+        val elapsedNoRxMs = (nowMs - lastCoreProxyRxAtMs).coerceAtLeast(0L)
+        val rxStalled = elapsedNoRxMs >= STALL_NO_RX_MS || !isCoreProxyRxValid
+        return rxStalled && consecutiveProbeFailures >= STALL_PROBE_FAILURES
     }
 }
 
@@ -222,12 +267,6 @@ sealed class TunFailoverDecision {
     data class KeepCurrent(val skipReason: String) : TunFailoverDecision()
 }
 
-/**
- * Pure session policy for TUN engine failover (`sing-box <-> hev`):
- * - Max 1 auto-switch per 60s
- * - After 2 failures of one engine in 10 minutes, locks session to the other working engine
- * - Honors manual engine preference first before falling back
- */
 class TunFailoverTracker(
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
@@ -314,12 +353,6 @@ class TunFailoverTracker(
 }
 
 object SettingsReconnectPolicy {
-
-    /**
-     * Pure classifier determining whether a change in [AppSettings] or active [VpnProfile]
-     * requires restarting nothing (`NONE`), only the TUN engine (`RESTART_TUN_ONLY`),
-     * or the core + TUN (`RESTART_CORE`).
-     */
     fun requiresReconnect(
         oldSettings: AppSettings,
         newSettings: AppSettings,
@@ -400,11 +433,6 @@ sealed class NetworkIdentityAction {
     data class TriggerReconnect(val reason: String) : NetworkIdentityAction()
 }
 
-/**
- * Tracks real physical network identity `(networkHandle, transport, interfaceName)`.
- * Ignores DNS/signal/capability churn on the SAME physical link, requires >= 1500ms stability
- * on an actually different validated network, and transitions smoothly through "Waiting for network".
- */
 class NetworkIdentityPolicy(
     private val elapsedMs: () -> Long = { System.currentTimeMillis() },
     private val settleMs: Long = 0L
@@ -468,7 +496,6 @@ class NetworkIdentityPolicy(
             return NetworkIdentityAction.NoOp
         }
 
-        // Same physical link (same networkHandle + transport + interfaceName): do NOT restart on churn!
         if (baseline.hasSameIdentity(current)) {
             pendingCandidate = null
             pendingSinceMs = 0L
@@ -509,12 +536,6 @@ class NetworkIdentityPolicy(
         return NetworkIdentityAction.ScheduleIdentityConfirm(settleMs - heldFor)
     }
 
-    /**
-     * Evaluates a capability update alongside a [NetworkLinkTracker.Event].
-     * When [linkEvent] is [NetworkLinkTracker.Event.LinkRecovered], bypasses the
-     * same-handle `NoOp` guard so suspended/lost links returning on the same handle
-     * still trigger a quick reconnect.
-     */
     fun evaluateWithLinkTracker(
         current: PhysicalNetworkSnapshot?,
         isValidated: Boolean,
@@ -539,12 +560,6 @@ class NetworkIdentityPolicy(
     }
 }
 
-/**
- * Safety net for normal VPN mode: triggers a quick reconnect if state is CONNECTED,
- * RX stays at 0 bps for [stallThresholdMs] (default 25s), and the physical network is
- * validated and not suspended (catching cases where OS callbacks are missed).
- * Enforces exponential backoff and at most [maxTriggersInWindow] within [windowMs].
- */
 class ZeroRxSafetyNet(
     private val stallThresholdMs: Long = DEFAULT_STALL_THRESHOLD_MS,
     private val maxTriggersInWindow: Int = DEFAULT_MAX_TRIGGERS_IN_WINDOW,
@@ -614,10 +629,6 @@ data class FinishedSession(
     val tunEngine: TunEngineType
 )
 
-/**
- * Monotonic duration tracker ensuring EVERY connection path creates ONE SessionRecord
- * >= 2 seconds without splitting or losing records across Pause/Resume or TUN engine switches.
- */
 class SessionDurationTracker(
     private val elapsedMs: () -> Long = { System.currentTimeMillis() },
     private val wallMs: () -> Long = { System.currentTimeMillis() }

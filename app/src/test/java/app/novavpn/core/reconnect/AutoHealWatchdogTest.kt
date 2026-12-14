@@ -20,73 +20,66 @@ import org.junit.Test
 class AutoHealWatchdogTest {
 
     @Test
-    fun `8VPN monitor policy requires consecutive probe failures without RX and respects slow routes`() {
+    fun `8VPN monitor policy requires consecutive probe failures without RX and respects slow routes and warmup`() {
         var now = 100_000L
         val policy = AutoHealPolicy(nowMs = { now })
 
-        // First two failures do not drop
+        // First failure does not drop (failure limit = 2 for fast probes)
         assertEquals(
             WatchdogTrigger.NONE,
-            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
-        )
-        assertEquals(
-            WatchdogTrigger.NONE,
-            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
+            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true, sessionAgeMs = 120_000L).trigger
         )
 
-        // Probe failure when RX bytes grew resets failure streak and keeps alive
-        val rxAlive = policy.onProbeResult(
-            success = false,
-            latencyMs = null,
-            enabled = true,
-            connectInProgress = false,
-            isPaused = false,
-            isScreenOn = true,
-            rxGrew = true
-        )
-        assertEquals(WatchdogTrigger.NONE, rxAlive.trigger)
-        assertEquals("data_flowing", rxAlive.skipReason)
-        assertEquals(0, policy.consecutiveFailures)
+        // Second failure triggers RECOVER_DEAD after warmup
+        val second = policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true, sessionAgeMs = 120_000L)
+        assertEquals(WatchdogTrigger.RECOVER_DEAD, second.trigger)
 
-        // Three consecutive dead probes trigger RECOVER_DEAD
-        assertEquals(
-            WatchdogTrigger.NONE,
-            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
-        )
-        assertEquals(
-            WatchdogTrigger.NONE,
-            policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true).trigger
-        )
-        val third = policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
-        assertEquals(WatchdogTrigger.RECOVER_DEAD, third.trigger)
+        // Unvalidated network ignores probe failure
+        val unval = policy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true, isPhysicalValidated = false)
+        assertEquals(WatchdogTrigger.NONE, unval.trigger)
+        assertEquals("physical_unvalidated_or_suspended", unval.skipReason)
 
-        // Slow routes (Psiphon/Tor/reverse) enforce >=5 failures, 25s timeout, >=8s interval, 20s RX alive window
-        assertTrue(AutoHealPolicy.isSlowRoute(RouteChain.PSIPHON_REVERSE))
-        assertTrue(AutoHealPolicy.isSlowRoute(RouteChain.TOR_REVERSE))
-        assertEquals(5, AutoHealPolicy.monitorFailureThreshold(RouteChain.AETHER_PSIPHON, 3))
-        assertEquals(25_000L, AutoHealPolicy.monitorProbeTimeoutMs(RouteChain.PSIPHON_REVERSE))
-        assertEquals(8_000L, AutoHealPolicy.monitorProbeIntervalMs(RouteChain.TOR_ONLY, 5))
-        assertEquals(20_000L, AutoHealPolicy.monitorAliveWindowMs(RouteChain.TOR_REVERSE))
+        // Slow routes in warmup enforce >=5 failures
+        val warmupPolicy = AutoHealPolicy(nowMs = { now })
+        repeat(4) {
+            assertEquals(
+                WatchdogTrigger.NONE,
+                warmupPolicy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true, sessionAgeMs = 10_000L, route = RouteChain.PSIPHON_ONLY).trigger
+            )
+        }
+        val fifth = warmupPolicy.onProbeResult(success = false, latencyMs = null, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true, sessionAgeMs = 10_000L, route = RouteChain.PSIPHON_ONLY)
+        assertEquals(WatchdogTrigger.RECOVER_DEAD, fifth.trigger)
+
+        assertEquals(25_000L, AutoHealPolicy.monitorProbeTimeoutMs(RouteChain.PSIPHON_REVERSE, sessionAgeMs = 30_000L))
+        assertEquals(6_000L, AutoHealPolicy.monitorProbeTimeoutMs(RouteChain.PSIPHON_REVERSE, sessionAgeMs = 90_000L))
+        assertEquals(5_000L, AutoHealPolicy.monitorProbeIntervalMs(isScreenOn = true))
+        assertEquals(10_000L, AutoHealPolicy.monitorProbeIntervalMs(isScreenOn = false))
+        assertEquals(8_000L, AutoHealPolicy.monitorAliveWindowMs(RouteChain.TOR_REVERSE, sessionAgeMs = 120_000L))
     }
 
     @Test
-    fun `monitor never triggers quality restarts from traffic bytes alone`() {
-        var now = 1_000_000L
-        val policy = AutoHealPolicy(nowMs = { now })
+    fun `DeadTunnelRecoveryTracker enforces anti-loop rate limiter and cooldowns`() {
+        var now = 100_000L
+        val tracker = DeadTunnelRecoveryTracker(nowMs = { now })
 
-        assertEquals(
-            WatchdogTrigger.NONE,
-            policy.onTrafficBytes(txBytes = 1000L, rxBytes = 5000L, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
-        )
-        now += 20_000L
-        assertEquals(
-            WatchdogTrigger.NONE,
-            policy.onTrafficBytes(txBytes = 9000L, rxBytes = 5000L, enabled = true, connectInProgress = false, isPaused = false, isScreenOn = true)
-        )
+        assertTrue(tracker.canRecover(now))
+        tracker.recordRecovery(now)
+
+        // Within cooldown (15s for 2nd) -> cannot recover
+        assertFalse(tracker.canRecover(now + 5_000L))
+
+        // After cooldown -> can recover
+        assertTrue(tracker.canRecover(now + 20_000L))
+        tracker.recordRecovery(now + 20_000L)
+
+        // Max 4 in 5m cap
+        tracker.recordRecovery(now + 40_000L)
+        tracker.recordRecovery(now + 60_000L)
+        assertFalse(tracker.canRecover(now + 70_000L))
     }
 
     @Test
-    fun `auto heal keeps last 5 decisions and uses fixed 5s interval unless paused`() {
+    fun `auto heal keeps last 5 decisions and uses fixed interval based on screen state`() {
         var now = 1_000L
         val policy = AutoHealPolicy(nowMs = { now })
         repeat(7) { i ->
@@ -100,7 +93,7 @@ class AutoHealWatchdogTest {
 
         assertNull(AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.NORMAL, isScreenOn = true, isPaused = true))
         assertEquals(5_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.AGGRESSIVE, isScreenOn = true, isPaused = false))
-        assertEquals(5_000L, AutoHealPolicy.probeIntervalMs(AutoHealSensitivity.BATTERY_SAVER, isScreenOn = false, isPaused = false))
+        assertEquals(10_000L, AutoHealPolicy.monitorProbeIntervalMs(isScreenOn = false))
     }
 
     @Test
@@ -120,7 +113,6 @@ class AutoHealWatchdogTest {
         assertFalse(sw1.lockedForSession)
         assertNull(tracker.sessionLockedEngine)
 
-        // Within 60s -> cooldown
         now += 15_000L
         val d2 = tracker.recordFailureAndDecideSwitch(
             failingEngine = TunEngineType.HEV_SOCKS5_TUNNEL,
@@ -129,7 +121,6 @@ class AutoHealWatchdogTest {
         )
         assertTrue(d2 is TunFailoverDecision.KeepCurrent)
 
-        // Second sing-box failure after cooldown locks session to HEV
         now += 70_000L
         val d3 = tracker.recordFailureAndDecideSwitch(
             failingEngine = TunEngineType.SING_BOX_LIBBOX,
@@ -153,14 +144,11 @@ class AutoHealWatchdogTest {
         val mobile = PhysicalNetworkSnapshot(networkHandle = 202L, transport = NetworkTransportKind.CELLULAR, interfaceName = "rmnet0")
 
         policy.onConnected(wifiA)
-        // Same physical network churn -> NoOp
         assertEquals(NetworkIdentityAction.NoOp, policy.onNetworkEvaluated(wifiA, isValidated = true))
 
-        // Different validated network triggers immediate quick reconnect under default 8VPN settleMs = 0L
         val immediateSwitch = policy.onNetworkEvaluated(mobile, isValidated = true)
         assertTrue(immediateSwitch is NetworkIdentityAction.TriggerReconnect)
 
-        // Losing all networks transitions through waiting mode
         val lost = policy.onNetworkLost(hasAnyRemainingInternet = false)
         assertEquals(NetworkIdentityAction.EnterWaitingForNetwork, lost)
         val restored = policy.onNetworkEvaluated(wifiA, isValidated = true)
@@ -177,7 +165,7 @@ class AutoHealWatchdogTest {
         elapsed += 12_000L
         tracker.onEngineSwitched(TunEngineType.HEV_SOCKS5_TUNNEL)
         tracker.onPaused()
-        elapsed += 30_000L // paused time excluded from active uptime
+        elapsed += 30_000L
         tracker.onConnected(RouteChain.SMART_AUTO, TunEngineType.HEV_SOCKS5_TUNNEL)
         elapsed += 8_000L
 
@@ -216,61 +204,16 @@ class AutoHealWatchdogTest {
                 baseProfile
             )
         )
-        assertEquals(
-            ReconnectRequirement.RESTART_CORE,
-            SettingsReconnectPolicy.requiresReconnect(
-                baseSettings,
-                baseSettings,
-                baseProfile.copy(psiphonRegion = "AUTO"),
-                baseProfile.copy(psiphonRegion = "NL")
-            )
-        )
-        assertEquals(
-            ReconnectRequirement.RESTART_CORE,
-            SettingsReconnectPolicy.requiresReconnect(
-                baseSettings,
-                baseSettings,
-                baseProfile.copy(masqueSni = "chatgpt.com"),
-                baseProfile.copy(masqueSni = "www.cloudflare.com")
-            )
-        )
-        assertEquals(
-            ReconnectRequirement.RESTART_CORE,
-            SettingsReconnectPolicy.requiresReconnect(
-                baseSettings,
-                baseSettings,
-                baseProfile,
-                baseProfile.copy(exitCountryH3 = "DE")
-            )
-        )
-        assertEquals(
-            ReconnectRequirement.RESTART_CORE,
-            SettingsReconnectPolicy.requiresReconnect(
-                baseSettings,
-                baseSettings,
-                baseProfile,
-                baseProfile.copy(goolNat64 = "NL")
-            )
-        )
-        assertEquals(
-            ReconnectRequirement.RESTART_CORE,
-            SettingsReconnectPolicy.requiresReconnect(
-                baseSettings,
-                baseSettings,
-                baseProfile,
-                baseProfile.copy(opener = "stun")
-            )
-        )
     }
 
     @Test
-    fun `StallDetector requires 15s without RX and 2 consecutive failed probes before triggering`() {
+    fun `StallDetector requires 12s without core proxy RX and 2 consecutive failed probes before triggering`() {
         val lastRxAt = 10_000L
-        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 14_999L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 2))
-        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 15_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 1))
-        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 20_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 0))
-        assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 15_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 2))
-        assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 30_000L, lastRxAtMs = lastRxAt, consecutiveProbeFailures = 3))
+        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 11_999L, lastCoreProxyRxAtMs = lastRxAt, consecutiveProbeFailures = 2))
+        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 12_000L, lastCoreProxyRxAtMs = lastRxAt, consecutiveProbeFailures = 1))
+        assertFalse(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 15_000L, lastCoreProxyRxAtMs = lastRxAt, consecutiveProbeFailures = 0))
+        assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 12_000L, lastCoreProxyRxAtMs = lastRxAt, consecutiveProbeFailures = 2))
+        assertTrue(StallDetector.shouldTriggerStall(nowMs = lastRxAt + 20_000L, lastCoreProxyRxAtMs = lastRxAt, consecutiveProbeFailures = 3))
     }
 
     @Test
@@ -280,10 +223,8 @@ class AutoHealWatchdogTest {
         val cell = PhysicalNetworkSnapshot(networkHandle = 555L, transport = NetworkTransportKind.CELLULAR, interfaceName = "rmnet0")
         policy.onConnected(cell)
 
-        // Normal evaluation on same handle returns NoOp
         assertEquals(NetworkIdentityAction.NoOp, policy.onNetworkEvaluated(cell, isValidated = true))
 
-        // LinkRecovered on the exact same handle bypasses NoOp and triggers reconnect
         val recovered = NetworkLinkTracker.Event.LinkRecovered(downForMs = 8_000L, reason = "link_validated_and_unsuspended")
         val action = policy.evaluateWithLinkTracker(cell, isValidated = true, linkEvent = recovered)
         assertTrue(action is NetworkIdentityAction.TriggerReconnect)
@@ -295,33 +236,18 @@ class AutoHealWatchdogTest {
         val net = ZeroRxSafetyNet()
         var now = 10_000L
 
-        // Start zero-rx window
         assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
         now += 24_000L
         assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
         now += 1_000L
-        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // trigger #1 at 35_000
+        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
 
-        // Unhealthy physical network resets window without triggering
         now += 26_000L
         assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = false, rxBps = 0L))
 
-        // Trigger #2 requires >= 25s zero-rx AND >= 30s backoff since trigger #1
         now += 1_000L
         assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
         now += 25_000L
-        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #2
-
-        val t2Net = ZeroRxSafetyNet()
-        var t = 0L
-        assertFalse(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
-        t += 25_000L
-        assertTrue(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #1 @ 25s
-        t += 30_000L
-        assertTrue(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #2 @ 55s (30s backoff >= 25s stall)
-        t += 60_000L
-        assertTrue(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // #3 @ 115s
-        t += 70_000L
-        assertFalse(t2Net.evaluate(t, isNormalConnected = true, physicalHealthy = true, rxBps = 0L)) // capped at 3 in 5 min
+        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
     }
 }

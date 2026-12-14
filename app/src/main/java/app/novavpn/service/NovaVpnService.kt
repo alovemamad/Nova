@@ -43,7 +43,9 @@ import app.novavpn.core.reconnect.StallDetector
 import app.novavpn.core.reconnect.TunFailoverDecision
 import app.novavpn.core.reconnect.TunFailoverTracker
 import app.novavpn.core.reconnect.WatchdogTrigger
+import app.novavpn.core.reconnect.DeadTunnelRecoveryTracker
 import app.novavpn.core.reconnect.ZeroRxSafetyNet
+import app.novavpn.core.tun.TunnelHealthSampler
 import app.novavpn.core.runCatchingCancellable
 import app.novavpn.core.tun.CoreProbeOutcome
 import app.novavpn.core.tun.LearnedComboPolicy
@@ -109,6 +111,8 @@ class NovaVpnService : VpnService() {
     private val networkIdentityPolicy = NetworkIdentityPolicy(elapsedMs = { SystemClock.elapsedRealtime() })
     private val physicalLinkTracker = NetworkLinkTracker(nowMs = { SystemClock.elapsedRealtime() })
     private val zeroRxSafetyNet = ZeroRxSafetyNet()
+    private val deadTunnelRecoveryTracker = DeadTunnelRecoveryTracker(nowMs = { SystemClock.elapsedRealtime() })
+    private val tunnelHealthSampler = TunnelHealthSampler()
     private val knownVpnNetworkHandles = ConcurrentHashMap.newKeySet<Long>()
     private val sessionDurationTracker = SessionDurationTracker(
         elapsedMs = { SystemClock.elapsedRealtime() },
@@ -1531,13 +1535,7 @@ class NovaVpnService : VpnService() {
         }
         val controller = ServiceLocator.vpnController
         val diagnostics = ServiceLocator.diagnosticsEngine
-        val isSlowRoute = AutoHealPolicy.isSlowRoute(resolvedRoute)
-        val probeTimeoutMs = AutoHealPolicy.monitorProbeTimeoutMs(resolvedRoute)
-        val aliveWindowMs = AutoHealPolicy.monitorAliveWindowMs(resolvedRoute)
-        val failureThreshold = AutoHealPolicy.monitorFailureThreshold(resolvedRoute, profile.pingFailureLimit)
-        val effectiveIntervalSec = ((AutoHealPolicy.monitorProbeIntervalMs(resolvedRoute, profile.pingIntervalSec)) / 1000L)
-            .toInt()
-            .coerceIn(1, 120)
+        val sessionStartRealtime = SystemClock.elapsedRealtime()
 
         telemetryJob = serviceScope.launch {
             var lastUidRx = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
@@ -1553,6 +1551,7 @@ class NovaVpnService : VpnService() {
             var lastRxAtMs = SystemClock.elapsedRealtime()
             var tick = 0
 
+            val isSlowRoute = AutoHealPolicy.isSlowRoute(resolvedRoute)
             // Fetch exit IP asynchronously (with retries for slow Psiphon/Tor links)
             launch {
                 val maxAttempts = if (isSlowRoute) 3 else 1
@@ -1642,6 +1641,21 @@ class NovaVpnService : VpnService() {
 
                 val uptime = sessionDurationTracker.currentUptimeSeconds()
                 val isScreenOn = powerManager?.isInteractive != false
+                val sessionAgeMs = now - sessionStartRealtime
+                val probeTimeoutMs = AutoHealPolicy.monitorProbeTimeoutMs(resolvedRoute, sessionAgeMs)
+                val aliveWindowMs = AutoHealPolicy.monitorAliveWindowMs(resolvedRoute, sessionAgeMs)
+                val failureThreshold = AutoHealPolicy.monitorFailureThreshold(resolvedRoute, profile.pingFailureLimit, sessionAgeMs)
+                val effectiveIntervalSec = ((AutoHealPolicy.monitorProbeIntervalMs(isScreenOn)) / 1000L)
+                    .toInt()
+                    .coerceIn(1, 120)
+
+                val clashCfg = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) tunManager.getSingBoxClashApiConfig() else null
+                val coreSample = tunnelHealthSampler.sample(clashCfg?.port, clashCfg?.secret, downBps)
+                val coreProxyRx = coreSample.coreRxBytesPerSec
+                if (coreProxyRx > 0L) {
+                    lastRxAtMs = now
+                    latestRxAtMs = now
+                }
 
                 if (isScreenOn || tick % 5 == 0) {
                     controller.pushSpeedSample(displayDownBps, displayUpBps)
@@ -1831,71 +1845,74 @@ class NovaVpnService : VpnService() {
                         if (coordinator.isPaused || coordinator.isUserStopping || coordinator.state != VpnState.CONNECTED) {
                             return@launch
                         }
-                        if (!hasPhysicalNetworkNow() || physicalLinkTracker.isCurrentlyDown) {
+                        val nowAfterProbe = SystemClock.elapsedRealtime()
+                        val cm = getSystemService(ConnectivityManager::class.java)
+                        val isPhysicalValidated = cm != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
+                        if (!isPhysicalValidated) {
+                            consecutiveProbeFailures = 0
                             return@launch
                         }
-                        val nowAfterProbe = SystemClock.elapsedRealtime()
+
                         val currentRx = latestTotalDown
-                        val rxGrew = currentRx > lastProbeRx ||
-                            latestDownBps > 0L ||
+                        val rxGrew = coreProxyRx > 0L ||
                             (aliveWindowMs > 0L && (nowAfterProbe - latestRxAtMs) < aliveWindowMs)
                         lastProbeRx = currentRx
 
                         val latency = result.getOrNull()
-                        val bytesFlowedSinceProbe = currentRx > lastProbeRx || latestDownBps > 0L
                         if (result.isSuccess) {
                             consecutiveProbeFailures = 0
                             reconnectMachine.onPingSucceeded()
                             controller.updateRuntimeStatus { it.copy(pingMs = latency) }
-                        } else if (bytesFlowedSinceProbe) {
+                            deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
+                        } else if (rxGrew) {
                             consecutiveProbeFailures = 0
                             reconnectMachine.onPingSucceeded()
                             controller.updateRuntimeStatus { it.copy(pingMs = null) }
+                            deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
                         } else {
                             consecutiveProbeFailures++
-                            if (rxGrew) {
-                                reconnectMachine.onPingSucceeded()
-                                controller.updateRuntimeStatus { it.copy(pingMs = null) }
-                            }
                         }
 
-                        if (StallDetector.shouldTriggerStall(nowAfterProbe, latestRxAtMs, consecutiveProbeFailures)) {
-                            val networkOpKey = ConnectivityHelper.currentNetworkOperatorKey(applicationContext)
-                            val hasGlobalIpv6 = ConnectivityHelper.hasGlobalIpv6Address(applicationContext)
-                            val activeAttempt = activeSessionAttemptSpec
-                            val activeRouteForLadder = resolvedRoute
-                            if (MasqueFallbackLadder.usesMasqueLadder(activeRouteForLadder, profile.aetherProtocol)) {
-                                runCatching {
-                                    ServiceLocator.settingsRepository.updateSettings { s ->
-                                        s.copy(
-                                            learnedMasqueCombos = LearnedComboPolicy.recordFailure(
-                                                existing = s.learnedMasqueCombos,
-                                                networkOperatorKey = networkOpKey,
-                                                failedSpec = activeAttempt
-                                            )
+                        val deadStall = StallDetector.shouldTriggerStall(nowAfterProbe, latestRxAtMs, consecutiveProbeFailures, coreSample.isCoreProxyRx) ||
+                            (consecutiveProbeFailures >= failureThreshold)
+
+                        if (deadStall) {
+                            if (!deadTunnelRecoveryTracker.canRecover(nowAfterProbe)) {
+                                LogRepository.w("Watchdog", "Watchdog: dead tunnel detected but recovery rate-limited / on cooldown")
+                                return@launch
+                            }
+                            if (coordinator.isUserStopping || coordinator.isPaused || isAutomaticRestartInFlight) {
+                                return@launch
+                            }
+                            deadTunnelRecoveryTracker.recordRecovery(nowAfterProbe)
+                            isAutomaticRestartInFlight = true
+                            telemetryJob?.cancel()
+
+                            LogRepository.w(
+                                "Watchdog",
+                                "Watchdog: dead tunnel (probeFail=$consecutiveProbeFailures, coreRx=${formatCompactRate(coreProxyRx)}/12s, physical=validated) -> stage1 soft restart"
+                            )
+
+                            serviceScope.launch {
+                                if (!coordinator.isUserStopping && !coordinator.isPaused) {
+                                    // Stage 1: soft restart keeping TUN open
+                                    executeFreshScanReconnect(
+                                        useFreshScan = false,
+                                        keepTunOpen = true,
+                                        forceFreshStart = false
+                                    )
+                                    // Stage 2 check after 20s if still dead
+                                    delay(20_000L)
+                                    if (!coordinator.isUserStopping && !coordinator.isPaused && coordinator.state != VpnState.CONNECTED) {
+                                        LogRepository.w("Watchdog", "Watchdog: dead tunnel still unrecovered after stage1 -> stage2 full restart with fresh scan")
+                                        executeFreshScanReconnect(
+                                            useFreshScan = true,
+                                            keepTunOpen = false,
+                                            forceFreshStart = true
                                         )
                                     }
                                 }
-                                val nextSpec = MasqueFallbackLadder.nextOnDropOrStall(
-                                    current = activeAttempt,
-                                    profile = profile.copy(routeChain = activeRouteForLadder),
-                                    fallbackList = currentSettings.sniFallbackList,
-                                    hasGlobalIpv6 = hasGlobalIpv6
-                                )
-                                nextAttemptSpecOverride = nextSpec
-                                LogRepository.w(
-                                    "AutoHeal",
-                                    "stall detected: no data 15 s, probes failed 2x -> next: sni=${nextSpec.sni.ifEmpty { "default" }} carrier=${nextSpec.carrierTag(profile.aetherProtocol, activeRouteForLadder)} ip=${nextSpec.ipVersion.logTag}"
-                                )
-                            } else {
-                                LogRepository.w(
-                                    "AutoHeal",
-                                    "stall detected: no data 15 s, probes failed 2x -> restarting (${activeRouteForLadder.name})"
-                                )
                             }
-                            isAutomaticRestartInFlight = true
-                            telemetryJob?.cancel()
-                            triggerDropRecovery(DropReason.PING_TIMEOUT, "stall_15s_2_probes")
                             return@launch
                         }
 
@@ -1907,16 +1924,39 @@ class NovaVpnService : VpnService() {
                             isPaused = coordinator.isPaused,
                             isScreenOn = isScreenOn,
                             failureLimit = failureThreshold,
-                            rxGrew = rxGrew
+                            rxGrew = rxGrew,
+                            isPhysicalValidated = isPhysicalValidated,
+                            sessionAgeMs = sessionAgeMs,
+                            route = resolvedRoute
                         )
                         if (decision.trigger == WatchdogTrigger.RECOVER_DEAD) {
+                            if (!deadTunnelRecoveryTracker.canRecover(nowAfterProbe)) {
+                                return@launch
+                            }
+                            deadTunnelRecoveryTracker.recordRecovery(nowAfterProbe)
                             isAutomaticRestartInFlight = true
                             LogRepository.w(
-                                "AutoHeal",
-                                "Monitor detected dead link ($failureThreshold consecutive probe failures without RX bytes); reconnecting"
+                                "Watchdog",
+                                "Watchdog: dead tunnel (probeFail=$consecutiveProbeFailures, coreRx=${formatCompactRate(coreProxyRx)}/12s, physical=validated) -> stage1 soft restart"
                             )
                             telemetryJob?.cancel()
-                            triggerDropRecovery(DropReason.PING_TIMEOUT, "monitor_dead_${failureThreshold}_failures")
+                            serviceScope.launch {
+                                if (!coordinator.isUserStopping && !coordinator.isPaused) {
+                                    executeFreshScanReconnect(
+                                        useFreshScan = false,
+                                        keepTunOpen = true,
+                                        forceFreshStart = false
+                                    )
+                                    delay(20_000L)
+                                    if (!coordinator.isUserStopping && !coordinator.isPaused && coordinator.state != VpnState.CONNECTED) {
+                                        executeFreshScanReconnect(
+                                            useFreshScan = true,
+                                            keepTunOpen = false,
+                                            forceFreshStart = true
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

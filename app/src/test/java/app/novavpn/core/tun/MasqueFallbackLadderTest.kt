@@ -177,4 +177,70 @@ class MasqueFallbackLadderTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `unstable combo after 3 dead events in 10m demotes H3+exit and prioritizes H3 without handshake-via then expires after 30m`() {
+        val netOpKey = "mobile|mci"
+        var now = 1_000_000L
+        var map = emptyMap<String, LearnedMasqueCombo>()
+
+        repeat(2) {
+            val (next, becameUnstable) = LearnedComboPolicy.recordDeadTunnelEvent(
+                existing = map,
+                networkOperatorKey = netOpKey,
+                carrier = "h3",
+                sni = "chatgpt.com",
+                exitCountry = "DE",
+                masqueOverH2 = false,
+                nowMs = now
+            )
+            map = next
+            assertFalse(becameUnstable)
+            now += 60_000L
+        }
+
+        // 3rd dead event within 10 minutes marks combo unstable for 30 minutes
+        val (unstableMap, becameUnstable3) = LearnedComboPolicy.recordDeadTunnelEvent(
+            existing = map,
+            networkOperatorKey = netOpKey,
+            carrier = "h3",
+            sni = "chatgpt.com",
+            exitCountry = "DE",
+            masqueOverH2 = false,
+            nowMs = now
+        )
+        assertTrue(becameUnstable3)
+        assertEquals("DE", LearnedComboPolicy.hasActiveUnstableExit(unstableMap, netOpKey, now + 1_000L))
+
+        val h3ExitProfile = VpnProfile(
+            id = "h3-de",
+            name = "H3 DE",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = false,
+            masqueSni = "chatgpt.com",
+            exitCountryH3 = "DE"
+        )
+        val seqDuringCooldown = MasqueFallbackLadder.buildSequence(
+            profile = h3ExitProfile,
+            fallbackList = listOf("chatgpt.com", "www.cloudflare.com"),
+            hasGlobalIpv6 = false,
+            learnedCombo = unstableMap[netOpKey],
+            networkOperatorKey = netOpKey,
+            nowMs = now + 5_000L
+        )
+        // Step 1 tries H3 without --handshake-via before H2 / alt SNIs
+        val first = seqDuringCooldown.first()
+        assertFalse(first.masqueOverH2)
+        assertTrue(first.suppressExitCountryH3)
+        assertEquals("", first.applyToProfile(h3ExitProfile).exitCountryH3)
+
+        // After 30m cooldown expires, unstable flag is gone
+        assertNull(LearnedComboPolicy.hasActiveUnstableExit(unstableMap, netOpKey, now + LearnedComboPolicy.UNSTABLE_COOLDOWN_MS + 1L))
+
+        // Manual clearUnstableForNetwork immediately clears unstable state
+        val cleared = LearnedComboPolicy.clearUnstableForNetwork(unstableMap, netOpKey)
+        assertNull(LearnedComboPolicy.hasActiveUnstableExit(cleared, netOpKey, now + 1_000L))
+    }
 }
+

@@ -16,6 +16,12 @@ enum class BatteryExemptResolution {
     UNAVAILABLE
 }
 
+enum class BatteryExemptionStatus {
+    EXEMPT,
+    OEM_UNKNOWN,
+    NOT_EXEMPT
+}
+
 object BatteryOptimizationPlanner {
 
     fun isXiaomiOrHyperOs(
@@ -27,6 +33,21 @@ object BatteryOptimizationPlanner {
             combined.contains("redmi") ||
             combined.contains("poco")
     }
+
+    fun evaluateStatus(
+        isIgnoringBatteryOptimizations: Boolean,
+        isXiaomiOrHyperOs: Boolean = isXiaomiOrHyperOs()
+    ): BatteryExemptionStatus = when {
+        isIgnoringBatteryOptimizations -> BatteryExemptionStatus.EXEMPT
+        isXiaomiOrHyperOs -> BatteryExemptionStatus.OEM_UNKNOWN
+        else -> BatteryExemptionStatus.NOT_EXEMPT
+    }
+
+    fun isEffectivelyOk(
+        isIgnoringBatteryOptimizations: Boolean,
+        isXiaomiOrHyperOs: Boolean = isXiaomiOrHyperOs(),
+        userConfirmedXiaomi: Boolean = false
+    ): Boolean = isIgnoringBatteryOptimizations || (isXiaomiOrHyperOs && userConfirmedXiaomi)
 
     fun xiaomiAutoStartIntents(packageName: String): List<Intent> = listOf(
         Intent().apply {
@@ -89,6 +110,24 @@ object BatteryOptimizationPlanner {
     fun buildXiaomiCustomIntents(context: Context): List<Intent> {
         val pkg = context.packageName
         return (xiaomiPowerKeeperIntents(pkg) + xiaomiAutoStartIntents(pkg))
+            .filter { canResolve(context, it) }
+    }
+
+    fun resolveXiaomiBatterySaverIntents(context: Context): List<Intent> {
+        val pkg = context.packageName
+        return (xiaomiPowerKeeperIntents(pkg) + listOf(appDetailsIntent(pkg)))
+            .filter { canResolve(context, it) }
+    }
+
+    fun resolveXiaomiAutoStartIntents(context: Context): List<Intent> {
+        val pkg = context.packageName
+        return (xiaomiAutoStartIntents(pkg) + listOf(appDetailsIntent(pkg)))
+            .filter { canResolve(context, it) }
+    }
+
+    fun resolveXiaomiAppBatteryIntents(context: Context): List<Intent> {
+        val pkg = context.packageName
+        return listOf(appDetailsIntent(pkg), ignoreListIntent())
             .filter { canResolve(context, it) }
     }
 

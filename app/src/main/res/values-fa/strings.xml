@@ -41,7 +41,7 @@
     <string name="home_dismiss">بستن</string>
     <string name="home_download_tunnel">دریافت تونل</string>
     <string name="home_upload_tunnel">ارسال تونل</string>
-    <string name="home_ping">پینگ</string>
+    <string name="home_ping">پینگ هسته</string>
     <string name="home_switch">تغییر</string>
     <string name="home_exit_ip_unknown">آی‌پی خروجی: نامشخص</string>
     <string name="home_last_drop">آخرین قطع: %1$s</string>
@@ -920,4 +920,22 @@
     <string name="settings_battery_verify_btn">بررسی مجدد وضعیت</string>
     <string name="routing_geo_optional_ads_missing_note">مسدودسازی تبلیغات فعال نیست (دیتابیس اختیاری geosite:category-ads-all دانلود نشده است؛ برای فعال‌سازی از بخش منابع Geo یا iran.dat نصب کنید).</string>
     <string name="mtu_mismatch_warning">هشدار ناسازگاری MTU: %1$s</string>
+    <string name="status_dead_tunnel_repairing">اتصال برقرار است ولی داده نمی‌آید؛ در حال ترمیم…</string>
+    <string name="notice_unstable_line_fallback">خروجی %1$s روی این خط ناپایدار بود؛ موقتاً روی حالت پایدارتر وصل شدم</string>
+    <string name="notice_unstable_line_fallback_generic">این حالت روی خط شما ناپایدار بود؛ موقتاً روی حالت پایدارتر وصل شدم</string>
+    <string name="action_retry_preferred">دوباره امتحان کن</string>
+    <string name="auto_connect_watcher_notif_title">پایشگر باز شدن برنامه‌ها</string>
+    <string name="auto_connect_watcher_notif_body">در حال پایش باز شدن برنامه‌های منتخب در پس‌زمینه</string>
+    <string name="boot_missing_vpn_perm_title">مجوز اتصال VPN لازم است</string>
+    <string name="boot_missing_vpn_perm_body">دستگاه روشن شد اما مجوز VPN داده نشده است. برای اعطا، Nova را باز کنید.</string>
+    <string name="boot_xiaomi_autostart_title">اعلان Autostart شیائومی / HyperOS</string>
+    <string name="boot_xiaomi_autostart_body">راه‌اندازی خودکار پس از بوت مسدود شد. برای بررسی تنظیمات باتری و Autostart ضربه بزنید.</string>
+    <string name="boot_error_title">خطای اتصال خودکار در بوت</string>
+    <string name="boot_error_body">راه‌اندازی خودکار VPN در بوت ناموفق بود. برای باز کردن Nova ضربه بزنید.</string>
+    <string name="msg_battery_xiaomi_unconfirmed">وضعیت باتری شیائومی به‌طور خودکار قابل تأیید نیست؛ مراحل زیر را انجام دهید.</string>
+    <string name="msg_battery_xiaomi_confirmed_saved">تأیید مراحل باتری شیائومی ذخیره شد.</string>
+    <string name="settings_battery_verify_xiaomi_confirmed_ok">تأیید شد: مراحل دستی شیائومی/HyperOS تأیید شد.</string>
+    <string name="settings_battery_verify_xiaomi_unknown">وضعیت شیائومی/HyperOS تأیید نشده است؛ راهنمای دستی را کامل کنید.</string>
+    <string name="settings_battery_xiaomi_confirmed_label">راهنمای باتری شیائومی تأیید شد</string>
+    <string name="onb_battery_xiaomi_unknown">شیائومی / HyperOS: نیازمند راهنمای دستی</string>
 </resources>

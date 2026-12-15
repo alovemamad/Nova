@@ -252,6 +252,49 @@ class AutoHealWatchdogTest {
     }
 
     @Test
+    fun `ZeroRxSafetyNet triggers at 15s when core txBps exceeds 2 KBps and rxBps is 0, and resets when rx is positive or unavailable`() {
+        val net = ZeroRxSafetyNet()
+        var now = 50_000L
+
+        // Core TX active (> 2048 B/s) with core RX == 0 triggers at 15s (sooner than 25s idle threshold)
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L))
+        now += 14_000L
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L))
+        now += 1_500L
+        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L))
+
+        // Missing core RX (-1L) or positive RX resets timers
+        now += 20_000L
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = -1L, txBps = 8_192L))
+        now += 1_000L
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 512L, txBps = 8_192L))
+        // Low TX (<= 2048 B/s) does NOT trigger at 15s
+        now += 16_000L
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 1_500L))
+    }
+
+    @Test
+    fun `DeadTunnelRecoveryTracker resets cap after 3 minutes of continuous health`() {
+        val tracker = DeadTunnelRecoveryTracker(nowMs = { 10_000L })
+        val timestamps = listOf(10_000L, 25_000L, 55_000L, 115_000L)
+        for (t in timestamps) {
+            assertTrue(tracker.canRecover(t))
+            tracker.recordRecovery(t)
+        }
+        val checkAt = 115_001L
+        // 4 recoveries within 5m hits the cap
+        assertFalse(tracker.canRecover(checkAt))
+
+        // At +179s (< 180s continuous health, still < 300s from first recovery at 10s), still blocked
+        tracker.recordHealthy(checkAt)
+        assertFalse(tracker.canRecover(checkAt + 179_000L))
+
+        // Continuous health for >= 3 minutes clears history even though < 5m from 10_000L
+        tracker.recordHealthy(checkAt + 180_000L)
+        assertTrue(tracker.canRecover(checkAt + 180_000L))
+    }
+
+    @Test
     fun `AutoHealSensitivity configures intervals and consecutive failure thresholds distinctly`() {
         assertEquals(
             8_000L,

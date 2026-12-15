@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
@@ -20,6 +21,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import app.novavpn.NovaVpnApplication
 import app.novavpn.ServiceLocator
+import app.novavpn.core.NovaTrace
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.firefox.FirefoxPhysicalNetworkObserver
 import app.novavpn.core.firefox.FirefoxStuckAction
@@ -62,6 +64,7 @@ import app.novavpn.core.tun.SplitTunnelPlanner
 import app.novavpn.core.tun.TunEngineManager
 import app.novavpn.core.tun.TunFdIdentity
 import app.novavpn.core.tun.TunFdReaper
+import app.novavpn.core.tun.TunPathProbe
 import app.novavpn.core.tun.shortTag
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AetherProtocol
@@ -117,6 +120,7 @@ class NovaVpnService : VpnService() {
     private val zeroRxSafetyNet = ZeroRxSafetyNet()
     private val deadTunnelRecoveryTracker = DeadTunnelRecoveryTracker(nowMs = { SystemClock.elapsedRealtime() })
     private val tunnelHealthSampler = TunnelHealthSampler()
+    private lateinit var tunPathProbe: TunPathProbe
     private val knownVpnNetworkHandles = ConcurrentHashMap.newKeySet<Long>()
     private val sessionDurationTracker = SessionDurationTracker(
         elapsedMs = { SystemClock.elapsedRealtime() },
@@ -200,6 +204,8 @@ class NovaVpnService : VpnService() {
     private var dropRecoveryJob: Job? = null
     private var reconnectJob: Job? = null
     private var autoRestartJob: Job? = null
+    private var postNetChangeProbeJob: Job? = null
+    private var tunPathRecoveryJob: Job? = null
     private var networkDebounceJob: Job? = null
     private var linkDownDebounceJob: Job? = null
     private var pauseAutoStopJob: Job? = null
@@ -208,6 +214,9 @@ class NovaVpnService : VpnService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val singBoxTrafficReader = SingBoxTrafficReader(nowMs = { SystemClock.elapsedRealtime() })
+
+    @Volatile
+    private var lastUnstableComboEventElapsedMs: Long = 0L
 
     @Volatile
     private var sessionUidBaselineCaptured: Boolean = false
@@ -274,6 +283,11 @@ class NovaVpnService : VpnService() {
         activeInstance = this
         ServiceLocator.init(applicationContext)
         NovaVpnApplication.createNotificationChannels(this)
+        tunPathProbe = TunPathProbe(
+            context = applicationContext,
+            healthSampler = tunnelHealthSampler,
+            diagnosticsEngine = ServiceLocator.diagnosticsEngine
+        ).also { it.startMonitoring() }
         tunManager = TunEngineManager(applicationContext).apply {
             setSingBoxFatalErrorListener { reason ->
                 if (!coordinator.isUserStopping) {
@@ -353,7 +367,22 @@ class NovaVpnService : VpnService() {
                     }
                 }
             },
-            onFastWatchdogSignal = null
+            onFastWatchdogSignal = null,
+            onCoreTunnelEnded = { summary ->
+                if (!coordinator.isUserStopping && !coordinator.isPaused) {
+                    LogRepository.w("CoreEvent", "Tunnel ended notification from core: $summary")
+                }
+            },
+            onCoreReconnected = { summary ->
+                if (!coordinator.isUserStopping &&
+                    !coordinator.isPaused &&
+                    !activeSessionIsFirefox &&
+                    (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.DEGRADED)
+                ) {
+                    LogRepository.i("CoreEvent", "Core self-reconnected ($summary); running Stage 0 + TunPathProbe")
+                    triggerTunPathRecovery(trigger = "core_self_reconnect", runStage0BeforeProbe = true)
+                }
+            }
         )
         coordinator = TunnelLifecycleCoordinator(createLifecycleOps())
         pausedNetworkGuard = PausedNetworkMonitorController(
@@ -472,6 +501,7 @@ class NovaVpnService : VpnService() {
                 }
             }
             ACTION_STOP -> {
+                ServiceLocator.vpnController.markUserStopped()
                 if (stopStartedElapsedMs == 0L) {
                     stopStartedElapsedMs = SystemClock.elapsedRealtime()
                 }
@@ -621,6 +651,9 @@ class NovaVpnService : VpnService() {
         markIntentionalStopImmediate()
         firefoxNetObserver?.stop()
         firefoxNetObserver = null
+        if (::tunPathProbe.isInitialized) {
+            tunPathProbe.stopMonitoring()
+        }
         unregisterNetworkCallback()
         cancelBackgroundJobs()
         consistencyJob?.cancel()
@@ -860,6 +893,10 @@ class NovaVpnService : VpnService() {
         autoRestartJob?.cancel()
         autoRestartJob = null
         isAutomaticRestartInFlight = false
+        postNetChangeProbeJob?.cancel()
+        postNetChangeProbeJob = null
+        tunPathRecoveryJob?.cancel()
+        tunPathRecoveryJob = null
         networkDebounceJob?.cancel()
         networkDebounceJob = null
         linkDownDebounceJob?.cancel()
@@ -972,6 +1009,10 @@ class NovaVpnService : VpnService() {
                         activeProtocol = profile.aetherProtocol,
                         activeSni = if (isFx) null else profile.masqueSni.ifBlank { null },
                         isFirefoxSession = isFx,
+                        deadTunnelRepairing = false,
+                        unstableRouteNotice = null,
+                        unstableRouteNetworkOpKey = null,
+                        canRetryPreferredRoute = false,
                         errorMessage = null,
                         suggestedFix = SuggestedFixAction.NONE,
                         smartAutoDecisionReason = null,
@@ -1149,7 +1190,16 @@ class NovaVpnService : VpnService() {
                     isAutomaticRestart = isAutoRestart,
                     initialAttemptSpec = initialSpec,
                     firefoxSettingsOverride = fxOverride,
-                    onExitCountryFallbackNotice = { notice -> controller.emitUserNotice(notice) }
+                    onExitCountryFallbackNotice = { notice -> controller.emitUserNotice(notice) },
+                    onUnstableRouteFallback = { exitCountry, opKey ->
+                        controller.updateRuntimeStatus { st ->
+                            st.copy(
+                                unstableRouteNotice = formatUnstableRouteNotice(exitCountry),
+                                unstableRouteNetworkOpKey = opKey.ifBlank { null },
+                                canRetryPreferredRoute = true
+                            )
+                        }
+                    }
                 )
 
                 return when (outcome) {
@@ -1454,6 +1504,9 @@ class NovaVpnService : VpnService() {
                 hadBeenConnectedOnce = true
                 reconnectMachine.reset()
                 zeroRxSafetyNet.reset()
+                if (::tunPathProbe.isInitialized) {
+                    tunPathProbe.resetSession()
+                }
                 if (!resumed) {
                     autoHealPolicy.reset()
                 }
@@ -1492,6 +1545,7 @@ class NovaVpnService : VpnService() {
                         smartProbeStatus = null,
                         smartAutoDecisionReason = probeMeta?.smartAutoDecisionReason ?: it.smartAutoDecisionReason,
                         tunnelValidationNote = null,
+                        deadTunnelRepairing = false,
                         activeOperator = operatorInfo.operatorId,
                         activeOperatorName = operatorLabel,
                         exitCountryVerified = if (resumed) it.exitCountryVerified else false,
@@ -1642,6 +1696,9 @@ class NovaVpnService : VpnService() {
                 networkIdentityPolicy.reset()
                 physicalLinkTracker.reset()
                 zeroRxSafetyNet.resetSession()
+                if (::tunPathProbe.isInitialized) {
+                    tunPathProbe.resetSession()
+                }
                 knownVpnNetworkHandles.clear()
                 tunFailoverTracker.resetSession()
                 releaseLocks()
@@ -1695,6 +1752,10 @@ class NovaVpnService : VpnService() {
                         trafficStatsSource = "",
                         exitCountryVerified = false,
                         tunnelValidationNote = null,
+                        deadTunnelRepairing = false,
+                        unstableRouteNotice = null,
+                        unstableRouteNetworkOpKey = null,
+                        canRetryPreferredRoute = false,
                         smartProbeStatus = null,
                         waitingForNetwork = false,
                         optimizingConnection = false,
@@ -1771,400 +1832,462 @@ class NovaVpnService : VpnService() {
             var latestDownBps = 0L
             var latestTotalDown = 0L
             var latestRxAtMs = lastRxAtMs
+            var latestCoreRxAtMs = lastRxAtMs
             var consecutiveProbeFailures = 0
+            var tunProbeCounter = 0
             var pingProbeJob: Job? = null
             val powerManager = getSystemService(PowerManager::class.java)
 
             while (isActive && !coordinator.isPaused && !coordinator.isUserStopping) {
                 delay(1000)
-                tick++
-                val now = SystemClock.elapsedRealtime()
+                NovaTrace.section("Nova:TelemetryTick") {
+                    tick++
+                    val now = SystemClock.elapsedRealtime()
 
-                val hevStats = if (tunEngine == TunEngineType.HEV_SOCKS5_TUNNEL) {
-                    tunManager.getHevStats()?.takeIf { it.size >= 4 }
-                } else null
+                    val hevStats = if (tunEngine == TunEngineType.HEV_SOCKS5_TUNNEL) {
+                        tunManager.getHevStats()?.takeIf { it.size >= 4 }
+                    } else null
 
-                val downBps: Long
-                val upBps: Long
-                val totalDown: Long
-                val totalUp: Long
+                    val downBps: Long
+                    val upBps: Long
+                    val totalDown: Long
+                    val totalUp: Long
 
-                if (hevStats != null) {
-                    val rawTx = hevStats[1].coerceAtLeast(0L)
-                    val rawRx = hevStats[3].coerceAtLeast(0L)
-                    if (lastHevTx < 0L || rawTx < lastHevTx || rawRx < lastHevRx) {
+                    if (hevStats != null) {
+                        val rawTx = hevStats[1].coerceAtLeast(0L)
+                        val rawRx = hevStats[3].coerceAtLeast(0L)
+                        if (lastHevTx < 0L || rawTx < lastHevTx || rawRx < lastHevRx) {
+                            lastHevTx = rawTx
+                            lastHevRx = rawRx
+                        }
+                        upBps = (rawTx - lastHevTx).coerceAtLeast(0L)
+                        downBps = (rawRx - lastHevRx).coerceAtLeast(0L)
                         lastHevTx = rawTx
                         lastHevRx = rawRx
-                    }
-                    upBps = (rawTx - lastHevTx).coerceAtLeast(0L)
-                    downBps = (rawRx - lastHevRx).coerceAtLeast(0L)
-                    lastHevTx = rawTx
-                    lastHevRx = rawRx
-                    totalHevDown += downBps
-                    totalHevUp += upBps
-                    totalDown = totalHevDown
-                    totalUp = totalHevUp
-                } else {
-                    downBps = 0L
-                    upBps = 0L
-                    totalDown = 0L
-                    totalUp = 0L
-                }
-
-                val readerSnap = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
-                    singBoxTrafficReader.snapshotIfAvailable()
-                } else {
-                    null
-                }
-                val clashCfg = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
-                    tunManager.getSingBoxClashApiConfig()
-                } else {
-                    null
-                }
-                val coreSample = tunnelHealthSampler.sample(
-                    clashPort = clashCfg?.port,
-                    clashSecret = clashCfg?.secret,
-                    preferredDownBps = readerSnap?.downBps ?: if (hevStats != null) downBps else null,
-                    preferDirectStatsAvailable = hevStats != null || readerSnap != null
-                )
-                val coreProxyRx = coreSample.coreRxBytesPerSec
-                if (coreSample.source == "clash_connections" && coreProxyRx > 0L) {
-                    totalClashDown += coreProxyRx
-                }
-
-                val displayDownBps: Long
-                val displayUpBps: Long
-                val displayTotalDown: Long
-                val displayTotalUp: Long
-                val statsSource: String
-                val statsAvailable: Boolean
-                when {
-                    hevStats != null -> {
-                        displayDownBps = downBps
-                        displayUpBps = upBps
-                        displayTotalDown = totalDown
-                        displayTotalUp = totalUp
-                        statsSource = "hev_tun_jni"
-                        statsAvailable = true
-                    }
-                    readerSnap != null -> {
-                        displayDownBps = readerSnap.downBps
-                        displayUpBps = readerSnap.upBps
-                        displayTotalDown = readerSnap.totalDown
-                        displayTotalUp = readerSnap.totalUp
-                        statsSource = "singbox_traffic"
-                        statsAvailable = true
-                    }
-                    coreSample.source == "clash_connections" -> {
-                        displayDownBps = coreProxyRx
-                        displayUpBps = 0L
-                        displayTotalDown = totalClashDown
-                        displayTotalUp = 0L
-                        statsSource = "clash_connections"
-                        statsAvailable = true
-                    }
-                    else -> {
-                        displayDownBps = 0L
-                        displayUpBps = 0L
-                        displayTotalDown = 0L
-                        displayTotalUp = 0L
-                        statsSource = "unavailable"
-                        statsAvailable = false
-                    }
-                }
-
-                latestDownBps = maxOf(displayDownBps, coreProxyRx)
-                latestTotalDown = displayTotalDown
-                if (latestDownBps > 0L) {
-                    lastRxAtMs = now
-                    latestRxAtMs = now
-                }
-
-                val uptime = sessionDurationTracker.currentUptimeSeconds()
-                val isScreenOn = powerManager?.isInteractive != false
-                val sessionAgeMs = now - sessionStartRealtime
-                val currentSettings = ServiceLocator.settingsRepository.getSettings()
-                val sensitivity = currentSettings.autoHealSensitivity
-                val probeTimeoutMs = AutoHealPolicy.monitorProbeTimeoutMs(resolvedRoute, sessionAgeMs)
-                val aliveWindowMs = AutoHealPolicy.monitorAliveWindowMs(resolvedRoute, sessionAgeMs)
-                val failureThreshold = AutoHealPolicy.monitorFailureThreshold(
-                    route = resolvedRoute,
-                    profileFailureLimit = profile.pingFailureLimit,
-                    sessionAgeMs = sessionAgeMs,
-                    sensitivity = sensitivity
-                )
-                val effectiveIntervalSec = (AutoHealPolicy.monitorProbeIntervalMs(isScreenOn, sensitivity) / 1000L)
-                    .toInt()
-                    .coerceIn(1, 120)
-
-                if (isScreenOn || tick % 5 == 0) {
-                    controller.pushSpeedSample(displayDownBps, displayUpBps)
-                    controller.updateRuntimeStatus {
-                        it.copy(
-                            uptimeSeconds = uptime,
-                            downSpeedBps = displayDownBps,
-                            upSpeedBps = displayUpBps,
-                            sessionDownBytes = displayTotalDown,
-                            sessionUpBytes = displayTotalUp,
-                            trafficStatsAvailable = statsAvailable,
-                            trafficStatsSource = statsSource
-                        )
-                    }
-                }
-
-                if (tick % 4 == 0 && isScreenOn) {
-                    val speedSummary = if (statsAvailable) {
-                        "↓ ${formatCompactRate(displayDownBps)} · ↑ ${formatCompactRate(displayUpBps)}"
+                        totalHevDown += downBps
+                        totalHevUp += upBps
+                        totalDown = totalHevDown
+                        totalUp = totalHevUp
                     } else {
-                        getString(R.string.status_connected)
+                        downBps = 0L
+                        upBps = 0L
+                        totalDown = 0L
+                        totalUp = 0L
                     }
-                    updateNotification(speedSummary, isPaused = false)
-                }
 
-                val isFxSession = activeSessionIsFirefox || RouteChain.isFirefoxRoute(resolvedRoute)
-                if (!isFxSession && zeroRxSafetyNet.evaluate(
-                        nowElapsedMs = now,
-                        isNormalConnected = coordinator.state == VpnState.CONNECTED &&
-                            !coordinator.isPaused &&
-                            !coordinator.isUserStopping &&
-                            !isAutomaticRestartInFlight &&
-                            !physicalLinkTracker.isCurrentlyDown,
-                        physicalHealthy = hasHealthyValidatedPhysicalNetworkNow(),
-                        rxBps = if (statsAvailable) displayDownBps else -1L
+                    val readerSnap = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
+                        singBoxTrafficReader.snapshotIfAvailable()
+                    } else {
+                        null
+                    }
+                    if (readerSnap != null && ::tunPathProbe.isInitialized) {
+                        tunPathProbe.observeTrafficCounters(readerSnap.totalDown, readerSnap.totalUp)
+                    }
+                    val clashCfg = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
+                        tunManager.getSingBoxClashApiConfig()
+                    } else {
+                        null
+                    }
+                    // Feed ZeroRxSafetyNet and coreSample ONLY from core-side RX/TX
+                    // (singbox_traffic / clash_connections), never raw hev_tun_jni bytes.
+                    val coreSample = tunnelHealthSampler.sample(
+                        clashPort = clashCfg?.port,
+                        clashSecret = clashCfg?.secret,
+                        preferredDownBps = readerSnap?.downBps,
+                        preferDirectStatsAvailable = readerSnap != null
                     )
-                ) {
-                    LogRepository.w("NetEvent", "Zero-RX safety net triggered (25s rx=0 with healthy network); quick-reconnecting")
-                    refreshUnderlyingNetworks()
-                    requestSerializedAutoRestart(
-                        trigger = "zero_rx_safety_net",
-                        useFreshScan = false,
-                        keepTunOpen = currentSettings.keepTunOnReconnect,
-                        forceFreshStart = false
+                    val coreProxyRx = coreSample.coreRxBytesPerSec
+                    if (coreSample.source == "clash_connections" && coreProxyRx > 0L) {
+                        totalClashDown += coreProxyRx
+                    }
+
+                    val displayDownBps: Long
+                    val displayUpBps: Long
+                    val displayTotalDown: Long
+                    val displayTotalUp: Long
+                    val statsSource: String
+                    val statsAvailable: Boolean
+                    when {
+                        hevStats != null -> {
+                            displayDownBps = downBps
+                            displayUpBps = upBps
+                            displayTotalDown = totalDown
+                            displayTotalUp = totalUp
+                            statsSource = "hev_tun_jni"
+                            statsAvailable = true
+                        }
+                        readerSnap != null -> {
+                            displayDownBps = readerSnap.downBps
+                            displayUpBps = readerSnap.upBps
+                            displayTotalDown = readerSnap.totalDown
+                            displayTotalUp = readerSnap.totalUp
+                            statsSource = "singbox_traffic"
+                            statsAvailable = true
+                        }
+                        coreSample.source == "clash_connections" -> {
+                            displayDownBps = coreProxyRx
+                            displayUpBps = 0L
+                            displayTotalDown = totalClashDown
+                            displayTotalUp = 0L
+                            statsSource = "clash_connections"
+                            statsAvailable = true
+                        }
+                        else -> {
+                            displayDownBps = 0L
+                            displayUpBps = 0L
+                            displayTotalDown = 0L
+                            displayTotalUp = 0L
+                            statsSource = "unavailable"
+                            statsAvailable = false
+                        }
+                    }
+
+                    latestDownBps = maxOf(displayDownBps, coreProxyRx)
+                    latestTotalDown = displayTotalDown
+                    if (latestDownBps > 0L) {
+                        lastRxAtMs = now
+                        latestRxAtMs = now
+                    }
+                    if (coreSample.isCoreProxyRx && coreProxyRx > 0L) {
+                        latestCoreRxAtMs = now
+                    }
+
+                    val uptime = sessionDurationTracker.currentUptimeSeconds()
+                    val isScreenOn = powerManager?.isInteractive != false
+                    val sessionAgeMs = now - sessionStartRealtime
+                    val currentSettings = ServiceLocator.settingsRepository.getSettings()
+                    val sensitivity = currentSettings.autoHealSensitivity
+                    val probeTimeoutMs = AutoHealPolicy.monitorProbeTimeoutMs(resolvedRoute, sessionAgeMs)
+                    val aliveWindowMs = AutoHealPolicy.monitorAliveWindowMs(resolvedRoute, sessionAgeMs)
+                    val failureThreshold = AutoHealPolicy.monitorFailureThreshold(
+                        route = resolvedRoute,
+                        profileFailureLimit = profile.pingFailureLimit,
+                        sessionAgeMs = sessionAgeMs,
+                        sensitivity = sensitivity
                     )
-                    break
-                }
-                if (isFxSession && (tick == 8 || tick % 60 == 0)) {
-                    val alertPct = activeSessionFirefoxSettings?.alertPercent ?: FirefoxSettings.DEFAULT_ALERT_PERCENT
-                    launch {
-                        runCatching {
-                            val sess = Fx.session
-                            sess?.accounts()?.let { list ->
-                                FxUsage.record(applicationContext, list, alertPct, alertPct > 0)
-                            }
-                            sess?.usage()?.let { report ->
-                                FxUsage.syncCoreUsage(applicationContext, report)
+                    val effectiveIntervalSec = (AutoHealPolicy.monitorProbeIntervalMs(isScreenOn, sensitivity) / 1000L)
+                        .toInt()
+                        .coerceIn(1, 120)
+
+                    if (isScreenOn || tick % 5 == 0) {
+                        controller.pushSpeedSample(displayDownBps, displayUpBps)
+                        controller.updateRuntimeStatus {
+                            it.copy(
+                                uptimeSeconds = uptime,
+                                downSpeedBps = displayDownBps,
+                                upSpeedBps = displayUpBps,
+                                sessionDownBytes = displayTotalDown,
+                                sessionUpBytes = displayTotalUp,
+                                trafficStatsAvailable = statsAvailable,
+                                trafficStatsSource = statsSource
+                            )
+                        }
+                    }
+
+                    if (tick % 4 == 0 && isScreenOn) {
+                        val speedSummary = if (statsAvailable) {
+                            "↓ ${formatCompactRate(displayDownBps)} · ↑ ${formatCompactRate(displayUpBps)}"
+                        } else {
+                            getString(R.string.status_connected)
+                        }
+                        updateNotification(speedSummary, isPaused = false)
+                    }
+
+                    val isFxSession = activeSessionIsFirefox || RouteChain.isFirefoxRoute(resolvedRoute)
+                    val zeroRxTxBps = if (coreSample.isCoreProxyRx && readerSnap != null) readerSnap.upBps else 0L
+                    if (!isFxSession && zeroRxSafetyNet.evaluate(
+                            nowElapsedMs = now,
+                            isNormalConnected = coordinator.state == VpnState.CONNECTED &&
+                                !coordinator.isPaused &&
+                                !coordinator.isUserStopping &&
+                                !isAutomaticRestartInFlight &&
+                                !physicalLinkTracker.isCurrentlyDown,
+                            physicalHealthy = hasHealthyValidatedPhysicalNetworkNow(),
+                            rxBps = if (coreSample.isCoreProxyRx) coreProxyRx else -1L,
+                            txBps = zeroRxTxBps
+                        )
+                    ) {
+                        LogRepository.w(
+                            "Watchdog",
+                            "Zero-RX safety net triggered (txBps=$zeroRxTxBps, coreRx=0, src=${coreSample.source}); entering DEGRADED & Stage 0->1 recovery"
+                        )
+                        LogRepository.w("NetEvent", "Zero-RX safety net triggered (source=${coreSample.source})")
+                        refreshUnderlyingNetworks()
+                        controller.updateRuntimeStatus { it.copy(deadTunnelRepairing = true) }
+                        coordinator.enterDegraded(tunEngine, getString(R.string.status_dead_tunnel_repairing), null)
+                        val clash = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) tunManager.getSingBoxClashApiConfig() else null
+                        if (clash != null) {
+                            tunnelHealthSampler.closeAllConnections(clash.port, clash.secret)
+                        }
+                        recordDeadTunnelComboAndPrepareNext("zero_rx_safety_net")
+                        requestSerializedAutoRestart(
+                            trigger = "zero_rx_safety_net",
+                            useFreshScan = false,
+                            keepTunOpen = currentSettings.keepTunOnReconnect,
+                            forceFreshStart = false,
+                            enableStage2Escalation = true
+                        )
+                        return@launch
+                    }
+                    if (isFxSession && (tick == 8 || tick % 60 == 0)) {
+                        val alertPct = activeSessionFirefoxSettings?.alertPercent ?: FirefoxSettings.DEFAULT_ALERT_PERCENT
+                        launch {
+                            runCatching {
+                                val sess = Fx.session
+                                sess?.accounts()?.let { list ->
+                                    FxUsage.record(applicationContext, list, alertPct, alertPct > 0)
+                                }
+                                sess?.usage()?.let { report ->
+                                    FxUsage.syncCoreUsage(applicationContext, report)
+                                }
                             }
                         }
                     }
-                }
 
-                if (isFxSession &&
-                    coordinator.state == VpnState.CONNECTED &&
-                    tick % 5 == 0 &&
-                    pingProbeJob?.isActive != true
-                ) {
-                    pingProbeJob = launch {
-                        val snap = Fx.session?.statusSnapshot()
-                        val rxGrew = latestDownBps > 0L
-                        val cm = getSystemService(ConnectivityManager::class.java)
-                        val isValidated = cm != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
-                        val coreErr = listOfNotNull(snap?.connectFailure, snap?.stateReason).firstOrNull { it.isNotBlank() }
-                        var stuckAction = firefoxStuckDetector.evaluatePoll(
-                            exitCountry = snap?.exitCountry.orEmpty(),
-                            isNetworkValidated = isValidated,
-                            rxGrew = rxGrew,
-                            coreErrorReason = coreErr
-                        )
-                        if (stuckAction is FirefoxStuckAction.OK && isValidated) {
-                            val multiOk = FirefoxStuckDetector.probeMultiSource(diagnostics, socksPort)
-                            stuckAction = firefoxStuckDetector.onMultiProbeResult(
-                                allProbesFailed = !multiOk,
-                                rxGrew = rxGrew,
+                    if (isFxSession &&
+                        coordinator.state == VpnState.CONNECTED &&
+                        tick % 5 == 0 &&
+                        pingProbeJob?.isActive != true
+                    ) {
+                        pingProbeJob = launch {
+                            val snap = Fx.session?.statusSnapshot()
+                            val rxGrew = latestDownBps > 0L
+                            val cm = getSystemService(ConnectivityManager::class.java)
+                            val isValidated = cm != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
+                            val coreErr = listOfNotNull(snap?.connectFailure, snap?.stateReason).firstOrNull { it.isNotBlank() }
+                            var stuckAction = firefoxStuckDetector.evaluatePoll(
+                                exitCountry = snap?.exitCountry.orEmpty(),
                                 isNetworkValidated = isValidated,
+                                rxGrew = rxGrew,
                                 coreErrorReason = coreErr
                             )
-                            if (multiOk) {
+                            if (stuckAction is FirefoxStuckAction.OK && isValidated) {
+                                val multiOk = FirefoxStuckDetector.probeMultiSource(diagnostics, socksPort)
+                                stuckAction = firefoxStuckDetector.onMultiProbeResult(
+                                    allProbesFailed = !multiOk,
+                                    rxGrew = rxGrew,
+                                    isNetworkValidated = isValidated,
+                                    coreErrorReason = coreErr
+                                )
+                                if (multiOk) {
+                                    reconnectMachine.onPingSucceeded()
+                                }
+                            }
+                            if (coordinator.isPaused || coordinator.isUserStopping || coordinator.state != VpnState.CONNECTED) {
+                                return@launch
+                            }
+                            when (stuckAction) {
+                                is FirefoxStuckAction.OK -> Unit
+                                is FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
+                                    LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#1); attempting soft /retry before chain restart")
+                                    val softRetryOk = withContext(Dispatchers.IO) {
+                                        runCatching { Fx.session?.retryProxy()?.ok == true }.getOrDefault(false)
+                                    }
+                                    if (softRetryOk) {
+                                        LogRepository.i("FirefoxStuck", "fxcore soft /retry succeeded; keeping session alive")
+                                        return@launch
+                                    }
+                                    telemetryJob?.cancel()
+                                    requestSerializedAutoRestart(
+                                        trigger = "fx_stuck_once",
+                                        useFreshScan = false,
+                                        keepTunOpen = currentSettings.keepTunOnReconnect,
+                                        forceFreshStart = false
+                                    )
+                                }
+                                is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
+                                    LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#2); attempting /proxy/restart before fresh chain restart")
+                                    val softRestartOk = withContext(Dispatchers.IO) {
+                                        runCatching { Fx.session?.restartProxy()?.ok == true }.getOrDefault(false)
+                                    }
+                                    if (softRestartOk) {
+                                        LogRepository.i("FirefoxStuck", "fxcore soft /proxy/restart succeeded; keeping session alive")
+                                        return@launch
+                                    }
+                                    telemetryJob?.cancel()
+                                    requestSerializedAutoRestart(
+                                        trigger = "fx_stuck_fresh",
+                                        useFreshScan = false,
+                                        keepTunOpen = false,
+                                        forceFreshStart = true
+                                    )
+                                }
+                                is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
+                                    LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#3+); rotating chain/upstream")
+                                    telemetryJob?.cancel()
+                                    requestSerializedAutoRestart(
+                                        trigger = "fx_stuck_rotate",
+                                        useFreshScan = true,
+                                        keepTunOpen = false,
+                                        forceFreshStart = true
+                                    )
+                                }
+                                is FirefoxStuckAction.BACKOFF_WAIT -> {
+                                    LogRepository.i("FirefoxStuck", "Firefox stuck backoff wait in progress")
+                                }
+                                is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
+                                    LogRepository.w("FirefoxStuck", "Firefox tunnel failed >= 10m with healthy network; showing soft notice without stopping")
+                                    controller.emitUserNotice(getString(R.string.fx_stuck_failed))
+                                }
+                                is FirefoxStuckAction.STOP_PERMANENT -> {
+                                    val reason = (stuckAction as FirefoxStuckAction.STOP_PERMANENT).reason
+                                    val permMsg = if (reason.lowercase().contains("x509") || reason.lowercase().contains("certificate")) {
+                                        "گواهی ریشهٔ سرور روی این گوشی شناخته نمی‌شود؛ برنامه را به‌روزرسانی کنید یا تاریخ/ساعت گوشی را بررسی کنید"
+                                    } else {
+                                        reason
+                                    }
+                                    LogRepository.e("FirefoxStuck", "Firefox permanent error: $reason")
+                                    telemetryJob?.cancel()
+                                    coordinator.stop(
+                                        reason = DropReason.CORE_EXITED,
+                                        errorMessage = permMsg,
+                                        suggestedFix = SuggestedFixAction.NONE,
+                                        stopService = true
+                                    )
+                                }
+                            }
+                        }
+                    } else if (!isFxSession &&
+                        currentSettings.autoHealEnabled &&
+                        (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.DEGRADED) &&
+                        tick % effectiveIntervalSec == 0 &&
+                        hasPhysicalNetworkNow() &&
+                        !physicalLinkTracker.isCurrentlyDown &&
+                        pingProbeJob?.isActive != true
+                    ) {
+                        pingProbeJob = launch {
+                            val result = diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs)
+                            if (coordinator.isPaused ||
+                                coordinator.isUserStopping ||
+                                (coordinator.state != VpnState.CONNECTED && coordinator.state != VpnState.DEGRADED)
+                            ) {
+                                return@launch
+                            }
+                            val nowAfterProbe = SystemClock.elapsedRealtime()
+                            val cm = getSystemService(ConnectivityManager::class.java)
+                            val isPhysicalValidated = cm != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
+                            if (!isPhysicalValidated) {
+                                consecutiveProbeFailures = 0
+                                return@launch
+                            }
+
+                            val currentRx = latestTotalDown
+                            val rxGrew = coreSample.isCoreProxyRx && (
+                                coreProxyRx > 0L ||
+                                    (aliveWindowMs > 0L && (nowAfterProbe - latestCoreRxAtMs) < aliveWindowMs)
+                                )
+                            lastProbeRx = currentRx
+
+                            val latency = result.getOrNull()
+                            if (result.isSuccess) {
+                                consecutiveProbeFailures = 0
                                 reconnectMachine.onPingSucceeded()
-                            }
-                        }
-                        if (coordinator.isPaused || coordinator.isUserStopping || coordinator.state != VpnState.CONNECTED) {
-                            return@launch
-                        }
-                        when (stuckAction) {
-                            is FirefoxStuckAction.OK -> Unit
-                            is FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
-                                LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#1); attempting soft /retry before chain restart")
-                                val softRetryOk = withContext(Dispatchers.IO) {
-                                    runCatching { Fx.session?.retryProxy()?.ok == true }.getOrDefault(false)
-                                }
-                                if (softRetryOk) {
-                                    LogRepository.i("FirefoxStuck", "fxcore soft /retry succeeded; keeping session alive")
+
+                                // Even when SOCKS probe succeeds, run TunPathProbe if core RX hasn't grown or every 3rd check.
+                                tunProbeCounter++
+                                val shouldCheckTunPath = ::tunPathProbe.isInitialized &&
+                                    !isAutomaticRestartInFlight &&
+                                    (!rxGrew || tunProbeCounter % 3 == 0)
+                                val tunVerdict = if (shouldCheckTunPath) {
+                                    tunPathProbe.probe(
+                                        settings = currentSettings,
+                                        clashPort = clashCfg?.port,
+                                        clashSecret = clashCfg?.secret,
+                                        socksPort = socksPort,
+                                        auth = auth,
+                                        socksHealthyHint = true
+                                    )
+                                } else null
+
+                                if (tunVerdict?.isDeadTunnel == true) {
+                                    LogRepository.w("TunPath", "Healthy SOCKS ping masked dead TUN path: ${tunVerdict.reason}")
+                                    controller.updateRuntimeStatus { it.copy(pingMs = latency, deadTunnelRepairing = true) }
+                                    triggerTunPathRecovery(trigger = "probe_dead_tun_path", runStage0BeforeProbe = false)
                                     return@launch
                                 }
-                                telemetryJob?.cancel()
-                                requestSerializedAutoRestart(
-                                    trigger = "fx_stuck_once",
-                                    useFreshScan = false,
-                                    keepTunOpen = currentSettings.keepTunOnReconnect,
-                                    forceFreshStart = false
-                                )
-                            }
-                            is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
-                                LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#2); attempting /proxy/restart before fresh chain restart")
-                                val softRestartOk = withContext(Dispatchers.IO) {
-                                    runCatching { Fx.session?.restartProxy()?.ok == true }.getOrDefault(false)
+
+                                controller.updateRuntimeStatus {
+                                    it.copy(pingMs = latency, tunnelValidationNote = null, deadTunnelRepairing = false)
                                 }
-                                if (softRestartOk) {
-                                    LogRepository.i("FirefoxStuck", "fxcore soft /proxy/restart succeeded; keeping session alive")
+                                deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
+                                if (coordinator.state == VpnState.DEGRADED) {
+                                    serviceScope.launch {
+                                        coordinator.promoteDegradedToConnected(tunEngine, latency)
+                                    }
+                                }
+                            } else if (rxGrew) {
+                                consecutiveProbeFailures = 0
+                                reconnectMachine.onPingSucceeded()
+                                controller.updateRuntimeStatus { it.copy(pingMs = null, deadTunnelRepairing = false) }
+                                deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
+                                if (coordinator.state == VpnState.DEGRADED) {
+                                    serviceScope.launch {
+                                        coordinator.promoteDegradedToConnected(tunEngine, null)
+                                    }
+                                }
+                            } else {
+                                consecutiveProbeFailures++
+                            }
+
+                            val decision = autoHealPolicy.onProbeResult(
+                                success = result.isSuccess,
+                                latencyMs = latency,
+                                enabled = true,
+                                connectInProgress = false,
+                                isPaused = coordinator.isPaused,
+                                isScreenOn = isScreenOn,
+                                failureLimit = failureThreshold,
+                                rxGrew = rxGrew,
+                                isPhysicalValidated = isPhysicalValidated,
+                                sessionAgeMs = sessionAgeMs,
+                                route = resolvedRoute
+                            )
+                            val deadStall = StallDetector.shouldTriggerStall(
+                                nowMs = nowAfterProbe,
+                                lastCoreProxyRxAtMs = latestCoreRxAtMs,
+                                consecutiveProbeFailures = consecutiveProbeFailures,
+                                isCoreProxyRxValid = coreSample.isCoreProxyRx
+                            ) || decision.trigger == WatchdogTrigger.RECOVER_DEAD
+
+                            if (!result.isSuccess && !rxGrew && !deadStall && coordinator.state == VpnState.CONNECTED) {
+                                val failReason = result.exceptionOrNull()?.message
+                                    ?.let { InputValidators.redactSensitiveForLog(it) }
+                                    ?.take(120)
+                                    ?: "Live connectivity probe timed out"
+                                serviceScope.launch {
+                                    coordinator.enterDegraded(tunEngine, failReason, null)
+                                }
+                            } else if (deadStall) {
+                                if (!deadTunnelRecoveryTracker.canRecover(nowAfterProbe)) {
+                                    LogRepository.w("Watchdog", "Watchdog: dead tunnel detected but recovery rate-limited / on cooldown")
                                     return@launch
                                 }
+                                if (coordinator.isUserStopping || coordinator.isPaused || isAutomaticRestartInFlight) {
+                                    return@launch
+                                }
+                                deadTunnelRecoveryTracker.recordRecovery(nowAfterProbe)
+                                LogRepository.w(
+                                    "Watchdog",
+                                    "Watchdog: dead tunnel (probeFail=$consecutiveProbeFailures, coreRx=${formatCompactRate(coreProxyRx)}, physical=validated) -> stage1 soft restart"
+                                )
+                                controller.updateRuntimeStatus { it.copy(deadTunnelRepairing = true) }
+                                serviceScope.launch {
+                                    coordinator.enterDegraded(tunEngine, getString(R.string.status_dead_tunnel_repairing), null)
+                                }
+                                if (clashCfg != null) {
+                                    tunnelHealthSampler.closeAllConnections(clashCfg.port, clashCfg.secret)
+                                }
+                                recordDeadTunnelComboAndPrepareNext("watchdog_dead_stall")
                                 telemetryJob?.cancel()
                                 requestSerializedAutoRestart(
-                                    trigger = "fx_stuck_fresh",
+                                    trigger = "watchdog_dead_tunnel",
                                     useFreshScan = false,
-                                    keepTunOpen = false,
-                                    forceFreshStart = true
+                                    keepTunOpen = true,
+                                    forceFreshStart = false,
+                                    enableStage2Escalation = true
                                 )
-                            }
-                            is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
-                                LogRepository.w("FirefoxStuck", "Firefox tunnel stuck (#3+); rotating chain/upstream")
-                                telemetryJob?.cancel()
-                                requestSerializedAutoRestart(
-                                    trigger = "fx_stuck_rotate",
-                                    useFreshScan = true,
-                                    keepTunOpen = false,
-                                    forceFreshStart = true
-                                )
-                            }
-                            is FirefoxStuckAction.BACKOFF_WAIT -> {
-                                LogRepository.i("FirefoxStuck", "Firefox stuck backoff wait in progress")
-                            }
-                            is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
-                                LogRepository.w("FirefoxStuck", "Firefox tunnel failed >= 10m with healthy network; showing soft notice without stopping")
-                                controller.emitUserNotice(getString(R.string.fx_stuck_failed))
-                            }
-                            is FirefoxStuckAction.STOP_PERMANENT -> {
-                                val reason = (stuckAction as FirefoxStuckAction.STOP_PERMANENT).reason
-                                val permMsg = if (reason.lowercase().contains("x509") || reason.lowercase().contains("certificate")) {
-                                    "گواهی ریشهٔ سرور روی این گوشی شناخته نمی‌شود؛ برنامه را به‌روزرسانی کنید یا تاریخ/ساعت گوشی را بررسی کنید"
-                                } else {
-                                    reason
-                                }
-                                LogRepository.e("FirefoxStuck", "Firefox permanent error: $reason")
-                                telemetryJob?.cancel()
-                                coordinator.stop(
-                                    reason = DropReason.CORE_EXITED,
-                                    errorMessage = permMsg,
-                                    suggestedFix = SuggestedFixAction.NONE,
-                                    stopService = true
-                                )
-                            }
-                        }
-                    }
-                } else if (!isFxSession &&
-                    currentSettings.autoHealEnabled &&
-                    (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.DEGRADED) &&
-                    tick % effectiveIntervalSec == 0 &&
-                    hasPhysicalNetworkNow() &&
-                    !physicalLinkTracker.isCurrentlyDown &&
-                    pingProbeJob?.isActive != true
-                ) {
-                    pingProbeJob = launch {
-                        val result = diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs)
-                        if (coordinator.isPaused ||
-                            coordinator.isUserStopping ||
-                            (coordinator.state != VpnState.CONNECTED && coordinator.state != VpnState.DEGRADED)
-                        ) {
-                            return@launch
-                        }
-                        val nowAfterProbe = SystemClock.elapsedRealtime()
-                        val cm = getSystemService(ConnectivityManager::class.java)
-                        val isPhysicalValidated = cm != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
-                        if (!isPhysicalValidated) {
-                            consecutiveProbeFailures = 0
-                            return@launch
-                        }
-
-                        val currentRx = latestTotalDown
-                        val rxGrew = coreProxyRx > 0L ||
-                            (aliveWindowMs > 0L && (nowAfterProbe - latestRxAtMs) < aliveWindowMs)
-                        lastProbeRx = currentRx
-
-                        val latency = result.getOrNull()
-                        if (result.isSuccess) {
-                            consecutiveProbeFailures = 0
-                            reconnectMachine.onPingSucceeded()
-                            controller.updateRuntimeStatus { it.copy(pingMs = latency, tunnelValidationNote = null) }
-                            deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
-                            if (coordinator.state == VpnState.DEGRADED) {
-                                serviceScope.launch {
-                                    coordinator.promoteDegradedToConnected(tunEngine, latency)
-                                }
-                            }
-                        } else if (rxGrew) {
-                            consecutiveProbeFailures = 0
-                            reconnectMachine.onPingSucceeded()
-                            controller.updateRuntimeStatus { it.copy(pingMs = null) }
-                            deadTunnelRecoveryTracker.recordHealthy(nowAfterProbe)
-                            if (coordinator.state == VpnState.DEGRADED) {
-                                serviceScope.launch {
-                                    coordinator.promoteDegradedToConnected(tunEngine, null)
-                                }
-                            }
-                        } else {
-                            consecutiveProbeFailures++
-                        }
-
-                        val decision = autoHealPolicy.onProbeResult(
-                            success = result.isSuccess,
-                            latencyMs = latency,
-                            enabled = true,
-                            connectInProgress = false,
-                            isPaused = coordinator.isPaused,
-                            isScreenOn = isScreenOn,
-                            failureLimit = failureThreshold,
-                            rxGrew = rxGrew,
-                            isPhysicalValidated = isPhysicalValidated,
-                            sessionAgeMs = sessionAgeMs,
-                            route = resolvedRoute
-                        )
-                        val deadStall = StallDetector.shouldTriggerStall(
-                            nowMs = nowAfterProbe,
-                            lastCoreProxyRxAtMs = latestRxAtMs,
-                            consecutiveProbeFailures = consecutiveProbeFailures,
-                            isCoreProxyRxValid = coreSample.isCoreProxyRx
-                        ) || decision.trigger == WatchdogTrigger.RECOVER_DEAD
-
-                        if (!result.isSuccess && !rxGrew && !deadStall && coordinator.state == VpnState.CONNECTED) {
-                            val failReason = result.exceptionOrNull()?.message
-                                ?.let { InputValidators.redactSensitiveForLog(it) }
-                                ?.take(120)
-                                ?: "Live connectivity probe timed out"
-                            serviceScope.launch {
-                                coordinator.enterDegraded(tunEngine, failReason, null)
-                            }
-                        } else if (deadStall) {
-                            if (!deadTunnelRecoveryTracker.canRecover(nowAfterProbe)) {
-                                LogRepository.w("Watchdog", "Watchdog: dead tunnel detected but recovery rate-limited / on cooldown")
                                 return@launch
                             }
-                            if (coordinator.isUserStopping || coordinator.isPaused || isAutomaticRestartInFlight) {
-                                return@launch
-                            }
-                            deadTunnelRecoveryTracker.recordRecovery(nowAfterProbe)
-                            LogRepository.w(
-                                "Watchdog",
-                                "Watchdog: dead tunnel (probeFail=$consecutiveProbeFailures, coreRx=${formatCompactRate(coreProxyRx)}, physical=validated) -> stage1 soft restart"
-                            )
-                            telemetryJob?.cancel()
-                            requestSerializedAutoRestart(
-                                trigger = "watchdog_dead_tunnel",
-                                useFreshScan = false,
-                                keepTunOpen = true,
-                                forceFreshStart = false,
-                                enableStage2Escalation = true
-                            )
-                            return@launch
                         }
                     }
                 }
@@ -2557,6 +2680,10 @@ class NovaVpnService : VpnService() {
                 }
                 if (coordinator.isUserStopping) return
                 if (ConnectivityHelper.isVpnNetwork(cm, network)) return
+                LogRepository.i(
+                    "NetEvent",
+                    "onAvailable net=$handle validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}"
+                )
                 if (coordinator.isPaused) {
                     pausedNetworkGuard.onNetworkEvent(
                         eventLabel = "network available",
@@ -2565,6 +2692,8 @@ class NovaVpnService : VpnService() {
                     )
                     return
                 }
+                refreshUnderlyingNetworks(network)
+                schedulePostNetworkChangeTunProbes("onAvailable")
                 val recoveryHandled = if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                     feedPhysicalLinkTracker(cm, network, caps)
                 } else {
@@ -2584,6 +2713,10 @@ class NovaVpnService : VpnService() {
                 if (handle != null) knownVpnNetworkHandles.remove(handle)
                 if (coordinator.isUserStopping) return
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
+                LogRepository.i(
+                    "NetEvent",
+                    "onCapabilitiesChanged net=$handle validated=${caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} suspended=${!ConnectivityHelper.isNotSuspended(caps)}"
+                )
                 if (coordinator.isPaused) {
                     pausedNetworkGuard.onNetworkEvent(
                         eventLabel = "network changed",
@@ -2592,10 +2725,26 @@ class NovaVpnService : VpnService() {
                     )
                     return
                 }
+                refreshUnderlyingNetworks(network)
+                schedulePostNetworkChangeTunProbes("onCapabilitiesChanged")
                 val recoveryHandled = feedPhysicalLinkTracker(cm, network, caps)
                 if (!recoveryHandled) {
                     scheduleDebouncedNetworkAvailable(cm, network, caps)
                 }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val handle = runCatching { network.networkHandle }.getOrNull()
+                if (handle != null && handle in knownVpnNetworkHandles) return
+                if (ConnectivityHelper.isVpnNetwork(cm, network)) return
+                if (coordinator.isUserStopping) return
+                LogRepository.i(
+                    "NetEvent",
+                    "onLinkPropertiesChanged net=$handle iface=${linkProperties.interfaceName ?: "?"} dns=${linkProperties.dnsServers.size}"
+                )
+                if (coordinator.isPaused) return
+                refreshUnderlyingNetworks(network)
+                schedulePostNetworkChangeTunProbes("onLinkPropertiesChanged")
             }
 
             override fun onLost(network: Network) {
@@ -2603,6 +2752,7 @@ class NovaVpnService : VpnService() {
                 if (handle != null && knownVpnNetworkHandles.remove(handle)) return
                 if (ConnectivityHelper.isVpnNetwork(cm, network)) return
                 if (coordinator.isUserStopping) return
+                LogRepository.w("NetEvent", "onLost net=$handle")
                 if (coordinator.isPaused) {
                     pausedNetworkGuard.onNetworkEvent(
                         eventLabel = "network lost",
@@ -2615,6 +2765,7 @@ class NovaVpnService : VpnService() {
                 linkDownDebounceJob = null
                 val lostEvent = physicalLinkTracker.onLost(handle)
                 handlePhysicalLinkEvent(cm, network, null, lostEvent)
+                schedulePostNetworkChangeTunProbes("onLost")
 
                 // Only mark offline if no non-VPN underlying network remains
                 networkDebounceJob?.cancel()
@@ -2941,6 +3092,220 @@ class NovaVpnService : VpnService() {
             bps < 1024L -> "$bps B/s"
             bps < 1024L * 1024L -> "${bps / 1024L} KB/s"
             else -> String.format("%.1f MB/s", bps / (1024.0 * 1024.0))
+        }
+    }
+
+    private fun formatUnstableRouteNotice(exitCountry: String): String {
+        val norm = InputValidators.normalizeExitCountry(exitCountry)
+        return if (norm.isNotEmpty()) {
+            getString(R.string.notice_unstable_line_fallback, norm)
+        } else {
+            getString(R.string.notice_unstable_line_fallback_generic)
+        }
+    }
+
+    private fun schedulePostNetworkChangeTunProbes(reason: String) {
+        if (coordinator.isUserStopping || coordinator.isPaused || activeSessionIsFirefox) return
+        val st = coordinator.state
+        if (st != VpnState.CONNECTED && st != VpnState.DEGRADED) return
+        if (!::tunPathProbe.isInitialized) return
+        val epoch = coordinator.currentStopEpoch()
+        postNetChangeProbeJob?.cancel()
+        postNetChangeProbeJob = serviceScope.launch {
+            suspend fun runSingleCheck(stageLabel: String): Boolean {
+                if (coordinator.isUserStopping ||
+                    coordinator.isPaused ||
+                    activeSessionIsFirefox ||
+                    coordinator.currentStopEpoch() != epoch ||
+                    isAutomaticRestartInFlight
+                ) {
+                    return true
+                }
+                val curState = coordinator.state
+                if (curState != VpnState.CONNECTED && curState != VpnState.DEGRADED) return true
+                val runtime = ServiceLocator.vpnController.status.value
+                val socksPort = runtime.socksPort
+                if (socksPort <= 0) return true
+                val settings = ServiceLocator.settingsRepository.getSettings()
+                val clashCfg = if (currentConnectedTunEngine == TunEngineType.SING_BOX_LIBBOX) {
+                    tunManager.getSingBoxClashApiConfig()
+                } else null
+                val verdict = tunPathProbe.probe(
+                    settings = settings,
+                    clashPort = clashCfg?.port,
+                    clashSecret = clashCfg?.secret,
+                    socksPort = socksPort,
+                    auth = ServiceLocator.vpnController.currentProxyAuth(),
+                    socksHealthyHint = null
+                )
+                if (verdict.isDeadTunnel) {
+                    LogRepository.w("TunPath", "Post-network probe ($reason@$stageLabel) detected dead tunnel: ${verdict.reason}")
+                    triggerTunPathRecovery(trigger = "net_${reason}_$stageLabel", runStage0BeforeProbe = false)
+                    return true
+                }
+                return false
+            }
+
+            delay(3_000L)
+            if (runSingleCheck("3s")) return@launch
+            delay(6_000L) // total 9s after network change
+            runSingleCheck("9s")
+        }
+    }
+
+    private fun triggerTunPathRecovery(trigger: String, runStage0BeforeProbe: Boolean) {
+        if (coordinator.isUserStopping || coordinator.isPaused || activeSessionIsFirefox) return
+        if (!::tunPathProbe.isInitialized) return
+        if (isAutomaticRestartInFlight || tunPathRecoveryJob?.isActive == true) {
+            LogRepository.i("TunPath", "Recovery [$trigger] deduplicated (already in flight)")
+            return
+        }
+        val epoch = coordinator.currentStopEpoch()
+        tunPathRecoveryJob = serviceScope.launch {
+            val controller = ServiceLocator.vpnController
+            val runtime = controller.status.value
+            val tunEngine = runtime.activeTunEngine.takeIf { it != TunEngineType.NONE } ?: currentConnectedTunEngine
+            val clashCfg = if (tunEngine == TunEngineType.SING_BOX_LIBBOX) {
+                tunManager.getSingBoxClashApiConfig()
+            } else null
+
+            if (runStage0BeforeProbe) {
+                val closed = if (clashCfg != null) {
+                    tunnelHealthSampler.closeAllConnections(clashCfg.port, clashCfg.secret)
+                } else false
+                LogRepository.i("TunPath", "Stage 0 [$trigger] DELETE /connections closed=$closed; verifying in 3.5s")
+                delay(3_500L)
+                if (coordinator.isUserStopping || coordinator.isPaused || coordinator.currentStopEpoch() != epoch) {
+                    return@launch
+                }
+                val settings = ServiceLocator.settingsRepository.getSettings()
+                val verdict = tunPathProbe.probe(
+                    settings = settings,
+                    clashPort = clashCfg?.port,
+                    clashSecret = clashCfg?.secret,
+                    socksPort = runtime.socksPort,
+                    auth = controller.currentProxyAuth(),
+                    socksHealthyHint = null
+                )
+                if (!verdict.isDeadTunnel) {
+                    LogRepository.i("TunPath", "Stage 0 [$trigger] verified healthy: ${verdict.reason}")
+                    deadTunnelRecoveryTracker.recordHealthy(SystemClock.elapsedRealtime())
+                    controller.updateRuntimeStatus { it.copy(deadTunnelRepairing = false) }
+                    if (coordinator.state == VpnState.DEGRADED) {
+                        coordinator.promoteDegradedToConnected(tunEngine, null)
+                    }
+                    return@launch
+                }
+            }
+
+            val now = SystemClock.elapsedRealtime()
+            if (!deadTunnelRecoveryTracker.canRecover(now)) {
+                LogRepository.w("Watchdog", "TunPath [$trigger] dead tunnel detected but recovery is rate-limited / on cooldown")
+                return@launch
+            }
+
+            controller.updateRuntimeStatus { it.copy(deadTunnelRepairing = true) }
+            coordinator.enterDegraded(tunEngine, getString(R.string.status_dead_tunnel_repairing), null)
+
+            // Stage 0: flush all Clash connections & wait 4s before escalating to Stage 1
+            val closed = if (clashCfg != null) {
+                tunnelHealthSampler.closeAllConnections(clashCfg.port, clashCfg.secret)
+            } else false
+            LogRepository.w("TunPath", "Stage 0 [$trigger] DELETE /connections closed=$closed; waiting 4s before re-probe")
+            delay(4_000L)
+            if (coordinator.isUserStopping || coordinator.isPaused || coordinator.currentStopEpoch() != epoch) {
+                return@launch
+            }
+
+            val settingsAfter = ServiceLocator.settingsRepository.getSettings()
+            val recheck = tunPathProbe.probe(
+                settings = settingsAfter,
+                clashPort = clashCfg?.port,
+                clashSecret = clashCfg?.secret,
+                socksPort = runtime.socksPort,
+                auth = controller.currentProxyAuth(),
+                socksHealthyHint = null
+            )
+            if (!recheck.isDeadTunnel) {
+                LogRepository.i("TunPath", "Stage 0 [$trigger] cleared dead tunnel without restart: ${recheck.reason}")
+                deadTunnelRecoveryTracker.recordHealthy(SystemClock.elapsedRealtime())
+                controller.updateRuntimeStatus { it.copy(deadTunnelRepairing = false) }
+                if (coordinator.state == VpnState.DEGRADED) {
+                    coordinator.promoteDegradedToConnected(tunEngine, null)
+                }
+                return@launch
+            }
+
+            val nowEscalate = SystemClock.elapsedRealtime()
+            if (!deadTunnelRecoveryTracker.canRecover(nowEscalate)) {
+                LogRepository.w("Watchdog", "TunPath [$trigger] Stage 1 skipped by anti-loop cooldown")
+                return@launch
+            }
+            deadTunnelRecoveryTracker.recordRecovery(nowEscalate)
+            recordDeadTunnelComboAndPrepareNext("tun_path_$trigger")
+            LogRepository.w("TunPath", "Stage 0 [$trigger] still dead -> escalating to Stage 1 soft restart (keepTunOpen=true)")
+            requestSerializedAutoRestart(
+                trigger = "tun_path_$trigger",
+                useFreshScan = false,
+                keepTunOpen = true,
+                forceFreshStart = false,
+                enableStage2Escalation = true
+            )
+        }
+    }
+
+    private suspend fun recordDeadTunnelComboAndPrepareNext(reason: String) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (nowElapsed - lastUnstableComboEventElapsedMs < 5_000L) return
+        lastUnstableComboEventElapsedMs = nowElapsed
+
+        val settings = ServiceLocator.settingsRepository.getSettings()
+        val profile = activeSessionProfile ?: ServiceLocator.settingsRepository.getActiveProfile()
+        val spec = activeSessionAttemptSpec
+        val opKey = ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
+        val carrier = spec?.carrierTag(profile.aetherProtocol, currentConnectedRoute ?: profile.routeChain)
+            ?: if (profile.masqueOverH2) "h2" else "h3"
+        val sni = spec?.sni ?: profile.masqueSni.trim()
+        val exitCountry = if (spec?.suppressExitCountryH3 == true) {
+            ""
+        } else {
+            InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        }
+        val ipVer = spec?.ipVersion ?: MasqueFallbackLadder.baseIpVersion(profile)
+        val isH2 = spec?.masqueOverH2 ?: profile.masqueOverH2
+        val nowWall = System.currentTimeMillis()
+
+        var becameUnstable = false
+        runCatching {
+            ServiceLocator.settingsRepository.updateSettings { s ->
+                val (updatedMap, markedUnstable) = LearnedComboPolicy.recordDeadTunnelEvent(
+                    existing = s.learnedMasqueCombos,
+                    networkOperatorKey = opKey,
+                    carrier = carrier,
+                    sni = sni,
+                    exitCountry = exitCountry,
+                    ipVersion = ipVer,
+                    masqueOverH2 = isH2,
+                    nowMs = nowWall
+                )
+                becameUnstable = markedUnstable
+                s.copy(learnedMasqueCombos = updatedMap)
+            }
+        }
+        if (becameUnstable) {
+            LogRepository.w(
+                "Watchdog",
+                "Unstable combo demoted for 30m: op=$opKey carrier=$carrier sni=${sni.ifEmpty { "default" }} exit=${exitCountry.ifEmpty { "none" }} ($reason)"
+            )
+            if (!isH2 && exitCountry.isNotEmpty()) {
+                nextAttemptSpecOverride = MasqueAttemptSpec(
+                    sni = sni,
+                    masqueOverH2 = false,
+                    ipVersion = ipVer,
+                    useFreshScan = false,
+                    suppressExitCountryH3 = true
+                )
+            }
         }
     }
 

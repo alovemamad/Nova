@@ -38,6 +38,7 @@ import java.io.ByteArrayOutputStream
 import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppLanguage
 import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.AutoConnectSettings
 import app.novavpn.domain.model.DataUsageDay
 import app.novavpn.domain.model.DiagnosticCheckId
 import app.novavpn.domain.model.DiagnosticCheckRow
@@ -261,6 +262,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _openFirefoxRequestCount = MutableStateFlow(0)
     val openFirefoxRequestCount: StateFlow<Int> = _openFirefoxRequestCount.asStateFlow()
 
+    private val _openBatteryGuideRequestCount = MutableStateFlow(0)
+    val openBatteryGuideRequestCount: StateFlow<Int> = _openBatteryGuideRequestCount.asStateFlow()
+
     private val appsLoading = AtomicBoolean(false)
     private val updateCheckInFlight = AtomicBoolean(false)
     private val updateDownloadInFlight = AtomicBoolean(false)
@@ -322,6 +326,19 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun consumeOpenFirefoxRequest() {
         _openFirefoxRequestCount.value = 0
+    }
+
+    fun requestOpenBatteryGuideSection() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                s.copy(expandedSettingsSections = s.expandedSettingsSections + "connection")
+            }
+            _openBatteryGuideRequestCount.value = _openBatteryGuideRequestCount.value + 1
+        }
+    }
+
+    fun consumeOpenBatteryGuideRequest() {
+        _openBatteryGuideRequestCount.value = 0
     }
 
     fun clearGeoActionError() {
@@ -420,6 +437,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             val before = beforeSnapshot ?: return@launch
             val after = afterSnapshot ?: return@launch
+            if (before.autoConnect != after.autoConnect) {
+                app.novavpn.service.AutoConnectCoordinator.sync(appCtx, after.autoConnect)
+            }
             if (!isTunnelActiveForAutoReconnect(runtimeStatus.value.state)) return@launch
 
             if (before.vpnMode != after.vpnMode) {
@@ -1939,18 +1959,62 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         val ignored = BatteryOptimizationPlanner.isIgnoringBatteryOptimizations(appCtx)
         _batteryOptimizationIgnored.value = ignored
         refreshBatteryOptimizationCheckIfPresent()
-        _uiMessage.value = appCtx.getString(
-            if (ignored) R.string.settings_battery_verify_ok else R.string.settings_battery_verify_failed
-        )
+        val isXiaomi = BatteryOptimizationPlanner.isXiaomiOrHyperOs()
+        val msgRes = when {
+            ignored -> R.string.settings_battery_verify_ok
+            isXiaomi && settings.value.xiaomiBatteryConfirmed -> R.string.settings_battery_verify_xiaomi_confirmed_ok
+            isXiaomi -> R.string.settings_battery_verify_xiaomi_unknown
+            else -> R.string.settings_battery_verify_failed
+        }
+        _uiMessage.value = appCtx.getString(msgRes)
+    }
+
+    fun confirmXiaomiBatterySteps() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(xiaomiBatteryConfirmed = true) }
+            refreshBatteryOptimizationCheckIfPresent()
+            _uiMessage.value = appCtx.getString(R.string.msg_battery_xiaomi_confirmed_saved)
+        }
     }
 
     fun openXiaomiAutoStartSettings() {
-        val intents = BatteryOptimizationPlanner.buildXiaomiCustomIntents(appCtx) +
-            BatteryOptimizationPlanner.appDetailsIntent(appCtx.packageName)
+        val intents = BatteryOptimizationPlanner.resolveXiaomiAutoStartIntents(appCtx)
         for (intent in intents) {
             if (DevicePlatform.safeStartActivity(appCtx, intent)) return
         }
         _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
+    }
+
+    fun openXiaomiPowerKeeperSettings() {
+        val intents = BatteryOptimizationPlanner.resolveXiaomiBatterySaverIntents(appCtx)
+        for (intent in intents) {
+            if (DevicePlatform.safeStartActivity(appCtx, intent)) return
+        }
+        _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
+    }
+
+    fun openAppBatteryDetailsSettings() {
+        val intents = BatteryOptimizationPlanner.resolveXiaomiAppBatteryIntents(appCtx)
+        for (intent in intents) {
+            if (DevicePlatform.safeStartActivity(appCtx, intent)) return
+        }
+        _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
+    }
+
+    fun saveAutoConnectSettings(updated: AutoConnectSettings) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(autoConnect = updated) }
+            app.novavpn.service.AutoConnectCoordinator.sync(appCtx, updated)
+            vpnController.checkAutoConnectRules()
+        }
+    }
+
+    suspend fun testAutoConnectRules(draft: AutoConnectSettings): app.novavpn.service.AutoConnectDecision {
+        return vpnController.evaluateAutoConnectPreview(draft)
+    }
+
+    fun retryPreferredRouteAfterUnstable() {
+        vpnController.retryPreferredRouteAfterUnstable()
     }
 
     companion object {

@@ -141,6 +141,10 @@ class MainActivity : ComponentActivity() {
                 intent.removeExtra(WidgetPendingIntents.EXTRA_OPEN_FIREFOX)
                 vpnViewModel.requestOpenFirefoxSection()
             }
+            if (intent.getBooleanExtra(app.novavpn.service.AutoConnectCoordinator.EXTRA_OPEN_BATTERY_GUIDE, false)) {
+                intent.removeExtra(app.novavpn.service.AutoConnectCoordinator.EXTRA_OPEN_BATTERY_GUIDE)
+                vpnViewModel.requestOpenBatteryGuideSection()
+            }
             val data = intent.data ?: return
             if (data.scheme.equals("novavpn", ignoreCase = true) && data.host.equals("profile", ignoreCase = true)) {
                 vpnViewModel.handleIncomingProfileUri(data.toString())

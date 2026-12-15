@@ -29,19 +29,18 @@ data class ProbeResultDecision(
 class DeadTunnelRecoveryTracker(
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
-    private var lastRecoveryAtMs: Long = 0L
+    private var lastRecoveryAtMs: Long = Long.MIN_VALUE / 4
     private val recoveryTimestamps = ArrayDeque<Long>()
-    private var lastHealthAtMs: Long = nowMs()
+    private var healthySinceMs: Long = -1L
 
     fun canRecover(now: Long): Boolean {
         while (recoveryTimestamps.isNotEmpty() && now - recoveryTimestamps.first() > 300_000L) {
             recoveryTimestamps.removeFirst()
         }
-        if (recoveryTimestamps.size >= 4) return false
-
-        if (now - lastHealthAtMs > 180_000L) {
+        if (healthySinceMs >= 0L && now - healthySinceMs >= 180_000L) {
             recoveryTimestamps.clear()
         }
+        if (recoveryTimestamps.size >= 4) return false
 
         val count = recoveryTimestamps.size
         val requiredCooldown = when (count) {
@@ -54,18 +53,23 @@ class DeadTunnelRecoveryTracker(
     }
 
     fun recordRecovery(now: Long) {
+        healthySinceMs = -1L
         lastRecoveryAtMs = now
         recoveryTimestamps.addLast(now)
     }
 
     fun recordHealthy(now: Long) {
-        lastHealthAtMs = now
+        if (healthySinceMs < 0L) {
+            healthySinceMs = now
+        } else if (now - healthySinceMs >= 180_000L) {
+            recoveryTimestamps.clear()
+        }
     }
 
     fun reset() {
-        lastRecoveryAtMs = 0L
+        lastRecoveryAtMs = Long.MIN_VALUE / 4
         recoveryTimestamps.clear()
-        lastHealthAtMs = nowMs()
+        healthySinceMs = -1L
     }
 }
 
@@ -594,18 +598,23 @@ class ZeroRxSafetyNet(
     private val stallThresholdMs: Long = DEFAULT_STALL_THRESHOLD_MS,
     private val maxTriggersInWindow: Int = DEFAULT_MAX_TRIGGERS_IN_WINDOW,
     private val windowMs: Long = DEFAULT_WINDOW_MS,
-    private val backoffScheduleMs: List<Long> = DEFAULT_BACKOFF_SCHEDULE_MS
+    private val backoffScheduleMs: List<Long> = DEFAULT_BACKOFF_SCHEDULE_MS,
+    private val txWithoutRxThresholdMs: Long = DEFAULT_TX_WITHOUT_RX_THRESHOLD_MS,
+    private val txActiveBpsThreshold: Long = DEFAULT_TX_ACTIVE_BPS_THRESHOLD
 ) {
     private var zeroRxSinceMs: Long = -1L
+    private var txWithoutRxSinceMs: Long = -1L
     private var lastTriggerMs: Long = Long.MIN_VALUE / 4
     private val recentTriggersMs = ArrayDeque<Long>()
 
     fun reset() {
         zeroRxSinceMs = -1L
+        txWithoutRxSinceMs = -1L
     }
 
     fun resetSession() {
         zeroRxSinceMs = -1L
+        txWithoutRxSinceMs = -1L
         lastTriggerMs = Long.MIN_VALUE / 4
         recentTriggersMs.clear()
     }
@@ -614,17 +623,29 @@ class ZeroRxSafetyNet(
         nowElapsedMs: Long,
         isNormalConnected: Boolean,
         physicalHealthy: Boolean,
-        rxBps: Long
+        rxBps: Long,
+        txBps: Long = 0L
     ): Boolean {
-        if (!isNormalConnected || !physicalHealthy || rxBps > 0L) {
+        if (!isNormalConnected || !physicalHealthy || rxBps != 0L) {
             zeroRxSinceMs = -1L
+            txWithoutRxSinceMs = -1L
             return false
         }
         if (zeroRxSinceMs < 0L) {
             zeroRxSinceMs = nowElapsedMs
-            return false
         }
-        if (nowElapsedMs - zeroRxSinceMs < stallThresholdMs) {
+        if (txBps > txActiveBpsThreshold) {
+            if (txWithoutRxSinceMs < 0L) {
+                txWithoutRxSinceMs = nowElapsedMs
+            }
+        } else {
+            txWithoutRxSinceMs = -1L
+        }
+
+        val zeroRxExpired = (nowElapsedMs - zeroRxSinceMs) >= stallThresholdMs
+        val txWithoutRxExpired = txWithoutRxSinceMs >= 0L &&
+            (nowElapsedMs - txWithoutRxSinceMs) >= txWithoutRxThresholdMs
+        if (!zeroRxExpired && !txWithoutRxExpired) {
             return false
         }
         while (recentTriggersMs.isNotEmpty() && nowElapsedMs - recentTriggersMs.first() > windowMs) {
@@ -639,6 +660,7 @@ class ZeroRxSafetyNet(
             return false
         }
         zeroRxSinceMs = nowElapsedMs
+        txWithoutRxSinceMs = if (txBps > txActiveBpsThreshold) nowElapsedMs else -1L
         lastTriggerMs = nowElapsedMs
         recentTriggersMs.addLast(nowElapsedMs)
         return true
@@ -646,6 +668,8 @@ class ZeroRxSafetyNet(
 
     companion object {
         const val DEFAULT_STALL_THRESHOLD_MS = 25_000L
+        const val DEFAULT_TX_WITHOUT_RX_THRESHOLD_MS = 15_000L
+        const val DEFAULT_TX_ACTIVE_BPS_THRESHOLD = 2_048L
         const val DEFAULT_MAX_TRIGGERS_IN_WINDOW = 3
         const val DEFAULT_WINDOW_MS = 300_000L
         val DEFAULT_BACKOFF_SCHEDULE_MS = listOf(15_000L, 30_000L, 60_000L)

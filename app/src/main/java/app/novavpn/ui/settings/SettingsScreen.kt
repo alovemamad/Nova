@@ -136,10 +136,12 @@ import app.novavpn.ui.glass.resolveGlassTintColor
 import app.novavpn.ui.glass.selectOnAccentColor
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.novavpn.ui.theme.fmtDigits
 import app.novavpn.ui.theme.formatBytes
 import com.example.BuildConfig
 import com.example.R
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -147,7 +149,8 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     settings: AppSettings,
     installedApps: List<InstalledAppInfo>,
-    logs: List<LogEntry>,
+    logs: List<LogEntry> = emptyList(),
+    logsFlow: StateFlow<List<LogEntry>>? = null,
     updateInfo: UpdateInfo,
     batteryOptimizationIgnored: Boolean,
     geoResources: List<GeoResourceItem> = emptyList(),
@@ -1343,9 +1346,10 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_debug_connections_switch")
                 )
                 GlassDivider()
+                val logEntryCount = logsFlow?.value?.size ?: logs.size
                 GlassRow(
                     title = stringResource(R.string.settings_view_logs),
-                    subtitle = fmtDigits(stringResource(R.string.settings_logs_count, logs.size)),
+                    subtitle = fmtDigits(stringResource(R.string.settings_logs_count, logEntryCount)),
                     icon = GlassIcons.Logs,
                     onClick = { showLogs = true },
                     modifier = Modifier.testTag("settings_logs_row")
@@ -1755,8 +1759,13 @@ fun SettingsScreen(
     }
 
     if (showLogs) {
+        val dialogLogs = if (logsFlow != null) {
+            logsFlow.collectAsStateWithLifecycle().value
+        } else {
+            logs
+        }
         LogsViewerDialog(
-            logs = logs,
+            logs = dialogLogs,
             onClear = onClearLogs,
             onPostMessage = onPostMessage,
             onDismiss = { showLogs = false }

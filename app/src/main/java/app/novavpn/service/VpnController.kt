@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -125,6 +126,15 @@ class VpnController(
     @Volatile
     private var proxyUserCancelled: Boolean = false
 
+    @Volatile
+    var userStoppedAtMs: Long = 0L
+        private set
+
+    fun markUserStopped(nowMs: Long = System.currentTimeMillis()) {
+        userStoppedAtMs = nowMs
+        LogRepository.i("AutoConnect", "User intentionally stopped VPN; auto-connect cooldown active for 10 min")
+    }
+
     private val proxyProcessManager: CoreProcessManager = CoreProcessManager(
         context = context,
         scope = scope,
@@ -196,6 +206,7 @@ class VpnController(
         scope.launch {
             val st = _status.value
             if (st.isFirefoxSession && st.state != VpnState.DISCONNECTED && st.state != VpnState.ERROR) {
+                markUserStopped()
                 proxyUserCancelled = true
                 NovaVpnService.markActiveStopRequested()
                 proxyProcessManager.markIntentionalStop()
@@ -246,6 +257,7 @@ class VpnController(
             when (decideToggleAction(_status.value.state)) {
                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
                 ToggleAction.DISCONNECT -> {
+                    markUserStopped()
                     proxyUserCancelled = true
                     NovaVpnService.markActiveStopRequested()
                     proxyProcessManager.markIntentionalStop()
@@ -266,6 +278,9 @@ class VpnController(
     }
 
     fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
+        if (reason == DropReason.USER_DISCONNECTED) {
+            markUserStopped()
+        }
         proxyUserCancelled = true
         NovaVpnService.markActiveStopRequested()
         proxyProcessManager.markIntentionalStop()
@@ -345,6 +360,32 @@ class VpnController(
                 }
                 if (isFx) connectFirefoxInternal(fx, useFreshScan = true) else connectInternal(useFreshScan = true)
             }
+        }
+    }
+
+    fun retryPreferredRouteAfterUnstable() {
+        scope.launch {
+            val settings = settingsRepo.getSettings()
+            val opKey = _status.value.unstableRouteNetworkOpKey?.takeIf { it.isNotBlank() }
+                ?: ConnectivityHelper.currentNetworkOperatorKey(context, settings.manualOperatorOverride)
+            runCatching {
+                settingsRepo.updateSettings { s ->
+                    s.copy(
+                        learnedMasqueCombos = app.novavpn.core.tun.LearnedComboPolicy.clearUnstableForNetwork(
+                            existing = s.learnedMasqueCombos,
+                            networkOperatorKey = opKey
+                        )
+                    )
+                }
+            }
+            updateRuntimeStatus {
+                it.copy(
+                    unstableRouteNotice = null,
+                    unstableRouteNetworkOpKey = null,
+                    canRetryPreferredRoute = false
+                )
+            }
+            reconnectFreshScan()
         }
     }
 
@@ -623,9 +664,33 @@ class VpnController(
             notifySystemSurfaces()
 
             if (settings.vpnMode == VpnMode.VPN) {
-                sendServiceAction(NovaVpnService.ACTION_START, useFreshScan, isFirefoxSession = false)
+                try {
+                    sendServiceAction(NovaVpnService.ACTION_START, useFreshScan, isFirefoxSession = false)
+                } catch (t: Throwable) {
+                    _status.update {
+                        it.copy(
+                            state = VpnState.DISCONNECTED,
+                            smartProbeStatus = null,
+                            applyingChanges = false
+                        )
+                    }
+                    notifySystemSurfaces()
+                    throw t
+                }
             } else {
-                NovaProxyForegroundService.startOrUpdate(context, context.getString(R.string.status_connecting))
+                try {
+                    NovaProxyForegroundService.startOrUpdate(context, context.getString(R.string.status_connecting))
+                } catch (t: Throwable) {
+                    _status.update {
+                        it.copy(
+                            state = VpnState.DISCONNECTED,
+                            smartProbeStatus = null,
+                            applyingChanges = false
+                        )
+                    }
+                    notifySystemSurfaces()
+                    throw t
+                }
                 val job = scope.launch {
                     stateMutex.withLock {
                         if (!proxyUserCancelled) {
@@ -1253,6 +1318,7 @@ class VpnController(
     internal fun updateRuntimeStatus(transform: (VpnRuntimeStatus) -> VpnRuntimeStatus) {
         val before = _status.value
         val after = transform(before)
+        if (after == before) return
         _status.value = after
         if ((after.exitIp != null && after.exitIp != before.exitIp) ||
             (after.pingMs != null && after.pingMs != before.pingMs)
@@ -1298,15 +1364,91 @@ class VpnController(
 
     fun checkAutoConnectRules() {
         scope.launch {
-            if (_status.value.state != VpnState.DISCONNECTED) return@launch
-            val settings = settingsRepo.getSettings()
-            if (settings.autoConnect.onUntrustedWifi && ConnectivityHelper.isUntrustedWifi(context, settings)) {
-                if (!needsVpnPermission(settings)) {
-                    LogRepository.i("AutoConnect", "Untrusted Wi-Fi detected; auto-connecting VPN")
-                    connectInternal(false)
-                }
+            evaluateAndMaybeAutoConnectWifi(capsOverride = null)
+        }
+    }
+
+    suspend fun evaluateAndMaybeAutoConnectWifi(capsOverride: NetworkCapabilities? = null): AutoConnectDecision {
+        val settings = settingsRepo.getSettings()
+        val wifiStatus = ConnectivityHelper.resolveWifiSsid(context, capsOverride)
+        val decision = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.NETWORK_CHANGE,
+            settings = settings.autoConnect,
+            vpnState = _status.value.state,
+            wifiStatus = wifiStatus,
+            userStoppedAtMs = userStoppedAtMs,
+            nowMs = System.currentTimeMillis(),
+            hasVpnPermission = !needsVpnPermission(settings),
+            isProxyOnly = settings.vpnMode == VpnMode.PROXY_ONLY
+        )
+        LogRepository.i("AutoConnect", decision.logMessage)
+        if (decision.shouldConnect) {
+            try {
+                connectInternal(false)
+                AutoConnectCoordinator.recordAutoConnect(
+                    context = context,
+                    rule = decision.matchedRule ?: "untrusted_wifi",
+                    detail = decision.reasonDetail
+                )
+            } catch (t: Throwable) {
+                LogRepository.w("AutoConnect", "[NETWORK_CHANGE] Could not start VPN from background: ${t.message}")
             }
         }
+        return decision
+    }
+
+    suspend fun evaluateAndMaybeAutoConnectAppLaunch(
+        foregroundPackage: String?,
+        suppressDuplicateSkipLog: Boolean = false
+    ): AutoConnectDecision {
+        val settings = settingsRepo.getSettings()
+        val hasUsageAccess = AutoConnectCoordinator.hasUsageAccess(context)
+        val decision = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.APP_LAUNCH,
+            settings = settings.autoConnect,
+            vpnState = _status.value.state,
+            wifiStatus = WifiSsidStatus.NotOnWifi,
+            userStoppedAtMs = userStoppedAtMs,
+            nowMs = System.currentTimeMillis(),
+            hasVpnPermission = !needsVpnPermission(settings),
+            isProxyOnly = settings.vpnMode == VpnMode.PROXY_ONLY,
+            hasUsageAccess = hasUsageAccess,
+            foregroundPackage = foregroundPackage
+        )
+        if (!suppressDuplicateSkipLog || decision.shouldConnect) {
+            LogRepository.i("AutoConnect", decision.logMessage)
+        }
+        if (decision.shouldConnect) {
+            try {
+                connectInternal(false)
+                AutoConnectCoordinator.recordAutoConnect(
+                    context = context,
+                    rule = decision.matchedRule ?: "app_launch",
+                    detail = decision.reasonDetail
+                )
+            } catch (t: Throwable) {
+                LogRepository.w("AutoConnect", "[APP_LAUNCH] Could not start VPN for $foregroundPackage: ${t.message}")
+            }
+        }
+        return decision
+    }
+
+    suspend fun evaluateAutoConnectPreview(draftSettings: app.novavpn.domain.model.AutoConnectSettings): AutoConnectDecision {
+        val appSettings = settingsRepo.getSettings()
+        val wifiStatus = ConnectivityHelper.resolveWifiSsid(context)
+        val hasUsageAccess = AutoConnectCoordinator.hasUsageAccess(context)
+        return AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.MANUAL_CHECK,
+            settings = draftSettings,
+            vpnState = _status.value.state,
+            wifiStatus = wifiStatus,
+            userStoppedAtMs = userStoppedAtMs,
+            nowMs = System.currentTimeMillis(),
+            hasVpnPermission = !needsVpnPermission(appSettings),
+            isProxyOnly = appSettings.vpnMode == VpnMode.PROXY_ONLY,
+            hasUsageAccess = hasUsageAccess,
+            foregroundPackage = null
+        )
     }
 
     private fun sendServiceAction(

@@ -5,7 +5,9 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.SizeF
 import android.view.View
@@ -15,6 +17,7 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.LayoutRes
 import app.novavpn.ServiceLocator
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.NovaTrace
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
 import app.novavpn.domain.model.FirefoxSettings
@@ -485,14 +488,28 @@ fun formatWidgetDigits(raw: String, usePersian: Boolean): String {
 }
 
 object NovaWidgetUpdater {
-    private const val TELEMETRY_THROTTLE_MS = 2_000L
+    private const val TELEMETRY_THROTTLE_MS = 3_000L
 
     private data class StateFingerprint(
         val state: VpnState,
         val isFirefoxSession: Boolean,
         val waitingForNetwork: Boolean,
+        val deadTunnelRepairing: Boolean,
         val exitCountryCode: String?,
         val hasError: Boolean
+    )
+
+    private data class ContentFingerprint(
+        val state: StateFingerprint,
+        val activeRouteName: String,
+        val pingMs: Int?,
+        val exitIp: String?,
+        val downSpeedBps: Long,
+        val upSpeedBps: Long,
+        val sessionDownBytes: Long,
+        val sessionUpBytes: Long,
+        val historyHash: Int,
+        val isScreenOn: Boolean
     )
 
     private val lock = Any()
@@ -501,7 +518,13 @@ object NovaWidgetUpdater {
     @Volatile
     private var lastStateFingerprint: StateFingerprint? = null
     @Volatile
+    private var lastContentFingerprint: ContentFingerprint? = null
+    @Volatile
     private var cachedFxSettings: FirefoxSettings? = null
+    @Volatile
+    private var cachedNovaSparkline: Bitmap? = null
+    @Volatile
+    private var cachedFxSparkline: Bitmap? = null
 
     internal fun updateCachedFirefoxSettings(fxSettings: FirefoxSettings) {
         cachedFxSettings = fxSettings.normalized()
@@ -511,66 +534,85 @@ object NovaWidgetUpdater {
         val appCtx = context.applicationContext
         if (DevicePlatform.isTv(appCtx)) return
 
-        val mgr = runCatching { AppWidgetManager.getInstance(appCtx) }.getOrNull() ?: return
-        val novaIds = runCatching {
-            mgr.getAppWidgetIds(ComponentName(appCtx, NovaVpnWidgetProvider::class.java))
-        }.getOrElse { IntArray(0) }
-        val fxIds = runCatching {
-            mgr.getAppWidgetIds(ComponentName(appCtx, NovaFirefoxWidgetProvider::class.java))
-        }.getOrElse { IntArray(0) }
+        NovaTrace.section("Nova:WidgetUpdate") {
+            val mgr = runCatching { AppWidgetManager.getInstance(appCtx) }.getOrNull() ?: return
+            val novaIds = runCatching {
+                mgr.getAppWidgetIds(ComponentName(appCtx, NovaVpnWidgetProvider::class.java))
+            }.getOrElse { IntArray(0) }
+            val fxIds = runCatching {
+                mgr.getAppWidgetIds(ComponentName(appCtx, NovaFirefoxWidgetProvider::class.java))
+            }.getOrElse { IntArray(0) }
 
-        if (novaIds.isEmpty() && fxIds.isEmpty()) return
+            if (novaIds.isEmpty() && fxIds.isEmpty()) return
 
-        ServiceLocator.init(appCtx)
-        val controller = ServiceLocator.vpnController
-        val status = controller.status.value
-        val history = controller.speedHistory.value
-        val fingerprint = StateFingerprint(
-            state = status.state,
-            isFirefoxSession = status.isFirefoxSession,
-            waitingForNetwork = status.waitingForNetwork,
-            exitCountryCode = status.exitCountryCode,
-            hasError = !status.errorMessage.isNullOrBlank()
-        )
+            ServiceLocator.init(appCtx)
+            val controller = ServiceLocator.vpnController
+            val status = controller.status.value
+            val history = controller.speedHistory.value
+            val isScreenOn = (appCtx.getSystemService(PowerManager::class.java))?.isInteractive != false
+            val fingerprint = StateFingerprint(
+                state = status.state,
+                isFirefoxSession = status.isFirefoxSession,
+                waitingForNetwork = status.waitingForNetwork,
+                deadTunnelRepairing = status.deadTunnelRepairing,
+                exitCountryCode = status.exitCountryCode,
+                hasError = !status.errorMessage.isNullOrBlank()
+            )
+            val contentKey = ContentFingerprint(
+                state = fingerprint,
+                activeRouteName = status.activeRoute.name,
+                pingMs = status.pingMs,
+                exitIp = status.exitIp,
+                downSpeedBps = status.downSpeedBps,
+                upSpeedBps = status.upSpeedBps,
+                sessionDownBytes = status.sessionDownBytes,
+                sessionUpBytes = status.sessionUpBytes,
+                historyHash = if (isScreenOn) history.hashCode() else 0,
+                isScreenOn = isScreenOn
+            )
 
-        synchronized(lock) {
-            val now = SystemClock.elapsedRealtime()
-            val stateChanged = lastStateFingerprint != fingerprint
-            if (!force && !stateChanged && now - lastUpdateElapsedMs < TELEMETRY_THROTTLE_MS) {
-                return
+            synchronized(lock) {
+                val now = SystemClock.elapsedRealtime()
+                val stateChanged = lastStateFingerprint != fingerprint
+                val contentChanged = lastContentFingerprint != contentKey
+                if (!force && !stateChanged) {
+                    if (!contentChanged) return
+                    if (now - lastUpdateElapsedMs < TELEMETRY_THROTTLE_MS) return
+                }
+                lastStateFingerprint = fingerprint
+                lastContentFingerprint = contentKey
+                lastUpdateElapsedMs = now
             }
-            lastStateFingerprint = fingerprint
-            lastUpdateElapsedMs = now
-        }
 
-        val strings = loadStrings(appCtx)
-        val usePersianDigits = Locale.getDefault().language.equals("fa", ignoreCase = true)
+            val strings = loadStrings(appCtx)
+            val usePersianDigits = Locale.getDefault().language.equals("fa", ignoreCase = true)
 
-        if (novaIds.isNotEmpty()) {
-            val novaModel = WidgetUiModel.fromStatus(
-                status = status,
-                kind = WidgetKind.NOVA,
-                strings = strings,
-                hasFirefoxAccount = true,
-                usePersianDigits = usePersianDigits
-            )
-            updateNovaWidgets(appCtx, mgr, novaIds, novaModel, history)
-        }
+            if (novaIds.isNotEmpty()) {
+                val novaModel = WidgetUiModel.fromStatus(
+                    status = status,
+                    kind = WidgetKind.NOVA,
+                    strings = strings,
+                    hasFirefoxAccount = true,
+                    usePersianDigits = usePersianDigits
+                )
+                updateNovaWidgets(appCtx, mgr, novaIds, novaModel, history)
+            }
 
-        if (fxIds.isNotEmpty()) {
-            val hasAccount = runCatching { Fx.accountCount(appCtx) > 0 }.getOrDefault(false)
-            val fxTodayText = readCachedFxTodayUsageText(appCtx, usePersianDigits)
-            val effectiveFx = cachedFxSettings ?: ServiceLocator.firefoxSettingsRepository.latestCachedSettings
-            val fxModel = WidgetUiModel.fromStatus(
-                status = status,
-                kind = WidgetKind.FIREFOX,
-                strings = strings,
-                hasFirefoxAccount = hasAccount,
-                fxTodayUsageText = fxTodayText,
-                usePersianDigits = usePersianDigits,
-                fxSettings = effectiveFx
-            )
-            updateFirefoxWidgets(appCtx, mgr, fxIds, fxModel, history)
+            if (fxIds.isNotEmpty()) {
+                val hasAccount = runCatching { Fx.accountCount(appCtx) > 0 }.getOrDefault(false)
+                val fxTodayText = readCachedFxTodayUsageText(appCtx, usePersianDigits)
+                val effectiveFx = cachedFxSettings ?: ServiceLocator.firefoxSettingsRepository.latestCachedSettings
+                val fxModel = WidgetUiModel.fromStatus(
+                    status = status,
+                    kind = WidgetKind.FIREFOX,
+                    strings = strings,
+                    hasFirefoxAccount = hasAccount,
+                    fxTodayUsageText = fxTodayText,
+                    usePersianDigits = usePersianDigits,
+                    fxSettings = effectiveFx
+                )
+                updateFirefoxWidgets(appCtx, mgr, fxIds, fxModel, history)
+            }
         }
     }
 
@@ -913,9 +955,25 @@ object NovaWidgetUpdater {
             model.maskedExitIp ?: model.locationLabel ?: "—"
         )
 
+        val isScreenOn = (context.getSystemService(PowerManager::class.java))?.isInteractive != false
         val effectiveHistory = if (model.showTelemetry) speedHistory else emptyList()
-        val sparklineBmp = WidgetSparkline.renderBitmap(effectiveHistory, model.kind)
-        views.setImageViewBitmap(R.id.widget_sparkline, sparklineBmp)
+        val sparklineBmp: Bitmap? = if (isScreenOn) {
+            WidgetSparkline.renderBitmap(effectiveHistory, model.kind).also { bmp ->
+                when (model.kind) {
+                    WidgetKind.NOVA -> cachedNovaSparkline = bmp
+                    WidgetKind.FIREFOX -> cachedFxSparkline = bmp
+                }
+            }
+        } else {
+            when (model.kind) {
+                WidgetKind.NOVA -> cachedNovaSparkline
+                WidgetKind.FIREFOX -> cachedFxSparkline
+            }?.takeIf { !it.isRecycled }
+        }
+        if (sparklineBmp != null) {
+            views.setImageViewBitmap(R.id.widget_sparkline, sparklineBmp)
+            views.setViewVisibility(R.id.widget_sparkline, View.VISIBLE)
+        }
         if (!model.showTelemetry) {
             views.setTextViewText(R.id.widget_speed_down, "—")
             views.setTextViewText(R.id.widget_speed_up, "—")

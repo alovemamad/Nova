@@ -1,0 +1,69 @@
+نقش تو: مهندس ارشد Android (Kotlin / Compose / networking) روی Nova VPN (alovemamad/Nova، شاخهٔ main، v2.0.21+). این پرامپت ۱ از ۳ است: «قطع داده با وجود پینگ سالم» + «رفع کندی». اولویت: بخش ب (قطع داده) ← بخش الف (کندی).
+
+══════════ قوانین ثابت (همهٔ بخش‌ها) ══════════
+1. UI فارسی، اصطلاحات فنی انگلیسی؛ رشتهٔ جدید در `values` و `values-fa` هر دو.
+2. تو Gradle/CI اجرا نمی‌کنی و فایل پاک نمی‌کنی. فایل‌هایی که باید حذف شوند را در «FILES TO DELETE» بنویس، ولی کد باید هم قبل و هم بعد از حذف کامپایل شود.
+3. declaration تکراری نساز (قبل از هر نام جدید در کل پروژه جست‌وجو کن). متن مجوز/لایسنس از حافظه ننویس. چیزی به `public/assets/aistudio/` اضافه نکن.
+4. فایل‌های کوچک‌تر از ~۶۰۰ خط را **کامل** بده. برای فایل‌های بزرگ‌تر (NovaVpnService.kt، SettingsScreen.kt، NovaVpnViewModel.kt، DiagnosticsEngine.kt، …) فقط **کل تابع/کلاس تغییرکرده** را بده، با نام فایل، نام تابع و یک خط از کد قبل و بعد برای پیدا کردن محل دقیق. فایل جدید همیشه کامل.
+5. اگر خروجی نصفه ماند صریح بگو تا کجا رسیدی و چه چیزی مانده؛ به ترتیب اولویت پیش برو و چیزی را نیمه‌کاره رها نکن.
+6. چیزی خارج از این پرامپت تغییر نده. «نمایش مجدد راهنما»، «نوع دستگاه» و راهنمای ورود قبلاً/به‌زودی حذف شده‌اند؛ دوباره اضافه نکن. به شیشه (Glass UI) دست نزن.
+
+توجه: در این پرامپت **مجاز هستی** رفتار بازیابی/شبکه را تغییر بدهی (همان که در بخش ب نوشته شده)؛ ولی کانکشن‌لاجیک‌های دیگر (نردبان MASQUE، Firefox) را دست نزن.
+
+══════════ بخش ب — قطع داده با وجود پینگ سالم (اولویت ۰) ══════════
+(قوانین ثابت بالا برقرار است. فایل کامل بده، declaration تکراری نساز، چیز دیگری را خراب نکن. Firefox core فعلاً دست نخورد.)
+
+--- شواهد از لاگ واقعی کاربر (MCI، `net=mobile|ir-mci`، Aether v2.5.0، `h3` + `--handshake-via SE`) ---
+1) ۱۱:۲۵ تا ۱۲:۲۱ (≈۵۵ دقیقه): ۱۷ بار پشت‌سرهم «NetEvent: Zero-RX safety net triggered (25s rx=0 with healthy network); quick-reconnecting». هر بار اتصال دوباره ۱۲ تا ۴۷ ثانیه طول می‌کشد، چند دقیقه کار می‌کند، دوباره می‌میرد. یعنی خط H3 + Psiphon-handoff روی این اپراتور ناپایدار است و برنامه فقط همان کار تکراری را می‌کند.
+2) ۱۲:۴۸:۰۹: Aether می‌گوید «MASQUE tunnel ended: io: Network is unreachable (os error 101); reconnecting» و خودش در ۱۳ ثانیه دوباره وصل می‌شود («moved to this line … exit location SE accepted … socks5 server listening»). ولی در لاگ برنامه **هیچ NetEvent / Watchdog ای ثبت نشد** و ۵۲ ثانیه بعد کاربر خودش VPN را خاموش کرد (۱۲:۴۹:۱۵). یعنی کوتاه‌قطعیِ شبکه برای NetworkLinkTracker دیده نشد و هیچ بازیابی‌ای روی سمت TUN اتفاق نیفتاد.
+
+--- علت ریشه‌ای (در کد main بررسی شد) ---
+الف) `DiagnosticsEngine.verifyMonitorConnectivity` پروب را از طریق **SOCKS محلی هسته** (`127.0.0.1:<socksPort>`) می‌فرستد، نه از مسیر واقعی TUN (برنامه‌ها → TUN → libbox/gVisor → SOCKS → هسته). پس وقتی هسته سالم است ولی مسیر TUN/gVisor/جریان‌های قدیمی خراب است، «پینگ» سالم نشان داده می‌شود و وضعیت CONNECTED می‌ماند. (همان چیزی که کاربر گفت: «پینگ میده ولی نت نیومده».)
+ب) `ZeroRxSafetyNet` فقط وقتی فعال می‌شود که rx **دقیقاً صفر** باشد؛ کافی است RST/ICMP/DNS-خطا یا ترافیک مستقیم (bypass) rx غیرصفر بسازد تا هرگز فعال نشود. در `NovaVpnService` شاخهٔ `rxGrew` هم باعث می‌شود شکست پروب نادیده گرفته شود.
+ج) قطع‌های کوتاه شبکه (کمتر از debounce) در `NetworkLinkTracker` دیده نمی‌شوند؛ و بعد از تغییر شبکهٔ زیرین، جریان‌های باز libbox پاک نمی‌شوند.
+د) وقتی Aether خودش دوباره وصل می‌شود، برنامه از آن خبردار نمی‌شود.
+
+--- کارهای لازم ---
+1) **پروب سرتاسری از مسیر TUN (`TunPathProbe`)**، فایل جدید در `core/tun/`:
+   - ابتدا بخوان که Builder خود برنامه را از VPN مستثنی می‌کند یا نه (`addDisallowedApplication` / `addAllowedApplication` در NovaVpnService). اگر مستثنی نیست: یک درخواست HTTPS کوچک (۲ URL آزمایشی موجود در `DEFAULT_HTTPS_PROBE_URLS`، timeout ۶ ثانیه) **بدون proxy** (`Proxy.NO_PROXY`) بفرست تا واقعاً از TUN رد شود. اگر مستثنی است، مستثنی‌بودن را عوض نکن (ریسک حلقه)؛ به‌جایش از دو سیگنال زیر استفاده کن:
+   - سیگنال A — سیستم‌عامل: `ConnectivityManager.registerNetworkCallback` برای `TRANSPORT_VPN`؛ ثبت کن آیا `NET_CAPABILITY_VALIDATED` برای شبکهٔ VPN برداشته شده (اندروید خودش از مسیر VPN اعتبارسنجی می‌کند). اگر بیش از ۱۲ ثانیه بدون VALIDATED ماند در حالی که شبکهٔ فیزیکی VALIDATED است → رأی «TUN خراب».
+   - سیگنال B — جریان‌های libbox: از Clash API (`/connections`، همان که `TunnelHealthSampler` استفاده می‌کند) بخوان: اگر ≥۳ اتصال TCP فعال با upload>0 و download==0 و سن >۲۰ ثانیه وجود دارد، یا download کل ۲۰ ثانیه ثابت ولی upload در حال رشد است (>2KB/s) → رأی «TUN خراب».
+   - تصمیم: اگر **دو رأی از سه** (A، B، یا پروب مستقیم) بد بود و پروب SOCKS سالم بود → «dead tunnel path».
+2) **بازیابی دو مرحله‌ای، سبک‌تر از restart**:
+   - مرحلهٔ ۰ (بدون قطع): با Clash API همهٔ اتصال‌های باز را ببند (`DELETE /connections`) تا برنامه‌ها روی خط جدید دوباره باز کنند؛ ۴ ثانیه صبر و دوباره `TunPathProbe`.
+   - اگر هنوز بد: مرحلهٔ ۱ همان `requestSerializedAutoRestart(keepTunOpen=true, enableStage2Escalation=true)` موجود. anti-loop و `DeadTunnelRecoveryTracker` موجود را دور نزن.
+3) **واکنش به هر تغییر شبکه (حتی کوتاه)**: در callback شبکهٔ پیش‌فرض (`onAvailable`, `onLost`, `onLinkPropertiesChanged`, `onCapabilitiesChanged`): (الف) `setUnderlyingNetworks(arrayOf(network))` روی VpnService را بررسی کن که انجام می‌شود، اگر نه اضافه کن؛ (ب) هر رویداد را با تگ `NetEvent` لاگ کن (الان قطع کوتاه اصلاً لاگ نمی‌شود)؛ (ج) ۳ ثانیه و ۹ ثانیه بعد از هر تغییر، یک `TunPathProbe` اجرا کن و در صورت خرابی بند ۲ را شروع کن. debounce سخت‌گیرانهٔ LinkDown نباید جلوی این بررسی را بگیرد.
+4) **به رویدادهای خود Aether گوش بده**: در جمع‌کنندهٔ لاگ هسته، خطوط `MASQUE tunnel ended` و بعد `moved to this line` / `socks5 server listening` را تشخیص بده. وقتی هسته دوباره وصل شد، به‌طور خودکار مرحلهٔ ۰ (بستن اتصال‌های قدیمی) + `TunPathProbe` اجرا شود. لاگ با تگ `CoreEvent`.
+5) **اصلاح ZeroRx و پروب SOCKS**:
+   - rx برای `ZeroRxSafetyNet` را از rx سمت هسته (delta دانلود از Clash `/connections`) بگیر، نه ترافیک کل TUN/UID؛ و قانون جدید: «tx پایدار >2KB/s در حالی که rx هسته صفر است برای ۱۵ ثانیه» هم dead حساب شود.
+   - شاخهٔ `rxGrew` فقط وقتی شکست پروب را نادیده بگیرد که rx از **هسته** آمده باشد، نه RST/ترافیک مستقیم.
+   - نتیجهٔ `TunPathProbe` بد ⇒ وضعیت نمایشی DEGRADED شود (نه CONNECTED).
+6) **خط ناپایدار → پایین‌آوردن خودکار پروفایل**: اگر روی یک ترکیب (`networkOperatorKey` + carrier + sni + exit country) در ۱۰ دقیقه ≥۳ رویداد dead/Zero-RX رخ داد: آن ترکیب را ۳۰ دقیقه «unstable» علامت بزن (در `learnedMasqueCombos` ذخیره کن)، و تلاش بعدی را با کاندیدای بعدی نردبان انجام بده (اول H3 بدون `--handshake-via`، سپس h2/SNI دیگر). یک پیام فارسی کوتاه نشان بده: «خروجی SE روی این خط ناپایدار بود؛ موقتاً روی حالت پایدارتر وصل شدم» با دکمهٔ «دوباره امتحان کن». فلگ جدیدی برای Aether اختراع نکن؛ فقط از فلگ‌های موجود در کد.
+7) **UI**: متن وضعیت وقتی `TunPathProbe` بد است: «اتصال برقرار است ولی داده نمی‌آید؛ در حال ترمیم…». کنار عدد پینگ در صورت امکان برچسب «پینگ هسته» بگذار تا با سلامت واقعی اشتباه گرفته نشود.
+8) **تست‌های واحد** (فایل‌های جدید، بدون وابستگی به شبکه): منطق رأی‌گیری دو از سه، قانون «tx بدون rx»، مرحلهٔ ۰ ← ۱ با anti-loop، و علامت‌گذاری unstable بعد از ۳ رویداد.
+9) لاگ‌های جدید با تگ‌های `TunPath`, `NetEvent`, `CoreEvent`, `Watchdog` وارد pinned ring در LogRepository شوند (CRITICAL_TAGS) تا دفعهٔ بعد لحظهٔ قطع در لاگ بماند.
+
+══════════ بخش الف — کندی برنامه ══════════
+══════════ محور ۱ — برنامه کند شده؛ رفع گلوگاه‌ها ══════════
+یافته‌ها از کد main:
+(الف) **LogRepository.log()** (data/log/LogRepository.kt): به‌ازای **هر خط لاگ** یک `(standardBuffer + pinnedBuffer).sortedBy { timestampMs }` روی تا ۳۴۰۰ آیتم می‌سازد، لیست جدید را در StateFlow می‌نشاند و در `isLibboxSpam` هر بار `Regex(...)` می‌سازد. در لحظهٔ اتصال که صدها خط (aether/psiphon/libbox) پشت‌سرهم می‌آید، این کار CPU و GC را می‌خورد و هر collector (صفحهٔ لاگ، هر چیزی که `logs` را مشاهده می‌کند) باز-composition می‌شود.
+ اصلاح:
+ - Regex را یک‌بار `private val` کن؛ ترجیحاً با `contains` ساده جایگزین شود.
+ - لاگ‌ها را در یک ring ثابت (استاندارد و pinned جدا) نگه دار ولی **ادغام و sort فقط هنگام خواندن** (وقتی UI واقعاً subscribe کرده یا export می‌شود) انجام شود، نه در هر `log()`. چون هر ring از قبل به‌ترتیب زمان است، ادغام دو‌طرفه O(n) کافی است (merge دو لیست مرتب).
+ - انتشار به StateFlow **batch/throttle** شود (مثلاً حداکثر هر ۳۰۰ms، با یک conflated channel یا `Handler`/`delay` و نشانهٔ dirty) و اگر هیچ collector نیست (`_logs.subscriptionCount == 0`) هیچ لیست جدیدی ساخته نشود.
+ - API عمومی (`i/w/e/d`، `snapshot/export`، `logs`) دست‌نخورده بماند؛ تست‌های LogRepository را به‌روز کن (ترتیب زمانی، pinned باقی می‌ماند، ازدحام DEBUG رویداد NetEvent را پاک نمی‌کند، throttle).
+(ب) **شیشه (GlassKit / drawBackdrop / blur / tilt): اصلاً دست نزن.** ظاهر و کد شیشه باید دقیقاً مثل الان بماند؛ هیچ tier کارایی یا تغییر ظاهری اضافه نکن.
+(ج) **پس‌زمینه از گالری** (اگر پیاده شده): bitmap را هنگام نمایش به اندازهٔ صفحه downsample کن (نه ۱۶۰۰px کامل)، `ImageBitmap` را در `remember(id, size)` نگه دار، palette را فقط یک‌بار و off-main-thread بساز.
+(د) **حلقه‌های پس‌زمینه** (`NovaVpnService` ~خط ۱۷۷۹ و ~۲۹۶۵ با `delay(1000)`، `TunnelHealthSampler`، ویجت):
+ - هر ثانیه یک `RuntimeStatus` جدید به UI نرسد مگر چیزی تغییر کرده باشد (`distinctUntilChanged`، تفکیک stateهای پرتکرار مثل bps از stateهای کم‌تغییر). صفحهٔ Home نباید با هر نمونهٔ ترافیک کل درخت را recompose کند (از `derivedStateOf`/state جدا برای اعداد سرعت و sparkline).
+ - `NovaWidgetUpdater.updateAll` از `VpnController` (~خط ۱۰۳۰ و ۱۳۵۰): حداکثر یک‌بار در ۳ثانیه (coalesce) و فقط اگر مقدار نمایشی عوض شده؛ وقتی صفحه خاموش است به‌روزرسانی sparkline نکن.
+ - `TunnelHealthSampler`: وقتی `/traffic` سالم است هیچ `/connections` نگیر؛ نتیجهٔ circuit-breaker را حفظ کن؛ parse JSON فقط بر اساس نیاز.
+(هـ) **Baseline Profile (اختیاری و ایمن)**: فایل `app/src/main/baseline-prof.txt` با قواعد wildcard برای کلاس‌های داغ (`app/novavpn/ui/**`، `androidx/compose/**` اگر لازم) و وابستگی `androidx.profileinstaller:profileinstaller` در `build.gradle.kts` (نسخهٔ پایدار موجود در version catalog؛ اگر catalog دارد آنجا اضافه کن). اگر مطمئن نیستی نحو درست است یا ریسک شکست CI می‌بینی، این مورد را اجرا نکن و در NOTES بنویس.
+(و) در انتها یک بخش «اندازه‌گیری» بده: ۵–۶ نقطه که با `Trace.beginSection("Nova:...")` (یا `android.os.Trace`) در مسیرهای داغ (log publish، glass surface، home recomposition) علامت‌گذاری شود تا بعداً با Perfetto/System Trace بشود اندازه گرفت. بدون وابستگی جدید.
+
+══════════ خروجی ══════════
+1. فهرست فایل‌های تغییرکرده (یک خط برای هر کدام).
+2. کدها طبق قاعدهٔ ۴ بالا.
+3. «NOTES»: هر چیزی که نتوانستی تأیید کنی، و هر جا از دستور خارج شدی و چرا.
+4. «FILES TO DELETE» اگر چیزی بی‌ارجاع شد.
+5. ۵–۸ خط Release notes فارسی.

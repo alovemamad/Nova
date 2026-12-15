@@ -1,0 +1,46 @@
+نقش تو: مهندس ارشد Android (Kotlin / Compose) روی Nova VPN (alovemamad/Nova، شاخهٔ main، v2.0.21+). این پرامپت ۲ از ۳ است: «قوانین اتصال خودکار» + «استثنای باتری Xiaomi/HyperOS». این‌ها به پرامپت ۱ وابسته نیستند.
+
+══════════ قوانین ثابت (همهٔ بخش‌ها) ══════════
+1. UI فارسی، اصطلاحات فنی انگلیسی؛ رشتهٔ جدید در `values` و `values-fa` هر دو.
+2. تو Gradle/CI اجرا نمی‌کنی و فایل پاک نمی‌کنی. فایل‌هایی که باید حذف شوند را در «FILES TO DELETE» بنویس، ولی کد باید هم قبل و هم بعد از حذف کامپایل شود.
+3. declaration تکراری نساز (قبل از هر نام جدید در کل پروژه جست‌وجو کن). متن مجوز/لایسنس از حافظه ننویس. چیزی به `public/assets/aistudio/` اضافه نکن.
+4. فایل‌های کوچک‌تر از ~۶۰۰ خط را **کامل** بده. برای فایل‌های بزرگ‌تر (NovaVpnService.kt، SettingsScreen.kt، NovaVpnViewModel.kt، DiagnosticsEngine.kt، …) فقط **کل تابع/کلاس تغییرکرده** را بده، با نام فایل، نام تابع و یک خط از کد قبل و بعد برای پیدا کردن محل دقیق. فایل جدید همیشه کامل.
+5. اگر خروجی نصفه ماند صریح بگو تا کجا رسیدی و چه چیزی مانده؛ به ترتیب اولویت پیش برو و چیزی را نیمه‌کاره رها نکن.
+6. چیزی خارج از این پرامپت تغییر نده. «نمایش مجدد راهنما»، «نوع دستگاه» و راهنمای ورود قبلاً/به‌زودی حذف شده‌اند؛ دوباره اضافه نکن. به شیشه (Glass UI) دست نزن.
+
+══════════ بخش اضافه ۳ (اولویت ۱): «قوانین اتصال خودکار» (Settings → AutoConnectSettings) کار نمی‌کند ══════════
+(قوانین ثابت بالا برقرار است. این بخش به «بازیابی بعد از قطع» ربطی ندارد؛ این‌ها قوانین «چه وقت خودکار وصل شو» هستند.)
+
+--- بررسی کد main (حتماً قبل از تغییر دوباره بخوان) ---
+`AutoConnectSettings` (VpnModels.kt ~۳۳۹) سه قانون دارد: `startOnBoot`، `onUntrustedWifi` (+ `trustedWifiSsids`)، `onAppLaunchEnabled` (+ `triggerPackages`). دیالوگ در `SettingsModals.kt` ~۲۶۱–۳۸۰.
+1) **`onAppLaunchEnabled` / `triggerPackages` هیچ مصرف‌کننده‌ای ندارد.** جز UI و مدل، در کل پروژه ارجاعی نیست (نه Service، نه Receiver). یعنی فعال کردنش هیچ اثری ندارد.
+2) **`onUntrustedWifi` فقط یک بار** اجرا می‌شود: `VpnController.checkAutoConnectRules()` فقط از `NovaVpnViewModel.init` (باز شدن برنامه) صدا زده می‌شود و فقط اگر state==DISCONNECTED. هیچ NetworkCallback یا Receiver‌ای نیست؛ پس بعد از وصل‌شدن به وای‌فای، یا وقتی برنامه بسته است، هیچ اتفاقی نمی‌افتد. حتی بعد از زدن «ذخیره» در دیالوگ هم قانون ارزیابی نمی‌شود.
+3) `ConnectivityHelper.isUntrustedWifi` نام وای‌فای را با `wm.connectionInfo.ssid` می‌گیرد؛ این روی اندروید ۸٫۱+ بدون مجوز موقعیت مکانی (و روشن‌بودن Location) همیشه `<unknown ssid>` می‌دهد و تابع در آن حالت `true` برمی‌گرداند → «همهٔ وای‌فای‌ها نامطمئن»؛ لیست وای‌فای امن عملاً کار نمی‌کند. در Manifest هم مجوز Location نیست.
+4) `startOnBoot` (BootReceiver) وجود دارد ولی بی‌صدا شکست می‌خورد: اگر `VpnService.prepare` null نباشد یا اندروید ۱۲+ FGS را رد کند فقط یک نوتیفیکیشن می‌دهد؛ و روی Xiaomi/HyperOS بدون Autostart اصلاً دریافت نمی‌شود. کاربر دلیل را نمی‌فهمد.
+5) هیچ بازخوردی به کاربر نیست: نمی‌داند قانون چرا کار نکرد.
+
+--- کارهای لازم ---
+الف) **قانون وای‌فای نامطمئن را رویدادمحور کن (حتی وقتی برنامه بسته است)**:
+   - `ConnectivityManager.registerNetworkCallback(NetworkRequest, PendingIntent)` (API 26+) برای `TRANSPORT_WIFI` ثبت کن که یک `BroadcastReceiver` (مثلاً `AutoConnectNetworkReceiver`، در Manifest، exported=false) را بیدار کند؛ فقط وقتی `onUntrustedWifi` فعال است ثبت و وقتی غیرفعال شد `unregisterNetworkCallback(PendingIntent)`. بعد از reboot هم دوباره ثبت شود (در BootReceiver و در `NovaVpnApplication.onCreate`).
+   - در Receiver: اگر VPN قطع است، کاربر عمداً قطعش نکرده (یک پرچم `userStoppedAt` در VpnController؛ اگر کاربر در ۱۰ دقیقهٔ اخیر دستی قطع کرده، وصل نکن)، مجوز VPN آماده است، و وای‌فای نامطمئن است → وصل شو. لاگ با تگ `AutoConnect` شامل دلیل هر تصمیم («وای‌فای امن؛ وصل نمی‌شود»، «مجوز VPN نیست»، …).
+   - بلافاصله بعد از «ذخیره» در دیالوگ، `checkAutoConnectRules()` یک بار اجرا شود.
+ب) **تشخیص درست SSID**: اندروید ۱۲+ از `NetworkCapabilities.transportInfo as? WifiInfo` (با `ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)`) استفاده کن؛ پایین‌تر `connectionInfo` با مجوز. مجوز `ACCESS_FINE_LOCATION` (یا COARSE) را فقط وقتی کاربر لیست «وای‌فای امن» را پر کرد با یک توضیح فارسی کوتاه درخواست کن («برای تشخیص نام وای‌فای اندروید این مجوز را لازم دارد؛ مکان شما ذخیره یا ارسال نمی‌شود»). اگر SSID نامعلوم بود، **نامطمئن فرض نکن** (قطعی نشده)؛ در دیالوگ یک هشدار زرد نشان بده «نام وای‌فای خوانده نمی‌شود؛ مجوز مکان یا GPS را بررسی کنید».
+ج) **قانون «با باز شدن برنامه‌های مشخص»**: یا واقعاً پیاده‌اش کن یا (اگر ریسک باتری/مجوز زیاد است) از UI حذفش کن. ترجیح: پیاده‌سازی سبک:
+   - `PACKAGE_USAGE_STATS` (Usage access، مجوز ویژه؛ کاربر را با Intent `Settings.ACTION_USAGE_ACCESS_SETTINGS` ببر) و یک `AutoConnectWatcherService` (foreground، نوتیفیکیشن کم‌اولویت «پایش برنامه‌ها») که فقط وقتی قانون فعال، صفحه روشن و VPN قطع است هر ۳ ثانیه `UsageStatsManager.queryEvents` (آخرین رویدادهای `ACTIVITY_RESUMED`) را نگاه کند و اگر پکیج در `triggerPackages` بود وصل کند. وقتی VPN وصل شد یا صفحه خاموش شد، polling متوقف شود.
+   - به‌جای تایپ نام پکیج، یک انتخابگر برنامه‌های نصب‌شده (نام + آیکون، جستجو) بگذار (`<queries>` یا `QUERY_ALL_PACKAGES` را با کم‌ترین دامنه انتخاب کن) و همان `triggerPackages` را پر کند.
+   - اگر مجوز Usage access داده نشده، سوییچ در دیالوگ با متن «نیاز به دسترسی Usage» و دکمهٔ رفتن به تنظیمات نشان داده شود و بدون آن فعال نماند.
+د) **شروع هنگام روشن‌شدن گوشی**: در BootReceiver دلیل شکست را (مجوز VPN، FGS مسدود، Autostart) در یک نوتیفیکیشن فارسی روشن به کاربر بگو و در دیالوگ قانون، یک خط وضعیت بگذار («آخرین اجرا: …، نتیجه: …»). برای Xiaomi/HyperOS لینک راهنمای Autostart همان بخش باتری (بند ۲.۳ همین پرامپت) را بده. `LOCKED_BOOT_COMPLETED` را بدون directBootAware بی‌اثر نگه دار یا حذف کن.
+هـ) **شفافیت در UI دیالوگ**: زیر هر قانون یک متن توضیح یک‌خطی فارسی بگذار و بعد از فعال‌کردن، یک خط «وضعیت» (فعال و منتظر رویداد / نیاز به مجوز X / آخرین بار وصل شد ساعت …). یک دکمهٔ «آزمایش قانون» که ارزیابی را همین حالا اجرا و نتیجه را نشان بدهد.
+و) تست واحد برای منطق تصمیم (تابع خالص `AutoConnectDecider`: ورودی = تنظیمات، SSID، وضعیت VPN، userStoppedAt، مجوزها؛ خروجی = وصل شو/نشو + دلیل) و رشته‌های جدید در `values` و `values-fa`.
+
+۲.۳) **استثنای باتری در Xiaomi/HyperOS** (کاربر «بدون محدودیت» را می‌زند و ناموفق می‌گوید): آخرین commit (`BatteryOptimizationPlanner` با پلن Xiaomi/Autostart) را مبنا بگیر و کامل کن: در MIUI/HyperOS `isIgnoringBatteryOptimizations()` حتی بعد از «بدون محدودیت» در صفحهٔ سازنده false می‌ماند؛ پس
+ - وقتی سازنده = Xiaomi/Redmi/POCO، نتیجهٔ `false` را «نامعلوم» حساب کن، نه «ناموفق»؛ پیام «پیام ناموفق» را برای این دستگاه‌ها نشان نده.
+ - یک راهنمای قدم‌به‌قدم (۳–۴ مرحله با دکمهٔ «باز کردن صفحه»): Battery saver → «بدون محدودیت»، Autostart روشن، «قفل کردن برنامه در Recents»، و برای HyperOS «Battery usage → Nova → Unrestricted». Intentهای MIUI: `com.miui.powerkeeper/.ui.HiddenAppsConfigActivity` (extra `package_name`, `package_label`)، `com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity`؛ همه با `resolveActivity` چک شوند و fallback به app-details.
+ - دکمهٔ «انجام دادم» تا کاربر تأیید کند؛ وضعیت در تنظیمات ذخیره شود تا بارها نپرسد.
+
+══════════ خروجی ══════════
+1. فهرست فایل‌های تغییرکرده (یک خط برای هر کدام).
+2. کدها طبق قاعدهٔ ۴ بالا.
+3. «NOTES»: هر چیزی که نتوانستی تأیید کنی، و هر جا از دستور خارج شدی و چرا.
+4. «FILES TO DELETE» اگر چیزی بی‌ارجاع شد.
+5. ۵–۸ خط Release notes فارسی.

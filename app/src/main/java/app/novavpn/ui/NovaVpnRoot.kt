@@ -160,7 +160,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val telemetryUpdatedAtMs by viewModel.telemetryUpdatedAtMs.collectAsStateWithLifecycle()
         val dailyUsage by viewModel.dailyUsage.collectAsStateWithLifecycle()
         val sessions by viewModel.sessionHistory.collectAsStateWithLifecycle()
-        val logs by viewModel.logs.collectAsStateWithLifecycle()
         val diagReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
         val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
         val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
@@ -362,11 +361,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             val exemptNow = BatteryOptimizationPlanner.isIgnoringBatteryOptimizations(context)
             if (awaitingBatteryDirectResult) {
                 awaitingBatteryDirectResult = false
-                viewModel.postMessage(
-                    context.getString(
-                        if (exemptNow) R.string.msg_battery_granted else R.string.msg_battery_not_granted
-                    )
-                )
+                val isXiaomi = BatteryOptimizationPlanner.isXiaomiOrHyperOs()
+                val msgRes = when {
+                    exemptNow -> R.string.msg_battery_granted
+                    isXiaomi -> R.string.msg_battery_xiaomi_unconfirmed
+                    else -> R.string.msg_battery_not_granted
+                }
+                viewModel.postMessage(context.getString(msgRes))
             }
         }
 
@@ -456,6 +457,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         OnboardingScreen(
                             prepareVpnIntent = { viewModel.prepareVpnIntent() },
                             batteryOptimizationIgnored = batteryIgnored,
+                            xiaomiBatteryConfirmed = settings.xiaomiBatteryConfirmed,
                             onOpenBatterySettings = handleRequestBatteryExemption,
                             onOpenVpnSettings = { viewModel.openVpnSystemSettings() },
                             onPostMessage = { msg -> viewModel.postMessage(msg) },
@@ -531,6 +533,14 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                             if (openFirefoxRequestCount > 0) {
                                 viewModel.consumeOpenFirefoxRequest()
                                 navigateTo(NovaDestination.Firefox)
+                            }
+                        }
+
+                        val openBatteryGuideRequestCount by viewModel.openBatteryGuideRequestCount.collectAsStateWithLifecycle()
+                        LaunchedEffect(openBatteryGuideRequestCount) {
+                            if (openBatteryGuideRequestCount > 0) {
+                                viewModel.consumeOpenBatteryGuideRequest()
+                                navigateTo(NovaDestination.Settings)
                             }
                         }
 
@@ -630,6 +640,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                             }
                                                         },
                                                         onDismissError = { viewModel.clearVpnError() },
+                                                        onRetryUnstableRoute = { viewModel.retryPreferredRouteAfterUnstable() },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )
@@ -728,7 +739,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                     SettingsScreen(
                                                         settings = settings,
                                                         installedApps = installedApps,
-                                                        logs = logs,
+                                                        logsFlow = viewModel.logs,
                                                         updateInfo = updateInfo,
                                                         batteryOptimizationIgnored = batteryIgnored,
                                                         geoResources = geoResources,
@@ -818,8 +829,9 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                         }
 
                         if (showLogsDialog) {
+                            val dialogLogs by viewModel.logs.collectAsStateWithLifecycle()
                             LogsViewerDialog(
-                                logs = logs,
+                                logs = dialogLogs,
                                 onClear = { viewModel.clearLogs() },
                                 onDismiss = { showLogsDialog = false }
                             )

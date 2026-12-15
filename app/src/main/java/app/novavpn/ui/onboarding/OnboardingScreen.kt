@@ -81,6 +81,7 @@ private const val ONBOARDING_PAGE_COUNT = 4
 fun OnboardingScreen(
     prepareVpnIntent: () -> android.content.Intent?,
     batteryOptimizationIgnored: Boolean = false,
+    xiaomiBatteryConfirmed: Boolean = false,
     onOpenBatterySettings: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     onPostMessage: (String) -> Unit = {},
@@ -184,6 +185,7 @@ fun OnboardingScreen(
                                 vpnGranted = vpnGranted,
                                 notifGranted = notifGranted,
                                 batteryOptimizationIgnored = batteryOptimizationIgnored,
+                                xiaomiBatteryConfirmed = xiaomiBatteryConfirmed,
                                 onRequestVpn = {
                                     val intent = prepareVpnIntent()
                                     if (intent != null) {
@@ -542,6 +544,7 @@ private fun WalkthroughPermissionsPage(
     vpnGranted: Boolean,
     notifGranted: Boolean,
     batteryOptimizationIgnored: Boolean,
+    xiaomiBatteryConfirmed: Boolean = false,
     onRequestVpn: () -> Unit,
     onRequestNotif: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -600,18 +603,23 @@ private fun WalkthroughPermissionsPage(
         }
     }
     GlassDivider()
+    val isXiaomiDevice = remember { app.novavpn.core.BatteryOptimizationPlanner.isXiaomiOrHyperOs() }
+    val batteryOk = batteryOptimizationIgnored || (isXiaomiDevice && xiaomiBatteryConfirmed)
+    val batterySubtitle = when {
+        batteryOptimizationIgnored -> stringResource(R.string.onb_battery_granted)
+        isXiaomiDevice && xiaomiBatteryConfirmed -> stringResource(R.string.settings_battery_xiaomi_confirmed_label)
+        isXiaomiDevice -> stringResource(R.string.onb_battery_xiaomi_unknown)
+        else -> stringResource(R.string.onb_battery_required)
+    }
     GlassRow(
         title = stringResource(R.string.onb_battery_perm),
-        subtitle = stringResource(
-            if (batteryOptimizationIgnored) R.string.onb_battery_granted
-            else R.string.onb_battery_required
-        ),
+        subtitle = batterySubtitle,
         icon = GlassIcons.Shield,
-        iconTint = if (batteryOptimizationIgnored) look.success else look.warning,
+        iconTint = if (batteryOk) look.success else look.warning,
         onClick = onOpenBatterySettings,
         modifier = Modifier.testTag("onboarding_battery_row")
     ) {
-        if (batteryOptimizationIgnored) {
+        if (batteryOk) {
             Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
         } else {
             Text(stringResource(R.string.onb_allow), color = look.accent, fontWeight = FontWeight.Bold)

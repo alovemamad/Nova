@@ -41,7 +41,7 @@
     <string name="home_dismiss">Dismiss</string>
     <string name="home_download_tunnel">Tunnel Download</string>
     <string name="home_upload_tunnel">Tunnel Upload</string>
-    <string name="home_ping">Ping</string>
+    <string name="home_ping">Core Ping</string>
     <string name="home_switch">Switch</string>
     <string name="home_exit_ip_unknown">Exit IP: Not probed yet</string>
     <string name="home_last_drop">Last drop: %1$s</string>
@@ -920,4 +920,22 @@
     <string name="settings_battery_verify_btn">Verify Status</string>
     <string name="routing_geo_optional_ads_missing_note">Ad-blocking is NOT active (optional geosite:category-ads-all database is not downloaded yet; install it in Geo-Resources or import iran.dat).</string>
     <string name="mtu_mismatch_warning">MTU compatibility warning: %1$s</string>
+    <string name="status_dead_tunnel_repairing">Connected, but no data flowing; repairing…</string>
+    <string name="notice_unstable_line_fallback">Exit %1$s was unstable on this line; temporarily switched to a more stable mode</string>
+    <string name="notice_unstable_line_fallback_generic">This route was unstable on your line; temporarily switched to a more stable mode</string>
+    <string name="action_retry_preferred">Retry</string>
+    <string name="auto_connect_watcher_notif_title">Nova App-Launch Watcher</string>
+    <string name="auto_connect_watcher_notif_body">Monitoring app launch triggers in background</string>
+    <string name="boot_missing_vpn_perm_title">Nova VPN permission required</string>
+    <string name="boot_missing_vpn_perm_body">Device booted, but VPN permission is not granted. Open Nova to grant.</string>
+    <string name="boot_xiaomi_autostart_title">Xiaomi / HyperOS Autostart notice</string>
+    <string name="boot_xiaomi_autostart_body">Background FGS start blocked on boot. Tap to open Nova and check Xiaomi battery / Autostart guide.</string>
+    <string name="boot_error_title">Nova boot start error</string>
+    <string name="boot_error_body">Could not auto-start VPN on boot. Tap to open Nova.</string>
+    <string name="msg_battery_xiaomi_unconfirmed">Xiaomi battery optimization status cannot be auto-verified. Follow the steps below.</string>
+    <string name="msg_battery_xiaomi_confirmed_saved">Xiaomi battery steps confirmed successfully.</string>
+    <string name="settings_battery_verify_xiaomi_confirmed_ok">Verified: Xiaomi/HyperOS manual steps confirmed.</string>
+    <string name="settings_battery_verify_xiaomi_unknown">Xiaomi/HyperOS status unverified. Complete the manual guide.</string>
+    <string name="settings_battery_xiaomi_confirmed_label">Xiaomi battery guide confirmed</string>
+    <string name="onb_battery_xiaomi_unknown">Xiaomi / HyperOS: manual guide required</string>
 </resources>

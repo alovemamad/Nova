@@ -57,7 +57,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.NovaTrace
 import app.novavpn.domain.model.AppLanguage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.AppThemeMode
 import app.novavpn.ui.glass.GlassThemeProvider
@@ -338,13 +341,7 @@ fun NovaVpnTheme(
     }
 
     var extractedPalette by remember(activeWallpaperId) {
-        mutableStateOf<WallpaperPalette?>(
-            if (activeWallpaperId.isNotBlank()) {
-                WallpaperPaletteCache.getOrLoadPersisted(baseContext, activeWallpaperId)
-            } else {
-                null
-            }
-        )
+        mutableStateOf<WallpaperPalette?>(null)
     }
 
     LaunchedEffect(activeWallpaperId) {
@@ -352,19 +349,22 @@ fun NovaVpnTheme(
             extractedPalette = null
             return@LaunchedEffect
         }
-        val cached = WallpaperPaletteCache.getOrLoadPersisted(baseContext, activeWallpaperId)
-        if (cached != null) {
-            extractedPalette = cached
-            return@LaunchedEffect
+        val resolved = withContext(Dispatchers.IO) {
+            NovaTrace.section("Nova:WallpaperPalette") {
+                WallpaperPaletteCache.getOrLoadPersisted(baseContext, activeWallpaperId)?.let { cached ->
+                    return@section cached
+                }
+                val pixels = loadWallpaperSamplePixels(baseContext, activeWallpaperId)
+                if (pixels != null) {
+                    val palette = computeWallpaperPalette(pixels)
+                    WallpaperPaletteCache.put(baseContext, activeWallpaperId, palette)
+                    palette
+                } else {
+                    null
+                }
+            }
         }
-        val pixels = loadWallpaperSamplePixels(baseContext, activeWallpaperId)
-        if (pixels != null) {
-            val palette = computeWallpaperPalette(pixels)
-            WallpaperPaletteCache.put(baseContext, activeWallpaperId, palette)
-            extractedPalette = palette
-        } else {
-            extractedPalette = null
-        }
+        extractedPalette = resolved
     }
 
     val baseLook = remember(isDark, effectiveGlassPrefs, dynamicActive, baseColorScheme, isFa) {

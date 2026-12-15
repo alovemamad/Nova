@@ -210,7 +210,8 @@ class TunnelStartOrchestrator(
         isAutomaticRestart: Boolean = false,
         initialAttemptSpec: MasqueAttemptSpec? = null,
         firefoxSettingsOverride: FirefoxSettings? = null,
-        onExitCountryFallbackNotice: ((String) -> Unit)? = null
+        onExitCountryFallbackNotice: ((String) -> Unit)? = null,
+        onUnstableRouteFallback: ((exitCountry: String, networkOpKey: String) -> Unit)? = null
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
         val isFirefoxSession = RouteChain.isFirefoxRoute(profile.routeChain) || firefoxSettingsOverride != null
@@ -266,7 +267,8 @@ class TunnelStartOrchestrator(
                 hasGlobalIpv6 = hasGlobalIpv6,
                 isAutomaticRestart = isAutomaticRestart,
                 initialAttemptSpec = initialAttemptSpec,
-                onExitCountryFallbackNotice = onExitCountryFallbackNotice
+                onExitCountryFallbackNotice = onExitCountryFallbackNotice,
+                onUnstableRouteFallback = onUnstableRouteFallback
             )
         }
 
@@ -541,7 +543,8 @@ class TunnelStartOrchestrator(
             isAutomaticRestart = isAutomaticRestart,
             initialAttemptSpec = initialAttemptSpec,
             fxSettings = resolvedFxSettings,
-            onExitCountryFallbackNotice = onExitCountryFallbackNotice
+            onExitCountryFallbackNotice = onExitCountryFallbackNotice,
+            onUnstableRouteFallback = onUnstableRouteFallback
         )
     }
 
@@ -664,7 +667,8 @@ class TunnelStartOrchestrator(
         isAutomaticRestart: Boolean = false,
         initialAttemptSpec: MasqueAttemptSpec? = null,
         fxSettings: FirefoxSettings? = null,
-        onExitCountryFallbackNotice: ((String) -> Unit)? = null
+        onExitCountryFallbackNotice: ((String) -> Unit)? = null,
+        onUnstableRouteFallback: ((exitCountry: String, networkOpKey: String) -> Unit)? = null
     ): CoreProbeOutcome {
         val usesLadder = MasqueFallbackLadder.usesMasqueLadder(profile.routeChain, profile.aetherProtocol)
         val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
@@ -693,7 +697,9 @@ class TunnelStartOrchestrator(
                     fallbackList = effectiveFallbackSnis,
                     hasGlobalIpv6 = hasGlobalIpv6,
                     learnedCombo = if (cycleIndex == 0) activeLearnedCombo else null,
-                    initialFreshScan = cycleFreshScan
+                    initialFreshScan = cycleFreshScan,
+                    networkOperatorKey = networkOperatorKey,
+                    nowMs = nowMsProvider()
                 )
                 if (cycleIndex == 0 && initialAttemptSpec != null) {
                     listOf(initialAttemptSpec) + baseSeq.filterNot { it.matchesCombo(initialAttemptSpec) }
@@ -752,6 +758,33 @@ class TunnelStartOrchestrator(
 
                 when (val res = backend.runAttemptWithSpec(useFreshScan = attemptFresh, attemptProfile = attemptProfile)) {
                     is SmartCandidateResult.Success -> {
+                        if (usesLadder) {
+                            val nowCheckMs = nowMsProvider()
+                            val unstableExit = LearnedComboPolicy.hasActiveUnstableExit(
+                                existing = settings.learnedMasqueCombos,
+                                networkOperatorKey = networkOperatorKey,
+                                nowMs = nowCheckMs
+                            )
+                            val primaryCarrier = if (profile.masqueOverH2) "h2" else "h3"
+                            val primaryExit = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+                            val primaryWasUnstable = LearnedComboPolicy.isComboUnstable(
+                                unstableStats = activeLearnedCombo?.unstableComboStats.orEmpty(),
+                                networkOperatorKey = networkOperatorKey,
+                                carrier = primaryCarrier,
+                                sni = profile.masqueSni.trim(),
+                                exitCountry = if (profile.masqueOverH2) "" else primaryExit,
+                                nowMs = nowCheckMs
+                            )
+                            val steppedAway = step.suppressExitCountryH3 ||
+                                step.masqueOverH2 != profile.masqueOverH2 ||
+                                step.sni != profile.masqueSni.trim()
+                            if ((unstableExit != null || primaryWasUnstable) && steppedAway) {
+                                onUnstableRouteFallback?.invoke(
+                                    unstableExit ?: primaryExit,
+                                    networkOperatorKey
+                                )
+                            }
+                        }
                         return handleSingleRouteSuccess(
                             res = res,
                             attemptProfile = attemptProfile,
@@ -1100,7 +1133,8 @@ class TunnelStartOrchestrator(
         hasGlobalIpv6: Boolean = false,
         isAutomaticRestart: Boolean = false,
         initialAttemptSpec: MasqueAttemptSpec? = null,
-        onExitCountryFallbackNotice: ((String) -> Unit)? = null
+        onExitCountryFallbackNotice: ((String) -> Unit)? = null,
+        onUnstableRouteFallback: ((exitCountry: String, networkOpKey: String) -> Unit)? = null
     ): CoreProbeOutcome {
         val nowMs = nowMsProvider()
         val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
@@ -1224,6 +1258,16 @@ class TunnelStartOrchestrator(
                             score = scoreVal,
                             alternativesTried = alternativesTried
                         )
+                        val unstableExit = LearnedComboPolicy.hasActiveUnstableExit(
+                            existing = settings.learnedMasqueCombos,
+                            networkOperatorKey = networkOperatorKey,
+                            nowMs = nowMsProvider()
+                        )
+                        if (unstableExit != null &&
+                            (step.suppressExitCountryH3 || exitCountryNotApplied || step.masqueOverH2 != profile.masqueOverH2 || step.sni != primarySni)
+                        ) {
+                            onUnstableRouteFallback?.invoke(unstableExit, networkOperatorKey)
+                        }
                         return finalizeSuccess(
                             result = res,
                             profile = attemptProfile,
@@ -1392,14 +1436,25 @@ class TunnelStartOrchestrator(
             val primaryIpVersion = initialAttemptSpec?.ipVersion
                 ?: learnedCombo?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || hasGlobalIpv6 }
                 ?: MasqueFallbackLadder.baseIpVersion(activeProfileForRun)
+            val requestedExitNorm = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
             val pass1Steps = ranked.map { cand ->
                 val isMasque = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol)
-                val step = MasqueAttemptSpec(
+                val baseStep = MasqueAttemptSpec(
                     sni = if (isMasque) primarySni else activeProfileForRun.masqueSni.trim(),
                     masqueOverH2 = cand.masqueOverH2,
                     ipVersion = if (isMasque) primaryIpVersion else MasqueFallbackLadder.baseIpVersion(activeProfileForRun),
                     useFreshScan = forceFreshAll
                 )
+                val isH3ExitUnstable = isMasque && !cand.masqueOverH2 && requestedExitNorm.isNotEmpty() &&
+                    LearnedComboPolicy.isComboUnstable(
+                        unstableStats = learnedCombo?.unstableComboStats.orEmpty(),
+                        networkOperatorKey = networkOperatorKey,
+                        carrier = baseStep.carrierTag(cand.protocol, cand.route),
+                        sni = baseStep.sni,
+                        exitCountry = requestedExitNorm,
+                        nowMs = nowMs
+                    )
+                val step = if (isH3ExitUnstable) baseStep.copy(suppressExitCountryH3 = true) else baseStep
                 val candProf = if (isMasque) {
                     step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment))
                 } else {

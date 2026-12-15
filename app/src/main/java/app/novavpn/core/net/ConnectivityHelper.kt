@@ -1,13 +1,21 @@
 package app.novavpn.core.net
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.telephony.TelephonyManager
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import app.novavpn.domain.model.AppSettings
+import app.novavpn.service.AutoConnectDecider
+import app.novavpn.service.WifiSsidStatus
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -121,15 +129,63 @@ object ConnectivityHelper {
     fun keyForCapabilities(context: Context, caps: NetworkCapabilities): String {
         return when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
-                val wm = context.applicationContext.getSystemService(WifiManager::class.java)
-                @Suppress("DEPRECATION")
-                val ssid = wm?.connectionInfo?.ssid?.trim('"')
-                if (!ssid.isNullOrBlank() && ssid != "<unknown ssid>") "wifi:$ssid" else "wifi"
+                val ssid = (resolveWifiSsid(context, caps) as? WifiSsidStatus.Known)?.ssid
+                if (!ssid.isNullOrBlank()) "wifi:$ssid" else "wifi"
             }
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
             else -> "other"
         }
+    }
+
+    fun hasLocationPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isLocationEnabled(context: Context): Boolean {
+        val lm = context.getSystemService(LocationManager::class.java) ?: return false
+        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+    }
+
+    fun normalizeSsid(raw: String?): String? {
+        val cleaned = raw?.trim()?.trim('"')?.trim() ?: return null
+        if (cleaned.isBlank()) return null
+        if (cleaned.equals("<unknown ssid>", ignoreCase = true)) return null
+        if (cleaned.equals("0x", ignoreCase = true)) return null
+        return cleaned
+    }
+
+    fun resolveWifiSsid(context: Context, capsOverride: NetworkCapabilities? = null): WifiSsidStatus {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return WifiSsidStatus.NotOnWifi
+        val caps = if (capsOverride != null) {
+            if (capsOverride.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return WifiSsidStatus.NotOnWifi
+            capsOverride
+        } else {
+            underlyingNetworkCapabilities(cm)
+        } ?: return WifiSsidStatus.NotOnWifi
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            return WifiSsidStatus.NotOnWifi
+        }
+        val transportSsid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (caps.transportInfo as? WifiInfo)?.ssid?.let { normalizeSsid(it) }
+        } else {
+            null
+        }
+        val ssid = transportSsid ?: run {
+            val wm = context.applicationContext.getSystemService(WifiManager::class.java)
+            @Suppress("DEPRECATION")
+            normalizeSsid(wm?.connectionInfo?.ssid)
+        }
+        if (ssid != null) {
+            return WifiSsidStatus.Known(ssid)
+        }
+        val reason = when {
+            !hasLocationPermission(context) -> "missing_location_permission"
+            !isLocationEnabled(context) -> "location_disabled"
+            else -> "unknown_ssid"
+        }
+        return WifiSsidStatus.Unknown(reason)
     }
 
     fun currentNetworkOperatorKey(
@@ -168,14 +224,8 @@ object ConnectivityHelper {
     }
 
     fun isUntrustedWifi(context: Context, settings: AppSettings): Boolean {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val caps = underlyingNetworkCapabilities(cm) ?: return false
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
-        val wm = context.applicationContext.getSystemService(WifiManager::class.java)
-        @Suppress("DEPRECATION")
-        val ssid = wm?.connectionInfo?.ssid?.trim('"') ?: return true
-        if (ssid == "<unknown ssid>" || ssid.isBlank()) return true
-        return settings.autoConnect.trustedWifiSsids.none { it.equals(ssid, ignoreCase = true) }
+        val status = resolveWifiSsid(context)
+        return AutoConnectDecider.isSsidUntrusted(status, settings.autoConnect.trustedWifiSsids).first
     }
 }
 

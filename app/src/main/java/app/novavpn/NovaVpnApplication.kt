@@ -58,6 +58,8 @@ class NovaVpnApplication : Application() {
                     }
                     ServiceLocator.settingsRepository.migrateUnavailableTunEngineIfNeeded(singBoxAvailable)
                     ServiceLocator.geoResourceRepository.loadInitial()
+                    val latestSettings = ServiceLocator.settingsRepository.getSettings()
+                    app.novavpn.service.AutoConnectCoordinator.sync(this@NovaVpnApplication, latestSettings.autoConnect)
                 } catch (t: Throwable) {
                     Log.e("NovaVpnApp", "startup async init failed", t)
                     LogRepository.e("NovaVpnApp", "Startup init failed: ${t.message}")

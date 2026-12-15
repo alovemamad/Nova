@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.novavpn.core.NovaTrace
 import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.net.OperatorConfigCatalog
 import app.novavpn.core.tun.displayLabel
@@ -137,9 +138,10 @@ fun HomeScreen(
     onSelectOperatorOverride: (OperatorId) -> Unit = {},
     onSuggestedFixClick: (SuggestedFixAction) -> Unit,
     onDismissError: () -> Unit,
+    onRetryUnstableRoute: () -> Unit = {},
     onPostMessage: (String) -> Unit,
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
-) {
+) = NovaTrace.section("Nova:HomeRender") {
     val context = LocalContext.current
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
@@ -338,9 +340,10 @@ fun HomeScreen(
                     enter = fadeIn(tween(240)) + expandVertically(),
                     exit = fadeOut(tween(180)) + shrinkVertically()
                 ) {
-                    val taglineRes = when (status.state) {
-                        VpnState.VALIDATING -> R.string.home_validating_tagline
-                        VpnState.DEGRADED -> R.string.home_degraded_tagline
+                    val taglineRes = when {
+                        status.state == VpnState.VALIDATING -> R.string.home_validating_tagline
+                        status.state == VpnState.DEGRADED && status.deadTunnelRepairing -> R.string.status_dead_tunnel_repairing
+                        status.state == VpnState.DEGRADED -> R.string.home_degraded_tagline
                         else -> R.string.home_connected_tagline
                     }
                     val taglineColor = when (status.state) {
@@ -365,23 +368,7 @@ fun HomeScreen(
                     enter = fadeIn(tween(240)) + expandVertically(),
                     exit = fadeOut(tween(180)) + shrinkVertically()
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = GlassIcons.Timer,
-                                contentDescription = null,
-                                tint = look.textSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = fmtDigits(formatDurationHms(status.uptimeSeconds)),
-                                style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
-                                color = look.textPrimary
-                            )
-                        }
-                    }
+                    HomeUptimeTimer(uptimeSeconds = status.uptimeSeconds)
                 }
 
                 AnimatedVisibility(
@@ -664,6 +651,48 @@ fun HomeScreen(
             }
         }
 
+        // Unstable line demotion / fallback notice banner with one-tap Retry
+        val unstableNotice = status.unstableRouteNotice
+        if (!unstableNotice.isNullOrBlank()) {
+            item(key = "unstable_route_banner") {
+                GlassCard(
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                        .testTag("unstable_route_banner"),
+                    tintOverride = look.warning.copy(alpha = 0.14f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(GlassIcons.Warning, contentDescription = null, tint = look.warning, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = unstableNotice,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = look.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (status.canRetryPreferredRoute) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.action_retry_preferred),
+                                    icon = GlassIcons.Refresh,
+                                    prominent = true,
+                                    onClick = onRetryUnstableRoute,
+                                    modifier = Modifier.testTag("retry_preferred_route_button")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Zone 3A: Unified Live Telemetry & Active Route Card
         if (settings.glass.homeSpeed || settings.glass.homeCard) {
             item {
@@ -704,89 +733,25 @@ fun HomeScreen(
                         }
 
                         if (settings.glass.homeSpeed) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                val statsLive = status.trafficStatsAvailable ||
-                                    (status.state != VpnState.CONNECTED && status.state != VpnState.DEGRADED)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(GlassIcons.Down, contentDescription = null, tint = look.accent, modifier = Modifier.size(15.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(stringResource(R.string.home_download_tunnel), style = MaterialTheme.typography.labelMedium, color = look.textSecondary)
-                                        }
-                                        Text(
-                                            text = if (statsLive) fmtDigits(formatSpeedRate(status.downSpeedBps)) else "—",
-                                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
-                                            color = look.textPrimary
-                                        )
-                                        Text(
-                                            text = if (statsLive) fmtDigits(formatBytes(status.sessionDownBytes)) else "—",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = look.textMuted
-                                        )
+                            val statsLive = status.trafficStatsAvailable ||
+                                (status.state != VpnState.CONNECTED && status.state != VpnState.DEGRADED)
+                            val operatorDisplay = remember(status.activeOperatorName, settings.manualOperatorOverride, faUi) {
+                                status.activeOperatorName.ifBlank {
+                                    OperatorConfigCatalog.presetFor(settings.manualOperatorOverride).let {
+                                        if (faUi) it.displayNameFa else it.displayNameEn
                                     }
-
-                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(GlassIcons.Speed, contentDescription = null, tint = look.textSecondary, modifier = Modifier.size(15.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(stringResource(R.string.home_ping), style = MaterialTheme.typography.labelMedium, color = look.textSecondary)
-                                        }
-                                        Text(
-                                            text = status.pingMs?.let { fmtDigits("${it} ms") } ?: "—",
-                                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
-                                            color = look.pingColor(status.pingMs)
-                                        )
-                                        Text(
-                                            text = status.activeOperatorName.ifBlank {
-                                                OperatorConfigCatalog.presetFor(settings.manualOperatorOverride).let {
-                                                    if (faUi) it.displayNameFa else it.displayNameEn
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = look.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(GlassIcons.Up, contentDescription = null, tint = look.secondaryAccent, modifier = Modifier.size(15.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(stringResource(R.string.home_upload_tunnel), style = MaterialTheme.typography.labelMedium, color = look.textSecondary)
-                                        }
-                                        Text(
-                                            text = if (statsLive) fmtDigits(formatSpeedRate(status.upSpeedBps)) else "—",
-                                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
-                                            color = look.textPrimary
-                                        )
-                                        Text(
-                                            text = if (statsLive) fmtDigits(formatBytes(status.sessionUpBytes)) else "—",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = look.textMuted
-                                        )
-                                    }
-                                }
-
-                                if (!statsLive) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.home_traffic_unavailable),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = look.warning,
-                                        modifier = Modifier.testTag("home_traffic_unavailable_text")
-                                    )
-                                }
-
-                                if (statsLive && speedHistory.size >= 2) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    SpeedSparkline(samples = speedHistory)
                                 }
                             }
+                            HomeLiveTelemetryBlock(
+                                statsLive = statsLive,
+                                downSpeedBps = status.downSpeedBps,
+                                upSpeedBps = status.upSpeedBps,
+                                sessionDownBytes = status.sessionDownBytes,
+                                sessionUpBytes = status.sessionUpBytes,
+                                pingMs = status.pingMs,
+                                operatorLabel = operatorDisplay,
+                                speedHistory = speedHistory
+                            )
                         }
 
                         if (settings.glass.homeCard) {
@@ -1358,3 +1323,151 @@ private fun suggestedFixLabel(action: SuggestedFixAction): String = when (action
     SuggestedFixAction.FRESH_SCAN -> stringResource(R.string.fix_fresh_scan)
     SuggestedFixAction.NONE -> ""
 }
+
+@Composable
+private fun HomeUptimeTimer(uptimeSeconds: Long) {
+    val look = LocalGlassLook.current
+    Row(
+        modifier = Modifier
+            .padding(top = 8.dp)
+            .testTag("home_uptime_timer"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = GlassIcons.Timer,
+            contentDescription = null,
+            tint = look.textSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = fmtDigits(formatDurationHms(uptimeSeconds)),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = look.textPrimary
+        )
+    }
+}
+
+@Composable
+private fun HomeLiveTelemetryBlock(
+    statsLive: Boolean,
+    downSpeedBps: Long,
+    upSpeedBps: Long,
+    sessionDownBytes: Long,
+    sessionUpBytes: Long,
+    pingMs: Int?,
+    operatorLabel: String,
+    speedHistory: List<Pair<Long, Long>>
+) {
+    val look = LocalGlassLook.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag("home_live_telemetry_block")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            TelemetryStatColumn(
+                modifier = Modifier.weight(1f),
+                icon = GlassIcons.Down,
+                iconTint = look.accent,
+                label = stringResource(R.string.home_download_tunnel),
+                primaryValue = if (statsLive) fmtDigits(formatSpeedRate(downSpeedBps)) else "—",
+                secondaryValue = if (statsLive) fmtDigits(formatBytes(sessionDownBytes)) else ""
+            )
+            TelemetryStatColumn(
+                modifier = Modifier.weight(1f),
+                icon = GlassIcons.Gauge,
+                iconTint = look.textSecondary,
+                label = stringResource(R.string.home_ping),
+                primaryValue = pingMs?.let { fmtDigits("$it ms") } ?: "—",
+                secondaryValue = operatorLabel
+            )
+            TelemetryStatColumn(
+                modifier = Modifier.weight(1f),
+                icon = GlassIcons.Up,
+                iconTint = look.secondaryAccent,
+                label = stringResource(R.string.home_upload_tunnel),
+                primaryValue = if (statsLive) fmtDigits(formatSpeedRate(upSpeedBps)) else "—",
+                secondaryValue = if (statsLive) fmtDigits(formatBytes(sessionUpBytes)) else ""
+            )
+        }
+        if (!statsLive) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.home_traffic_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = look.textMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else if (speedHistory.size >= 2) {
+            Spacer(modifier = Modifier.height(10.dp))
+            SpeedSparkline(samples = speedHistory)
+        }
+    }
+}
+
+@Composable
+private fun TelemetryStatColumn(
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: androidx.compose.ui.graphics.Color,
+    label: String,
+    primaryValue: String,
+    secondaryValue: String
+) {
+    val look = LocalGlassLook.current
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = look.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = primaryValue,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = look.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (secondaryValue.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = secondaryValue,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = look.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

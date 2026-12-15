@@ -260,7 +260,17 @@ data class LearnedMasqueCombo(
     val masqueOverH2: Boolean,
     val ipVersion: MasqueIpVersion = MasqueIpVersion.V4,
     val consecutiveFailures: Int = 0,
-    val lastWorkedAtMs: Long = 0L
+    val lastWorkedAtMs: Long = 0L,
+    val unstableComboStats: Map<String, UnstableComboEntry> = emptyMap()
+)
+
+@Serializable
+data class UnstableComboEntry(
+    val recentDeadEventsMs: List<Long> = emptyList(),
+    val unstableUntilMs: Long = 0L,
+    val exitCountry: String = "",
+    val carrier: String = "",
+    val sni: String = ""
 )
 
 @Serializable
@@ -407,7 +417,8 @@ data class AppSettings(
     val autoHealEnabled: Boolean = true,
     val autoHealSensitivity: AutoHealSensitivity = AutoHealSensitivity.NORMAL,
     val manualOperatorOverride: OperatorId = OperatorId.AUTO,
-    val tourCompleted: Boolean = false
+    val tourCompleted: Boolean = false,
+    val xiaomiBatteryConfirmed: Boolean = false
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16
@@ -476,7 +487,11 @@ data class VpnRuntimeStatus(
     val isFirefoxSession: Boolean = false,
     val exitCountryEnforced: Boolean = false,
     val exitCountryNotice: String? = null,
-    val exitCountryRequested: String? = null
+    val exitCountryRequested: String? = null,
+    val deadTunnelRepairing: Boolean = false,
+    val unstableRouteNotice: String? = null,
+    val unstableRouteNetworkOpKey: String? = null,
+    val canRetryPreferredRoute: Boolean = false
 )
 
 @Serializable

@@ -120,7 +120,9 @@ class CoreProcessManager(
     private val ephemeralPortAllocator: (String, Set<Int>) -> Int = { host, excluded -> allocateEphemeralTcpPort(host, excluded) },
     private val elapsedMsFn: () -> Long = { SystemClock.elapsedRealtime() },
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
-    private val processStarter: ((List<String>, File, Map<String, String>) -> Process)? = null
+    private val processStarter: ((List<String>, File, Map<String, String>) -> Process)? = null,
+    private val onCoreTunnelEnded: ((String) -> Unit)? = null,
+    private val onCoreReconnected: ((String) -> Unit)? = null
 ) {
     internal data class ManagedProcess(
         val proc: Process,
@@ -362,6 +364,7 @@ class CoreProcessManager(
             val stageName = stage.adapter.id
             val readyDeferred = CompletableDeferred<Result<String?>>()
             currentReadyDeferred = readyDeferred
+            val stageReady = AtomicBoolean(false)
             val aetherValidatedSignal = AtomicBoolean(false)
             val psiphonOrTorSignal = AtomicBoolean(false)
             val aetherValidatedElapsedMs = AtomicLong(0L)
@@ -409,6 +412,7 @@ class CoreProcessManager(
             val job = scope.launch(Dispatchers.IO) {
                 var readySignaled = false
                 var fatalSignaled = false
+                var sawTunnelEnded = false
                 try {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                         var line: String?
@@ -442,6 +446,10 @@ class CoreProcessManager(
 
                             stage.adapter.extractEndpoint(line)?.let { ep ->
                                 lastDetectedEndpoint.set(ep)
+                            }
+
+                            if (!readySignaled && stageReady.get()) {
+                                readySignaled = true
                             }
 
                             if (!readySignaled) {
@@ -491,15 +499,28 @@ class CoreProcessManager(
                                     val summary = InputValidators.redactSensitiveForLog(line.trim())
                                     LogRepository.w("CoreProcess", "Detected fast watchdog signal: $summary")
                                     onFastWatchdogSignal?.invoke(summary)
+                                } else if (AetherCoreAdapter.isMasqueTunnelEndedLine(line)) {
+                                    sawTunnelEnded = true
+                                    val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                    LogRepository.w("CoreEvent", "MASQUE tunnel ended: $summary")
+                                    onCoreTunnelEnded?.invoke(summary)
+                                } else if (AetherCoreAdapter.isCoreSelfReconnectLine(line) &&
+                                    (sawTunnelEnded || line.contains("moved to this line", ignoreCase = true))
+                                ) {
+                                    sawTunnelEnded = false
+                                    val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                    LogRepository.i("CoreEvent", "Core self-reconnected: $summary")
+                                    onCoreReconnected?.invoke(summary)
                                 }
                             }
                         }
                     }
                 } catch (e: Exception) {
+                    val isReady = readySignaled || stageReady.get()
                     if (!managed.intentionalStop.get() &&
                         !shuttingDown &&
                         managed.generation == activeGeneration.get() &&
-                        !readySignaled
+                        !isReady
                     ) {
                         readyDeferred.complete(Result.failure(e))
                     }
@@ -516,7 +537,8 @@ class CoreProcessManager(
                 val isCurrentGeneration = !managed.intentionalStop.get() &&
                     !shuttingDown &&
                     managed.generation == activeGeneration.get()
-                if (!readySignaled) {
+                val isReady = readySignaled || stageReady.get()
+                if (!isReady) {
                     val errorDetail = exitCountryMismatchLine.get() ?: lastErrorLine.get()
                     val detail = errorDetail?.let { ": $it" } ?: ""
                     readyDeferred.complete(
@@ -554,12 +576,16 @@ class CoreProcessManager(
                     if (logConditionMet && isTcpPortAccepting(probeHost, effectivePlan.finalSocksPort)) {
                         if (stage.readinessStrategy == ReadinessStrategy.TOR) {
                             if (probeThroughSocks5(probeHost, effectivePlan.finalSocksPort, timeoutMs = 8_000)) {
-                                readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))
+                                if (readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))) {
+                                    stageReady.set(true)
+                                }
                                 break
                             }
                             delay(1_500L)
                         } else {
-                            readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))
+                            if (readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))) {
+                                stageReady.set(true)
+                            }
                             break
                         }
                     } else {

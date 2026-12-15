@@ -820,6 +820,13 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("no longer responds; rescanning")
     }
 
+    fun isMasqueTunnelEndedLine(line: String): Boolean =
+        line.contains("masque tunnel ended", ignoreCase = true)
+
+    fun isCoreSelfReconnectLine(line: String): Boolean =
+        line.contains("moved to this line", ignoreCase = true) ||
+            line.contains("socks5 server listening", ignoreCase = true)
+
     fun isExitCountryMismatchLine(line: String): Boolean {
         val lower = line.lowercase()
         return lower.contains("exit country mismatch") ||

@@ -747,7 +747,7 @@ class DiagnosticsEngine {
                     },
                     async {
                         runCheck(DiagnosticCheckId.DEVICE_BATTERY) {
-                            runBatteryOptimizationCheck(context, isFa)
+                            runBatteryOptimizationCheck(context, appSettings, isFa)
                         }
                     },
                     async {
@@ -943,7 +943,7 @@ class DiagnosticsEngine {
             }
             DiagnosticCheckId.DEVICE_VPN_PERMISSION -> runVpnPermissionCheck(context, appSettings, isFa)
             DiagnosticCheckId.DEVICE_NOTIFICATIONS -> runNotificationsCheck(context, isFa)
-            DiagnosticCheckId.DEVICE_BATTERY -> runBatteryOptimizationCheck(context, isFa)
+            DiagnosticCheckId.DEVICE_BATTERY -> runBatteryOptimizationCheck(context, appSettings, isFa)
             DiagnosticCheckId.DEVICE_ALWAYS_ON -> runAlwaysOnCheck(context, isFa)
             DiagnosticCheckId.TIME_SYNC -> runTimeSkewCheck(null, effectiveProxyPort, effectiveAuth, isFa)
             DiagnosticCheckId.CAPTIVE_PORTAL -> if (!vpnConnected) runCaptivePortalCheck(isFa) {} else null
@@ -1393,7 +1393,11 @@ class DiagnosticsEngine {
         )
     }
 
-    private fun runBatteryOptimizationCheck(context: Context?, isFa: Boolean): DiagnosticCheckRow {
+    private fun runBatteryOptimizationCheck(
+        context: Context?,
+        appSettings: AppSettings,
+        isFa: Boolean
+    ): DiagnosticCheckRow {
         val t0 = System.currentTimeMillis()
         val exempt = if (context != null) {
             runCatching {
@@ -1403,24 +1407,32 @@ class DiagnosticsEngine {
         } else {
             true
         }
+        val isXiaomi = app.novavpn.core.BatteryOptimizationPlanner.isXiaomiOrHyperOs()
+        val userConfirmed = isXiaomi && appSettings.xiaomiBatteryConfirmed
+        val effectivelyOk = exempt || userConfirmed
         return DiagnosticCheckRow(
             id = DiagnosticCheckId.DEVICE_BATTERY,
             title = checkTitle(DiagnosticCheckId.DEVICE_BATTERY, isFa),
-            status = if (exempt) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.WARNING,
-            summary = if (exempt) {
-                if (isFa) "برنامه از محدودیت باتری معاف است" else "Exempt from battery optimization"
-            } else {
-                if (isFa) "بهینه‌سازی باتری فعال است (خطر قطع در پس‌زمینه)" else "Battery optimization active (may kill VPN in background)"
+            status = if (effectivelyOk) DiagnosticCheckStatus.OK else DiagnosticCheckStatus.WARNING,
+            summary = when {
+                exempt -> if (isFa) "برنامه از محدودیت باتری معاف است" else "Exempt from battery optimization"
+                userConfirmed -> if (isFa) "تنظیمات باتری شیائومی/HyperOS توسط شما تأیید شد" else "Xiaomi/HyperOS battery steps confirmed by user"
+                isXiaomi -> if (isFa) "وضعیت در شیائومی/HyperOS نامشخص است؛ راهنمای دستی را بررسی کنید" else "Battery exemption status cannot be auto-verified on Xiaomi/HyperOS"
+                else -> if (isFa) "بهینه‌سازی باتری فعال است (خطر قطع در پس‌زمینه)" else "Battery optimization active (may kill VPN in background)"
             },
-            explanation = if (exempt) "" else {
-                if (isFa) "سیستم ممکن است هسته VPN را هنگام قفل صفحه متوقف کند." else "Android Doze may suspend background tunnel sockets while the screen is off."
+            explanation = when {
+                effectivelyOk -> ""
+                isXiaomi -> if (isFa) "شیائومی/HyperOS وضعیت معافیت را به‌درستی گزارش نمی‌کند و نیازمند تنظیم دستی Autostart و باتری است." else "Xiaomi/HyperOS does not reliably report standard Android battery exemption and needs Autostart + Unrestricted battery."
+                else -> if (isFa) "سیستم ممکن است هسته VPN را هنگام قفل صفحه متوقف کند." else "Android Doze may suspend background tunnel sockets while the screen is off."
             },
-            suggestedFix = if (exempt) null else {
-                if (isFa) "درخواست مستقیم معافیت باتری را بزنید." else "Grant direct battery optimization exemption."
+            suggestedFix = when {
+                effectivelyOk -> null
+                isXiaomi -> if (isFa) "در تنظیمات راهنمای ۴ مرحله‌ای شیائومی را انجام داده و «انجام دادم» را بزنید." else "Complete the Xiaomi/HyperOS step-by-step battery guide in Settings and tap I've done this."
+                else -> if (isFa) "درخواست مستقیم معافیت باتری را بزنید." else "Grant direct battery optimization exemption."
             },
             durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
             group = DiagnosticGroup.DEVICE,
-            fixAction = if (exempt) DiagnosticFixAction.NONE else DiagnosticFixAction.REQUEST_BATTERY_EXEMPT
+            fixAction = if (effectivelyOk) DiagnosticFixAction.NONE else DiagnosticFixAction.REQUEST_BATTERY_EXEMPT
         )
     }
 
@@ -1431,7 +1443,7 @@ class DiagnosticsEngine {
     ): List<DiagnosticCheckRow> = listOf(
         runVpnPermissionCheck(context, appSettings, isFa),
         runNotificationsCheck(context, isFa),
-        runBatteryOptimizationCheck(context, isFa),
+        runBatteryOptimizationCheck(context, appSettings, isFa),
         runAlwaysOnCheck(context, isFa)
     )
 

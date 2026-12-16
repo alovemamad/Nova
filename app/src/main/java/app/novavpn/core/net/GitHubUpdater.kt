@@ -247,7 +247,7 @@ object GitHubUpdater {
 
         if (groups.isEmpty()) return null
         if (groups.size == 1) {
-            return groups.first().second.joinToString("\n")
+            return groups.firstOrNull()?.second?.joinToString("\n")
         }
         return groups.joinToString("\n\n") { (ver, lines) ->
             "v$ver\n" + lines.joinToString("\n")
@@ -419,7 +419,7 @@ object GitHubUpdater {
             notes.lines().firstOrNull { line ->
                 line.contains(assetName, ignoreCase = true) && shaRegex.containsMatchIn(line)
             }?.let { line ->
-                return shaRegex.find(line)?.groupValues?.get(1)?.lowercase(Locale.US)
+                return shaRegex.find(line)?.groupValues?.getOrNull(1)?.lowercase(Locale.US)
             }
         }
         return null

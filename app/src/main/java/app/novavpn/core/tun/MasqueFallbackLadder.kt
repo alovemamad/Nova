@@ -517,6 +517,30 @@ object LearnedComboPolicy {
         return existing + (networkOperatorKey to nextCombo)
     }
 
+    fun clearH3Blocked(
+        existing: Map<String, LearnedMasqueCombo>,
+        networkOperatorKey: String
+    ): Map<String, LearnedMasqueCombo> {
+        if (networkOperatorKey.isBlank()) return existing
+        val current = existing[networkOperatorKey] ?: return existing
+        return if (current.masqueOverH2 || current.lastWorkedAtMs <= 0L) {
+            if (current.unstableComboStats.isEmpty()) {
+                existing - networkOperatorKey
+            } else {
+                existing + (
+                    networkOperatorKey to current.copy(
+                        masqueOverH2 = false,
+                        h3BlockedUntilMs = 0L,
+                        consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
+                        lastWorkedAtMs = 0L
+                    )
+                )
+            }
+        } else {
+            existing + (networkOperatorKey to current.copy(h3BlockedUntilMs = 0L))
+        }
+    }
+
     fun unstableComboKey(
         networkOperatorKey: String,
         carrier: String,

@@ -73,7 +73,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.net.CarrierChoice
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.NetworkProfile
+import app.novavpn.core.net.NetworkProfiler
 import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.core.tun.TunEngineManager
 import app.novavpn.core.tun.displayLabel
@@ -131,6 +134,9 @@ fun StatsScreen(
     dailyUsage: List<DataUsageDay>,
     sessions: List<SessionRecord>,
     diagnosticReport: DiagnosticReport,
+    networkProfile: NetworkProfile? = null,
+    networkProfileRunning: Boolean = false,
+    hasExitCountrySelected: Boolean = false,
     openDiagnosticsTabNonce: Int = 0,
     domainTestResult: DomainTestResult? = null,
     domainTestRunning: Boolean = false,
@@ -142,6 +148,9 @@ fun StatsScreen(
     aetherRuleLimitExceeded: Boolean = false,
     undoAvailable: Boolean = false,
     onRunDiagnostics: () -> Unit,
+    onRunAutoNetworkProfile: () -> Unit = {},
+    onBuildNetworkProfileReport: (NetworkProfile) -> String = { p -> NetworkProfiler.formatPlainTextReport(p) },
+    onRetryH3AfterProfile: () -> Unit = {},
     onRerunFailedDiagnostics: () -> Unit = {},
     onCancelDiagnostics: () -> Unit = {},
     onRunDomainTest: (String) -> Unit = {},
@@ -410,6 +419,17 @@ fun StatsScreen(
                                             onClick = onRunDiagnostics,
                                             modifier = Modifier.testTag("run_diagnostics_button")
                                         )
+                                        GlassCapsuleButton(
+                                            text = if (networkProfileRunning) {
+                                                stringResource(R.string.stats_diag_auto_network_running)
+                                            } else {
+                                                stringResource(R.string.stats_diag_auto_network_btn)
+                                            },
+                                            icon = GlassIcons.Bolt,
+                                            enabled = !networkProfileRunning,
+                                            onClick = onRunAutoNetworkProfile,
+                                            modifier = Modifier.testTag("run_auto_network_profile_button")
+                                        )
                                         if (diagnosticReport.hasFailedChecks && diagnosticReport.checks.isNotEmpty()) {
                                             GlassCapsuleButton(
                                                 text = stringResource(R.string.stats_diag_rerun_failed),
@@ -467,8 +487,8 @@ fun StatsScreen(
                                 val effectiveEngineBase = if (activeTunEngine != TunEngineType.NONE) {
                                     activeTunEngine.displayLabel()
                                 } else {
-                                    TunEngineManager.resolveEngineTypes(tunEnginePreference, singBoxAvailable)
-                                        .first()
+                                    (TunEngineManager.resolveEngineTypes(tunEnginePreference, singBoxAvailable)
+                                        .firstOrNull() ?: TunEngineType.HEV_SOCKS5_TUNNEL)
                                         .displayLabel()
                                 }
                                 val libboxVer = remember(singBoxAvailable) { SingBoxTunEngine.libboxVersion() }
@@ -494,6 +514,27 @@ fun StatsScreen(
                                     modifier = Modifier.testTag("stats_tun_engine_row")
                                 )
                             }
+                        }
+                    }
+
+                    // 1a. Auto Network Profile Card
+                    if (networkProfileRunning || networkProfile != null) {
+                        item(key = "diag_auto_network_profile") {
+                            AutoNetworkProfileCard(
+                                profile = networkProfile,
+                                running = networkProfileRunning,
+                                hasExitCountrySelected = hasExitCountrySelected,
+                                onCopyReport = { prof ->
+                                    val reportText = onBuildNetworkProfileReport(prof)
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Nova Network Profile", reportText))
+                                    onPostMessage(context.getString(R.string.stats_diag_auto_network_report_copied))
+                                },
+                                onRetryH3 = onRetryH3AfterProfile,
+                                modifier = Modifier
+                                    .widthIn(max = contentMaxWidth)
+                                    .fillMaxWidth()
+                            )
                         }
                     }
 
@@ -1471,3 +1512,209 @@ private fun formatFetchOutcomeLabel(outcome: DomainFetchOutcome): String {
         listOfNotNull(codeName, latency, outcome.errorDetail?.take(48)).joinToString(" · ")
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AutoNetworkProfileCard(
+    profile: NetworkProfile?,
+    running: Boolean,
+    hasExitCountrySelected: Boolean,
+    onCopyReport: (NetworkProfile) -> Unit,
+    onRetryH3: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val look = LocalGlassLook.current
+    GlassCard(modifier = modifier.testTag("auto_network_profile_card")) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = GlassIcons.Bolt,
+                        contentDescription = null,
+                        tint = look.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.stats_diag_auto_network_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = look.textPrimary
+                    )
+                }
+                if (running) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = look.accent
+                    )
+                } else if (profile != null) {
+                    val plan = remember(profile, hasExitCountrySelected) {
+                        NetworkProfiler.recommendPlan(profile, hasExitCountrySelected)
+                    }
+                    GlassBadge(
+                        text = if (plan.carrier == CarrierChoice.H2) {
+                            if (plan.usePsiphon) "H2 + Psiphon" else "H2"
+                        } else {
+                            "H3"
+                        },
+                        color = if (plan.carrier == CarrierChoice.H2) look.warning else look.success
+                    )
+                }
+            }
+
+            if (running && profile == null) {
+                Text(
+                    text = stringResource(R.string.stats_diag_auto_network_running),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = look.textSecondary
+                )
+            }
+
+            if (profile != null) {
+                val plan = remember(profile, hasExitCountrySelected) {
+                    NetworkProfiler.recommendPlan(profile, hasExitCountrySelected)
+                }
+                Text(
+                    text = stringResource(R.string.stats_diag_auto_network_operator, profile.operatorKey),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                    color = look.textSecondary
+                )
+
+                GlassDivider(insetStart = 0.dp)
+
+                val udpValue = if (profile.udpOpen) {
+                    fmtDigits(stringResource(R.string.stats_diag_auto_network_udp_open, profile.udpScore))
+                } else {
+                    fmtDigits(stringResource(R.string.stats_diag_auto_network_udp_closed, profile.udpScore))
+                }
+                NetworkProfileMetricRow(
+                    label = stringResource(R.string.stats_diag_auto_network_udp),
+                    value = udpValue,
+                    valueColor = when {
+                        profile.udpScore >= 2 -> look.success
+                        profile.udpScore == 1 -> look.warning
+                        else -> look.danger
+                    }
+                )
+
+                NetworkProfileMetricRow(
+                    label = stringResource(R.string.stats_diag_auto_network_quic),
+                    value = stringResource(
+                        if (profile.quicReachable) R.string.stats_diag_auto_network_quic_ok
+                        else R.string.stats_diag_auto_network_quic_blocked
+                    ),
+                    valueColor = if (profile.quicReachable) look.success else look.danger
+                )
+
+                val h2Value = if (profile.h2Port != null) {
+                    fmtDigits(
+                        stringResource(
+                            R.string.stats_diag_auto_network_h2_ok,
+                            profile.h2Port,
+                            (profile.h2LatencyMs ?: 0L).toInt()
+                        )
+                    )
+                } else {
+                    stringResource(R.string.stats_diag_auto_network_h2_fail)
+                }
+                NetworkProfileMetricRow(
+                    label = stringResource(R.string.stats_diag_auto_network_h2),
+                    value = h2Value,
+                    valueColor = if (profile.h2Port != null) look.success else look.danger
+                )
+
+                NetworkProfileMetricRow(
+                    label = stringResource(R.string.stats_diag_auto_network_dns),
+                    value = stringResource(
+                        if (profile.dnsPoisoned) R.string.stats_diag_auto_network_dns_poisoned
+                        else R.string.stats_diag_auto_network_dns_clean
+                    ),
+                    valueColor = if (profile.dnsPoisoned) look.warning else look.success
+                )
+
+                NetworkProfileMetricRow(
+                    label = stringResource(R.string.stats_diag_auto_network_tcp443),
+                    value = stringResource(
+                        if (profile.tcp443) R.string.stats_diag_auto_network_tcp443_ok
+                        else R.string.stats_diag_auto_network_tcp443_fail
+                    ),
+                    valueColor = if (profile.tcp443) look.success else look.danger
+                )
+
+                val recTint = if (plan.carrier == CarrierChoice.H2) look.warning else look.success
+                val bannerShape = RoundedCornerShape(14.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(bannerShape)
+                        .background(recTint.copy(alpha = 0.14f), bannerShape)
+                        .border(0.8.dp, recTint.copy(alpha = 0.36f), bannerShape)
+                        .padding(12.dp)
+                        .testTag("auto_network_profile_reason")
+                ) {
+                    Text(
+                        text = plan.reasonFa,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = look.textPrimary
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.stats_diag_auto_network_copy_report),
+                        icon = GlassIcons.Copy,
+                        onClick = { onCopyReport(profile) },
+                        modifier = Modifier.testTag("auto_network_profile_copy_button")
+                    )
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.stats_diag_auto_network_retry_h3),
+                        icon = GlassIcons.Refresh,
+                        onClick = onRetryH3,
+                        modifier = Modifier.testTag("auto_network_profile_retry_h3_button")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkProfileMetricRow(
+    label: String,
+    value: String,
+    valueColor: Color
+) {
+    val look = LocalGlassLook.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = look.textSecondary
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor
+        )
+    }
+}
+

@@ -218,7 +218,7 @@ class BufferedLogStore(
         private val LIBBOX_MS_REGEX = Regex("""\[\d+ms\]""")
 
         val CRITICAL_TAGS = setOf(
-            "NetEvent", "TunnelStart", "NovaVpnService", "ConnectSummary",
+            "NetEvent", "NetProfile", "TunnelStart", "NovaVpnService", "ConnectSummary",
             "Watchdog", "AutoHeal", "Reconnect", "FirefoxStuck", "SniProbe",
             "ExitCountry", "SingBoxTraffic", "CoreProcess", "CoreAdapter",
             "TunPath", "CoreEvent"

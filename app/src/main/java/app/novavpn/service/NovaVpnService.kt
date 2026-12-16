@@ -1295,7 +1295,9 @@ class NovaVpnService : VpnService() {
                                 canRetryPreferredRoute = true
                             )
                         }
-                    }
+                    },
+                    isPhysicalLinkHealthy = { hasHealthyValidatedPhysicalNetworkNow() && !physicalLinkTracker.isCurrentlyDown },
+                    waitForValidatedOnline = { timeoutMs -> waitUntilPhysicalLinkValidated(timeoutMs) }
                 )
 
                 return when (outcome) {
@@ -2566,6 +2568,38 @@ class NovaVpnService : VpnService() {
         }
     }
 
+    private suspend fun waitUntilPhysicalLinkValidated(timeoutMs: Long = 10_000L): Boolean {
+        if (hasHealthyValidatedPhysicalNetworkNow() && !physicalLinkTracker.isCurrentlyDown) {
+            return true
+        }
+        if (coordinator.isUserStopping || coordinator.isPaused) return false
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline &&
+            !coordinator.isUserStopping &&
+            !coordinator.isPaused
+        ) {
+            if (hasHealthyValidatedPhysicalNetworkNow() && !physicalLinkTracker.isCurrentlyDown) {
+                return true
+            }
+            val remaining = (deadline - SystemClock.elapsedRealtime()).coerceIn(1L, 500L)
+            val deferred = CompletableDeferred<Unit>()
+            synchronized(offlineSignalLock) {
+                offlineWaiter = deferred
+            }
+            if (hasHealthyValidatedPhysicalNetworkNow() && !physicalLinkTracker.isCurrentlyDown) {
+                synchronized(offlineSignalLock) { offlineWaiter = null }
+                return true
+            }
+            withTimeoutOrNull(remaining) {
+                deferred.await()
+            }
+        }
+        synchronized(offlineSignalLock) {
+            offlineWaiter = null
+        }
+        return hasHealthyValidatedPhysicalNetworkNow() && !physicalLinkTracker.isCurrentlyDown
+    }
+
     private suspend fun executeFreshScanReconnect(
         useFreshScan: Boolean,
         keepTunOpen: Boolean,
@@ -2987,6 +3021,8 @@ class NovaVpnService : VpnService() {
             }
             is NetworkLinkTracker.Event.LinkRecovered -> {
                 LogRepository.i("NetEvent", "LinkRecovered(downForMs=${event.downForMs}, reason=${event.reason})")
+                val recoveredHandle = runCatching { network.networkHandle }.getOrNull()
+                runCatching { ServiceLocator.networkProfiler.onLinkRecovered(recoveredHandle, event.reason) }
                 if (activeSessionIsFirefox) {
                     if (firefoxNetObserver == null) {
                         Fx.session?.sendControl("NET 1")

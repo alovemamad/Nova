@@ -21,6 +21,8 @@ import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
+import app.novavpn.core.net.NetworkProfile
+import app.novavpn.core.net.NetworkProfiler
 import app.novavpn.core.net.OperatorDetector
 import app.novavpn.core.net.SharedHttpClient
 import app.novavpn.core.process.AetherCoreAdapter
@@ -118,6 +120,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val geoResourceRepo = ServiceLocator.geoResourceRepository
     private val firefoxSettingsRepo = ServiceLocator.firefoxSettingsRepository
     private val diagnosticsEngine = ServiceLocator.diagnosticsEngine
+    private val networkProfiler = ServiceLocator.networkProfiler
     private val vpnController = ServiceLocator.vpnController
 
     val loadedSettings: StateFlow<AppSettings?> = settingsRepo.settingsFlow
@@ -232,6 +235,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _diagnosticReport = MutableStateFlow(DiagnosticReport())
     val diagnosticReport: StateFlow<DiagnosticReport> = _diagnosticReport.asStateFlow()
 
+    val networkProfile: StateFlow<NetworkProfile?> = networkProfiler.latestProfile
+    private val _networkProfileRunning = MutableStateFlow(false)
+    val networkProfileRunning: StateFlow<Boolean> = _networkProfileRunning.asStateFlow()
+
     private val _domainTestResult = MutableStateFlow<DomainTestResult?>(null)
     val domainTestResult: StateFlow<DomainTestResult?> = _domainTestResult.asStateFlow()
 
@@ -270,6 +277,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val updateDownloadInFlight = AtomicBoolean(false)
     private val autoUpdateCheckedThisLaunch = AtomicBoolean(false)
     private var diagnosticsJob: Job? = null
+    private var networkProfileJob: Job? = null
     private var speedTestJob: Job? = null
     private var domainTestJob: Job? = null
     private var settingsReconnectDebounceJob: Job? = null
@@ -1374,6 +1382,59 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             logLines = LogRepository.lastLines(200),
             languageCode = activeLanguageCode()
         )
+    }
+
+    fun runAutoNetworkProfile() {
+        networkProfileJob?.cancel()
+        networkProfileJob = viewModelScope.launch {
+            _networkProfileRunning.value = true
+            try {
+                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+                val prof = activeProfile.value ?: settingsRepo.getActiveProfile()
+                val opKey = withContext(Dispatchers.IO) {
+                    ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+                }
+                val sni = MasqueFallbackLadder.normalizeSniToken(prof.masqueSni)
+                networkProfiler.profile(operatorKey = opKey, force = true, masqueSni = sni)
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                LogRepository.w(NetworkProfiler.LOG_TAG, "Auto diagnostics failed: ${t.message}")
+            } finally {
+                _networkProfileRunning.value = false
+            }
+        }
+    }
+
+    fun hasSelectedExitCountry(): Boolean {
+        val prof = activeProfile.value ?: return false
+        val code = app.novavpn.domain.validation.InputValidators.normalizeExitCountry(prof.exitCountryH3)
+        return MasqueFallbackLadder.isTwoLetterCountryCode(code) &&
+            app.novavpn.domain.model.ExitCountryCatalog.isCountrySupported(code, appCtx)
+    }
+
+    fun buildNetworkProfileReportText(p: NetworkProfile): String =
+        NetworkProfiler.formatPlainTextReport(p, hasCountry = hasSelectedExitCountry())
+
+    fun retryH3AfterProfile() {
+        viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            val latestOpKey = networkProfile.value?.operatorKey
+            networkProfiler.clearCache(opKey)
+            if (!latestOpKey.isNullOrBlank() && latestOpKey != opKey) {
+                networkProfiler.clearCache(latestOpKey)
+            }
+            settingsRepo.updateSettings { s ->
+                var updated = LearnedComboPolicy.clearH3Blocked(s.learnedMasqueCombos, opKey)
+                if (!latestOpKey.isNullOrBlank() && latestOpKey != opKey) {
+                    updated = LearnedComboPolicy.clearH3Blocked(updated, latestOpKey)
+                }
+                s.copy(learnedMasqueCombos = updated)
+            }
+            _uiMessage.value = appCtx.getString(R.string.stats_diag_auto_network_retry_h3_done)
+        }
     }
 
     fun dismissTvBuildHint() {

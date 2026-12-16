@@ -899,8 +899,8 @@ object AetherCoreAdapter : CoreAdapter {
             lower.contains("endpoint=") ||
             lower.contains("connected to ")
         if (!hasMarker) return null
-        return IPV4_ENDPOINT_REGEX.find(line)?.groupValues?.get(1)
-            ?: IPV6_ENDPOINT_REGEX.find(line)?.groupValues?.get(1)
+        return IPV4_ENDPOINT_REGEX.find(line)?.groupValues?.getOrNull(1)
+            ?: IPV6_ENDPOINT_REGEX.find(line)?.groupValues?.getOrNull(1)
     }
 }
 

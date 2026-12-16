@@ -1324,10 +1324,11 @@ class TunEngineManager(
                 )
                 activeEngine = engine
                 val elapsedMs = (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(0L)
-                val fellBackFromSingBox = (index > 0 && enginesToTry.first().type == TunEngineType.SING_BOX_LIBBOX) || missingLibboxFallback
-                val fellBackFromHev = index > 0 && enginesToTry.first().type == TunEngineType.HEV_SOCKS5_TUNNEL
+                val primaryEngineType = enginesToTry.firstOrNull()?.type
+                val fellBackFromSingBox = (index > 0 && primaryEngineType == TunEngineType.SING_BOX_LIBBOX) || missingLibboxFallback
+                val fellBackFromHev = index > 0 && primaryEngineType == TunEngineType.HEV_SOCKS5_TUNNEL
                 val fallbackReason = when {
-                    index > 0 -> InputValidators.redactSensitiveForLog(lastError?.message ?: "${enginesToTry.first().type.shortTag()} start failed")
+                    index > 0 -> InputValidators.redactSensitiveForLog(lastError?.message ?: "${(primaryEngineType ?: TunEngineType.HEV_SOCKS5_TUNNEL).shortTag()} start failed")
                     missingLibboxFallback -> "libbox.aar not bundled"
                     else -> null
                 }

@@ -93,7 +93,19 @@ class VpnController(
     private val firefoxSettingsRepo: FirefoxSettingsRepository? = null
 ) {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
-        LogRepository.e("VpnController", "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message}")
+        val frames = throwable.stackTrace.take(8).joinToString(" | ") { el ->
+            "${el.className.substringAfterLast('.')}.${el.methodName}:${el.lineNumber}"
+        }
+        val causeFrames = throwable.cause?.let { c ->
+            " cause=${c::class.java.simpleName}: ${c.message} @ " +
+                c.stackTrace.take(4).joinToString(" | ") { el ->
+                    "${el.className.substringAfterLast('.')}.${el.methodName}:${el.lineNumber}"
+                }
+        }.orEmpty()
+        LogRepository.e(
+            "VpnController",
+            "Uncaught coroutine error: ${throwable::class.java.simpleName}: ${throwable.message} | stack=[$frames]$causeFrames"
+        )
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private val stateMutex = Mutex()
@@ -876,7 +888,24 @@ class VpnController(
                 hasGlobalIpv6 = hasGlobalIpv6,
                 isAutomaticRestart = isAutomaticRestart || useFreshScan,
                 firefoxSettingsOverride = fxSettingsOverride,
-                onExitCountryFallbackNotice = { notice -> emitUserNotice(notice) }
+                onExitCountryFallbackNotice = { notice -> emitUserNotice(notice) },
+                isPhysicalLinkHealthy = {
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
+                },
+                waitForValidatedOnline = { timeoutMs ->
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    if (ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)) {
+                        true
+                    } else {
+                        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+                        while (SystemClock.elapsedRealtime() < deadline && !proxyUserCancelled) {
+                            if (ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)) break
+                            delay(250L)
+                        }
+                        ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cm)
+                    }
+                }
             )
         } catch (ce: CancellationException) {
             withContext(NonCancellable) {

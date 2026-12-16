@@ -939,4 +939,27 @@
     <string name="settings_battery_xiaomi_confirmed_label">Xiaomi battery guide confirmed</string>
     <string name="onb_battery_xiaomi_unknown">Xiaomi / HyperOS: manual guide required</string>
     <string name="notice_h3_blocked_h2_psiphon">H3 is blocked on this line; exit country was applied via h2 + Psiphon.</string>
+    <string name="stats_diag_auto_network_btn">Auto Network Diagnostics</string>
+    <string name="stats_diag_auto_network_running">Profiling network…</string>
+    <string name="stats_diag_auto_network_title">Auto Network Profile</string>
+    <string name="stats_diag_auto_network_operator">Network: %1$s</string>
+    <string name="stats_diag_auto_network_udp">UDP Status</string>
+    <string name="stats_diag_auto_network_udp_open">Open (%1$d/4)</string>
+    <string name="stats_diag_auto_network_udp_closed">Blocked (%1$d/4)</string>
+    <string name="stats_diag_auto_network_quic">QUIC/H3</string>
+    <string name="stats_diag_auto_network_quic_ok">Reachable</string>
+    <string name="stats_diag_auto_network_quic_blocked">Blocked</string>
+    <string name="stats_diag_auto_network_h2">H2 (Port &amp; Latency)</string>
+    <string name="stats_diag_auto_network_h2_ok">Port %1$d · %2$dms</string>
+    <string name="stats_diag_auto_network_h2_fail">Failed</string>
+    <string name="stats_diag_auto_network_dns">System DNS</string>
+    <string name="stats_diag_auto_network_dns_clean">Clean</string>
+    <string name="stats_diag_auto_network_dns_poisoned">Poisoned</string>
+    <string name="stats_diag_auto_network_tcp443">TCP/443</string>
+    <string name="stats_diag_auto_network_tcp443_ok">Open</string>
+    <string name="stats_diag_auto_network_tcp443_fail">Blocked</string>
+    <string name="stats_diag_auto_network_copy_report">Copy report</string>
+    <string name="stats_diag_auto_network_report_copied">Network profile report copied</string>
+    <string name="stats_diag_auto_network_retry_h3">Retry H3</string>
+    <string name="stats_diag_auto_network_retry_h3_done">H3 block and network profile cache cleared</string>
 </resources>

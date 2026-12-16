@@ -238,7 +238,9 @@ class CoreProcessManager(
         cleanupOrphans: Boolean = true,
         debugConnections: Boolean = false,
         allowAutoReplacePorts: Boolean = true,
-        rebuildPlanWithPorts: ((socksPort: Int, httpPort: Int?, internalChainPort: Int?) -> Result<BuiltLaunchPlan>)? = null
+        rebuildPlanWithPorts: ((socksPort: Int, httpPort: Int?, internalChainPort: Int?) -> Result<BuiltLaunchPlan>)? = null,
+        h3NoGatewayAbortThreshold: Int = NO_GATEWAY_ABORT_THRESHOLD,
+        isPhysicalLinkHealthy: () -> Boolean = { true }
     ): CoreStartResult = mutex.withLock {
         shuttingDown = true
         stopInternal(killOrphans = cleanupOrphans)
@@ -375,6 +377,7 @@ class CoreProcessManager(
             val lastErrorLine = AtomicReference<String?>(null)
             val exitCountryMismatchLine = AtomicReference<String?>(null)
             val isH3Stage = stage.adapter == AetherCoreAdapter && stage.args.contains("--h3")
+            val effectiveAbortThreshold = h3NoGatewayAbortThreshold.coerceAtLeast(1)
             val noGatewayCount = java.util.concurrent.atomic.AtomicInteger(0)
             val effectiveDir = (effectivePlan.workDir ?: workDir()).apply { mkdirs() }
 
@@ -461,19 +464,26 @@ class CoreProcessManager(
                                     if (AetherCoreAdapter.isValidationProgressLine(line)) {
                                         noGatewayCount.set(0)
                                     } else if (AetherCoreAdapter.isNoUsableMasqueGatewayLine(line)) {
-                                        val hits = noGatewayCount.incrementAndGet()
-                                        LogRepository.w(
-                                            "CoreProcess",
-                                            "H3 MASQUE no usable gateway ($hits/$NO_GATEWAY_ABORT_THRESHOLD)"
-                                        )
-                                        if (hits >= NO_GATEWAY_ABORT_THRESHOLD) {
-                                            val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                        if (!isPhysicalLinkHealthy()) {
+                                            LogRepository.i(
+                                                "CoreProcess",
+                                                "Ignoring 'no usable MASQUE gateway found' while physical link is down/unvalidated"
+                                            )
+                                        } else {
+                                            val hits = noGatewayCount.incrementAndGet()
                                             LogRepository.w(
                                                 "CoreProcess",
-                                                "Aborting fruitless H3 attempt after $hits consecutive 'no usable MASQUE gateway found' lines"
+                                                "H3 MASQUE no usable gateway ($hits/$effectiveAbortThreshold)"
                                             )
-                                            readyDeferred.complete(Result.failure(H3NoUsableGatewayException(summary)))
-                                            break
+                                            if (hits >= effectiveAbortThreshold) {
+                                                val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                                LogRepository.w(
+                                                    "CoreProcess",
+                                                    "Aborting fruitless H3 attempt after $hits consecutive 'no usable MASQUE gateway found' lines"
+                                                )
+                                                readyDeferred.complete(Result.failure(H3NoUsableGatewayException(summary)))
+                                                break
+                                            }
                                         }
                                     }
                                 }

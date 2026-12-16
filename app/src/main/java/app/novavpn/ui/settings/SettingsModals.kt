@@ -416,7 +416,7 @@ fun LogsViewerDialog(
             } else {
                 items(logs.takeLast(120)) { entry ->
                     Text(
-                        text = "[${entry.level.name.first()}] ${entry.tag}: ${entry.message}",
+                        text = "[${entry.level.name.firstOrNull() ?: 'I'}] ${entry.tag}: ${entry.message}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                         color = look.textPrimary,
                         modifier = Modifier

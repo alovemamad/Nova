@@ -120,7 +120,7 @@ object SmartAutoScorer {
             list += SmartAutoCandidate(
                 route = RouteChain.AETHER_PSIPHON,
                 protocol = AetherProtocol.WARP_IN_MASQUE,
-                masqueOverH2 = if (hasTwoLetterExit) true else profile.masqueOverH2,
+                masqueOverH2 = if (hasTwoLetterExit || isH3Blocked) true else profile.masqueOverH2,
                 tlsFragment = profile.tlsFragment
             )
             // 5. Psiphon only

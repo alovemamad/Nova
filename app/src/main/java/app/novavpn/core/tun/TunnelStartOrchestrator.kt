@@ -6,8 +6,10 @@ import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.firefox.FirefoxCore
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.firefox.FxUsage
+import app.novavpn.core.net.CarrierChoice
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.NetworkProfiler
 import app.novavpn.core.net.OperatorConfigCatalog
 import app.novavpn.core.net.OperatorDetector
 import app.novavpn.core.process.AetherCommandBuilder
@@ -35,12 +37,14 @@ import app.novavpn.domain.model.ExitCountryCatalog
 import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.domain.validation.InputValidators
 import com.example.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.SecureRandom
 import java.util.Locale
@@ -96,7 +100,8 @@ class TunnelStartOrchestrator(
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
     private val randomPortProvider: (Set<Int>) -> Int = { excluded -> allocateRandomLocalPort(excluded) },
     private val context: Context? = null,
-    private val firefoxSettingsRepo: FirefoxSettingsRepository? = null
+    private val firefoxSettingsRepo: FirefoxSettingsRepository? = null,
+    private val networkProfiler: NetworkProfiler? = null
 ) {
     private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
@@ -214,7 +219,9 @@ class TunnelStartOrchestrator(
         initialAttemptSpec: MasqueAttemptSpec? = null,
         firefoxSettingsOverride: FirefoxSettings? = null,
         onExitCountryFallbackNotice: ((String) -> Unit)? = null,
-        onUnstableRouteFallback: ((exitCountry: String, networkOpKey: String) -> Unit)? = null
+        onUnstableRouteFallback: ((exitCountry: String, networkOpKey: String) -> Unit)? = null,
+        isPhysicalLinkHealthy: () -> Boolean = isNetworkOnline,
+        waitForValidatedOnline: (suspend (Long) -> Boolean)? = null
     ): CoreProbeOutcome {
         val startOverallMs = elapsedMsProvider()
         val isFirefoxSession = RouteChain.isFirefoxRoute(profile.routeChain) || firefoxSettingsOverride != null
@@ -229,9 +236,83 @@ class TunnelStartOrchestrator(
             profile
         }
 
+        var effectiveSettings = settings
+        var preProfileH3NotViable = false
+        val shouldPreProfile = networkProfiler != null &&
+            !isFirefoxSession &&
+            effectiveProfile.routeChain != RouteChain.AETHER_FIREFOX &&
+            (effectiveProfile.routeChain == RouteChain.SMART_AUTO ||
+                MasqueFallbackLadder.supportsCarrierAlternation(
+                    effectiveProfile.routeChain,
+                    effectiveProfile.aetherProtocol
+                ))
+
+        if (shouldPreProfile) {
+            val linkHealthy = if (isPhysicalLinkHealthy()) {
+                true
+            } else {
+                waitForValidatedOnline?.invoke(PRE_PROFILE_LINK_WAIT_MS) ?: isPhysicalLinkHealthy()
+            }
+            if (linkHealthy && !isCancelled()) {
+                val sniForProbe = MasqueFallbackLadder.normalizeSniToken(effectiveProfile.masqueSni)
+                val prof = try {
+                    withTimeoutOrNull(PRE_PROFILE_TIMEOUT_MS) {
+                        networkProfiler.profile(
+                            operatorKey = networkOperatorKey,
+                            force = false,
+                            masqueSni = sniForProbe
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    LogRepository.w(NetworkProfiler.LOG_TAG, "pre-connect profile failed: ${t.message}")
+                    null
+                }
+                if (prof != null) {
+                    val cleanExit = InputValidators.normalizeExitCountry(effectiveProfile.exitCountryH3)
+                    val hasSupportedCountry = MasqueFallbackLadder.isTwoLetterCountryCode(cleanExit) &&
+                        (context == null || ExitCountryCatalog.isCountrySupported(cleanExit, context))
+                    val plan = networkProfiler.recommend(prof, hasCountry = hasSupportedCountry)
+                    if (plan.carrier == CarrierChoice.H2) {
+                        preProfileH3NotViable = true
+                        val nowBlockMs = nowMsProvider()
+                        var updatedBlockedMap = effectiveSettings.learnedMasqueCombos
+                        runCatching {
+                            settingsRepo.updateSettings { s ->
+                                updatedBlockedMap = LearnedComboPolicy.markH3Blocked(
+                                    existing = s.learnedMasqueCombos,
+                                    networkOperatorKey = networkOperatorKey,
+                                    nowMs = nowBlockMs
+                                )
+                                s.copy(learnedMasqueCombos = updatedBlockedMap)
+                            }
+                        }
+                        effectiveSettings = effectiveSettings.copy(learnedMasqueCombos = updatedBlockedMap)
+                        LogRepository.i(
+                            NetworkProfiler.LOG_TAG,
+                            "plan skipped h3 (saved ~45s) on $networkOperatorKey"
+                        )
+                    }
+                }
+            } else if (!linkHealthy) {
+                LogRepository.i(NetworkProfiler.LOG_TAG, "skipped pre-profile while link down/unvalidated")
+            }
+        }
+
+        val learnedForOp = effectiveSettings.learnedMasqueCombos[networkOperatorKey]
+        val hasLearnedH3Success = learnedForOp != null &&
+            !learnedForOp.masqueOverH2 &&
+            learnedForOp.lastWorkedAtMs > 0L
+        val h3AbortThreshold = if (preProfileH3NotViable || !hasLearnedH3Success) {
+            1
+        } else {
+            CoreProcessManager.NO_GATEWAY_ABORT_THRESHOLD
+        }
+
         val compiledGeo = geoRepo?.compileRulesForProfile(
             profile = effectiveProfile,
-            settings = settings,
+            settings = effectiveSettings,
             effectiveRoute = effectiveProfile.routeChain,
             connectInProgress = true
         ) ?: GeoDatParser.CompiledProfileGeoRules()
@@ -246,15 +327,17 @@ class TunnelStartOrchestrator(
         if (effectiveProfile.routeChain == RouteChain.SMART_AUTO) {
             val backend = createRealSmartAutoBackend(
                 coreManager = coreManager,
-                settings = settings,
+                settings = effectiveSettings,
                 compiledGeo = compiledGeo,
                 isAutomaticRestart = isAutomaticRestart,
                 usedAttemptPorts = usedAttemptPorts,
-                isCancelled = isCancelled
+                isCancelled = isCancelled,
+                h3NoGatewayAbortThreshold = h3AbortThreshold,
+                isPhysicalLinkHealthy = isPhysicalLinkHealthy
             )
             return executeSmartAuto(
                 backend = backend,
-                settings = settings,
+                settings = effectiveSettings,
                 profile = effectiveProfile,
                 networkKey = networkKey,
                 useFreshScan = useFreshScan,
@@ -443,11 +526,13 @@ class TunnelStartOrchestrator(
                         plan = plan,
                         bindHost = if (isAetherFirefox) "127.0.0.1" else bindHost,
                         cleanupOrphans = true,
-                        debugConnections = settings.debugConnections,
+                        debugConnections = effectiveSettings.debugConnections,
                         allowAutoReplacePorts = if (isAetherFirefox) true else portAlloc.allowAutoReplacePorts,
                         rebuildPlanWithPorts = { newSocks, newHttp, newInternal ->
                             buildForPorts(newSocks, newHttp, newInternal)
-                        }
+                        },
+                        h3NoGatewayAbortThreshold = h3AbortThreshold,
+                        isPhysicalLinkHealthy = isPhysicalLinkHealthy
                     )
                 ) {
                     is CoreStartResult.Ready -> {
@@ -546,7 +631,7 @@ class TunnelStartOrchestrator(
             waitForOnline = waitForOnline,
             isCancelled = isCancelled,
             onProbeProgress = onProbeProgress,
-            settings = settings,
+            settings = effectiveSettings,
             networkOperatorKey = networkOperatorKey,
             hasGlobalIpv6 = hasGlobalIpv6,
             isAutomaticRestart = isAutomaticRestart,
@@ -1081,7 +1166,9 @@ class TunnelStartOrchestrator(
         compiledGeo: GeoDatParser.CompiledProfileGeoRules,
         isAutomaticRestart: Boolean,
         usedAttemptPorts: MutableSet<Int>,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        h3NoGatewayAbortThreshold: Int = CoreProcessManager.NO_GATEWAY_ABORT_THRESHOLD,
+        isPhysicalLinkHealthy: () -> Boolean = { true }
     ): SmartAutoBackend {
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
         val nonVpnDns = coreManager.nonVpnDnsServers()
@@ -1175,7 +1262,9 @@ class TunnelStartOrchestrator(
                         allowAutoReplacePorts = portAlloc.allowAutoReplacePorts,
                         rebuildPlanWithPorts = { newSocks, newHttp, newInternal ->
                             buildForPorts(newSocks, newHttp, newInternal)
-                        }
+                        },
+                        h3NoGatewayAbortThreshold = h3NoGatewayAbortThreshold,
+                        isPhysicalLinkHealthy = isPhysicalLinkHealthy
                     )
                 ) {
                     is CoreStartResult.Ready -> {
@@ -2101,6 +2190,8 @@ class TunnelStartOrchestrator(
         const val RETRY_PAUSE_MS = 1_000L
         const val KEEP_TRYING_WAIT_MS = 20_000L
         const val SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS = 90_000L
+        const val PRE_PROFILE_LINK_WAIT_MS = 10_000L
+        const val PRE_PROFILE_TIMEOUT_MS = 4_000L
         private val portRng = SecureRandom()
 
         fun allocateRandomLocalPort(excluded: Set<Int> = emptySet()): Int {

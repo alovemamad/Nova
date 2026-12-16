@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.NetworkProfiler
 import app.novavpn.core.tun.TunnelStartOrchestrator
 import app.novavpn.data.log.LogRepository
 import app.novavpn.data.store.FirefoxSettingsRepository
@@ -133,6 +134,8 @@ object ServiceLocator {
         private set
     lateinit var diagnosticsEngine: DiagnosticsEngine
         private set
+    lateinit var networkProfiler: NetworkProfiler
+        private set
     lateinit var tunnelOrchestrator: TunnelStartOrchestrator
         private set
     lateinit var vpnController: VpnController
@@ -152,7 +155,15 @@ object ServiceLocator {
             statsRepository = StatsRepository(appCtx)
             geoResourceRepository = GeoResourceRepository(appCtx)
             diagnosticsEngine = DiagnosticsEngine()
-            tunnelOrchestrator = TunnelStartOrchestrator(settingsRepository, diagnosticsEngine, geoResourceRepository, context = appCtx, firefoxSettingsRepo = firefoxSettingsRepository)
+            networkProfiler = NetworkProfiler(appCtx)
+            tunnelOrchestrator = TunnelStartOrchestrator(
+                settingsRepository,
+                diagnosticsEngine,
+                geoResourceRepository,
+                context = appCtx,
+                firefoxSettingsRepo = firefoxSettingsRepository,
+                networkProfiler = networkProfiler
+            )
             vpnController = VpnController(
                 appCtx,
                 settingsRepository,

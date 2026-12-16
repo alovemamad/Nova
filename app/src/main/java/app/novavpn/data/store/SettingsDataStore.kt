@@ -314,7 +314,7 @@ object SettingsMigrator {
             val restoredActive = when {
                 hints.baseProfileId != null && hints.baseProfileId in survivingIds -> hints.baseProfileId
                 VpnProfile.PRESET_AETHER_ID in survivingIds -> VpnProfile.PRESET_AETHER_ID
-                else -> profiles.first().id
+                else -> profiles.firstOrNull()?.id ?: VpnProfile.PRESET_AETHER_ID
             }
             settings = settings.copy(activeProfileId = restoredActive)
         }
@@ -651,7 +651,9 @@ class SettingsRepository(
         runStartupMigrationsIfNeeded()
         val settings = settingsFlow.first()
         val profiles = profilesFlow.first()
-        return profiles.firstOrNull { it.id == settings.activeProfileId } ?: profiles.first()
+        return profiles.firstOrNull { it.id == settings.activeProfileId }
+            ?: profiles.firstOrNull()
+            ?: SettingsMigrator.defaultProfiles().first()
     }
 
     suspend fun ensurePerInstallRandomPorts() {
@@ -778,7 +780,7 @@ class SettingsRepository(
                 prefs[Keys.PROFILES_JSON] = json.encodeToString(list)
                 val currentSettings = result.settings
                 val updatedSettings = if (currentSettings.activeProfileId == id) {
-                    currentSettings.copy(activeProfileId = list.first().id)
+                    currentSettings.copy(activeProfileId = list.firstOrNull()?.id ?: VpnProfile.PRESET_AETHER_ID)
                 } else {
                     currentSettings
                 }
@@ -816,7 +818,7 @@ class SettingsRepository(
                 val activeId = if (validProfiles.any { it.id == payload.settings.activeProfileId }) {
                     payload.settings.activeProfileId
                 } else {
-                    validProfiles.first().id
+                    validProfiles.firstOrNull()?.id ?: VpnProfile.PRESET_AETHER_ID
                 }
                 val cleanGlass = if (payload.settings.glass.wallpaperImage.isNotBlank() &&
                     !WallpaperCatalog.isValidUserWallpaperId(payload.settings.glass.wallpaperImage)

@@ -68,6 +68,6 @@ object ExitCountryCatalog {
         for (p in popular) {
             if (p in supported) return p
         }
-        return supported.first()
+        return supported.firstOrNull() ?: "DE"
     }
 }

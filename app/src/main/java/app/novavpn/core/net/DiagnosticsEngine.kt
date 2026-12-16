@@ -1093,7 +1093,8 @@ class DiagnosticsEngine {
             runtimeStatus.activeTunEngine.displayLabel()
         } else {
             val singBox = SingBoxTunEngine.isAvailable()
-            TunEngineManager.resolveEngineTypes(appSettings.tunEnginePreference, singBox).first().displayLabel()
+            (TunEngineManager.resolveEngineTypes(appSettings.tunEnginePreference, singBox).firstOrNull()
+                ?: TunEngineType.HEV_SOCKS5_TUNNEL).displayLabel()
         }
         val libboxVer = SingBoxTunEngine.libboxVersion()
         val availabilityErr = SingBoxTunEngine.lastAvailabilityError?.takeIf { it.isNotBlank() }
@@ -3093,11 +3094,11 @@ class DiagnosticsEngine {
             var masked = InputValidators.redactSensitiveForLog(raw)
             masked = PEM_KEY_REGEX.replace(masked, "[REDACTED_PRIVATE_KEY]")
             masked = SECRET_KV_REGEX.replace(masked) { m ->
-                "${m.groupValues[1]}${m.groupValues[2]}[REDACTED]"
+                "${m.groupValues.getOrNull(1).orEmpty()}${m.groupValues.getOrNull(2).orEmpty()}[REDACTED]"
             }
             masked = masked.replace(Regex("""(?i)(Authorization\s*:\s*\S+\s+)\S+"""), "$1[REDACTED]")
             masked = CANDIDATE_IPV6_TOKEN_REGEX.replace(masked) { m ->
-                val full = m.groupValues[1]
+                val full = m.groupValues.getOrNull(1) ?: return@replace m.value
                 val bracketed = full.startsWith("[") && full.endsWith("]")
                 val inner = if (bracketed) full.substring(1, full.length - 1) else full
                 if (!isStrictIpv6Literal(inner) || inner == "::1" || inner == "::") {

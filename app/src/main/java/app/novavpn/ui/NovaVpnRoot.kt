@@ -1006,5 +1006,4 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                 }
             }
         }
-    }
 }

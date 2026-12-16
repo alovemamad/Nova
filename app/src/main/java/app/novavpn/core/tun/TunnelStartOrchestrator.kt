@@ -31,6 +31,7 @@ import app.novavpn.domain.model.SmartAutoRouteScore
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.model.ExitCountryCatalog
 import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.domain.validation.InputValidators
 import com.example.R
@@ -65,7 +66,8 @@ sealed class CoreProbeOutcome {
         val validationMs: Long = 0L,
         val winnerLabel: String = winningCandidate,
         val sessionProfile: VpnProfile? = null,
-        val sessionAttemptSpec: MasqueAttemptSpec? = null
+        val sessionAttemptSpec: MasqueAttemptSpec? = null,
+        val h3BlockedAppliedViaPsiphon: Boolean = false
     ) : CoreProbeOutcome()
 
     data class Failure(
@@ -121,7 +123,8 @@ class TunnelStartOrchestrator(
             val candidate: SmartAutoCandidate,
             val reason: String,
             val dropReason: DropReason = DropReason.CORE_EXITED,
-            val suggestedFix: SuggestedFixAction = SuggestedFixAction.RUN_DIAGNOSTICS
+            val suggestedFix: SuggestedFixAction = SuggestedFixAction.RUN_DIAGNOSTICS,
+            val isH3NoGateway: Boolean = false
         ) : SmartCandidateResult()
     }
 
@@ -504,6 +507,12 @@ class TunnelStartOrchestrator(
                         reason = res.reason,
                         dropReason = DropReason.CONNECT_TIMEOUT
                     )
+                    is CoreStartResult.H3NoGateway -> SmartCandidateResult.Failed(
+                        candidate = candidate,
+                        reason = res.reason,
+                        dropReason = DropReason.CONNECT_TIMEOUT,
+                        isH3NoGateway = true
+                    )
                     is CoreStartResult.Failed -> SmartCandidateResult.Failed(candidate, res.reason)
                 }
             }
@@ -576,6 +585,45 @@ class TunnelStartOrchestrator(
         return isMasqueFamily && !candidate.masqueOverH2
     }
 
+    private fun candidateSupportsExitCountry(
+        candidate: SmartAutoCandidate,
+        requestedExit: String
+    ): Boolean {
+        if (candidate.route == RouteChain.AETHER_PSIPHON) {
+            return MasqueFallbackLadder.isTwoLetterCountryCode(requestedExit) &&
+                ExitCountryCatalog.isCountrySupported(requestedExit, context)
+        }
+        return candidateSupportsH3Exit(candidate)
+    }
+
+    private fun sanitizeProfileForPsiphonCountry(
+        attemptProfile: VpnProfile,
+        alreadyNotifiedUnsupported: Boolean,
+        onUnsupportedNotified: () -> Unit,
+        onExitCountryFallbackNotice: ((String) -> Unit)?,
+        onProbeProgress: (String) -> Unit
+    ): VpnProfile {
+        val usesPsiphonRoute = attemptProfile.routeChain == RouteChain.AETHER_PSIPHON ||
+            attemptProfile.routeChain == RouteChain.PSIPHON_ONLY ||
+            attemptProfile.routeChain == RouteChain.PSIPHON_REVERSE ||
+            (MasqueFallbackLadder.usesMasqueLadder(attemptProfile.routeChain, attemptProfile.aetherProtocol) &&
+                attemptProfile.masqueOverH2)
+        if (!usesPsiphonRoute) return attemptProfile
+        val req = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+        if (!MasqueFallbackLadder.isTwoLetterCountryCode(req)) return attemptProfile
+        if (ExitCountryCatalog.isCountrySupported(req, context)) return attemptProfile
+        if (!alreadyNotifiedUnsupported) {
+            val suggested = ExitCountryCatalog.nearestSuggestedCountry(req, context)
+            val msg = context?.getString(R.string.exit_country_unsupported_psiphon, req, suggested)
+                ?: "کشور $req از Psiphon پشتیبانی نمی‌شود؛ نزدیک‌ترین کشور پشتیبانی‌شده ($suggested) پیشنهاد می‌شود"
+            LogRepository.w("ExitCountry", msg)
+            onExitCountryFallbackNotice?.invoke(msg)
+            onProbeProgress(msg)
+            onUnsupportedNotified()
+        }
+        return attemptProfile.copy(exitCountryH3 = "")
+    }
+
     private suspend fun handleSingleRouteSuccess(
         res: SmartCandidateResult.Success,
         attemptProfile: VpnProfile,
@@ -588,7 +636,8 @@ class TunnelStartOrchestrator(
         carrierTag: String,
         startOverallMs: Long,
         compiledGeo: GeoDatParser.CompiledProfileGeoRules,
-        fxSettings: FirefoxSettings?
+        fxSettings: FirefoxSettings?,
+        h3BlockedAppliedViaPsiphon: Boolean = false
     ): CoreProbeOutcome.Ready {
         val winningProfile = res.effectiveProfile ?: attemptProfile
         val carrierDesc = describeCarrier(res.route, winningProfile, fxSettings)
@@ -645,7 +694,8 @@ class TunnelStartOrchestrator(
             validationMs = 0L,
             winnerLabel = "${res.route.name}/$carrierDesc/$modeLabel",
             sessionProfile = winningProfile,
-            sessionAttemptSpec = step
+            sessionAttemptSpec = step,
+            h3BlockedAppliedViaPsiphon = h3BlockedAppliedViaPsiphon
         )
     }
 
@@ -675,9 +725,11 @@ class TunnelStartOrchestrator(
         var activeProfileForRun = profile
         var consecutiveExitMismatchFailures = 0
         var retriedWithoutExitCountry = false
+        var emittedUnsupportedPsiphonNotice = false
         var cycleIndex = 0
         var cycleFreshScan = useFreshScan
         var activeLearnedCombo = if (usesLadder) settings.learnedMasqueCombos[networkOperatorKey] else null
+        var h3BlockedInThisRun = usesLadder && LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())
         var lastError = "Failed to establish tunnel core"
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
@@ -738,8 +790,19 @@ class TunnelStartOrchestrator(
                     }
                 }
 
+                if (usesLadder && h3BlockedInThisRun && !step.masqueOverH2) {
+                    continue
+                }
+
                 val attemptFresh = cycleFreshScan || step.useFreshScan
-                val attemptProfile = if (usesLadder) step.applyToProfile(activeProfileForRun) else activeProfileForRun
+                val rawAttemptProfile = if (usesLadder) step.applyToProfile(activeProfileForRun) else activeProfileForRun
+                val attemptProfile = sanitizeProfileForPsiphonCountry(
+                    attemptProfile = rawAttemptProfile,
+                    alreadyNotifiedUnsupported = emittedUnsupportedPsiphonNotice,
+                    onUnsupportedNotified = { emittedUnsupportedPsiphonNotice = true },
+                    onExitCountryFallbackNotice = onExitCountryFallbackNotice,
+                    onProbeProgress = onProbeProgress
+                )
                 val carrierTag = step.carrierTag(attemptProfile.aetherProtocol, attemptProfile.routeChain)
                 val sniLabel = step.sni.ifEmpty { "default" }
                 val modeLabel = if (attemptFresh) "fresh scan" else "quick reconnect"
@@ -785,10 +848,20 @@ class TunnelStartOrchestrator(
                                 )
                             }
                         }
+                        val effectiveSuccessStep = if (attemptProfile.routeChain == RouteChain.AETHER_PSIPHON && !step.usesPsiphon) {
+                            step.copy(usesPsiphon = true)
+                        } else {
+                            step
+                        }
+                        val h3BlockedViaPsiphon = usesLadder &&
+                            (h3BlockedInThisRun || LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())) &&
+                            (effectiveSuccessStep.usesPsiphon || attemptProfile.routeChain == RouteChain.AETHER_PSIPHON) &&
+                            MasqueFallbackLadder.isTwoLetterCountryCode(attemptProfile.exitCountryH3) &&
+                            ExitCountryCatalog.isCountrySupported(attemptProfile.exitCountryH3, context)
                         return handleSingleRouteSuccess(
                             res = res,
                             attemptProfile = attemptProfile,
-                            step = step,
+                            step = effectiveSuccessStep,
                             usesLadder = usesLadder,
                             networkKey = networkKey,
                             networkOperatorKey = networkOperatorKey,
@@ -797,7 +870,8 @@ class TunnelStartOrchestrator(
                             carrierTag = carrierTag,
                             startOverallMs = startOverallMs,
                             compiledGeo = compiledGeo,
-                            fxSettings = fxSettings
+                            fxSettings = fxSettings,
+                            h3BlockedAppliedViaPsiphon = h3BlockedViaPsiphon
                         )
                     }
                     is SmartCandidateResult.MissingBinary -> {
@@ -862,6 +936,26 @@ class TunnelStartOrchestrator(
                                 }
                                 activeLearnedCombo = updatedMap[networkOperatorKey]
                             }
+                        }
+                        if (res.isH3NoGateway && usesLadder) {
+                            val nowBlockMs = nowMsProvider()
+                            h3BlockedInThisRun = true
+                            var updatedBlockedMap = settings.learnedMasqueCombos
+                            runCatching {
+                                settingsRepo.updateSettings { s ->
+                                    updatedBlockedMap = LearnedComboPolicy.markH3Blocked(
+                                        existing = s.learnedMasqueCombos,
+                                        networkOperatorKey = networkOperatorKey,
+                                        nowMs = nowBlockMs
+                                    )
+                                    s.copy(learnedMasqueCombos = updatedBlockedMap)
+                                }
+                            }
+                            activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
+                            LogRepository.w(
+                                "TunnelStart",
+                                "H3 gateway blocked on $networkOperatorKey; marked H3 blocked for 6h and advancing ladder"
+                            )
                         }
                         if (res.dropReason == DropReason.INVALID_CONFIG) {
                             return CoreProbeOutcome.Failure(lastDropReason, lastError, lastSuggestedFix)
@@ -1107,6 +1201,12 @@ class TunnelStartOrchestrator(
                         reason = res.reason,
                         dropReason = DropReason.CONNECT_TIMEOUT
                     )
+                    is CoreStartResult.H3NoGateway -> SmartCandidateResult.Failed(
+                        candidate = candidate,
+                        reason = res.reason,
+                        dropReason = DropReason.CONNECT_TIMEOUT,
+                        isH3NoGateway = true
+                    )
                     is CoreStartResult.MissingBinary -> SmartCandidateResult.MissingBinary(res.binaryName, res.expectedPath)
                     is CoreStartResult.PortConflict -> SmartCandidateResult.PortConflict(res.port)
                     is CoreStartResult.Failed -> SmartCandidateResult.Failed(candidate, res.reason)
@@ -1140,7 +1240,14 @@ class TunnelStartOrchestrator(
         val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
         val hasPsiphon = backend.hasPsiphonBinary()
         val hasTor = backend.hasTorBinary()
-        val pool = SmartAutoScorer.buildCandidatePool(profile, hasPsiphon = hasPsiphon, hasTor = hasTor)
+        var activeLearnedCombo = settings.learnedMasqueCombos[networkOperatorKey]
+        var h3BlockedInThisRun = LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMs)
+        val pool = SmartAutoScorer.buildCandidatePool(
+            profile = profile,
+            hasPsiphon = hasPsiphon,
+            hasTor = hasTor,
+            isH3Blocked = h3BlockedInThisRun
+        )
         var networkScores = settings.smartAutoScores[networkKey].orEmpty()
         val rankedRaw = SmartAutoScorer.rankCandidates(pool, networkScores, nowMs)
         val ranked = if (excludedRoutesOnFailover.isEmpty()) {
@@ -1150,7 +1257,7 @@ class TunnelStartOrchestrator(
                 rankedRaw.filter { it.route in excludedRoutesOnFailover }
         }
 
-        val learnedCombo = settings.learnedMasqueCombos[networkOperatorKey]
+        val learnedCombo = activeLearnedCombo
         val operatorId = context?.let {
             OperatorDetector.detect(it, settings.manualOperatorOverride).operatorId
         } ?: settings.manualOperatorOverride
@@ -1158,7 +1265,13 @@ class TunnelStartOrchestrator(
             operatorId = operatorId,
             userFallbackList = settings.sniFallbackList
         )
-        val primarySni = (initialAttemptSpec?.sni ?: learnedCombo?.sni ?: profile.masqueSni).trim()
+        val hasTwoLetterProfileExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.exitCountryH3)
+        val usableLearnedForSmartAuto = learnedCombo?.takeIf { lc ->
+            val h3Flagged = h3BlockedInThisRun && !lc.masqueOverH2
+            val invalidPlainH2 = hasTwoLetterProfileExit && lc.masqueOverH2 && !lc.usesPsiphon
+            !h3Flagged && !invalidPlainH2 && lc.consecutiveFailures < LearnedComboPolicy.CLEAR_AFTER_CONSECUTIVE_FAILURES
+        }
+        val primarySni = (initialAttemptSpec?.sni ?: usableLearnedForSmartAuto?.sni ?: profile.masqueSni).trim()
         val sanitizedFallback = operatorMergedSniList
             .map { it.trim() }
             .filter { it.isNotEmpty() && InputValidators.validateMasqueSni(it, allowEmpty = false).isValid }
@@ -1170,6 +1283,7 @@ class TunnelStartOrchestrator(
         var activeProfileForRun = profile
         var consecutiveExitMismatchFailures = 0
         var retriedWithoutExitCountry = false
+        var emittedUnsupportedPsiphonNotice = false
         var forceFreshAll = useFreshScan
         val alternativesTried = mutableListOf<String>()
         var lastError = "Failed to establish tunnel core"
@@ -1194,13 +1308,22 @@ class TunnelStartOrchestrator(
                 }
             }
 
-            val attemptProfile = if (activeProfileForRun.exitCountryH3.isEmpty() && attemptProfileRaw.exitCountryH3.isNotEmpty()) {
+            val baseAttemptProfile = if (activeProfileForRun.exitCountryH3.isEmpty() && attemptProfileRaw.exitCountryH3.isNotEmpty()) {
                 attemptProfileRaw.copy(exitCountryH3 = "")
             } else {
                 attemptProfileRaw
             }
+            val attemptProfile = sanitizeProfileForPsiphonCountry(
+                attemptProfile = baseAttemptProfile.copy(
+                    routeChain = if (step.usesPsiphon) RouteChain.AETHER_PSIPHON else candidate.route
+                ),
+                alreadyNotifiedUnsupported = emittedUnsupportedPsiphonNotice,
+                onUnsupportedNotified = { emittedUnsupportedPsiphonNotice = true },
+                onExitCountryFallbackNotice = onExitCountryFallbackNotice,
+                onProbeProgress = onProbeProgress
+            ).copy(routeChain = candidate.route)
             val requestedExit = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
-            val exitCountryNotApplied = requestedExit.isNotEmpty() && !candidateSupportsH3Exit(candidate)
+            val exitCountryNotApplied = requestedExit.isNotEmpty() && !candidateSupportsExitCountry(candidate, requestedExit)
             val usesExitHelper = AetherCommandBuilder.usesH3ExitCountryHelper(candidate.route, attemptProfile)
             val capBase = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS + if (usesExitHelper) AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS else 0L
             val candidateCapMs = minOf(
@@ -1268,10 +1391,20 @@ class TunnelStartOrchestrator(
                         ) {
                             onUnstableRouteFallback?.invoke(unstableExit, networkOperatorKey)
                         }
+                        val effectiveStep = if (res.route == RouteChain.AETHER_PSIPHON && !step.usesPsiphon) {
+                            step.copy(usesPsiphon = true)
+                        } else {
+                            step
+                        }
+                        val h3BlockedViaPsiphon =
+                            (h3BlockedInThisRun || LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())) &&
+                                (effectiveStep.usesPsiphon || res.route == RouteChain.AETHER_PSIPHON) &&
+                                MasqueFallbackLadder.isTwoLetterCountryCode(attemptProfile.exitCountryH3) &&
+                                ExitCountryCatalog.isCountrySupported(attemptProfile.exitCountryH3, context)
                         return finalizeSuccess(
                             result = res,
                             profile = attemptProfile,
-                            attemptSpec = step,
+                            attemptSpec = effectiveStep,
                             networkKey = networkKey,
                             networkOperatorKey = networkOperatorKey,
                             updatedNetworkScores = networkScores,
@@ -1279,7 +1412,8 @@ class TunnelStartOrchestrator(
                             smartAutoDecisionReason = why,
                             smartAutoScore = scoreVal,
                             startOverallMs = startOverallMs,
-                            winnerSource = if (useQuick) "cached" else "scan"
+                            winnerSource = if (useQuick) "cached" else "scan",
+                            h3BlockedAppliedViaPsiphon = h3BlockedViaPsiphon
                         )
                     }
                     is SmartCandidateResult.MissingBinary -> {
@@ -1321,6 +1455,27 @@ class TunnelStartOrchestrator(
                         }
                         candidateFailed = true
                         backend.stopAll(killOrphans = true)
+
+                        if (res.isH3NoGateway) {
+                            val nowBlockMs = nowMsProvider()
+                            h3BlockedInThisRun = true
+                            var updatedBlockedMap = settings.learnedMasqueCombos
+                            runCatching {
+                                settingsRepo.updateSettings { s ->
+                                    updatedBlockedMap = LearnedComboPolicy.markH3Blocked(
+                                        existing = s.learnedMasqueCombos,
+                                        networkOperatorKey = networkOperatorKey,
+                                        nowMs = nowBlockMs
+                                    )
+                                    s.copy(learnedMasqueCombos = updatedBlockedMap)
+                                }
+                            }
+                            activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
+                            LogRepository.w(
+                                "SmartAuto",
+                                "H3 gateway blocked on $networkOperatorKey; marked H3 blocked for 6h and skipping remaining H3 attempts"
+                            )
+                        }
 
                         if (isExitMismatch &&
                             !retriedWithoutExitCountry &&
@@ -1434,20 +1589,24 @@ class TunnelStartOrchestrator(
 
         while (true) {
             val primaryIpVersion = initialAttemptSpec?.ipVersion
-                ?: learnedCombo?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || hasGlobalIpv6 }
+                ?: usableLearnedForSmartAuto?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || hasGlobalIpv6 }
                 ?: MasqueFallbackLadder.baseIpVersion(activeProfileForRun)
             val requestedExitNorm = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
+            val hasRequestedCountry = MasqueFallbackLadder.isTwoLetterCountryCode(requestedExitNorm)
             val pass1Steps = ranked.map { cand ->
                 val isMasque = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol)
+                val stepUsesPsiphon = cand.route == RouteChain.AETHER_PSIPHON ||
+                    (isMasque && cand.masqueOverH2 && hasRequestedCountry && hasPsiphon)
                 val baseStep = MasqueAttemptSpec(
                     sni = if (isMasque) primarySni else activeProfileForRun.masqueSni.trim(),
                     masqueOverH2 = cand.masqueOverH2,
                     ipVersion = if (isMasque) primaryIpVersion else MasqueFallbackLadder.baseIpVersion(activeProfileForRun),
-                    useFreshScan = forceFreshAll
+                    useFreshScan = forceFreshAll,
+                    usesPsiphon = stepUsesPsiphon
                 )
                 val isH3ExitUnstable = isMasque && !cand.masqueOverH2 && requestedExitNorm.isNotEmpty() &&
                     LearnedComboPolicy.isComboUnstable(
-                        unstableStats = learnedCombo?.unstableComboStats.orEmpty(),
+                        unstableStats = activeLearnedCombo?.unstableComboStats.orEmpty(),
                         networkOperatorKey = networkOperatorKey,
                         carrier = baseStep.carrierTag(cand.protocol, cand.route),
                         sni = baseStep.sni,
@@ -1466,23 +1625,39 @@ class TunnelStartOrchestrator(
             val masqueH2Cand = ranked.firstOrNull { MasqueFallbackLadder.usesMasqueLadder(it.route, it.protocol) && it.masqueOverH2 }
             val masqueH3Cand = ranked.firstOrNull { MasqueFallbackLadder.usesMasqueLadder(it.route, it.protocol) && !it.masqueOverH2 }
             val extraLadderSteps = buildList {
-                // Alternate SNIs on H2 then H3 after primary pass fails
+                // Alternate SNIs on H2 (or H2+Psiphon when exit country is set) then H3 after primary pass fails
                 masqueH2Cand?.let { cand ->
+                    val h2UsesPsiphon = cand.route == RouteChain.AETHER_PSIPHON || (hasRequestedCountry && hasPsiphon)
                     extraFallbackSnis.forEach { sni ->
-                        val step = MasqueAttemptSpec(sni, masqueOverH2 = true, ipVersion = MasqueIpVersion.V4, useFreshScan = forceFreshAll)
+                        val step = MasqueAttemptSpec(
+                            sni = sni,
+                            masqueOverH2 = true,
+                            ipVersion = MasqueIpVersion.V4,
+                            useFreshScan = forceFreshAll,
+                            usesPsiphon = h2UsesPsiphon
+                        )
                         add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
                     }
                 }
-                masqueH3Cand?.let { cand ->
-                    extraFallbackSnis.forEach { sni ->
-                        val step = MasqueAttemptSpec(sni, masqueOverH2 = false, ipVersion = MasqueIpVersion.V4, useFreshScan = forceFreshAll)
-                        add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
+                if (!h3BlockedInThisRun) {
+                    masqueH3Cand?.let { cand ->
+                        extraFallbackSnis.forEach { sni ->
+                            val step = MasqueAttemptSpec(sni, masqueOverH2 = false, ipVersion = MasqueIpVersion.V4, useFreshScan = forceFreshAll)
+                            add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
+                        }
                     }
                 }
                 // IPv6 --dual and -6 when device has a global IPv6 address
                 if (hasGlobalIpv6 && masqueH2Cand != null) {
+                    val v6UsesPsiphon = masqueH2Cand.route == RouteChain.AETHER_PSIPHON || (hasRequestedCountry && hasPsiphon)
                     listOf(MasqueIpVersion.DUAL, MasqueIpVersion.V6).forEach { ipVer ->
-                        val step = MasqueAttemptSpec(activeProfileForRun.masqueSni.trim(), masqueOverH2 = true, ipVersion = ipVer, useFreshScan = forceFreshAll)
+                        val step = MasqueAttemptSpec(
+                            sni = activeProfileForRun.masqueSni.trim(),
+                            masqueOverH2 = true,
+                            ipVersion = ipVer,
+                            useFreshScan = forceFreshAll,
+                            usesPsiphon = v6UsesPsiphon
+                        )
                         add(Triple(masqueH2Cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = masqueH2Cand.protocol, tlsFragment = masqueH2Cand.tlsFragment)), step))
                     }
                 }
@@ -1492,6 +1667,12 @@ class TunnelStartOrchestrator(
             val totalPlanned = allAttempts.size.coerceAtLeast(1)
             for ((idx, entry) in allAttempts.withIndex()) {
                 val (cand, candProf, step) = entry
+                if (h3BlockedInThisRun &&
+                    MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
+                    !cand.masqueOverH2
+                ) {
+                    continue
+                }
                 val outcome = runCandidateAttempt(cand, candProf, step, idx + 1, totalPlanned)
                 if (outcome != null) return outcome
             }
@@ -1538,7 +1719,8 @@ class TunnelStartOrchestrator(
         smartAutoDecisionReason: String,
         smartAutoScore: Double,
         startOverallMs: Long,
-        winnerSource: String
+        winnerSource: String,
+        h3BlockedAppliedViaPsiphon: Boolean = false
     ): CoreProbeOutcome.Ready {
         val totalCorePhaseMs = (elapsedMsProvider() - startOverallMs).coerceAtLeast(0L)
         LogRepository.i("SmartAuto", smartAutoDecisionReason)
@@ -1628,7 +1810,8 @@ class TunnelStartOrchestrator(
             validationMs = 0L,
             winnerLabel = "${result.route.name}/$carrierDesc/$winnerSource",
             sessionProfile = candidateProfile,
-            sessionAttemptSpec = attemptSpec
+            sessionAttemptSpec = attemptSpec,
+            h3BlockedAppliedViaPsiphon = h3BlockedAppliedViaPsiphon
         )
     }
 

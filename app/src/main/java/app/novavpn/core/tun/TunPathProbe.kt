@@ -14,7 +14,11 @@ import app.novavpn.core.net.SharedHttpClient
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AppSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -216,6 +220,7 @@ class TunPathProbe(
     @Volatile
     private var vpnCallback: ConnectivityManager.NetworkCallback? = null
     private val activeVpnValidatedByHandle = LinkedHashMap<Long, Boolean>()
+    private val vpnValidatedFlow = MutableStateFlow(false)
 
     private val directNoProxyClient by lazy {
         SharedHttpClient.base.newBuilder()
@@ -265,6 +270,7 @@ class TunPathProbe(
             activeVpnValidatedByHandle.clear()
             tracker.reset()
         }
+        vpnValidatedFlow.value = false
     }
 
     fun resetSession() {
@@ -280,6 +286,62 @@ class TunPathProbe(
         }
     }
 
+    fun isVpnNetworkValidatedNow(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        if (cm != null) {
+            val vpnNets = cm.allNetworks.mapNotNull { net ->
+                val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    runCatching { net.networkHandle }.getOrNull()?.let { handle ->
+                        handle to caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    }
+                } else null
+            }
+            if (vpnNets.isNotEmpty()) {
+                synchronized(vpnStateLock) {
+                    activeVpnValidatedByHandle.clear()
+                    vpnNets.forEach { (h, v) -> activeVpnValidatedByHandle[h] = v }
+                    val anyValidated = activeVpnValidatedByHandle.values.any { it }
+                    vpnValidatedFlow.value = anyValidated
+                    return anyValidated
+                }
+            }
+        }
+        return synchronized(vpnStateLock) {
+            activeVpnValidatedByHandle.values.any { it }
+        }
+    }
+
+    suspend fun awaitVpnNetworkValidated(timeoutMs: Long = POST_RESTART_VALIDATED_TIMEOUT_MS): Boolean {
+        if (isVpnNetworkValidatedNow()) {
+            LogRepository.i("TunPath", "Post-restart check: VPN network already has NET_CAPABILITY_VALIDATED")
+            return true
+        }
+        val startedAt = nowElapsedMs()
+        val validated = withTimeoutOrNull(timeoutMs) {
+            while (true) {
+                if (isVpnNetworkValidatedNow() || vpnValidatedFlow.value) {
+                    return@withTimeoutOrNull true
+                }
+                withTimeoutOrNull(400L) {
+                    vpnValidatedFlow.first { it }
+                }
+                if (isVpnNetworkValidatedNow() || vpnValidatedFlow.value) {
+                    return@withTimeoutOrNull true
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            false
+        } == true
+        val elapsed = (nowElapsedMs() - startedAt).coerceAtLeast(0L)
+        if (validated) {
+            LogRepository.i("TunPath", "Post-restart check: VPN gained NET_CAPABILITY_VALIDATED in ${elapsed}ms")
+        } else {
+            LogRepository.w("TunPath", "Post-restart check: VPN failed to gain NET_CAPABILITY_VALIDATED within ${timeoutMs}ms")
+        }
+        return validated
+    }
+
     private fun updateVpnNetworkState(network: Network, present: Boolean, validated: Boolean) {
         val handle = runCatching { network.networkHandle }.getOrNull() ?: return
         val cm = context.getSystemService(ConnectivityManager::class.java)
@@ -293,6 +355,7 @@ class TunPathProbe(
             }
             val anyVpnPresent = activeVpnValidatedByHandle.isNotEmpty()
             val anyVpnValidated = activeVpnValidatedByHandle.values.any { it }
+            vpnValidatedFlow.value = anyVpnValidated
             tracker.evaluateOsSignal(
                 nowElapsedMs = now,
                 vpnNetworkPresent = anyVpnPresent,
@@ -414,5 +477,6 @@ class TunPathProbe(
 
     companion object {
         private const val DIRECT_PROBE_TIMEOUT_MS = 6_000L
+        const val POST_RESTART_VALIDATED_TIMEOUT_MS = 15_000L
     }
 }

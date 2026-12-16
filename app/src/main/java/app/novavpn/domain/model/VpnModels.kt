@@ -261,7 +261,9 @@ data class LearnedMasqueCombo(
     val ipVersion: MasqueIpVersion = MasqueIpVersion.V4,
     val consecutiveFailures: Int = 0,
     val lastWorkedAtMs: Long = 0L,
-    val unstableComboStats: Map<String, UnstableComboEntry> = emptyMap()
+    val unstableComboStats: Map<String, UnstableComboEntry> = emptyMap(),
+    val usesPsiphon: Boolean = false,
+    val h3BlockedUntilMs: Long = 0L
 )
 
 @Serializable

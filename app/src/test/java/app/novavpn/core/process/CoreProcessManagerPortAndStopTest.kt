@@ -205,4 +205,59 @@ class CoreProcessManagerPortAndStopTest {
         assertEquals(CoreStartResult.PortConflict(25001), fixedRes)
         assertTrue(manualClockMs >= CoreProcessManager.PORT_FREE_WAIT_MS)
     }
+
+    @Test
+    fun `startPlan aborts H3 stage cleanly with H3NoGateway after 2 consecutive no usable MASQUE gateway lines`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var fakeClockMs = 0L
+
+        val h3Stdout = """
+            no usable MASQUE gateway found: prober: no clean endpoint found; rescanning shortly
+            no usable MASQUE gateway found: prober: no clean endpoint found; rescanning shortly
+        """.trimIndent() + "\n"
+
+        val manager = CoreProcessManager(
+            context = ctx,
+            scope = scope,
+            onUnexpectedExit = { _, _ -> },
+            findHelperPids = { emptyList() },
+            sendSignal = { _, _ -> },
+            portFreeChecker = { _, _ -> true },
+            elapsedMsFn = { fakeClockMs },
+            delayFn = { ms -> fakeClockMs += ms },
+            processStarter = { _, _, _ -> FakeProcess(h3Stdout) }
+        )
+
+        val bin = File(tempFolder.root, "libaether.so").apply {
+            writeText("stub")
+            setExecutable(true)
+        }
+        val h3Plan = BuiltLaunchPlan(
+            effectiveRoute = RouteChain.AETHER,
+            stages = listOf(
+                LaunchStage(
+                    adapter = AetherCoreAdapter,
+                    args = listOf(bin.absolutePath, "--h3", "--bind", "127.0.0.1:25002"),
+                    preflightBinaries = listOf(bin),
+                    readinessStrategy = ReadinessStrategy.AETHER,
+                    readinessTimeoutMs = 300_000L,
+                    readinessMatcher = AetherCoreAdapter::isReadinessLine
+                )
+            ),
+            finalSocksPort = 25002,
+            finalHttpPort = null,
+            internalChainPort = null,
+            sessionAuth = null,
+            generatedConfigFiles = emptyList(),
+            workDir = tempFolder.root
+        )
+
+        val res = manager.startPlan(
+            plan = h3Plan,
+            bindHost = "127.0.0.1",
+            cleanupOrphans = false
+        )
+        assertTrue("Expected CoreStartResult.H3NoGateway but got $res", res is CoreStartResult.H3NoGateway)
+    }
 }

@@ -714,4 +714,200 @@ class TunnelStartOrchestratorTest {
             AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.PSIPHON_REVERSE, h3WithDe)
         )
     }
+
+    @Test
+    fun `executeSingleRouteRetry aborts H3 on H3NoGateway, marks 6h block, connects via H2+Psiphon, and flags notice`() = kotlinx.coroutines.runBlocking {
+        val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
+        val diag = app.novavpn.core.net.DiagnosticsEngine()
+        val nowMs = 1_750_000_000_000L
+        val orchestrator = TunnelStartOrchestrator(
+            settingsRepo = repo,
+            diagnostics = diag,
+            nowMsProvider = { nowMs },
+            delayFn = {}
+        )
+        val profile = VpnProfile(
+            id = "rightel-h3",
+            name = "Rightel H3",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = false,
+            masqueSni = "chatgpt.com",
+            exitCountryH3 = "DE"
+        )
+        val settings = AppSettings(sniFallbackList = listOf("chatgpt.com", "www.cloudflare.com"))
+        val recordedAttempts = mutableListOf<Triple<RouteChain, Boolean, String>>()
+
+        val backend = object : TunnelStartOrchestrator.SingleRouteBackend {
+            override suspend fun stopAll(killOrphans: Boolean) {}
+            override suspend fun runAttempt(useFreshScan: Boolean): TunnelStartOrchestrator.SmartCandidateResult =
+                error("Expected runAttemptWithSpec")
+
+            override suspend fun runAttemptWithSpec(
+                useFreshScan: Boolean,
+                attemptProfile: VpnProfile
+            ): TunnelStartOrchestrator.SmartCandidateResult {
+                recordedAttempts += Triple(
+                    attemptProfile.routeChain,
+                    attemptProfile.masqueOverH2,
+                    attemptProfile.exitCountryH3
+                )
+                val cand = SmartAutoCandidate(
+                    attemptProfile.routeChain,
+                    AetherProtocol.MASQUE,
+                    attemptProfile.masqueOverH2,
+                    false
+                )
+                return if (!attemptProfile.masqueOverH2) {
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                        candidate = cand,
+                        reason = "no usable MASQUE gateway found: prober: no clean endpoint found",
+                        isH3NoGateway = true
+                    )
+                } else {
+                    TunnelStartOrchestrator.SmartCandidateResult.Success(
+                        candidate = cand,
+                        route = attemptProfile.routeChain,
+                        plan = app.novavpn.core.process.BuiltLaunchPlan(
+                            effectiveRoute = attemptProfile.routeChain,
+                            stages = emptyList(),
+                            finalSocksPort = 24808,
+                            finalHttpPort = null,
+                            internalChainPort = null,
+                            sessionAuth = null,
+                            generatedConfigFiles = emptyList()
+                        ),
+                        socksPort = 24808,
+                        httpPort = null,
+                        auth = null,
+                        detectedEndpoint = "162.159.192.1:443",
+                        connectElapsedMs = 900L,
+                        pingMs = null,
+                        usedSavedEndpoint = false,
+                        usedQuickCache = false,
+                        effectiveProfile = attemptProfile
+                    )
+                }
+            }
+        }
+
+        val outcome = orchestrator.executeSingleRouteRetry(
+            backend = backend,
+            profile = profile,
+            networkKey = "mobile:rightel",
+            useFreshScan = false,
+            hadBeenConnectedOnce = false,
+            compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 1_000L,
+            isCancelled = { false },
+            onProbeProgress = {},
+            settings = settings,
+            networkOperatorKey = "mobile|rightel",
+            hasGlobalIpv6 = false
+        )
+
+        assertTrue(outcome is CoreProbeOutcome.Ready)
+        val ready = outcome as CoreProbeOutcome.Ready
+        assertEquals(RouteChain.AETHER_PSIPHON, ready.route)
+        assertTrue(ready.h3BlockedAppliedViaPsiphon)
+        assertEquals(
+            listOf(
+                Triple(RouteChain.AETHER, false, "DE"),
+                Triple(RouteChain.AETHER_PSIPHON, true, "DE")
+            ),
+            recordedAttempts
+        )
+        val stored = repo.getSettings().learnedMasqueCombos["mobile|rightel"]
+        assertTrue(stored != null && stored.h3BlockedUntilMs > nowMs && stored.usesPsiphon)
+    }
+
+    @Test
+    fun `executeSmartAuto skips plain H2 when exit country is set and emits notice on unsupported Psiphon country`() = kotlinx.coroutines.runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val repo = app.novavpn.data.store.SettingsRepository(ctx)
+        val diag = app.novavpn.core.net.DiagnosticsEngine()
+        val nowMs = 1_750_000_000_000L
+        val orchestrator = TunnelStartOrchestrator(
+            settingsRepo = repo,
+            diagnostics = diag,
+            nowMsProvider = { nowMs },
+            elapsedMsProvider = { 2_000L },
+            delayFn = {},
+            context = ctx
+        )
+        val profile = VpnProfile(
+            id = "sa-unsupported-country",
+            name = "SA ZZ",
+            routeChain = RouteChain.SMART_AUTO,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueSni = "chatgpt.com",
+            exitCountryH3 = "ZZ"
+        )
+        val notices = mutableListOf<String>()
+        val executed = mutableListOf<Pair<RouteChain, String>>()
+        val backend = object : TunnelStartOrchestrator.SmartAutoBackend {
+            override val nativeDir = tempFolder.root
+            override val workDir = tempFolder.root
+            override fun hasPsiphonBinary() = true
+            override fun hasTorBinary() = false
+            override suspend fun stopAll(killOrphans: Boolean) {}
+            override suspend fun runCandidate(
+                candidate: SmartAutoCandidate,
+                profile: VpnProfile,
+                useQuickCache: Boolean,
+                readinessTimeoutOverrideMs: Long?
+            ): TunnelStartOrchestrator.SmartCandidateResult {
+                executed += candidate.route to profile.exitCountryH3
+                return if (!candidate.masqueOverH2) {
+                    TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                        candidate = candidate,
+                        reason = "no usable MASQUE gateway found",
+                        isH3NoGateway = true
+                    )
+                } else {
+                    TunnelStartOrchestrator.SmartCandidateResult.Success(
+                        candidate = candidate,
+                        route = candidate.route,
+                        plan = app.novavpn.core.process.BuiltLaunchPlan(
+                            effectiveRoute = candidate.route,
+                            stages = emptyList(),
+                            finalSocksPort = 24808,
+                            finalHttpPort = null,
+                            internalChainPort = null,
+                            sessionAuth = null,
+                            generatedConfigFiles = emptyList()
+                        ),
+                        socksPort = 24808,
+                        httpPort = null,
+                        auth = null,
+                        detectedEndpoint = "162.159.192.1:443",
+                        connectElapsedMs = 800L,
+                        pingMs = 100,
+                        usedSavedEndpoint = false,
+                        usedQuickCache = false,
+                        effectiveProfile = profile
+                    )
+                }
+            }
+        }
+
+        val outcome = orchestrator.executeSmartAuto(
+            backend = backend,
+            settings = AppSettings(sniFallbackList = listOf("chatgpt.com")),
+            profile = profile,
+            networkKey = "mobile:rightel",
+            useFreshScan = false,
+            compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+            startOverallMs = 2_000L,
+            isCancelled = { false },
+            onProbeProgress = {},
+            networkOperatorKey = "mobile|rightel",
+            onExitCountryFallbackNotice = { notices += it }
+        )
+
+        assertTrue(outcome is CoreProbeOutcome.Ready)
+        assertEquals(RouteChain.AETHER_PSIPHON, (outcome as CoreProbeOutcome.Ready).route)
+        assertTrue(executed.any { it.first == RouteChain.AETHER_PSIPHON && it.second == "" })
+        assertTrue(notices.any { it.contains("ZZ") })
+    }
 }

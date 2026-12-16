@@ -1,0 +1,17 @@
+نقش تو: مهندس Android (Kotlin) روی Nova VPN (alovemamad/Nova، main). کار کوچک و مشخص؛ فقط توابع تغییرکرده را با نام فایل/تابع و محل دقیق بده، فایل کامل نده. به `.github/*`، Gradle، version.properties و نسخهٔ هسته‌ها دست نزن؛ فایل اضافه در ریشه نساز. رشتهٔ جدید در values و values-fa.
+
+══════ مشکل (از لاگ واقعی Rightel، `net=mobile|rightel`) ══════
+1) h3 + کشور (`--handshake-via DE`) روی Rightel **هرگز** gateway پیدا نمی‌کند: aether هر ~۳۲ ثانیه می‌نویسد `no usable MASQUE gateway found: prober: no clean endpoint found; rescanning shortly` (candidates=92، opener=stun+quic-v2) و Nova این حلقه را بی‌نهایت ادامه می‌دهد؛ کاربر ۲–۳ دقیقه منتظر می‌ماند و خودش باید قطع کند. (UDP/QUIC روی این اپراتور بسته است؛ ربطی به کشور ندارد.)
+2) وقتی کاربر دستی به h2 می‌رود، «fresh scan» با کشور **درست کار می‌کند**: `route=AETHER_PSIPHON` با `--psiphon --psiphon-bin …` و لاگ `psiphon is asked to leave from DE` و `psiphon through the tunnel exit: DE via FRA`.
+3) ولی «quick reconnect» با combo یادگرفته‌شدهٔ h2 مسیر ساده را می‌سازد: `route=AETHER`، `ExitCountry: requested=DE carrier=h2 applied=false reason=carrier=h2`، یعنی کشور بی‌صدا نادیده گرفته می‌شود.
+روی همراه اول h3 + کشور درست کار می‌کند؛ آن را خراب نکن.
+
+══════ کارها ══════
+۱) **قطع سریع h3 بی‌نتیجه**: در جمع‌کنندهٔ لاگ هسته (همان جایی که `CoreEvent` را تشخیص می‌دهیم) خط `no usable MASQUE gateway found` را بشمار. اگر در یک تلاش h3 دو بار پشت‌سرهم دیده شد (≈۷۰ ثانیه) و هنوز وصل نشده: هسته را متوقف کن و نردبان را به پلهٔ بعد ببر (بدون دخالت کاربر). برای این `networkOperatorKey` علامت «h3 بی‌gateway» را ۶ ساعت در همان ذخیره‌گاه learnedMasqueCombos / unstable (در کد جست‌وجو کن؛ اگر نبود کنار آن اضافه کن) ذخیره کن. تا وقتی علامت هست، h3 برای این شبکه امتحان نشود؛ با عوض‌شدن اپراتور/شبکه یا بعد از ۶ ساعت پاک شود.
+۲) **کشور روی h2 نباید نادیده گرفته شود**: وقتی کشور خروجی انتخاب شده و carrier=h2 است (یا h3 علامت‌خورده)، همان مسیر `AETHER_PSIPHON` (`--psiphon`) را بساز که در «fresh scan» ساخته می‌شود. تابع‌های `CoreAdapter.buildExitArgs` و `MasqueFallbackLadder.buildLadder` را بخوان و دلیل اینکه quick-reconnect مسیر ساده می‌سازد را رفع کن. combo یادگرفته‌شده باید علاوه بر carrier، نوع مسیر (psiphon=true/false) را هم نگه دارد؛ وقتی کشور تنظیم است، combo ساده‌ی h2 (بدون psiphon) را رد کن.
+۳) ترتیب نردبان وقتی کشور تنظیم است: combo یادگرفته‌شده‌ای که کشور را پشتیبانی می‌کند ← h3 (اگر علامت ندارد) ← h2+psiphon. وقتی کشور تنظیم نیست، رفتار فعلی بدون تغییر.
+۴) کشور باید در `PSIPHON_EXIT_COUNTRIES` باشد؛ اگر نبود، پیام فارسی موجود را نشان بده و بدون کشور وصل شو.
+۵) **پیام فارسی کوتاه** یک‌بار برای کاربر بعد از اتصال: «روی این خط H3 بسته است؛ کشور خروجی از مسیر h2 + Psiphon اعمال شد.»
+۶) تست واحد: شمارندهٔ «۲ بار gateway پیدا نشد → پلهٔ بعد»، انقضای ۶ ساعته/تغییر شبکه، و اینکه با کشور مسیر ساده‌ی h2 ساخته نمی‌شود.
+
+خروجی: فهرست فایل‌ها، توابع تغییرکرده با محل دقیق، NOTES، ۳ خط release notes فارسی.

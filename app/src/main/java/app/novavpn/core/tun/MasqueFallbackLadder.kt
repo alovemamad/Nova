@@ -14,15 +14,21 @@ data class MasqueAttemptSpec(
     val masqueOverH2: Boolean,
     val ipVersion: MasqueIpVersion = MasqueIpVersion.V4,
     val useFreshScan: Boolean = false,
-    val suppressExitCountryH3: Boolean = false
+    val suppressExitCountryH3: Boolean = false,
+    val usesPsiphon: Boolean = false
 ) {
     fun carrierTag(protocol: AetherProtocol, routeChain: RouteChain): String {
         if (routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE) {
             return "h2"
         }
-        return when (protocol) {
+        val base = when (protocol) {
             AetherProtocol.WIREGUARD, AetherProtocol.WARP_IN_WARP -> "wg"
             else -> if (masqueOverH2) "h2" else "h3"
+        }
+        return if ((usesPsiphon || routeChain == RouteChain.AETHER_PSIPHON) && base != "wg") {
+            "$base+psiphon"
+        } else {
+            base
         }
     }
 
@@ -30,12 +36,14 @@ data class MasqueAttemptSpec(
         val isReverse = base.routeChain == RouteChain.PSIPHON_REVERSE ||
             base.routeChain == RouteChain.TOR_REVERSE
         val effectiveH2 = if (isReverse) true else masqueOverH2
+        val effectiveRoute = if (usesPsiphon && !isReverse) RouteChain.AETHER_PSIPHON else base.routeChain
         val (ipv4, ipv6) = when (ipVersion) {
             MasqueIpVersion.V4 -> true to base.ipv6Enabled
             MasqueIpVersion.DUAL -> true to true
             MasqueIpVersion.V6 -> false to true
         }
         return base.copy(
+            routeChain = effectiveRoute,
             masqueSni = sni,
             masqueOverH2 = effectiveH2,
             ipv4Enabled = ipv4,
@@ -48,7 +56,8 @@ data class MasqueAttemptSpec(
         sni == other.sni &&
             masqueOverH2 == other.masqueOverH2 &&
             ipVersion == other.ipVersion &&
-            suppressExitCountryH3 == other.suppressExitCountryH3
+            suppressExitCountryH3 == other.suppressExitCountryH3 &&
+            usesPsiphon == other.usesPsiphon
 }
 
 object MasqueFallbackLadder {
@@ -106,6 +115,9 @@ object MasqueFallbackLadder {
      * If an active (carrier, sni, exitCountry) combo is marked unstable, demotes unstable steps
      * and inserts H3 without `--handshake-via` ahead of H2 / alternate SNIs.
      */
+    fun isTwoLetterCountryCode(exitCountry: String): Boolean =
+        InputValidators.normalizeExitCountry(exitCountry).matches(Regex("^[A-Za-z]{2}$"))
+
     fun buildSequence(
         profile: VpnProfile,
         fallbackList: List<String>,
@@ -117,9 +129,12 @@ object MasqueFallbackLadder {
     ): List<MasqueAttemptSpec> {
         val isReverse = profile.routeChain == RouteChain.PSIPHON_REVERSE ||
             profile.routeChain == RouteChain.TOR_REVERSE
+        val supportsAlternation = supportsCarrierAlternation(profile.routeChain, profile.aetherProtocol)
         val primaryH2 = if (isReverse) true else profile.masqueOverH2
         val cleanProfileSni = normalizeSniToken(profile.masqueSni)
         val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val hasCountryExit = !isReverse && supportsAlternation && isTwoLetterCountryCode(cleanExitCountry)
+        val h3Blocked = LearnedComboPolicy.isH3Blocked(learnedCombo, nowMs)
         val unstableStats = learnedCombo?.unstableComboStats.orEmpty()
 
         val sanitizedFallback = fallbackList
@@ -145,7 +160,7 @@ object MasqueFallbackLadder {
         fun isSpecUnstable(spec: MasqueAttemptSpec): Boolean {
             if (unstableStats.isEmpty()) return false
             val carrier = spec.carrierTag(profile.aetherProtocol, profile.routeChain)
-            val exitForSpec = if (spec.suppressExitCountryH3 || spec.masqueOverH2) "" else cleanExitCountry
+            val exitForSpec = if (spec.suppressExitCountryH3 || (spec.masqueOverH2 && !spec.usesPsiphon)) "" else cleanExitCountry
             return LearnedComboPolicy.isComboUnstable(
                 unstableStats = unstableStats,
                 networkOperatorKey = networkOperatorKey,
@@ -157,13 +172,25 @@ object MasqueFallbackLadder {
         }
 
         val usableLearned = learnedCombo?.takeIf { lc ->
+            val h2 = lc.masqueOverH2 || isReverse
+            val blockedByH3Flag = h3Blocked && !h2
+            val invalidPlainH2WithCountry = hasCountryExit && h2 && !lc.usesPsiphon
+            val lcCarrier = when {
+                isReverse -> "h2"
+                h2 && lc.usesPsiphon -> "h2+psiphon"
+                h2 -> "h2"
+                else -> "h3"
+            }
+            val lcExit = if (h2 && !lc.usesPsiphon) "" else cleanExitCountry
             lc.consecutiveFailures < LearnedComboPolicy.CLEAR_AFTER_CONSECUTIVE_FAILURES &&
+                !blockedByH3Flag &&
+                !invalidPlainH2WithCountry &&
                 !LearnedComboPolicy.isComboUnstable(
                     unstableStats = unstableStats,
                     networkOperatorKey = networkOperatorKey,
-                    carrier = if (lc.masqueOverH2 || isReverse) "h2" else "h3",
+                    carrier = lcCarrier,
                     sni = lc.sni,
-                    exitCountry = if (lc.masqueOverH2 || isReverse) "" else cleanExitCountry,
+                    exitCountry = lcExit,
                     nowMs = nowMs
                 )
         }
@@ -172,169 +199,220 @@ object MasqueFallbackLadder {
             sni = cleanProfileSni,
             masqueOverH2 = primaryH2,
             ipVersion = baseIpVersion(profile),
-            useFreshScan = initialFreshScan
+            useFreshScan = initialFreshScan,
+            usesPsiphon = hasCountryExit && primaryH2
         )
         val primaryExitH3Unstable = cleanExitCountry.isNotEmpty() &&
             !primaryH2 &&
-            isSpecUnstable(primarySpec)
+            isSpecUnstable(primarySpec.copy(usesPsiphon = false))
 
-        val prioritizeH3 = shouldPrioritizeH3ForExitCountry(profile)
-        if (prioritizeH3) {
-            if (primaryExitH3Unstable) {
-                // Step 1 on unstable H3+exit: try H3 without --handshake-via first
-                for (sni in sniOrder) {
-                    addUnique(
-                        MasqueAttemptSpec(
-                            sni = sni,
-                            masqueOverH2 = false,
-                            ipVersion = MasqueIpVersion.V4,
-                            useFreshScan = initialFreshScan,
-                            suppressExitCountryH3 = true
-                        )
-                    )
-                }
-            } else {
-                for (sni in sniOrder) {
-                    addUnique(
-                        MasqueAttemptSpec(
-                            sni = sni,
-                            masqueOverH2 = false,
-                            ipVersion = MasqueIpVersion.V4,
-                            useFreshScan = initialFreshScan
-                        )
-                    )
-                }
-            }
-            if (usableLearned != null && !usableLearned.masqueOverH2) {
-                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
-                val learnedSni = usableLearned.sni.trim()
-                if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
-                    addUnique(
-                        MasqueAttemptSpec(
-                            sni = learnedSni,
-                            masqueOverH2 = false,
-                            ipVersion = usableLearned.ipVersion,
-                            useFreshScan = initialFreshScan,
-                            suppressExitCountryH3 = primaryExitH3Unstable
-                        )
-                    )
-                }
-            }
-            for (sni in sniOrder) {
-                addUnique(
-                    MasqueAttemptSpec(
-                        sni = sni,
-                        masqueOverH2 = true,
-                        ipVersion = MasqueIpVersion.V4,
-                        useFreshScan = initialFreshScan
-                    )
-                )
-            }
-            if (usableLearned != null && usableLearned.masqueOverH2) {
-                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
-                val learnedSni = usableLearned.sni.trim()
-                if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
-                    addUnique(
-                        MasqueAttemptSpec(
-                            sni = learnedSni,
-                            masqueOverH2 = true,
-                            ipVersion = usableLearned.ipVersion,
-                            useFreshScan = initialFreshScan
-                        )
-                    )
-                }
-            }
-        } else {
+        if (hasCountryExit) {
+            // 1. Valid learned combo supporting the requested exit country
             if (usableLearned != null) {
                 val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
-                val learnedH2 = if (isReverse) true else usableLearned.masqueOverH2
                 val learnedSni = usableLearned.sni.trim()
                 val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
                 if (learnedIpUsable && learnedSniValid) {
                     addUnique(
                         MasqueAttemptSpec(
                             sni = learnedSni,
-                            masqueOverH2 = learnedH2,
+                            masqueOverH2 = usableLearned.masqueOverH2,
                             ipVersion = usableLearned.ipVersion,
-                            useFreshScan = initialFreshScan
+                            useFreshScan = initialFreshScan,
+                            suppressExitCountryH3 = !usableLearned.masqueOverH2 && primaryExitH3Unstable,
+                            usesPsiphon = usableLearned.masqueOverH2 && usableLearned.usesPsiphon
                         )
                     )
                 }
             }
 
-            // (a) SNI list on current carrier
-            for (sni in sniOrder) {
-                addUnique(
-                    MasqueAttemptSpec(
-                        sni = sni,
-                        masqueOverH2 = primaryH2,
-                        ipVersion = MasqueIpVersion.V4,
-                        useFreshScan = initialFreshScan
-                    )
-                )
-            }
-
-            // (b) After list exhausted on current carrier, try same SNI list on alternate carrier
-            if (supportsCarrierAlternation(profile.routeChain, profile.aetherProtocol)) {
-                val secondaryH2 = !primaryH2
+            // 2. H3 (only if not flagged H3-blocked on this network+operator)
+            if (!h3Blocked) {
                 for (sni in sniOrder) {
                     addUnique(
                         MasqueAttemptSpec(
                             sni = sni,
-                            masqueOverH2 = secondaryH2,
+                            masqueOverH2 = false,
+                            ipVersion = MasqueIpVersion.V4,
+                            useFreshScan = initialFreshScan,
+                            suppressExitCountryH3 = primaryExitH3Unstable,
+                            usesPsiphon = false
+                        )
+                    )
+                }
+            }
+
+            // 3. H2 + Psiphon (never plain H2 without Psiphon when exit country is set)
+            for (sni in sniOrder) {
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = sni,
+                        masqueOverH2 = true,
+                        ipVersion = MasqueIpVersion.V4,
+                        useFreshScan = initialFreshScan,
+                        usesPsiphon = true
+                    )
+                )
+            }
+
+            // 4. IPv6 fallback when global IPv6 is present
+            if (hasGlobalIpv6) {
+                val ipv6H2 = if (h3Blocked) true else primaryH2
+                val ipv6Psiphon = ipv6H2
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = cleanProfileSni,
+                        masqueOverH2 = ipv6H2,
+                        ipVersion = MasqueIpVersion.DUAL,
+                        useFreshScan = initialFreshScan,
+                        usesPsiphon = ipv6Psiphon
+                    )
+                )
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = cleanProfileSni,
+                        masqueOverH2 = ipv6H2,
+                        ipVersion = MasqueIpVersion.V6,
+                        useFreshScan = initialFreshScan,
+                        usesPsiphon = ipv6Psiphon
+                    )
+                )
+            }
+        } else {
+            val prioritizeH3 = shouldPrioritizeH3ForExitCountry(profile) && !h3Blocked
+            if (prioritizeH3) {
+                if (primaryExitH3Unstable) {
+                    for (sni in sniOrder) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = sni,
+                                masqueOverH2 = false,
+                                ipVersion = MasqueIpVersion.V4,
+                                useFreshScan = initialFreshScan,
+                                suppressExitCountryH3 = true
+                            )
+                        )
+                    }
+                } else {
+                    for (sni in sniOrder) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = sni,
+                                masqueOverH2 = false,
+                                ipVersion = MasqueIpVersion.V4,
+                                useFreshScan = initialFreshScan
+                            )
+                        )
+                    }
+                }
+                if (usableLearned != null && !usableLearned.masqueOverH2) {
+                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                    val learnedSni = usableLearned.sni.trim()
+                    if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = learnedSni,
+                                masqueOverH2 = false,
+                                ipVersion = usableLearned.ipVersion,
+                                useFreshScan = initialFreshScan,
+                                suppressExitCountryH3 = primaryExitH3Unstable
+                            )
+                        )
+                    }
+                }
+                for (sni in sniOrder) {
+                    addUnique(
+                        MasqueAttemptSpec(
+                            sni = sni,
+                            masqueOverH2 = true,
                             ipVersion = MasqueIpVersion.V4,
                             useFreshScan = initialFreshScan
                         )
                     )
                 }
-            }
-        }
+                if (usableLearned != null && usableLearned.masqueOverH2) {
+                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                    val learnedSni = usableLearned.sni.trim()
+                    if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = learnedSni,
+                                masqueOverH2 = true,
+                                ipVersion = usableLearned.ipVersion,
+                                useFreshScan = initialFreshScan,
+                                usesPsiphon = usableLearned.usesPsiphon
+                            )
+                        )
+                    }
+                }
+            } else {
+                if (usableLearned != null) {
+                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                    val learnedH2 = if (isReverse) true else usableLearned.masqueOverH2
+                    val learnedSni = usableLearned.sni.trim()
+                    val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
+                    if (learnedIpUsable && learnedSniValid) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = learnedSni,
+                                masqueOverH2 = learnedH2,
+                                ipVersion = usableLearned.ipVersion,
+                                useFreshScan = initialFreshScan,
+                                usesPsiphon = if (isReverse) false else usableLearned.usesPsiphon
+                            )
+                        )
+                    }
+                }
 
-        // Preserve remaining standard steps for IPv4 fallback coverage (preserving order when not prioritizedH3)
-        if (!prioritizeH3) {
-            for (sni in sniOrder) {
-                addUnique(
-                    MasqueAttemptSpec(
-                        sni = sni,
-                        masqueOverH2 = primaryH2,
-                        ipVersion = MasqueIpVersion.V4,
-                        useFreshScan = initialFreshScan
-                    )
-                )
-            }
-            if (supportsCarrierAlternation(profile.routeChain, profile.aetherProtocol)) {
-                val secondaryH2 = !primaryH2
+                // (a) SNI list on current carrier (skip H3 when H3 is blocked)
+                val effectivePrimaryH2 = if (h3Blocked && supportsAlternation) true else primaryH2
                 for (sni in sniOrder) {
                     addUnique(
                         MasqueAttemptSpec(
                             sni = sni,
-                            masqueOverH2 = secondaryH2,
+                            masqueOverH2 = effectivePrimaryH2,
                             ipVersion = MasqueIpVersion.V4,
                             useFreshScan = initialFreshScan
                         )
                     )
                 }
-            }
-        }
 
-        // (c) If global IPv6 exists on default network, try --dual then -6 with profile SNI
-        if (hasGlobalIpv6) {
-            addUnique(
-                MasqueAttemptSpec(
-                    sni = cleanProfileSni,
-                    masqueOverH2 = primaryH2,
-                    ipVersion = MasqueIpVersion.DUAL,
-                    useFreshScan = initialFreshScan
+                // (b) After list exhausted on current carrier, try alternate carrier (skip H3 if blocked)
+                if (supportsAlternation && !h3Blocked) {
+                    val secondaryH2 = !effectivePrimaryH2
+                    for (sni in sniOrder) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = sni,
+                                masqueOverH2 = secondaryH2,
+                                ipVersion = MasqueIpVersion.V4,
+                                useFreshScan = initialFreshScan
+                            )
+                        )
+                    }
+                }
+            }
+
+            // (c) If global IPv6 exists on default network, try --dual then -6 with profile SNI
+            if (hasGlobalIpv6) {
+                val ipv6H2 = if (h3Blocked && supportsAlternation) true else primaryH2
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = cleanProfileSni,
+                        masqueOverH2 = ipv6H2,
+                        ipVersion = MasqueIpVersion.DUAL,
+                        useFreshScan = initialFreshScan
+                    )
                 )
-            )
-            addUnique(
-                MasqueAttemptSpec(
-                    sni = cleanProfileSni,
-                    masqueOverH2 = primaryH2,
-                    ipVersion = MasqueIpVersion.V6,
-                    useFreshScan = initialFreshScan
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = cleanProfileSni,
+                        masqueOverH2 = ipv6H2,
+                        ipVersion = MasqueIpVersion.V6,
+                        useFreshScan = initialFreshScan
+                    )
                 )
-            )
+            }
         }
 
         if (unstableStats.isEmpty()) {
@@ -396,7 +474,48 @@ object LearnedComboPolicy {
     const val UNSTABLE_EVENT_THRESHOLD = 3
     const val UNSTABLE_WINDOW_MS = 10L * 60L * 1000L // 10 minutes
     const val UNSTABLE_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
+    const val H3_BLOCKED_COOLDOWN_MS = 6L * 60L * 60L * 1000L // 6 hours
     private const val MAX_STORED_KEYS = 24
+
+    fun isH3Blocked(combo: LearnedMasqueCombo?, nowMs: Long): Boolean =
+        combo != null && combo.h3BlockedUntilMs > nowMs
+
+    fun isH3Blocked(
+        existing: Map<String, LearnedMasqueCombo>,
+        networkOperatorKey: String,
+        nowMs: Long
+    ): Boolean {
+        if (networkOperatorKey.isBlank()) return false
+        return isH3Blocked(existing[networkOperatorKey], nowMs)
+    }
+
+    fun markH3Blocked(
+        existing: Map<String, LearnedMasqueCombo>,
+        networkOperatorKey: String,
+        nowMs: Long
+    ): Map<String, LearnedMasqueCombo> {
+        if (networkOperatorKey.isBlank()) return existing
+        val until = nowMs + H3_BLOCKED_COOLDOWN_MS
+        val prev = existing[networkOperatorKey]
+        val nextCombo = if (prev == null) {
+            LearnedMasqueCombo(
+                sni = "",
+                masqueOverH2 = true,
+                consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
+                lastWorkedAtMs = 0L,
+                h3BlockedUntilMs = until
+            )
+        } else if (!prev.masqueOverH2) {
+            prev.copy(
+                consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
+                lastWorkedAtMs = 0L,
+                h3BlockedUntilMs = maxOf(prev.h3BlockedUntilMs, until)
+            )
+        } else {
+            prev.copy(h3BlockedUntilMs = maxOf(prev.h3BlockedUntilMs, until))
+        }
+        return existing + (networkOperatorKey to nextCombo)
+    }
 
     fun unstableComboKey(
         networkOperatorKey: String,
@@ -497,7 +616,7 @@ object LearnedComboPolicy {
         if (networkOperatorKey.isBlank()) return existing
         val current = existing[networkOperatorKey] ?: return existing
         if (current.unstableComboStats.isEmpty()) return existing
-        return if (current.lastWorkedAtMs <= 0L) {
+        return if (current.lastWorkedAtMs <= 0L && current.h3BlockedUntilMs <= 0L) {
             existing - networkOperatorKey
         } else {
             existing + (networkOperatorKey to current.copy(unstableComboStats = emptyMap()))
@@ -513,16 +632,24 @@ object LearnedComboPolicy {
         if (networkOperatorKey.isBlank()) return existing
         val updated = LinkedHashMap<String, LearnedMasqueCombo>()
         updated.putAll(existing)
-        val preservedUnstable = existing[networkOperatorKey]?.unstableComboStats
+        val prev = existing[networkOperatorKey]
+        val preservedUnstable = prev?.unstableComboStats
             ?.filterValues { it.unstableUntilMs > nowMs || it.recentDeadEventsMs.any { ts -> nowMs - ts <= UNSTABLE_WINDOW_MS } }
             .orEmpty()
+        val preservedH3Blocked = if (spec.masqueOverH2 && prev != null && prev.h3BlockedUntilMs > nowMs) {
+            prev.h3BlockedUntilMs
+        } else {
+            0L
+        }
         updated[networkOperatorKey] = LearnedMasqueCombo(
             sni = spec.sni,
             masqueOverH2 = spec.masqueOverH2,
             ipVersion = spec.ipVersion,
             consecutiveFailures = 0,
             lastWorkedAtMs = nowMs,
-            unstableComboStats = preservedUnstable
+            unstableComboStats = preservedUnstable,
+            usesPsiphon = spec.usesPsiphon,
+            h3BlockedUntilMs = preservedH3Blocked
         )
         while (updated.size > MAX_STORED_KEYS) {
             val oldestKey = updated.entries.minByOrNull { it.value.lastWorkedAtMs }?.key ?: break
@@ -538,14 +665,19 @@ object LearnedComboPolicy {
     ): Map<String, LearnedMasqueCombo> {
         val current = existing[networkOperatorKey] ?: return existing
         if (failedSpec != null) {
-            val currentAsSpec = MasqueAttemptSpec(current.sni, current.masqueOverH2, current.ipVersion)
+            val currentAsSpec = MasqueAttemptSpec(
+                sni = current.sni,
+                masqueOverH2 = current.masqueOverH2,
+                ipVersion = current.ipVersion,
+                usesPsiphon = current.usesPsiphon
+            )
             if (!currentAsSpec.matchesCombo(failedSpec)) {
                 return existing
             }
         }
         val nextFailures = current.consecutiveFailures + 1
         return if (nextFailures >= CLEAR_AFTER_CONSECUTIVE_FAILURES) {
-            if (current.unstableComboStats.isNotEmpty()) {
+            if (current.unstableComboStats.isNotEmpty() || current.h3BlockedUntilMs > 0L) {
                 existing + (networkOperatorKey to current.copy(consecutiveFailures = nextFailures, lastWorkedAtMs = 0L))
             } else {
                 existing - networkOperatorKey

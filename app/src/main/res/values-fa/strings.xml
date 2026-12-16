@@ -938,4 +938,5 @@
     <string name="settings_battery_verify_xiaomi_unknown">وضعیت شیائومی/HyperOS تأیید نشده است؛ راهنمای دستی را کامل کنید.</string>
     <string name="settings_battery_xiaomi_confirmed_label">راهنمای باتری شیائومی تأیید شد</string>
     <string name="onb_battery_xiaomi_unknown">شیائومی / HyperOS: نیازمند راهنمای دستی</string>
+    <string name="notice_h3_blocked_h2_psiphon">روی این خط H3 بسته است؛ کشور خروجی از مسیر h2 + Psiphon اعمال شد.</string>
 </resources>

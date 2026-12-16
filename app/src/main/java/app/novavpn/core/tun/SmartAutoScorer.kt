@@ -67,23 +67,46 @@ object SmartAutoScorer {
     fun buildCandidatePool(
         profile: VpnProfile,
         hasPsiphon: Boolean,
-        hasTor: Boolean
+        hasTor: Boolean,
+        isH3Blocked: Boolean = false
     ): List<SmartAutoCandidate> {
         val list = mutableListOf<SmartAutoCandidate>()
-        // 1. MASQUE-H2
-        list += SmartAutoCandidate(
-            route = RouteChain.AETHER,
-            protocol = AetherProtocol.MASQUE,
-            masqueOverH2 = true,
-            tlsFragment = profile.tlsFragment
-        )
-        // 2. MASQUE-H3
-        list += SmartAutoCandidate(
-            route = RouteChain.AETHER,
-            protocol = AetherProtocol.MASQUE,
-            masqueOverH2 = false,
-            tlsFragment = false
-        )
+        val hasTwoLetterExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.exitCountryH3)
+        if (hasTwoLetterExit && hasPsiphon) {
+            // When exit country is requested: try H3 first (unless H3 is blocked),
+            // then H2 + Psiphon (never plain H2 without Psiphon).
+            if (!isH3Blocked) {
+                list += SmartAutoCandidate(
+                    route = RouteChain.AETHER,
+                    protocol = AetherProtocol.MASQUE,
+                    masqueOverH2 = false,
+                    tlsFragment = false
+                )
+            }
+            list += SmartAutoCandidate(
+                route = RouteChain.AETHER_PSIPHON,
+                protocol = AetherProtocol.MASQUE,
+                masqueOverH2 = true,
+                tlsFragment = profile.tlsFragment
+            )
+        } else {
+            // 1. MASQUE-H2
+            list += SmartAutoCandidate(
+                route = RouteChain.AETHER,
+                protocol = AetherProtocol.MASQUE,
+                masqueOverH2 = true,
+                tlsFragment = profile.tlsFragment
+            )
+            // 2. MASQUE-H3 (skip if flagged blocked for this network+operator)
+            if (!isH3Blocked) {
+                list += SmartAutoCandidate(
+                    route = RouteChain.AETHER,
+                    protocol = AetherProtocol.MASQUE,
+                    masqueOverH2 = false,
+                    tlsFragment = false
+                )
+            }
+        }
         // 3. WireGuard
         list += SmartAutoCandidate(
             route = RouteChain.AETHER,
@@ -97,7 +120,7 @@ object SmartAutoScorer {
             list += SmartAutoCandidate(
                 route = RouteChain.AETHER_PSIPHON,
                 protocol = AetherProtocol.WARP_IN_MASQUE,
-                masqueOverH2 = profile.masqueOverH2,
+                masqueOverH2 = if (hasTwoLetterExit) true else profile.masqueOverH2,
                 tlsFragment = profile.tlsFragment
             )
             // 5. Psiphon only

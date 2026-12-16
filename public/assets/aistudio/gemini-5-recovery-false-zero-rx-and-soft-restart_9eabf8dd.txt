@@ -1,0 +1,19 @@
+نقش تو: مهندس Android (Kotlin) روی Nova VPN (alovemamad/Nova، main، با TunPathProbe و AutoHealWatchdog موجود). کار کوچک؛ فقط توابع تغییرکرده را با نام فایل/تابع و محل دقیق بده (فایل کامل نده). به `.github/*`، Gradle، version.properties و نسخهٔ هسته‌ها دست نزن؛ فایل اضافه در ریشه نساز. رشتهٔ جدید در values و values-fa.
+
+══════ شواهد از لاگ واقعی (MCI، h3 + کشور DE) ══════
+۰۰:۴۲:۳۱ هسته: `MASQUE tunnel ended: Network is unreachable`. ← ۰۰:۴۲:۴۹ DEGRADED (probe Read timed out) ← ۰۰:۴۳:۰۴ Watchdog: «dead tunnel … stage1 soft restart» ← ۰۰:۴۳:۱۸ وصل شد (۱۴ ثانیه). تا اینجا **خوب** است.
+ولی ۰۰:۴۳:۴۵ (۲۷ ثانیه بعد از اتصال موفق): `Zero-RX safety net triggered (txBps=0, coreRx=0, src=singbox_traffic)` ← دوباره stage1 soft (keepTunOpen=true) ← این بار handoff هسته ۴۲ ثانیه طول کشید (`the connection did not carry over to this line in time`) ← کاربر خسته شد و دستی خاموش/روشن کرد و در ۱۷ ثانیه وصل شد.
+نکات:
+(الف) `txBps=0` یعنی برنامه‌ها اصلاً چیزی نفرستاده‌اند (بیکار) یا TUN بعد از soft restart بسته‌ها را نمی‌گیرد؛ در هر دو حالت «rx=0» به‌تنهایی دلیل مردن تونل نیست و نباید ۲۷ ثانیه بعد از یک اتصال تازه restart دوم بسازد.
+(ب) بعد از stage1 با keepTunOpen=true، هیچ تأییدی نمی‌گیریم که TUN جدید واقعاً بسته‌ها را رد می‌کند. بار دوم هم دوباره همان soft انتخاب شد.
+(ج) از `MASQUE tunnel ended: Network is unreachable` تا شروع ترمیم ۳۳ ثانیه گذشت.
+
+══════ کارها ══════
+۱) **Zero-RX فقط با شواهد کافی**: ZeroRxSafetyNet فقط وقتی فعال شود که (۱) از آخرین (re)start حداقل ۶۰ ثانیه گذشته، و (۲) txBps از ترافیک برنامه‌ها > ۲KB/s برای ≥۱۵ ثانیه بوده با rxBps=0، یا TunPathProbe (رأی ۲ از ۳) خرابی را تأیید کرده. `tx=0 و rx=0` را هرگز dead حساب نکن (بیکار است). علت و مقادیر را در لاگ `Watchdog` بنویس.
+۲) **تأیید بعد از هر restart**: بعد از stage1/stage2 تا ۱۵ ثانیه منتظر بمان که شبکهٔ VPN در `ConnectivityManager` به `NET_CAPABILITY_VALIDATED` برسد (همان callback سیگنال A در TunPathProbe). اگر نرسید → بلافاصله مرحلهٔ بعد (۳).
+۳) **تشدید**: اگر در ۵ دقیقهٔ گذشته یک soft restart (keepTunOpen=true) انجام شده و مشکل برگشت یا تأیید (۲) رد شد، restart بعدی حتماً stage2 باشد (`keepTunOpen=false`: بستن fd، ساخت TUN جدید، و راه‌اندازی دوبارهٔ SingBoxTrafficReader و telemetry با پورت/secret جدید Clash). هرگز دو soft پشت‌سرهم. anti-loop و `DeadTunnelRecoveryTracker` موجود را دور نزن.
+۴) بعد از هر restart مطمئن شو `singBoxTrafficReader.start` با تنظیمات Clash جدید صدا زده شده و شمارنده‌ها reset شده‌اند (الان بعد از stage1 لاگ `SingBoxTraffic: stream ok` دیده نمی‌شود). لاگ `SingBoxTraffic` را در هر شروع دوباره بنویس تا قابل بررسی باشد.
+۵) **ترمیم سریع‌تر بعد از رویداد هسته**: وقتی CoreEvent «MASQUE tunnel ended» آمد، تا ۲۵ ثانیه منتظر «socks5 server listening» بمان؛ اگر نیامد، منتظر probe بعدی نمان و stage1 را شروع کن (الان ۳۳ ثانیه طول کشید).
+۶) تست واحد برای: «tx=0 و rx=0 → هیچ trigger»، «۶۰ ثانیه warm-up»، «دو soft پشت‌سرهم ممنوع → stage2»، «تأیید VALIDATED رد شد → stage2».
+
+خروجی: فهرست فایل‌ها، توابع تغییرکرده با محل دقیق، NOTES، ۳ خط release notes فارسی.

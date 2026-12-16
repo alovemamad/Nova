@@ -11,8 +11,10 @@ import app.novavpn.domain.routing.RuleKind
 import app.novavpn.domain.routing.RoutingRuleParser
 import app.novavpn.domain.validation.InputValidators
 import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.ExitCountryCatalog
 import app.novavpn.domain.model.MasqueIpVersion
 import java.io.File
+import java.util.Locale
 
 interface CoreAdapter {
     val id: String
@@ -198,31 +200,41 @@ object AetherCoreAdapter : CoreAdapter {
         val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
         val hasExplicitHandshakeVia = extraArgs.any { it == "--handshake-via" || it.startsWith("--handshake-via=") }
         val hasExplicitNativeLibDir = extraArgs.any { it == "--native-lib-dir" || it.startsWith("--native-lib-dir=") }
+        val isTwoLetterCountry = cleanExitCountry.matches(Regex("^[A-Za-z]{2}$"))
         if (cleanExitCountry.isNotEmpty() && !hasExplicitHandshakeVia) {
-            val ignoreReason = when {
-                routeChain == RouteChain.PSIPHON_ONLY ||
-                    routeChain == RouteChain.TOR_ONLY ||
-                    routeChain == RouteChain.FIREFOX -> "route=${routeChain.name}"
-                isReverseRoute -> "reverse_route_h2"
-                !isMasqueFamily -> "protocol=${effectiveProtocol.name}"
-                useH2 -> "carrier=h2"
-                ipMode == MasqueIpVersion.V6 -> "ip=ipv6-only"
-                else -> null
-            }
-            val carrierTag = if (useH2) "h2" else "h3"
-            val isApplied = ignoreReason == null
-            val reasonCode = ignoreReason ?: "applied"
-            LogRepository.i("ExitCountry", "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag applied=$isApplied reason=$reasonCode")
-
-            if (isApplied) {
-                args.addAll(listOf("--handshake-via", cleanExitCountry))
-                if (cleanExitCountry.matches(Regex("^[A-Za-z]{2}$")) && !hasExplicitNativeLibDir) {
-                    args.addAll(listOf("--native-lib-dir", nativeDir.absolutePath))
-                }
+            if (routeChain == RouteChain.AETHER_PSIPHON && isTwoLetterCountry) {
+                val carrierTag = if (useH2) "h2" else "h3"
+                val psiphonSupported = ExitCountryCatalog.isCountrySupported(cleanExitCountry)
+                LogRepository.i(
+                    "ExitCountry",
+                    "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag route=AETHER_PSIPHON applied=$psiphonSupported reason=psiphon_region"
+                )
             } else {
-                val msg = "exit country ignored: $ignoreReason"
-                onExitCountryIgnored?.invoke(msg)
-                LogRepository.i("CoreAdapter", msg)
+                val ignoreReason = when {
+                    routeChain == RouteChain.PSIPHON_ONLY ||
+                        routeChain == RouteChain.TOR_ONLY ||
+                        routeChain == RouteChain.FIREFOX -> "route=${routeChain.name}"
+                    isReverseRoute -> "reverse_route_h2"
+                    !isMasqueFamily -> "protocol=${effectiveProtocol.name}"
+                    useH2 -> "carrier=h2"
+                    ipMode == MasqueIpVersion.V6 -> "ip=ipv6-only"
+                    else -> null
+                }
+                val carrierTag = if (useH2) "h2" else "h3"
+                val isApplied = ignoreReason == null
+                val reasonCode = ignoreReason ?: "applied"
+                LogRepository.i("ExitCountry", "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag applied=$isApplied reason=$reasonCode")
+
+                if (isApplied) {
+                    args.addAll(listOf("--handshake-via", cleanExitCountry))
+                    if (isTwoLetterCountry && !hasExplicitNativeLibDir) {
+                        args.addAll(listOf("--native-lib-dir", nativeDir.absolutePath))
+                    }
+                } else {
+                    val msg = "exit country ignored: $ignoreReason"
+                    onExitCountryIgnored?.invoke(msg)
+                    LogRepository.i("CoreAdapter", msg)
+                }
             }
         }
 
@@ -567,9 +579,22 @@ object AetherCoreAdapter : CoreAdapter {
             args.addAll(listOf("--psiphon-http", httpBind))
         }
         args.addAll(listOf("--psiphon-mode", "auto"))
-        val region = profile.psiphonRegion.trim()
-        if (region.isNotBlank() && !region.equals("AUTO", ignoreCase = true)) {
-            args.addAll(listOf("--psiphon-region", region))
+        val explicitRegion = profile.psiphonRegion.trim()
+        val resolvedRegion = when {
+            explicitRegion.isNotBlank() && !explicitRegion.equals("AUTO", ignoreCase = true) -> explicitRegion
+            else -> {
+                val exitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+                if (exitCountry.matches(Regex("^[A-Za-z]{2}$")) && ExitCountryCatalog.isCountrySupported(exitCountry)) {
+                    exitCountry.uppercase(Locale.US)
+                } else {
+                    null
+                }
+            }
+        }
+        if (resolvedRegion != null &&
+            extraArgs.none { it == "--psiphon-region" || it.startsWith("--psiphon-region=") }
+        ) {
+            args.addAll(listOf("--psiphon-region", resolvedRegion))
         }
         if (extraArgs.none { it == "--psiphon-config" || it.startsWith("--psiphon-config=") }) {
             writePsiphonDnsConfig(workDir, profile, nonVpnDnsServers)?.let { cfg ->
@@ -826,6 +851,9 @@ object AetherCoreAdapter : CoreAdapter {
     fun isCoreSelfReconnectLine(line: String): Boolean =
         line.contains("moved to this line", ignoreCase = true) ||
             line.contains("socks5 server listening", ignoreCase = true)
+
+    fun isNoUsableMasqueGatewayLine(line: String): Boolean =
+        line.contains("no usable masque gateway found", ignoreCase = true)
 
     fun isExitCountryMismatchLine(line: String): Boolean {
         val lower = line.lowercase()

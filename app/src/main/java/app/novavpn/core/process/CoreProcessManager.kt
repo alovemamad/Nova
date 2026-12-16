@@ -45,6 +45,7 @@ sealed class CoreStartResult {
     data class MissingBinary(val binaryName: String, val expectedPath: String) : CoreStartResult()
     data class PortConflict(val port: Int) : CoreStartResult()
     data class TimedOut(val reason: String) : CoreStartResult()
+    data class H3NoGateway(val reason: String) : CoreStartResult()
     data class Failed(val reason: String) : CoreStartResult()
 }
 
@@ -131,6 +132,7 @@ class CoreProcessManager(
     )
 
     private class PortConflictException(val port: Int) : RuntimeException("TCP port $port in use")
+    private class H3NoUsableGatewayException(message: String) : RuntimeException(message)
 
     private val mutex = Mutex()
     private val procLock = Any()
@@ -372,6 +374,8 @@ class CoreProcessManager(
             val readinessDeadlineMs = startElapsedMs + stage.readinessTimeoutMs
             val lastErrorLine = AtomicReference<String?>(null)
             val exitCountryMismatchLine = AtomicReference<String?>(null)
+            val isH3Stage = stage.adapter == AetherCoreAdapter && stage.args.contains("--h3")
+            val noGatewayCount = java.util.concurrent.atomic.AtomicInteger(0)
             val effectiveDir = (effectivePlan.workDir ?: workDir()).apply { mkdirs() }
 
             // Log the full Aether command line once per attempt (redacting secrets), matching 8VPN.
@@ -453,6 +457,26 @@ class CoreProcessManager(
                             }
 
                             if (!readySignaled) {
+                                if (isH3Stage) {
+                                    if (AetherCoreAdapter.isValidationProgressLine(line)) {
+                                        noGatewayCount.set(0)
+                                    } else if (AetherCoreAdapter.isNoUsableMasqueGatewayLine(line)) {
+                                        val hits = noGatewayCount.incrementAndGet()
+                                        LogRepository.w(
+                                            "CoreProcess",
+                                            "H3 MASQUE no usable gateway ($hits/$NO_GATEWAY_ABORT_THRESHOLD)"
+                                        )
+                                        if (hits >= NO_GATEWAY_ABORT_THRESHOLD) {
+                                            val summary = InputValidators.redactSensitiveForLog(line.trim())
+                                            LogRepository.w(
+                                                "CoreProcess",
+                                                "Aborting fruitless H3 attempt after $hits consecutive 'no usable MASQUE gateway found' lines"
+                                            )
+                                            readyDeferred.complete(Result.failure(H3NoUsableGatewayException(summary)))
+                                            break
+                                        }
+                                    }
+                                }
                                 if (AetherCoreAdapter.isReadinessLine(line)) {
                                     if (aetherValidatedSignal.compareAndSet(false, true)) {
                                         aetherValidatedElapsedMs.set(elapsedMsFn())
@@ -617,6 +641,9 @@ class CoreProcessManager(
             if (readyResult.isFailure) {
                 val ex = readyResult.exceptionOrNull()
                 stopInternal(killOrphans = cleanupOrphans)
+                if (ex is H3NoUsableGatewayException) {
+                    return@withLock CoreStartResult.H3NoGateway(ex.message ?: "no usable MASQUE gateway found")
+                }
                 val msg = ex?.message ?: "$stageName failed to start"
                 return@withLock CoreStartResult.Failed(msg)
             }
@@ -905,6 +932,7 @@ class CoreProcessManager(
         const val STOP_POLL_MS = 100L
         const val PORT_FREE_WAIT_MS = 8_000L
         const val PORT_FREE_POLL_MS = 200L
+        const val NO_GATEWAY_ABORT_THRESHOLD = 2
         private const val SIGKILL = 9
         private const val SIGTERM = 15
 

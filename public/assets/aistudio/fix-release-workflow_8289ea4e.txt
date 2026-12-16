@@ -1,0 +1,42 @@
+رفع ریلیز خودکار — فقط فایل .github/workflows/android-ci.yml
+
+══════ راه ۱ (ساده‌ترین، با git) ══════
+git checkout e2bf2f0 -- .github/workflows/android-ci.yml
+git commit -m "ci: restore auto release workflow"
+git push
+(پیام commit نباید [skip ci] داشته باشد)
+بعدش فایل Nova_AI_Studio_Final_Prompt_a003894f.txt را هم از repo پاک کن.
+
+══════ راه ۲ (اگر ترجیح می‌دهی Gemini انجام دهد؛ فقط این سه تغییر در همین یک فایل، هیچ چیز دیگر) ══════
+در .github/workflows/android-ci.yml:
+
+۱) در job «build-libbox»:
+   SING_BOX_REF: v1.14.0
+   را برگردان به:
+   SING_BOX_REF: v1.12.25
+
+۲) در job «publish-github-release»، شرط if را برگردان به:
+    if: >
+      !contains(github.event.head_commit.message, '[skip ci]') &&
+      (github.event_name == 'workflow_dispatch' ||
+       startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+
+۳) در همان job، در شاخهٔ else مربوط به نبودن secretهای امضا، این سه خط:
+            echo "ERROR: Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are missing."
+            echo "Refusing to fall back to debug APKs for a release build."
+            exit 1
+   را با این بلاک جایگزین کن:
+            if [[ -f debug.keystore.base64 && ! -f debug.keystore ]]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            fi
+
+            ./gradlew :app:assembleDebug -PsplitApks=true "${GRADLE_INIT[@]}"
+            copy_split_apks "app/build/outputs/apk/debug" "NovaVPN" "debug"
+
+            rm -rf app/build/outputs/apk
+
+            ./gradlew :app:assembleDebug -PsplitApks=true -PtvBuild=true "${GRADLE_INIT[@]}"
+            copy_split_apks "app/build/outputs/apk/debug" "NovaVPN-TV" "debug"
+
+بعد از اعمال، فایل کامل workflow را بده و فایل Nova_AI_Studio_Final_Prompt_a003894f.txt را در FILES TO DELETE بنویس.

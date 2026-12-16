@@ -30,6 +30,7 @@ class DeadTunnelRecoveryTracker(
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
     private var lastRecoveryAtMs: Long = Long.MIN_VALUE / 4
+    private var lastSoftRestartAtMs: Long = Long.MIN_VALUE / 4
     private val recoveryTimestamps = ArrayDeque<Long>()
     private var healthySinceMs: Long = -1L
 
@@ -52,6 +53,19 @@ class DeadTunnelRecoveryTracker(
         return now - lastRecoveryAtMs >= requiredCooldown
     }
 
+    fun wasRecentSoftRestart(now: Long = nowMs()): Boolean =
+        lastSoftRestartAtMs > Long.MIN_VALUE / 8 &&
+            (now - lastSoftRestartAtMs) < SOFT_RESTART_COOLDOWN_WINDOW_MS
+
+    fun resolveKeepTunOpenForRecovery(requestedKeepTunOpen: Boolean, now: Long = nowMs()): Boolean {
+        if (!requestedKeepTunOpen) return false
+        return !wasRecentSoftRestart(now)
+    }
+
+    fun recordSoftRestart(now: Long = nowMs()) {
+        lastSoftRestartAtMs = now
+    }
+
     fun recordRecovery(now: Long) {
         healthySinceMs = -1L
         lastRecoveryAtMs = now
@@ -68,8 +82,41 @@ class DeadTunnelRecoveryTracker(
 
     fun reset() {
         lastRecoveryAtMs = Long.MIN_VALUE / 4
+        lastSoftRestartAtMs = Long.MIN_VALUE / 4
         recoveryTimestamps.clear()
         healthySinceMs = -1L
+    }
+
+    companion object {
+        const val SOFT_RESTART_COOLDOWN_WINDOW_MS = 300_000L
+    }
+}
+
+data class PostRestartValidationDecision(
+    val shouldEscalateToStage2: Boolean,
+    val reason: String
+)
+
+object PostRestartValidationPolicy {
+    const val VALIDATION_TIMEOUT_MS = 15_000L
+
+    fun evaluate(
+        isConnectedState: Boolean,
+        vpnNetworkValidated: Boolean,
+        wasStage1SoftRestart: Boolean
+    ): PostRestartValidationDecision {
+        if (isConnectedState && vpnNetworkValidated) {
+            return PostRestartValidationDecision(shouldEscalateToStage2 = false, reason = "validated")
+        }
+        val reason = when {
+            !isConnectedState && !vpnNetworkValidated -> "state_not_connected_and_vpn_unvalidated"
+            !isConnectedState -> "state_not_connected"
+            else -> "vpn_network_unvalidated_within_15s"
+        }
+        return PostRestartValidationDecision(
+            shouldEscalateToStage2 = wasStage1SoftRestart || !vpnNetworkValidated,
+            reason = reason
+        )
     }
 }
 
@@ -594,26 +641,32 @@ class NetworkIdentityPolicy(
     }
 }
 
+data class ZeroRxEvaluation(
+    val shouldTrigger: Boolean,
+    val reason: String,
+    val sessionAgeMs: Long,
+    val txBps: Long,
+    val rxBps: Long,
+    val tunPathConfirmedDead: Boolean
+)
+
 class ZeroRxSafetyNet(
-    private val stallThresholdMs: Long = DEFAULT_STALL_THRESHOLD_MS,
+    private val warmupMs: Long = DEFAULT_WARMUP_MS,
     private val maxTriggersInWindow: Int = DEFAULT_MAX_TRIGGERS_IN_WINDOW,
     private val windowMs: Long = DEFAULT_WINDOW_MS,
     private val backoffScheduleMs: List<Long> = DEFAULT_BACKOFF_SCHEDULE_MS,
     private val txWithoutRxThresholdMs: Long = DEFAULT_TX_WITHOUT_RX_THRESHOLD_MS,
     private val txActiveBpsThreshold: Long = DEFAULT_TX_ACTIVE_BPS_THRESHOLD
 ) {
-    private var zeroRxSinceMs: Long = -1L
     private var txWithoutRxSinceMs: Long = -1L
     private var lastTriggerMs: Long = Long.MIN_VALUE / 4
     private val recentTriggersMs = ArrayDeque<Long>()
 
     fun reset() {
-        zeroRxSinceMs = -1L
         txWithoutRxSinceMs = -1L
     }
 
     fun resetSession() {
-        zeroRxSinceMs = -1L
         txWithoutRxSinceMs = -1L
         lastTriggerMs = Long.MIN_VALUE / 4
         recentTriggersMs.clear()
@@ -624,17 +677,54 @@ class ZeroRxSafetyNet(
         isNormalConnected: Boolean,
         physicalHealthy: Boolean,
         rxBps: Long,
-        txBps: Long = 0L
-    ): Boolean {
-        if (!isNormalConnected || !physicalHealthy || rxBps != 0L) {
-            zeroRxSinceMs = -1L
+        txBps: Long = 0L,
+        sessionAgeMs: Long = warmupMs,
+        tunPathConfirmedDead: Boolean = false
+    ): Boolean = evaluateDetailed(
+        nowElapsedMs = nowElapsedMs,
+        isNormalConnected = isNormalConnected,
+        physicalHealthy = physicalHealthy,
+        rxBps = rxBps,
+        txBps = txBps,
+        sessionAgeMs = sessionAgeMs,
+        tunPathConfirmedDead = tunPathConfirmedDead
+    ).shouldTrigger
+
+    fun evaluateDetailed(
+        nowElapsedMs: Long,
+        isNormalConnected: Boolean,
+        physicalHealthy: Boolean,
+        rxBps: Long,
+        txBps: Long = 0L,
+        sessionAgeMs: Long = warmupMs,
+        tunPathConfirmedDead: Boolean = false
+    ): ZeroRxEvaluation {
+        if (!isNormalConnected || !physicalHealthy || sessionAgeMs < warmupMs) {
             txWithoutRxSinceMs = -1L
-            return false
+            return ZeroRxEvaluation(
+                shouldTrigger = false,
+                reason = if (sessionAgeMs < warmupMs) "warmup_under_60s" else "not_connected_or_unhealthy",
+                sessionAgeMs = sessionAgeMs,
+                txBps = txBps,
+                rxBps = rxBps,
+                tunPathConfirmedDead = tunPathConfirmedDead
+            )
         }
-        if (zeroRxSinceMs < 0L) {
-            zeroRxSinceMs = nowElapsedMs
+
+        val hasRxStream = rxBps == 0L
+        if (rxBps > 0L) {
+            txWithoutRxSinceMs = -1L
+            return ZeroRxEvaluation(
+                shouldTrigger = false,
+                reason = "rx_active",
+                sessionAgeMs = sessionAgeMs,
+                txBps = txBps,
+                rxBps = rxBps,
+                tunPathConfirmedDead = tunPathConfirmedDead
+            )
         }
-        if (txBps > txActiveBpsThreshold) {
+
+        if (hasRxStream && txBps > txActiveBpsThreshold) {
             if (txWithoutRxSinceMs < 0L) {
                 txWithoutRxSinceMs = nowElapsedMs
             }
@@ -642,32 +732,70 @@ class ZeroRxSafetyNet(
             txWithoutRxSinceMs = -1L
         }
 
-        val zeroRxExpired = (nowElapsedMs - zeroRxSinceMs) >= stallThresholdMs
-        val txWithoutRxExpired = txWithoutRxSinceMs >= 0L &&
+        val txWithoutRxExpired = hasRxStream &&
+            txWithoutRxSinceMs >= 0L &&
             (nowElapsedMs - txWithoutRxSinceMs) >= txWithoutRxThresholdMs
-        if (!zeroRxExpired && !txWithoutRxExpired) {
-            return false
+
+        // Trigger strictly on sufficient evidence: active TX (>2 KB/s) with 0 RX for 15s OR TunPathProbe 2-of-3 failure.
+        // Idle traffic (tx == 0 && rx == 0 without TunPathProbe failure) MUST NEVER trigger.
+        val evidenceReason = when {
+            txWithoutRxExpired -> "tx_active_gt_2KBps_15s_zero_rx"
+            tunPathConfirmedDead -> "tun_path_probe_2of3_dead"
+            else -> null
         }
+
+        if (evidenceReason == null) {
+            return ZeroRxEvaluation(
+                shouldTrigger = false,
+                reason = "insufficient_evidence",
+                sessionAgeMs = sessionAgeMs,
+                txBps = txBps,
+                rxBps = rxBps,
+                tunPathConfirmedDead = tunPathConfirmedDead
+            )
+        }
+
         while (recentTriggersMs.isNotEmpty() && nowElapsedMs - recentTriggersMs.first() > windowMs) {
             recentTriggersMs.removeFirst()
         }
         if (recentTriggersMs.size >= maxTriggersInWindow) {
-            return false
+            return ZeroRxEvaluation(
+                shouldTrigger = false,
+                reason = "rate_limited_window_cap",
+                sessionAgeMs = sessionAgeMs,
+                txBps = txBps,
+                rxBps = rxBps,
+                tunPathConfirmedDead = tunPathConfirmedDead
+            )
         }
         val backoffIdx = recentTriggersMs.size.coerceAtMost(backoffScheduleMs.lastIndex)
         val requiredCooldown = backoffScheduleMs.getOrElse(backoffIdx) { 60_000L }
         if (nowElapsedMs - lastTriggerMs < requiredCooldown) {
-            return false
+            return ZeroRxEvaluation(
+                shouldTrigger = false,
+                reason = "backoff_cooldown",
+                sessionAgeMs = sessionAgeMs,
+                txBps = txBps,
+                rxBps = rxBps,
+                tunPathConfirmedDead = tunPathConfirmedDead
+            )
         }
-        zeroRxSinceMs = nowElapsedMs
-        txWithoutRxSinceMs = if (txBps > txActiveBpsThreshold) nowElapsedMs else -1L
+
+        txWithoutRxSinceMs = if (hasRxStream && txBps > txActiveBpsThreshold) nowElapsedMs else -1L
         lastTriggerMs = nowElapsedMs
         recentTriggersMs.addLast(nowElapsedMs)
-        return true
+        return ZeroRxEvaluation(
+            shouldTrigger = true,
+            reason = evidenceReason,
+            sessionAgeMs = sessionAgeMs,
+            txBps = txBps,
+            rxBps = rxBps,
+            tunPathConfirmedDead = tunPathConfirmedDead
+        )
     }
 
     companion object {
-        const val DEFAULT_STALL_THRESHOLD_MS = 25_000L
+        const val DEFAULT_WARMUP_MS = 60_000L
         const val DEFAULT_TX_WITHOUT_RX_THRESHOLD_MS = 15_000L
         const val DEFAULT_TX_ACTIVE_BPS_THRESHOLD = 2_048L
         const val DEFAULT_MAX_TRIGGERS_IN_WINDOW = 3

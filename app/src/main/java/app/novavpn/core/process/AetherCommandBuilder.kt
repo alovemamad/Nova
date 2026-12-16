@@ -201,17 +201,33 @@ object AetherCommandBuilder {
             LogRepository.w("CoreProcess", "MTU compatibility: $mtuWarn")
         }
 
+        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val hasTwoLetterExitCountry = cleanExitCountry.matches(Regex("^[A-Za-z]{2}$"))
+        val effectiveRoute = if ((resolvedRoute == RouteChain.AETHER || resolvedRoute == RouteChain.SMART_AUTO) &&
+            usesMasqueProtocol &&
+            profile.masqueOverH2 &&
+            hasTwoLetterExitCountry
+        ) {
+            LogRepository.i(
+                "ExitCountry",
+                "Upgrading ${resolvedRoute.name}/H2 with exitCountry=$cleanExitCountry to AETHER_PSIPHON"
+            )
+            RouteChain.AETHER_PSIPHON
+        } else {
+            resolvedRoute
+        }
+
         val defaultTimeoutMs = effectiveReadinessTimeoutMs(
-            route = resolvedRoute,
+            route = effectiveRoute,
             profile = profile,
             readinessTimeoutOverrideMs = readinessTimeoutOverrideMs
         )
-        val usesInternalPort = resolvedRoute == RouteChain.AETHER_PSIPHON ||
-            resolvedRoute == RouteChain.PSIPHON_REVERSE ||
-            resolvedRoute == RouteChain.AETHER_TOR ||
-            resolvedRoute == RouteChain.TOR_REVERSE
+        val usesInternalPort = effectiveRoute == RouteChain.AETHER_PSIPHON ||
+            effectiveRoute == RouteChain.PSIPHON_REVERSE ||
+            effectiveRoute == RouteChain.AETHER_TOR ||
+            effectiveRoute == RouteChain.TOR_REVERSE
 
-        val stage: LaunchStage = when (resolvedRoute) {
+        val stage: LaunchStage = when (effectiveRoute) {
             RouteChain.AETHER, RouteChain.SMART_AUTO -> {
                 val args = AetherCoreAdapter.buildTunnelArgs(
                     nativeDir = nativeDir,
@@ -222,7 +238,7 @@ object AetherCommandBuilder {
                     settings = settings,
                     useFreshScan = useFreshScan,
                     extraArgs = extraCliArgs,
-                    routeChain = resolvedRoute,
+                    routeChain = effectiveRoute,
                     nonVpnDnsServers = nonVpnDnsServers,
                     psiphonSlot = psiphonSlot,
                     extraCompiledDirectRules = extraCompiledDirectRules,
@@ -424,7 +440,7 @@ object AetherCommandBuilder {
         }
 
         BuiltLaunchPlan(
-            effectiveRoute = resolvedRoute,
+            effectiveRoute = effectiveRoute,
             stages = listOf(stage),
             finalSocksPort = socksPort,
             finalHttpPort = httpPort,

@@ -102,7 +102,6 @@ import app.novavpn.ui.extensions.ExtensionsScreen
 import app.novavpn.ui.firefox.FirefoxAccountScreen
 import app.novavpn.ui.firefox.FirefoxScreen
 import app.novavpn.ui.home.HomeScreen
-import app.novavpn.ui.onboarding.OnboardingScreen
 import app.novavpn.ui.profiles.ProfilesScreen
 import app.novavpn.ui.settings.LogsViewerDialog
 import app.novavpn.ui.settings.SettingsScreen
@@ -446,25 +445,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 GlassWallpaperLayer(backdrop = chrome.wall)
 
-                AnimatedContent(
-                    targetState = settings.onboardingCompleted,
-                    transitionSpec = {
-                        fadeIn(tween(320)) togetherWith fadeOut(tween(240))
-                    },
-                    label = "root_onboarding_switch"
-                ) { completed ->
-                    if (!completed) {
-                        OnboardingScreen(
-                            prepareVpnIntent = { viewModel.prepareVpnIntent() },
-                            batteryOptimizationIgnored = batteryIgnored,
-                            xiaomiBatteryConfirmed = settings.xiaomiBatteryConfirmed,
-                            onOpenBatterySettings = handleRequestBatteryExemption,
-                            onOpenVpnSettings = { viewModel.openVpnSystemSettings() },
-                            onPostMessage = { msg -> viewModel.postMessage(msg) },
-                            onFinish = { viewModel.completeOnboarding() }
-                        )
-                    } else {
-                        val navController = rememberNavController()
+                val navController = rememberNavController()
                         val backStack by navController.currentBackStackEntryAsState()
                         val currentDest: NovaDestination = when {
                             backStack?.destination?.hasRoute<NovaDestination.Profiles>() == true -> NovaDestination.Profiles
@@ -1025,6 +1006,5 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                 }
             }
         }
-    }
     }
 }

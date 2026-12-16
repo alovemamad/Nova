@@ -365,4 +365,32 @@ class CoreAdapterTest {
 
         assertEquals(null, AetherCommandBuilder.checkTunMtuCompatibility(tunMtu = 1280, aetherMtuOverride = 1280, usesMasque = true))
     }
+
+    @Test
+    fun `AetherCommandBuilder upgrades plain H2 MASQUE with exit country to AETHER_PSIPHON with psiphon region`() {
+        val nativeDir = File(tempFolder.root, "native").apply { mkdirs() }
+        val workDir = File(tempFolder.root, "work").apply { mkdirs() }
+        val plan = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = VpnProfile(
+                id = "h2-de",
+                name = "H2 DE",
+                routeChain = RouteChain.AETHER,
+                aetherProtocol = AetherProtocol.MASQUE,
+                masqueOverH2 = true,
+                exitCountryH3 = "DE"
+            ),
+            settings = AppSettings(),
+            resolvedRoute = RouteChain.AETHER,
+            useFreshScan = false
+        ).getOrThrow()
+
+        assertEquals(RouteChain.AETHER_PSIPHON, plan.effectiveRoute)
+        val args = plan.aetherArgs.orEmpty()
+        assertTrue("Expected --psiphon flag in $args", args.contains("--psiphon"))
+        assertTrue("Expected --psiphon-region flag in $args", args.contains("--psiphon-region"))
+        assertEquals("DE", args[args.indexOf("--psiphon-region") + 1])
+        assertFalse("--handshake-via must not be passed on H2+Psiphon", args.contains("--handshake-via"))
+    }
 }

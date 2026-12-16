@@ -47,6 +47,7 @@ class SingBoxTrafficReader(
     private var latestDownBps: Long = 0L
     private var lastSampleAtMs: Long = 0L
     private var sampleCount: Long = 0L
+    private var streamSampleCount: Long = 0L
     private var running: Boolean = false
     private var consecutiveFailures: Int = 0
     private var permanentFailureReason: String? = null
@@ -75,6 +76,7 @@ class SingBoxTrafficReader(
             latestDownBps = 0L
             lastSampleAtMs = 0L
             sampleCount = 0L
+            streamSampleCount = 0L
             consecutiveFailures = 0
             permanentFailureReason = null
         }
@@ -92,15 +94,17 @@ class SingBoxTrafficReader(
             if (resetTotals) {
                 totalUpBytes = 0L
                 totalDownBytes = 0L
-                latestUpBps = 0L
-                latestDownBps = 0L
-                lastSampleAtMs = 0L
                 sampleCount = 0L
             }
+            latestUpBps = 0L
+            latestDownBps = 0L
+            lastSampleAtMs = 0L
+            streamSampleCount = 0L
             consecutiveFailures = 0
             permanentFailureReason = null
             running = true
         }
+        LogRepository.i("SingBoxTraffic", "starting stream (port=$port, resetTotals=$resetTotals)")
         val request = Request.Builder()
             .url("http://127.0.0.1:$port/traffic")
             .header("Authorization", "Bearer $secret")
@@ -182,14 +186,15 @@ class SingBoxTrafficReader(
                     val now = nowMs()
                     synchronized(stateLock) {
                         if (!running) return StreamAttemptOutcome.RECEIVED_DATA
-                        if (sampleCount == 0L) {
-                            LogRepository.i("SingBoxTraffic", "stream ok (first sample)")
+                        if (streamSampleCount == 0L) {
+                            LogRepository.i("SingBoxTraffic", "stream ok (first sample, port=${request.url.port})")
                         }
                         latestUpBps = up
                         latestDownBps = down
                         totalUpBytes += up
                         totalDownBytes += down
                         lastSampleAtMs = now
+                        streamSampleCount += 1L
                         sampleCount += 1L
                         consecutiveFailures = 0
                     }
@@ -227,6 +232,7 @@ class SingBoxTrafficReader(
             running = false
             latestUpBps = 0L
             latestDownBps = 0L
+            streamSampleCount = 0L
         }
         runCatching { activeCall?.cancel() }
         activeCall = null

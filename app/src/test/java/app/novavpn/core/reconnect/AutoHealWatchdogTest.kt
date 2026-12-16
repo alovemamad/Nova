@@ -232,45 +232,105 @@ class AutoHealWatchdogTest {
     }
 
     @Test
-    fun `ZeroRxSafetyNet triggers after 25s with rx=0 on healthy network and enforces backoff plus 3-per-5m cap`() {
+    fun `ZeroRxSafetyNet never triggers on idle tx=0 rx=0 and respects 60s warmup after start or restart`() {
         val net = ZeroRxSafetyNet()
         var now = 10_000L
 
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
-        now += 24_000L
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
-        now += 1_000L
-        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
+        // Idle traffic (tx=0, rx=0) NEVER triggers even well past 60s
+        for (sec in 0..180 step 5) {
+            val eval = net.evaluateDetailed(
+                nowElapsedMs = now + sec * 1_000L,
+                isNormalConnected = true,
+                physicalHealthy = true,
+                rxBps = 0L,
+                txBps = 0L,
+                sessionAgeMs = sec * 1_000L,
+                tunPathConfirmedDead = false
+            )
+            assertFalse("Idle tx=0, rx=0 must never trigger at ${sec}s", eval.shouldTrigger)
+        }
 
-        now += 26_000L
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = false, rxBps = 0L))
+        // During 60s warmup (e.g. 27s after restart), even active TX or TunPathProbe death does NOT trigger
+        val warmupEval = net.evaluateDetailed(
+            nowElapsedMs = now + 200_000L,
+            isNormalConnected = true,
+            physicalHealthy = true,
+            rxBps = 0L,
+            txBps = 8_192L,
+            sessionAgeMs = 27_000L,
+            tunPathConfirmedDead = true
+        )
+        assertFalse(warmupEval.shouldTrigger)
+        assertEquals("warmup_under_60s", warmupEval.reason)
 
-        now += 1_000L
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
-        now += 25_000L
-        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L))
+        // Past 60s warmup, TunPathProbe 2-of-3 confirmed dead triggers with clear reason
+        val tunDeadEval = net.evaluateDetailed(
+            nowElapsedMs = now + 205_000L,
+            isNormalConnected = true,
+            physicalHealthy = true,
+            rxBps = 0L,
+            txBps = 0L,
+            sessionAgeMs = 60_000L,
+            tunPathConfirmedDead = true
+        )
+        assertTrue(tunDeadEval.shouldTrigger)
+        assertEquals("tun_path_probe_2of3_dead", tunDeadEval.reason)
     }
 
     @Test
-    fun `ZeroRxSafetyNet triggers at 15s when core txBps exceeds 2 KBps and rxBps is 0, and resets when rx is positive or unavailable`() {
+    fun `ZeroRxSafetyNet triggers at 15s when txBps exceeds 2 KBps with rx=0 after 60s warmup and resets when rx grows`() {
         val net = ZeroRxSafetyNet()
         var now = 50_000L
 
-        // Core TX active (> 2048 B/s) with core RX == 0 triggers at 15s (sooner than 25s idle threshold)
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L))
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L, sessionAgeMs = 65_000L))
         now += 14_000L
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L))
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L, sessionAgeMs = 79_000L))
         now += 1_500L
-        assertTrue(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L))
+        val triggered = net.evaluateDetailed(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 4_096L, sessionAgeMs = 80_500L)
+        assertTrue(triggered.shouldTrigger)
+        assertEquals("tx_active_gt_2KBps_15s_zero_rx", triggered.reason)
 
-        // Missing core RX (-1L) or positive RX resets timers
+        // Positive RX or unavailable RX resets timer; low TX (<= 2048 B/s) does NOT trigger
         now += 20_000L
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = -1L, txBps = 8_192L))
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = -1L, txBps = 8_192L, sessionAgeMs = 100_500L))
         now += 1_000L
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 512L, txBps = 8_192L))
-        // Low TX (<= 2048 B/s) does NOT trigger at 15s
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 512L, txBps = 8_192L, sessionAgeMs = 101_500L))
         now += 16_000L
-        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 1_500L))
+        assertFalse(net.evaluate(nowElapsedMs = now, isNormalConnected = true, physicalHealthy = true, rxBps = 0L, txBps = 1_500L, sessionAgeMs = 117_500L))
+    }
+
+    @Test
+    fun `DeadTunnelRecoveryTracker blocks two consecutive soft restarts within 5m and PostRestartValidationPolicy escalates unvalidated VPN to stage2`() {
+        var now = 100_000L
+        val tracker = DeadTunnelRecoveryTracker(nowMs = { now })
+
+        // First soft restart is allowed
+        assertTrue(tracker.resolveKeepTunOpenForRecovery(requestedKeepTunOpen = true, now = now))
+        tracker.recordSoftRestart(now)
+
+        // Second soft restart within 5 minutes is blocked -> forces Stage 2 (keepTunOpen=false)
+        assertFalse(tracker.resolveKeepTunOpenForRecovery(requestedKeepTunOpen = true, now = now + 30_000L))
+        assertFalse(tracker.resolveKeepTunOpenForRecovery(requestedKeepTunOpen = true, now = now + DeadTunnelRecoveryTracker.SOFT_RESTART_COOLDOWN_WINDOW_MS - 1L))
+
+        // After 5-minute window expires, soft restart is permitted again
+        assertTrue(tracker.resolveKeepTunOpenForRecovery(requestedKeepTunOpen = true, now = now + DeadTunnelRecoveryTracker.SOFT_RESTART_COOLDOWN_WINDOW_MS))
+
+        // Post-restart validation failure (no NET_CAPABILITY_VALIDATED within 15s) -> Stage 2
+        val unvalidatedDecision = PostRestartValidationPolicy.evaluate(
+            isConnectedState = true,
+            vpnNetworkValidated = false,
+            wasStage1SoftRestart = true
+        )
+        assertTrue(unvalidatedDecision.shouldEscalateToStage2)
+        assertEquals("vpn_network_unvalidated_within_15s", unvalidatedDecision.reason)
+
+        // Validated connected state -> stays connected, no escalation
+        val okDecision = PostRestartValidationPolicy.evaluate(
+            isConnectedState = true,
+            vpnNetworkValidated = true,
+            wasStage1SoftRestart = true
+        )
+        assertFalse(okDecision.shouldEscalateToStage2)
     }
 
     @Test

@@ -242,5 +242,99 @@ class MasqueFallbackLadderTest {
         val cleared = LearnedComboPolicy.clearUnstableForNetwork(unstableMap, netOpKey)
         assertNull(LearnedComboPolicy.hasActiveUnstableExit(cleared, netOpKey, now + 1_000L))
     }
+
+    @Test
+    fun `6h h3Blocked flag skips H3 per networkOperatorKey, expires after 6h, and leaves other operators untouched`() {
+        val now = 1_750_000_000_000L
+        val rightelKey = "mobile|rightel"
+        val mciKey = "mobile|mci"
+
+        val blockedMap = LearnedComboPolicy.markH3Blocked(
+            existing = emptyMap(),
+            networkOperatorKey = rightelKey,
+            nowMs = now
+        )
+        assertTrue(LearnedComboPolicy.isH3Blocked(blockedMap, rightelKey, now + 1_000L))
+        assertFalse(LearnedComboPolicy.isH3Blocked(blockedMap, mciKey, now + 1_000L))
+
+        val profile = VpnProfile(
+            id = "rightel-de",
+            name = "Rightel DE",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = false,
+            masqueSni = "chatgpt.com",
+            exitCountryH3 = "DE"
+        )
+
+        val rightelSeq = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = listOf("chatgpt.com", "www.cloudflare.com"),
+            hasGlobalIpv6 = false,
+            learnedCombo = blockedMap[rightelKey],
+            networkOperatorKey = rightelKey,
+            nowMs = now + 60_000L
+        )
+        assertTrue("Rightel with active H3 block must skip all H3 attempts", rightelSeq.all { it.masqueOverH2 })
+        assertTrue("All H2 steps with exit country DE must route via Psiphon", rightelSeq.all { it.usesPsiphon })
+
+        val mciSeq = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = listOf("chatgpt.com", "www.cloudflare.com"),
+            hasGlobalIpv6 = false,
+            learnedCombo = blockedMap[mciKey],
+            networkOperatorKey = mciKey,
+            nowMs = now + 60_000L
+        )
+        assertFalse("MCI must keep H3 first", mciSeq.first().masqueOverH2)
+
+        // After 6 hours, H3 block expires automatically and H3 is retried
+        val expiredAt = now + LearnedComboPolicy.H3_BLOCKED_COOLDOWN_MS + 1L
+        assertFalse(LearnedComboPolicy.isH3Blocked(blockedMap, rightelKey, expiredAt))
+        val afterExpirySeq = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = listOf("chatgpt.com"),
+            hasGlobalIpv6 = false,
+            learnedCombo = blockedMap[rightelKey],
+            networkOperatorKey = rightelKey,
+            nowMs = expiredAt
+        )
+        assertFalse(afterExpirySeq.first().masqueOverH2)
+    }
+
+    @Test
+    fun `exit country rejects plain H2 learned combo and never emits H2 step without Psiphon`() {
+        val now = 1_750_000_000_000L
+        val netOpKey = "mobile|rightel"
+        val plainH2Learned = app.novavpn.domain.model.LearnedMasqueCombo(
+            sni = "www.cloudflare.com",
+            masqueOverH2 = true,
+            usesPsiphon = false,
+            consecutiveFailures = 0,
+            lastWorkedAtMs = now - 5_000L
+        )
+        val profile = VpnProfile(
+            id = "de-h2",
+            name = "DE H2",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            masqueSni = "chatgpt.com",
+            exitCountryH3 = "DE"
+        )
+        val seq = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = listOf("chatgpt.com", "www.cloudflare.com"),
+            hasGlobalIpv6 = true,
+            learnedCombo = plainH2Learned,
+            networkOperatorKey = netOpKey,
+            nowMs = now
+        )
+        assertTrue(
+            "Every H2 step with exit country DE must enable usesPsiphon",
+            seq.filter { it.masqueOverH2 }.all { it.usesPsiphon }
+        )
+        assertEquals(RouteChain.AETHER_PSIPHON, seq.first { it.masqueOverH2 }.applyToProfile(profile).routeChain)
+    }
 }
 

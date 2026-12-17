@@ -160,6 +160,9 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val dailyUsage by viewModel.dailyUsage.collectAsStateWithLifecycle()
         val sessions by viewModel.sessionHistory.collectAsStateWithLifecycle()
         val diagReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
+        val networkProfile by viewModel.networkProfile.collectAsStateWithLifecycle()
+        val networkProfileRunning by viewModel.networkProfileRunning.collectAsStateWithLifecycle()
+        val networkFindings by viewModel.networkFindings.collectAsStateWithLifecycle()
         val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
         val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
         val lanAddresses by viewModel.lanAddresses.collectAsStateWithLifecycle()
@@ -678,6 +681,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         dailyUsage = dailyUsage,
                                                         sessions = sessions,
                                                         diagnosticReport = diagReport,
+                                                        networkProfile = networkProfile,
+                                                        networkProfileRunning = networkProfileRunning,
+                                                        networkFindings = networkFindings,
+                                                        hasExitCountrySelected = viewModel.hasSelectedExitCountry(),
                                                         openDiagnosticsTabNonce = openDiagnosticsTabNonce,
                                                         domainTestResult = domainTestResult,
                                                         domainTestRunning = domainTestRunning,
@@ -689,6 +696,11 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         aetherRuleLimitExceeded = aetherCsvStats.clipped,
                                                         undoAvailable = undoDiagnosticProfile != null,
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
+                                                        onRunAutoNetworkProfile = { viewModel.runAutoNetworkProfile() },
+                                                        onBuildNetworkProfileReport = { p -> viewModel.buildNetworkProfileReportText(p) },
+                                                        onRetryH3AfterProfile = { viewModel.retryH3AfterProfile() },
+                                                        onApplyFinding = { finding -> viewModel.applyDiagnosticFinding(finding) },
+                                                        onApplyAllFindings = { viewModel.applyAllDiagnosticFindings() },
                                                         onRerunFailedDiagnostics = { viewModel.rerunFailedDiagnostics() },
                                                         onCancelDiagnostics = { viewModel.cancelDiagnostics() },
                                                         onRunDomainTest = { q -> viewModel.runDomainTest(q) },
@@ -762,6 +774,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSetDebugConnections = { enabled -> viewModel.setDebugConnections(enabled) },
                                                         onUpdateSniFallbackList = { list -> viewModel.updateSniFallbackList(list) },
                                                         onResetLearnedSettings = { viewModel.resetLearnedSettings() },
+                                                        onTestAutoConnect = { draft -> viewModel.testAutoConnectRules(draft) },
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
                                                         onOpenFirefox = { navigateTo(NovaDestination.Firefox) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },

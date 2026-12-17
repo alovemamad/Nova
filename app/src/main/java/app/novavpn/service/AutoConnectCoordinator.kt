@@ -25,11 +25,17 @@ data class AutoConnectRuntimeStatus(
     val lastBootOutcomeDetail: String = "",
     val lastAutoConnectAtMs: Long = 0L,
     val lastAutoConnectRule: String = "",
-    val lastAutoConnectDetail: String = ""
+    val lastAutoConnectDetail: String = "",
+    val lastEvalAtMs: Long = 0L,
+    val lastEvalMatchedRule: String = "",
+    val lastEvalSkipReason: String = "",
+    val lastEvalDetail: String = "",
+    val lastEvalShouldConnect: Boolean = false
 )
 
 object AutoConnectCoordinator {
     const val ACTION_WIFI_NETWORK_CALLBACK = "app.novavpn.internal.ACTION_WIFI_NETWORK_CALLBACK"
+    const val ACTION_CELLULAR_NETWORK_CALLBACK = "app.novavpn.internal.ACTION_CELLULAR_NETWORK_CALLBACK"
     const val EXTRA_OPEN_BATTERY_GUIDE = "app.novavpn.extra.OPEN_BATTERY_GUIDE"
 
     private const val PREFS_NAME = "nova_auto_connect_status"
@@ -39,9 +45,16 @@ object AutoConnectCoordinator {
     private const val KEY_CONNECT_AT = "auto_connect_at_ms"
     private const val KEY_CONNECT_RULE = "auto_connect_rule"
     private const val KEY_CONNECT_DETAIL = "auto_connect_detail"
+    private const val KEY_EVAL_AT = "eval_at_ms"
+    private const val KEY_EVAL_RULE = "eval_matched_rule"
+    private const val KEY_EVAL_SKIP = "eval_skip_reason"
+    private const val KEY_EVAL_DETAIL = "eval_detail"
+    private const val KEY_EVAL_CONNECT = "eval_should_connect"
     private const val REQ_WIFI_CALLBACK = 4211
+    private const val REQ_CELLULAR_CALLBACK = 4212
 
     private val wifiCallbackRegistered = AtomicBoolean(false)
+    private val cellularCallbackRegistered = AtomicBoolean(false)
     private val prefsLoaded = AtomicBoolean(false)
     private val _runtimeStatus = MutableStateFlow(AutoConnectRuntimeStatus())
     val runtimeStatus: StateFlow<AutoConnectRuntimeStatus> = _runtimeStatus.asStateFlow()
@@ -61,7 +74,12 @@ object AutoConnectCoordinator {
                 lastBootOutcomeDetail = prefs.getString(KEY_BOOT_DETAIL, "").orEmpty(),
                 lastAutoConnectAtMs = prefs.getLong(KEY_CONNECT_AT, 0L),
                 lastAutoConnectRule = prefs.getString(KEY_CONNECT_RULE, "").orEmpty(),
-                lastAutoConnectDetail = prefs.getString(KEY_CONNECT_DETAIL, "").orEmpty()
+                lastAutoConnectDetail = prefs.getString(KEY_CONNECT_DETAIL, "").orEmpty(),
+                lastEvalAtMs = prefs.getLong(KEY_EVAL_AT, 0L),
+                lastEvalMatchedRule = prefs.getString(KEY_EVAL_RULE, "").orEmpty(),
+                lastEvalSkipReason = prefs.getString(KEY_EVAL_SKIP, "").orEmpty(),
+                lastEvalDetail = prefs.getString(KEY_EVAL_DETAIL, "").orEmpty(),
+                lastEvalShouldConnect = prefs.getBoolean(KEY_EVAL_CONNECT, false)
             )
         }
     }
@@ -104,6 +122,32 @@ object AutoConnectCoordinator {
         )
     }
 
+    fun recordEvaluation(context: Context, decision: AutoConnectDecision) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val now = System.currentTimeMillis()
+        val rule = decision.matchedRule.orEmpty()
+        val skip = decision.skipReason.name
+        val detail = decision.reasonDetail.take(120)
+        runCatching {
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_EVAL_AT, now)
+                .putString(KEY_EVAL_RULE, rule)
+                .putString(KEY_EVAL_SKIP, skip)
+                .putString(KEY_EVAL_DETAIL, detail)
+                .putBoolean(KEY_EVAL_CONNECT, decision.shouldConnect)
+                .apply()
+        }
+        _runtimeStatus.value = _runtimeStatus.value.copy(
+            lastEvalAtMs = now,
+            lastEvalMatchedRule = rule,
+            lastEvalSkipReason = skip,
+            lastEvalDetail = detail,
+            lastEvalShouldConnect = decision.shouldConnect
+        )
+    }
+
     fun hasUsageAccess(context: Context): Boolean = runCatching {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -134,7 +178,8 @@ object AutoConnectCoordinator {
     fun sync(context: Context, settings: AutoConnectSettings) {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)
-        syncWifiCallback(appCtx, settings.onUntrustedWifi)
+        syncWifiCallback(appCtx, settings.onUntrustedWifi || settings.onAnyNetwork)
+        syncCellularCallback(appCtx, settings.onAnyNetwork)
         syncAppLaunchWatcher(appCtx, settings)
     }
 
@@ -165,13 +210,49 @@ object AutoConnectCoordinator {
         }
     }
 
+    private fun syncCellularCallback(appCtx: Context, enabled: Boolean) {
+        val cm = appCtx.getSystemService(ConnectivityManager::class.java) ?: return
+        val pi = cellularPendingIntent(appCtx)
+        if (enabled) {
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            runCatching { cm.unregisterNetworkCallback(pi) }
+            runCatching {
+                cm.registerNetworkCallback(req, pi)
+            }.onSuccess {
+                cellularCallbackRegistered.set(true)
+                LogRepository.i("AutoConnect", "Registered event-driven Cellular NetworkCallback (onAnyNetwork)")
+            }.onFailure { err ->
+                cellularCallbackRegistered.set(false)
+                LogRepository.w("AutoConnect", "Failed to register Cellular NetworkCallback: ${err.message}")
+            }
+        } else {
+            if (cellularCallbackRegistered.getAndSet(false)) {
+                LogRepository.i("AutoConnect", "Unregistered Cellular NetworkCallback")
+            }
+            runCatching { cm.unregisterNetworkCallback(pi) }
+        }
+    }
+
     private fun syncAppLaunchWatcher(appCtx: Context, settings: AutoConnectSettings) {
+        val hasAccess = hasUsageAccess(appCtx)
+        if (settings.onAppLaunchEnabled && settings.triggerPackages.isNotEmpty() && !hasAccess) {
+            LogRepository.w("AutoConnect", "Usage access missing; App-Launch watcher cannot start")
+        }
         val shouldRun = settings.onAppLaunchEnabled &&
             settings.triggerPackages.isNotEmpty() &&
-            hasUsageAccess(appCtx)
+            hasAccess
         if (shouldRun) {
+            LogRepository.i("AutoConnect", "Starting App-Launch watcher (${settings.triggerPackages.size} apps)")
             AutoConnectWatcherService.start(appCtx)
         } else {
+            if (settings.onAppLaunchEnabled && settings.triggerPackages.isEmpty()) {
+                LogRepository.i("AutoConnect", "Stopping App-Launch watcher (triggerPackages empty)")
+            }
             AutoConnectWatcherService.stop(appCtx)
         }
     }
@@ -186,5 +267,17 @@ object AutoConnectCoordinator {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         return PendingIntent.getBroadcast(context, REQ_WIFI_CALLBACK, intent, flags)
+    }
+
+    private fun cellularPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, AutoConnectNetworkReceiver::class.java).apply {
+            action = ACTION_CELLULAR_NETWORK_CALLBACK
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(context, REQ_CELLULAR_CALLBACK, intent, flags)
     }
 }

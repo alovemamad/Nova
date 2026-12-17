@@ -79,7 +79,8 @@ object AutoConnectDecider {
         hasVpnPermission: Boolean,
         isProxyOnly: Boolean,
         hasUsageAccess: Boolean = false,
-        foregroundPackage: String? = null
+        foregroundPackage: String? = null,
+        hasValidatedNonVpnNetwork: Boolean = true
     ): AutoConnectDecision {
         if (vpnState != VpnState.DISCONNECTED && vpnState != VpnState.ERROR) {
             return skip(
@@ -103,11 +104,18 @@ object AutoConnectDecider {
 
         return when (trigger) {
             AutoConnectTrigger.BOOT -> evaluateBoot(settings, hasTunnelPermission)
-            AutoConnectTrigger.NETWORK_CHANGE -> evaluateUntrustedWifi(settings, wifiStatus, hasTunnelPermission, trigger)
+            AutoConnectTrigger.NETWORK_CHANGE -> evaluateNetworkChange(
+                settings = settings,
+                wifiStatus = wifiStatus,
+                hasValidatedNonVpnNetwork = hasValidatedNonVpnNetwork,
+                hasTunnelPermission = hasTunnelPermission,
+                trigger = trigger
+            )
             AutoConnectTrigger.APP_LAUNCH -> evaluateAppLaunch(settings, hasUsageAccess, foregroundPackage, hasTunnelPermission, trigger)
             AutoConnectTrigger.MANUAL_CHECK -> evaluateManualCheck(
                 settings = settings,
                 wifiStatus = wifiStatus,
+                hasValidatedNonVpnNetwork = hasValidatedNonVpnNetwork,
                 hasUsageAccess = hasUsageAccess,
                 foregroundPackage = foregroundPackage,
                 hasTunnelPermission = hasTunnelPermission
@@ -139,6 +147,70 @@ object AutoConnectDecider {
             skipReason = AutoConnectSkipReason.NONE,
             reasonDetail = "startOnBoot",
             logMessage = "[BOOT] Connect: startOnBoot rule matched"
+        )
+    }
+
+    private fun evaluateNetworkChange(
+        settings: AutoConnectSettings,
+        wifiStatus: WifiSsidStatus,
+        hasValidatedNonVpnNetwork: Boolean,
+        hasTunnelPermission: Boolean,
+        trigger: AutoConnectTrigger
+    ): AutoConnectDecision {
+        if (!settings.onUntrustedWifi && !settings.onAnyNetwork) {
+            return skip(
+                reason = AutoConnectSkipReason.RULE_DISABLED,
+                detail = "onUntrustedWifi=false, onAnyNetwork=false",
+                log = "[$trigger] Skip: Network auto-connect rules are disabled"
+            )
+        }
+        val wifiDecision = if (settings.onUntrustedWifi) {
+            evaluateUntrustedWifi(settings, wifiStatus, hasTunnelPermission, trigger)
+        } else {
+            null
+        }
+        if (wifiDecision?.shouldConnect == true) {
+            return wifiDecision
+        }
+        if (settings.onAnyNetwork) {
+            return evaluateAnyNetwork(
+                hasValidatedNonVpnNetwork = hasValidatedNonVpnNetwork,
+                hasTunnelPermission = hasTunnelPermission,
+                trigger = trigger
+            )
+        }
+        return wifiDecision ?: skip(
+            reason = AutoConnectSkipReason.RULE_DISABLED,
+            detail = "network_rules_off",
+            log = "[$trigger] Skip: Network auto-connect rules are disabled"
+        )
+    }
+
+    private fun evaluateAnyNetwork(
+        hasValidatedNonVpnNetwork: Boolean,
+        hasTunnelPermission: Boolean,
+        trigger: AutoConnectTrigger
+    ): AutoConnectDecision {
+        if (!hasValidatedNonVpnNetwork) {
+            return skip(
+                reason = AutoConnectSkipReason.NO_RULE_MATCHED,
+                detail = "no_validated_non_vpn_network",
+                log = "[$trigger] Skip: No validated non-VPN network available"
+            )
+        }
+        if (!hasTunnelPermission) {
+            return skip(
+                reason = AutoConnectSkipReason.MISSING_VPN_PERMISSION,
+                detail = "any_network",
+                log = "[$trigger] Skip: Validated network detected but VPN permission missing"
+            )
+        }
+        return AutoConnectDecision(
+            shouldConnect = true,
+            matchedRule = "any_network",
+            skipReason = AutoConnectSkipReason.NONE,
+            reasonDetail = "validated_network",
+            logMessage = "[$trigger] Connect: Validated non-VPN network active (any_network)"
         )
     }
 
@@ -203,7 +275,7 @@ object AutoConnectDecider {
             return skip(
                 reason = AutoConnectSkipReason.USAGE_ACCESS_MISSING,
                 detail = "PACKAGE_USAGE_STATS",
-                log = "[$trigger] Skip: Usage Access permission not granted"
+                log = "[$trigger] Skip: Usage access missing"
             )
         }
         val pkg = foregroundPackage?.trim().orEmpty()
@@ -237,11 +309,16 @@ object AutoConnectDecider {
     private fun evaluateManualCheck(
         settings: AutoConnectSettings,
         wifiStatus: WifiSsidStatus,
+        hasValidatedNonVpnNetwork: Boolean,
         hasUsageAccess: Boolean,
         foregroundPackage: String?,
         hasTunnelPermission: Boolean
     ): AutoConnectDecision {
-        if (!settings.startOnBoot && !settings.onUntrustedWifi && !settings.onAppLaunchEnabled) {
+        if (!settings.startOnBoot &&
+            !settings.onUntrustedWifi &&
+            !settings.onAnyNetwork &&
+            !settings.onAppLaunchEnabled
+        ) {
             return skip(
                 reason = AutoConnectSkipReason.RULE_DISABLED,
                 detail = "all_disabled",
@@ -253,12 +330,18 @@ object AutoConnectDecider {
         } else null
         if (wifiDecision?.shouldConnect == true) return wifiDecision
 
+        val anyNetDecision = if (settings.onAnyNetwork) {
+            evaluateAnyNetwork(hasValidatedNonVpnNetwork, hasTunnelPermission, AutoConnectTrigger.MANUAL_CHECK)
+        } else null
+        if (anyNetDecision?.shouldConnect == true) return anyNetDecision
+
         val appDecision = if (settings.onAppLaunchEnabled) {
             evaluateAppLaunch(settings, hasUsageAccess, foregroundPackage, hasTunnelPermission, AutoConnectTrigger.MANUAL_CHECK)
         } else null
         if (appDecision?.shouldConnect == true) return appDecision
 
         if (wifiDecision != null) return wifiDecision
+        if (anyNetDecision != null) return anyNetDecision
         if (appDecision != null) return appDecision
 
         return skip(
@@ -266,6 +349,32 @@ object AutoConnectDecider {
             detail = "boot_only",
             log = "[MANUAL_CHECK] Skip: Only Start on Boot is enabled (no immediate trigger active)"
         )
+    }
+
+    fun toPersianSummary(decision: AutoConnectDecision): String {
+        return if (decision.shouldConnect) {
+            when (decision.matchedRule) {
+                "any_network" -> "قانون فعال: هر شبکه معتبر"
+                "untrusted_wifi" -> "قانون فعال: Wi‑Fi نامطمئن (${decision.reasonDetail})"
+                "boot" -> "قانون فعال: شروع خودکار هنگام بوت"
+                "app_launch" -> "قانون فعال: اجرای برنامه (${decision.reasonDetail})"
+                else -> "اتصال خودکار مجاز"
+            }
+        } else {
+            when (decision.skipReason) {
+                AutoConnectSkipReason.ALREADY_ACTIVE -> "رد شد: VPN از قبل فعال است"
+                AutoConnectSkipReason.USER_STOPPED_COOLDOWN -> "رد شد: توقف دستی کاربر (${decision.reasonDetail} باقیمانده)"
+                AutoConnectSkipReason.MISSING_VPN_PERMISSION -> "رد شد: مجوز VPN صادر نشده است"
+                AutoConnectSkipReason.RULE_DISABLED -> "رد شد: قانون غیرفعال است"
+                AutoConnectSkipReason.NOT_ON_WIFI -> "رد شد: اتصال روی Wi‑Fi نیست"
+                AutoConnectSkipReason.WIFI_SSID_UNKNOWN -> "رد شد: نام شبکه Wi‑Fi نامشخص است"
+                AutoConnectSkipReason.WIFI_SSID_TRUSTED -> "رد شد: Wi‑Fi در لیست امن است"
+                AutoConnectSkipReason.USAGE_ACCESS_MISSING -> "رد شد: مجوز Usage Access فعال نیست"
+                AutoConnectSkipReason.FOREGROUND_APP_NOT_IN_LIST -> "رد شد: برنامه فعلی در لیست نیست"
+                AutoConnectSkipReason.NO_RULE_MATCHED -> "رد شد: شبکه معتبر غیرازVPN یافت نشد یا قانون منطبق نبود"
+                AutoConnectSkipReason.NONE -> "رد شد"
+            }
+        }
     }
 
     private fun skip(

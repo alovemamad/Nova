@@ -19,9 +19,9 @@ class NetworkProfilerTest {
         assertTrue(NetworkProfiler.classifyUdpOpen(udpScore = 1, quicReachable = false))
         assertTrue(NetworkProfiler.isH3NotViable(udpScore = 1, quicReachable = false))
 
-        // 2/4 UDP without QUIC -> viable enough to keep standard H3 ladder
+        // 2/4 UDP without QUIC -> udpOpen = true, but H3 not viable because quicReachable is false
         assertTrue(NetworkProfiler.classifyUdpOpen(udpScore = 2, quicReachable = false))
-        assertFalse(NetworkProfiler.isH3NotViable(udpScore = 2, quicReachable = false))
+        assertTrue(NetworkProfiler.isH3NotViable(udpScore = 2, quicReachable = false))
 
         // MCI: QUIC Version Negotiation answered even with partial UDP -> H3 viable
         assertTrue(NetworkProfiler.classifyUdpOpen(udpScore = 1, quicReachable = true))

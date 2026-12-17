@@ -145,4 +145,45 @@ class SmartAutoScorerTest {
         assertFalse(SmartAutoScorer.shouldSwitchRoute(expiredCurrent, marginalBetter, nowMs))
         assertTrue(SmartAutoScorer.shouldSwitchRoute(expiredCurrent, steadyHighConfidence, nowMs))
     }
+
+    @Test
+    fun `operator preset sets WireGuard last for MCI and early after H3 for Irancell while learned scores still win`() {
+        val profile = VpnProfile(id = "op-smart", name = "OpSmart", aetherProtocol = AetherProtocol.MASQUE)
+        val mciPool = SmartAutoScorer.buildCandidatePool(
+            profile = profile,
+            hasPsiphon = true,
+            hasTor = false,
+            operatorId = app.novavpn.domain.model.OperatorId.MCI
+        )
+        val mciWgIdx = mciPool.indexOfFirst { it.protocol == AetherProtocol.WIREGUARD }
+        val mciH3Idx = mciPool.indexOfFirst { it.protocol == AetherProtocol.MASQUE && !it.masqueOverH2 }
+        val mciH2Idx = mciPool.indexOfFirst { it.protocol == AetherProtocol.MASQUE && it.masqueOverH2 }
+        assertTrue(mciH3Idx in 0 until mciH2Idx)
+        assertTrue("MCI places WireGuard after MASQUE H2", mciWgIdx > mciH2Idx)
+
+        val irancellPool = SmartAutoScorer.buildCandidatePool(
+            profile = profile,
+            hasPsiphon = true,
+            hasTor = false,
+            operatorId = app.novavpn.domain.model.OperatorId.IRANCELL
+        )
+        val mtnH3Idx = irancellPool.indexOfFirst { it.protocol == AetherProtocol.MASQUE && !it.masqueOverH2 }
+        val mtnWgIdx = irancellPool.indexOfFirst { it.protocol == AetherProtocol.WIREGUARD }
+        val mtnH2Idx = irancellPool.indexOfFirst { it.protocol == AetherProtocol.MASQUE && it.masqueOverH2 }
+        assertTrue(mtnH3Idx >= 0)
+        assertTrue("Irancell places WireGuard after H3 and before H2", mtnWgIdx in (mtnH3Idx + 1) until mtnH2Idx)
+
+        // Learned score for H2 beats un-scored preset start order
+        val nowMs = 1_750_000_000_000L
+        val h2Cand = mciPool[mciH2Idx]
+        val learnedScores = SmartAutoScorer.recordSuccess(
+            existing = emptyList(),
+            candidate = h2Cand,
+            connectTimeMs = 700L,
+            probeLatencyMs = 60,
+            nowMs = nowMs - 1_000L
+        )
+        val ranked = SmartAutoScorer.rankCandidates(mciPool, learnedScores, nowMs)
+        assertEquals(h2Cand, ranked.first())
+    }
 }

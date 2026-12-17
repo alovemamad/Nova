@@ -947,6 +947,19 @@ fun HomeScreen(
                             )
                         }
                     }
+                    val showMciHint = settings.manualOperatorOverride == OperatorId.MCI ||
+                        (settings.manualOperatorOverride == OperatorId.AUTO && status.activeOperator == OperatorId.MCI)
+                    if (showMciHint) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.home_operator_mci_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textSecondary,
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .testTag("home_operator_mci_hint")
+                        )
+                    }
                 }
             }
         }

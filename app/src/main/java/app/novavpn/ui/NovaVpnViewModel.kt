@@ -18,7 +18,9 @@ import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.core.net.ConnectivityHelper
+import app.novavpn.core.net.DiagnosisPlanner
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.Finding
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.net.NetworkProfile
@@ -238,6 +240,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     val networkProfile: StateFlow<NetworkProfile?> = networkProfiler.latestProfile
     private val _networkProfileRunning = MutableStateFlow(false)
     val networkProfileRunning: StateFlow<Boolean> = _networkProfileRunning.asStateFlow()
+    private val _networkFindings = MutableStateFlow<List<Finding>>(emptyList())
+    val networkFindings: StateFlow<List<Finding>> = _networkFindings.asStateFlow()
 
     private val _domainTestResult = MutableStateFlow<DomainTestResult?>(null)
     val domainTestResult: StateFlow<DomainTestResult?> = _domainTestResult.asStateFlow()
@@ -1377,11 +1381,58 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 withDecisions
             }
         }
-        return DiagnosticsEngine.formatPlainTextReport(
+        val baseReport = DiagnosticsEngine.formatPlainTextReport(
             report = mergedReport,
             logLines = LogRepository.lastLines(200),
             languageCode = activeLanguageCode()
         )
+        val appendix = DiagnosisPlanner.formatReportAppendix(
+            findings = _networkFindings.value,
+            recentConnects = recentConnectSummaries()
+        )
+        return if (appendix.isBlank()) baseReport else "$baseReport\n\n$appendix"
+    }
+
+    private fun recentConnectSummaries(): List<String> {
+        val currentSettings = loadedSettings.value
+        val scoreItems = currentSettings?.smartAutoScores
+            ?.values
+            ?.flatten()
+            ?.filter { it.lastSuccessMs > 0L || it.errorCount > 0 }
+            ?.sortedByDescending { it.lastSuccessMs }
+            ?.take(5)
+            ?.map { sc ->
+                val carrier = when (sc.protocol) {
+                    AetherProtocol.WIREGUARD, AetherProtocol.WARP_IN_WARP -> "WG"
+                    else -> if (sc.masqueOverH2) "H2" else "H3"
+                }
+                val status = if (sc.consecutiveFailures > 0) "fail=${sc.consecutiveFailures}" else "ok"
+                "carrier=$carrier route=${sc.route.name} ms=${sc.connectTimeMs} ($status)"
+            }.orEmpty()
+        if (scoreItems.isNotEmpty()) return scoreItems
+        return sessionHistory.value.take(5).map { rec ->
+            "carrier=${rec.routeChain.name} route=${rec.profileName} ms=${rec.durationSec * 1000}"
+        }
+    }
+
+    private fun currentProbedMtu(): Int? =
+        _diagnosticReport.value.checks
+            .firstOrNull { it.id == DiagnosticCheckId.MTU_PROBE }
+            ?.fixValue
+            ?.toIntOrNull()
+
+    private fun recomputeNetworkFindings(
+        profile: NetworkProfile? = networkProfile.value,
+        vpnProfile: VpnProfile? = activeProfile.value
+    ): List<Finding> {
+        val p = profile ?: return emptyList()
+        val vp = vpnProfile ?: return emptyList()
+        return DiagnosisPlanner.plan(
+            profile = p,
+            currentProfile = vp,
+            probedMtu = currentProbedMtu(),
+            recentConnects = recentConnectSummaries()
+        ).also { _networkFindings.value = it }
     }
 
     fun runAutoNetworkProfile() {
@@ -1395,13 +1446,109 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
                 }
                 val sni = MasqueFallbackLadder.normalizeSniToken(prof.masqueSni)
-                networkProfiler.profile(operatorKey = opKey, force = true, masqueSni = sni)
+                val result = networkProfiler.profile(
+                    operatorKey = opKey,
+                    force = true,
+                    masqueSni = sni,
+                    includeExtendedDiagnostics = true
+                )
+                val findings = recomputeNetworkFindings(profile = result, vpnProfile = prof)
+                findings.forEach { f ->
+                    LogRepository.i(NetworkProfiler.LOG_TAG, "finding[${f.id}]: ${f.titleFa} | ${f.actionFa}")
+                }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 LogRepository.w(NetworkProfiler.LOG_TAG, "Auto diagnostics failed: ${t.message}")
             } finally {
                 _networkProfileRunning.value = false
             }
+        }
+    }
+
+    fun applyDiagnosticFinding(finding: Finding) {
+        val change = finding.fix ?: return
+        viewModelScope.launch {
+            val currentProf = activeProfile.value ?: settingsRepo.getActiveProfile()
+            if (currentProf.id == FirefoxSettings.TRANSIENT_PROFILE_ID) {
+                _uiMessage.value = "تغییرات پروفایل روی نشست Firefox اعمال نمی‌شود."
+                return@launch
+            }
+            if (_undoDiagnosticProfile.value == null) {
+                _undoDiagnosticProfile.value = currentProf
+            }
+            val updated = change.modify(currentProf)
+            if (updated != currentProf) {
+                settingsRepo.saveProfile(updated, setActive = true)
+            }
+            if (change.markH3Blocked6h) {
+                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+                val opKey = withContext(Dispatchers.IO) {
+                    ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+                }
+                val now = System.currentTimeMillis()
+                settingsRepo.updateSettings { s ->
+                    s.copy(
+                        learnedMasqueCombos = LearnedComboPolicy.markH3Blocked(
+                            existing = s.learnedMasqueCombos,
+                            networkOperatorKey = opKey,
+                            nowMs = now
+                        )
+                    )
+                }
+            }
+            LogRepository.i(NetworkProfiler.LOG_TAG, "applied[${finding.id}]: ${change.summaryFa}")
+            _uiMessage.value = appCtx.getString(R.string.diagnostic_applied_summary, change.summaryFa)
+            recomputeNetworkFindings(vpnProfile = updated)
+        }
+    }
+
+    fun applyAllDiagnosticFindings() {
+        val actionable = _networkFindings.value.filter { it.fix != null }
+        if (actionable.isEmpty()) return
+        viewModelScope.launch {
+            val currentProf = activeProfile.value ?: settingsRepo.getActiveProfile()
+            if (currentProf.id == FirefoxSettings.TRANSIENT_PROFILE_ID) {
+                _uiMessage.value = "تغییرات پروفایل روی نشست Firefox اعمال نمی‌شود."
+                return@launch
+            }
+            if (_undoDiagnosticProfile.value == null) {
+                _undoDiagnosticProfile.value = currentProf
+            }
+            var nextProf = currentProf
+            var shouldBlockH3 = false
+            val summaries = mutableListOf<String>()
+            for (finding in actionable) {
+                val change = finding.fix ?: continue
+                nextProf = change.modify(nextProf)
+                if (change.markH3Blocked6h) shouldBlockH3 = true
+                summaries.add(change.summaryFa)
+                LogRepository.i(NetworkProfiler.LOG_TAG, "applied[${finding.id}]: ${change.summaryFa}")
+            }
+            if (nextProf != currentProf) {
+                settingsRepo.saveProfile(nextProf, setActive = true)
+            }
+            if (shouldBlockH3) {
+                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+                val opKey = withContext(Dispatchers.IO) {
+                    ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+                }
+                val now = System.currentTimeMillis()
+                settingsRepo.updateSettings { s ->
+                    s.copy(
+                        learnedMasqueCombos = LearnedComboPolicy.markH3Blocked(
+                            existing = s.learnedMasqueCombos,
+                            networkOperatorKey = opKey,
+                            nowMs = now
+                        )
+                    )
+                }
+            }
+            val combinedSummary = summaries.joinToString(" · ")
+            _diagnosticReport.value = _diagnosticReport.value.copy(
+                safeFixAppliedNote = appCtx.getString(R.string.diagnostic_applied_summary, combinedSummary)
+            )
+            _uiMessage.value = appCtx.getString(R.string.diagnostic_applied_summary, combinedSummary)
+            recomputeNetworkFindings(vpnProfile = nextProf)
         }
     }
 
@@ -1412,8 +1559,17 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             app.novavpn.domain.model.ExitCountryCatalog.isCountrySupported(code, appCtx)
     }
 
-    fun buildNetworkProfileReportText(p: NetworkProfile): String =
-        NetworkProfiler.formatPlainTextReport(p, hasCountry = hasSelectedExitCountry())
+    fun buildNetworkProfileReportText(p: NetworkProfile): String {
+        val base = NetworkProfiler.formatPlainTextReport(p, hasCountry = hasSelectedExitCountry())
+        val findings = _networkFindings.value.ifEmpty {
+            recomputeNetworkFindings(profile = p)
+        }
+        val appendix = DiagnosisPlanner.formatReportAppendix(
+            findings = findings,
+            recentConnects = recentConnectSummaries()
+        )
+        return if (appendix.isBlank()) base else "$base\n$appendix"
+    }
 
     fun retryH3AfterProfile() {
         viewModelScope.launch {
@@ -1630,8 +1786,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             _undoDiagnosticProfile.value = null
             val note = if (isFa) "تغییرات پروفایل به حالت قبل بازگردانده شد." else "Reverted diagnostic profile changes."
             LogRepository.i("DiagnosticsFix", note)
+            LogRepository.i(NetworkProfiler.LOG_TAG, note)
             _diagnosticReport.value = _diagnosticReport.value.copy(safeFixAppliedNote = note)
             _uiMessage.value = note
+            recomputeNetworkFindings(vpnProfile = snapshot)
             val idsToRefresh = listOf(
                 DiagnosticCheckId.MASQUE_SNI,
                 DiagnosticCheckId.ROUTING_GEO,

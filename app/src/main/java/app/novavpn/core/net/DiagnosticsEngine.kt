@@ -2664,20 +2664,6 @@ class DiagnosticsEngine {
         return 1280 to "Fallback safe MTU: 1280"
     }
 
-    fun applySafeFix(profile: VpnProfile): Pair<VpnProfile, String> {
-        val fixed = profile.copy(
-            mtu = 1280,
-            ipv6Enabled = false,
-            dnsMode = DnsMode.DOH,
-            customDnsPrimary = "https://cloudflare-dns.com/dns-query",
-            customDnsSecondary = "1.1.1.1",
-            obfuscation = ObfuscationProfile.AUTO,
-            pingIntervalSec = 15,
-            pingFailureLimit = 3
-        )
-        return fixed to "Applied safe fixes: MTU=1280, IPv6 off, DoH=Cloudflare, Obfuscation=Auto"
-    }
-
     suspend fun checkForUpdates(
         currentVersion: String,
         isTv: Boolean,

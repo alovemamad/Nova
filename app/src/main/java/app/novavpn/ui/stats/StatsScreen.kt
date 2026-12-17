@@ -74,7 +74,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.net.CarrierChoice
+import app.novavpn.core.net.DiagnosticSeverity
 import app.novavpn.core.net.DiagnosticsEngine
+import app.novavpn.core.net.Finding
 import app.novavpn.core.net.NetworkProfile
 import app.novavpn.core.net.NetworkProfiler
 import app.novavpn.core.tun.SingBoxTunEngine
@@ -136,6 +138,7 @@ fun StatsScreen(
     diagnosticReport: DiagnosticReport,
     networkProfile: NetworkProfile? = null,
     networkProfileRunning: Boolean = false,
+    networkFindings: List<Finding> = emptyList(),
     hasExitCountrySelected: Boolean = false,
     openDiagnosticsTabNonce: Int = 0,
     domainTestResult: DomainTestResult? = null,
@@ -151,6 +154,8 @@ fun StatsScreen(
     onRunAutoNetworkProfile: () -> Unit = {},
     onBuildNetworkProfileReport: (NetworkProfile) -> String = { p -> NetworkProfiler.formatPlainTextReport(p) },
     onRetryH3AfterProfile: () -> Unit = {},
+    onApplyFinding: (Finding) -> Unit = {},
+    onApplyAllFindings: () -> Unit = {},
     onRerunFailedDiagnostics: () -> Unit = {},
     onCancelDiagnostics: () -> Unit = {},
     onRunDomainTest: (String) -> Unit = {},
@@ -535,6 +540,20 @@ fun StatsScreen(
                                     .widthIn(max = contentMaxWidth)
                                     .fillMaxWidth()
                             )
+                        }
+                        if (networkFindings.isNotEmpty() || undoAvailable) {
+                            item(key = "diag_auto_network_findings") {
+                                DiagnosisFindingsSection(
+                                    findings = networkFindings,
+                                    undoAvailable = undoAvailable,
+                                    onApplyFinding = onApplyFinding,
+                                    onApplyAllFindings = onApplyAllFindings,
+                                    onUndo = onUndoDiagnosticFix,
+                                    modifier = Modifier
+                                        .widthIn(max = contentMaxWidth)
+                                        .fillMaxWidth()
+                                )
+                            }
                         }
                     }
 
@@ -1651,6 +1670,26 @@ private fun AutoNetworkProfileCard(
                     valueColor = if (profile.tcp443) look.success else look.danger
                 )
 
+                NetworkProfileMetricRow(
+                    label = "DoH / DoT (1.1.1.1)",
+                    value = "${if (profile.dohReachable) "DoH OK" else "DoH X"} · ${if (profile.dotReachable) "DoT OK" else "DoT X"}",
+                    valueColor = if (profile.dohReachable || profile.dotReachable) look.success else look.warning
+                )
+
+                NetworkProfileMetricRow(
+                    label = "IPv6 (TCP 443)",
+                    value = if (profile.ipv6Working) "OK" else "FAIL",
+                    valueColor = if (profile.ipv6Working) look.success else look.warning
+                )
+
+                profile.tcpJitterStats?.let { jitter ->
+                    NetworkProfileMetricRow(
+                        label = "TLS Jitter",
+                        value = fmtDigits(jitter),
+                        valueColor = if (jitter.contains("THROTTLE", ignoreCase = true)) look.warning else look.success
+                    )
+                }
+
                 val recTint = if (plan.carrier == CarrierChoice.H2) look.warning else look.success
                 val bannerShape = RoundedCornerShape(14.dp)
                 Box(
@@ -1715,6 +1754,101 @@ private fun NetworkProfileMetricRow(
             fontWeight = FontWeight.SemiBold,
             color = valueColor
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiagnosisFindingsSection(
+    findings: List<Finding>,
+    undoAvailable: Boolean,
+    onApplyFinding: (Finding) -> Unit,
+    onApplyAllFindings: () -> Unit,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val look = LocalGlassLook.current
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val actionableCount = findings.count { it.fix != null }
+        if (actionableCount > 0 || undoAvailable) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (actionableCount > 0) {
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.diagnostic_apply_all),
+                        icon = GlassIcons.Wand,
+                        prominent = true,
+                        onClick = onApplyAllFindings,
+                        modifier = Modifier.testTag("diag_findings_apply_all_button")
+                    )
+                }
+                if (undoAvailable) {
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.diagnostic_undo),
+                        icon = GlassIcons.Refresh,
+                        onClick = onUndo,
+                        modifier = Modifier.testTag("diag_findings_undo_button")
+                    )
+                }
+            }
+        }
+        findings.forEach { finding ->
+            val tint = when (finding.severity) {
+                DiagnosticSeverity.FAIL -> look.danger
+                DiagnosticSeverity.WARNING -> look.warning
+                DiagnosticSeverity.INFO -> look.accent
+            }
+            GlassCard(modifier = Modifier.fillMaxWidth().testTag("diag_finding_card_${finding.id}")) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = finding.titleFa,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tint,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassBadge(text = finding.severity.name, color = tint)
+                    }
+                    Text(
+                        text = finding.causeFa,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textSecondary
+                    )
+                    Text(
+                        text = finding.actionFa,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = look.textPrimary
+                    )
+                    if (finding.fix != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.diagnostic_apply),
+                                icon = GlassIcons.Bolt,
+                                onClick = { onApplyFinding(finding) },
+                                modifier = Modifier.testTag("diag_finding_apply_${finding.id}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

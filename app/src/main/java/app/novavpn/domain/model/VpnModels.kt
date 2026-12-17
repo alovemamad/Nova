@@ -263,7 +263,8 @@ data class LearnedMasqueCombo(
     val lastWorkedAtMs: Long = 0L,
     val unstableComboStats: Map<String, UnstableComboEntry> = emptyMap(),
     val usesPsiphon: Boolean = false,
-    val h3BlockedUntilMs: Long = 0L
+    val h3BlockedUntilMs: Long = 0L,
+    val handshakeViaBlockedUntilMs: Long = 0L
 )
 
 @Serializable
@@ -309,6 +310,7 @@ data class VpnProfile(
     val opener: String = "",
     val directRules: String = "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir",
     val blockRules: String = "geosite:category-ads-all",
+    val firefoxFastRejectPorts: Boolean = true,
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 ) {
     val isCountryIndependent: Boolean
@@ -328,7 +330,20 @@ data class VpnProfile(
             "spotify.com",
             "cloudflare.com",
             "cloudflareaccess.com",
-            "one.one.one.one"
+            "one.one.one.one",
+            "grok.com",
+            "www.chatgpt.com",
+            "www.google.com",
+            "google.com",
+            "www.microsoft.com",
+            "www.apple.com",
+            "chess.com",
+            "www.chess.com",
+            "www.speedtest.net",
+            "www.discord.com",
+            "www.amazon.com",
+            "www.spotify.com",
+            "www.netflix.com"
         )
         val DEFAULT_SNI_FALLBACK_LIST = DIAGNOSTIC_SNI_CANDIDATES
         const val DEFAULT_VALIDATE_SECS = 8
@@ -352,7 +367,8 @@ data class AutoConnectSettings(
     val onUntrustedWifi: Boolean = false,
     val trustedWifiSsids: List<String> = emptyList(),
     val onAppLaunchEnabled: Boolean = false,
-    val triggerPackages: List<String> = emptyList()
+    val triggerPackages: List<String> = emptyList(),
+    val onAnyNetwork: Boolean = false
 )
 
 @Serializable

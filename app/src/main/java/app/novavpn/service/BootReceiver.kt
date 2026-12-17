@@ -37,6 +37,20 @@ class BootReceiver : BroadcastReceiver() {
                 AutoConnectCoordinator.sync(appCtx, settings.autoConnect)
 
                 if (!settings.autoConnect.startOnBoot) {
+                    LogRepository.i(
+                        "AutoConnect",
+                        "trigger=BOOT matchedRule=none skipReason=RULE_DISABLED detail=startOnBoot=false | [BOOT] Skip: startOnBoot is disabled"
+                    )
+                    AutoConnectCoordinator.recordEvaluation(
+                        appCtx,
+                        AutoConnectDecision(
+                            shouldConnect = false,
+                            matchedRule = null,
+                            skipReason = AutoConnectSkipReason.RULE_DISABLED,
+                            reasonDetail = "startOnBoot=false",
+                            logMessage = "[BOOT] Skip: startOnBoot is disabled"
+                        )
+                    )
                     AutoConnectCoordinator.recordBootOutcome(appCtx, OUTCOME_DISABLED, "rule_off")
                     return@launch
                 }
@@ -44,7 +58,20 @@ class BootReceiver : BroadcastReceiver() {
                 val hasVpnPermission = settings.vpnMode == VpnMode.PROXY_ONLY ||
                     runCatching { VpnService.prepare(appCtx) == null }.getOrDefault(false)
                 if (!hasVpnPermission) {
-                    LogRepository.w("AutoConnect", "[BOOT] Cannot auto-start on boot: VPN permission not granted")
+                    LogRepository.w(
+                        "AutoConnect",
+                        "trigger=BOOT matchedRule=none skipReason=MISSING_VPN_PERMISSION detail=vpn_prepare_needed | [BOOT] Skip: VPN permission not granted"
+                    )
+                    AutoConnectCoordinator.recordEvaluation(
+                        appCtx,
+                        AutoConnectDecision(
+                            shouldConnect = false,
+                            matchedRule = null,
+                            skipReason = AutoConnectSkipReason.MISSING_VPN_PERMISSION,
+                            reasonDetail = "vpn_prepare_needed",
+                            logMessage = "[BOOT] Skip: VPN permission not granted"
+                        )
+                    )
                     AutoConnectCoordinator.recordBootOutcome(appCtx, OUTCOME_MISSING_VPN_PERMISSION, "vpn_prepare_needed")
                     runCatching {
                         postBootNotification(
@@ -57,7 +84,20 @@ class BootReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                LogRepository.i("AutoConnect", "[BOOT] Auto-starting Nova VPN on boot")
+                LogRepository.i(
+                    "AutoConnect",
+                    "trigger=BOOT matchedRule=boot skipReason=NONE detail=startOnBoot | [BOOT] Connect: Auto-starting Nova VPN on boot"
+                )
+                AutoConnectCoordinator.recordEvaluation(
+                    appCtx,
+                    AutoConnectDecision(
+                        shouldConnect = true,
+                        matchedRule = "boot",
+                        skipReason = AutoConnectSkipReason.NONE,
+                        reasonDetail = "startOnBoot",
+                        logMessage = "[BOOT] Connect: startOnBoot rule matched"
+                    )
+                )
                 try {
                     ServiceLocator.vpnController.connectSyncOrThrow()
                     AutoConnectCoordinator.recordBootOutcome(appCtx, OUTCOME_CONNECTED, "started")

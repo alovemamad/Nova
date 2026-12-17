@@ -11,7 +11,8 @@ data class FirefoxSettings(
     val ipVersion: String = DEFAULT_IP_VERSION,
     val viaAether: Boolean = true,
     val alertPercent: Int = DEFAULT_ALERT_PERCENT,
-    val migratedFromProfile: Boolean = false
+    val migratedFromProfile: Boolean = false,
+    val firefoxFastRejectPorts: Boolean = true
 ) {
     fun normalized(): FirefoxSettings {
         val cleanMode = normalizeMode(mode)
@@ -50,7 +51,8 @@ data class FirefoxSettings(
             psiphonRegion = "",
             dnsMode = DnsMode.DOH,
             customDnsPrimary = "https://cloudflare-dns.com/dns-query",
-            customDnsSecondary = "1.1.1.1"
+            customDnsSecondary = "1.1.1.1",
+            firefoxFastRejectPorts = norm.firefoxFastRejectPorts
         )
     }
 

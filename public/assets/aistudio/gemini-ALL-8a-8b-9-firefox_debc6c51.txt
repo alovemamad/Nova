@@ -1,0 +1,64 @@
+=== بخش ۱ از ۳ (۸a) — در چت جدید بدهید ===
+TASK (Nova VPN, Kotlin). Three small connect-path fixes found in a real log. Output ONLY the changed functions (file path + function name + full new body). No whole files.
+
+HARD RULES: never touch .github/workflows/*, Gradle files, version.properties, dependency/core versions; no new files in repo root; don't touch glass UI; no duplicate top-level declarations; new strings in values AND values-fa (Persian text, English tech terms).
+
+FIX 1 - wrong H3 decision (NetworkProfiler.kt, isH3NotViable ~line 698).
+Log: Rightel profile "udp=2/4 quic=false ... plan=H3" -> H3 was attempted though the QUIC probe to ALL candidate gateways failed. Generic UDP success (DNS to 1.1.1.1) says nothing about QUIC to Cloudflare. MCI had quic=true with only 1 of 4 candidates answering, so "any candidate answered" is the right signal.
+New rule: H3 not viable = (!quicReachable). udpScore only adds a note, never rescues H3. Keep the "retry H3" button and the 6 h mark. Update classifyUdpOpen/recommend and the unit tests (Rightel: udp=2,quic=false -> H2; MCI: udp=2,quic=true -> H3).
+
+FIX 2 - Smart Auto ignores the profile. In the log all Smart Auto connects (route SMART_AUTO) never wrote a NetProfile line before connecting except via TunnelStartOrchestrator; verify that the pre-profile + recommend() result is also applied when routeChain == SMART_AUTO: when H3 is not viable, Smart Auto must not try any h3/QUIC-based candidate first (also skip WireGuard when profile.udpScore == 0 and quic == false, because WG is UDP too: log showed "wg no valid data from peer ... tunnel considered dead" loops on a flaky UDP line); order: H2(+Psiphon if country) first.
+
+FIX 3 - Psiphon handshake never gives up (MCI, h3 + --handshake-via NL). Log: "[handoff] starting psiphon in NL for the handshake" then nothing for 30+ s, then "psiphon: failed to fetch common remote server list"; user had to stop manually (2 times). At 14:48 the same step took 1.6 s.
+In CoreProcess output handling add a watchdog: when a line contains "[handoff] starting psiphon in" start a 15 s timer; cancel it when a line contains "psiphon in" and "is up on"; if it fires (or "failed to fetch common remote server list" appears before "is up"): stop this attempt, mark handshake-via as failed for this networkOperatorKey for 30 min (in-memory + prefs), and immediately retry the SAME carrier WITHOUT --handshake-via (plain H3), then fall to the next ladder rung. Never count it as user cancel. Log tag CoreProcess: "Psiphon handshake helper not up in 15 s; retrying without --handshake-via".
+Also when the user presses stop during an attempt, that attempt must NOT be recorded as a failure in learned combos / ladder demotion (check MasqueFallbackLadder / TunnelStartOrchestrator learned-failure code and guard it with a userCancelled flag).
+Also check why a h2+psiphon attempt on MCI logged "psiphon is asked to leave from US" while the profile exit country was NL (ExitCountry line was missing for that attempt): make the h2+Psiphon args always use the profile's selected country via the same helper that builds --psiphon-region, and log the ExitCountry line for every attempt.
+
+Tests: unit tests for the new decision rule and for the watchdog state machine (pure function: lines -> action).
+List at the end: files changed, functions changed.
+
+=== بخش ۲ از ۳ (۸b) — چت جدید ===
+TASK (Nova VPN, Kotlin/Compose). (A) make "عیب‌یابی خودکار" actually useful and remove a harmful blind fix; (B) add the auto-connect rule that fits mobile-data users. Output ONLY new files and changed functions (path + name + full body). No whole files.
+
+HARD RULES: never touch .github/workflows/*, Gradle files, version.properties, dependency/core versions; no new files in repo root; don't touch glass UI styling (reuse existing components); no duplicate top-level declarations; new strings in values AND values-fa; do not copy code from github.com/mirarr-app/network-checker (GPLv3) - ideas only.
+
+A) DIAGNOSTICS V2
+Problem from a real log: the old "رفع خودکار" (DiagnosticsEngine.applySafeFix) blindly sets MTU=1280, IPv6 off, DoH=cloudflare-dns.com, pingFailureLimit=3 on EVERY press (log "DiagnosticsFix: MTU changed to 1280... 1 fixed, 2 need manual", pressed 3 times). On Iranian networks DoH/DoT is often blocked or DNS is poisoned, so this can make things worse, and it ignores measurements. The new NetworkProfiler card only shows numbers and offers no action.
+1) DELETE the blind applySafeFix usage. Replace with an evidence-based `DiagnosisPlanner` (pure Kotlin, new file core/net/DiagnosisPlanner.kt): input = NetworkProfile (+ existing MTU probe result + current VpnProfile + last 5 connect results from the existing learned/ladder store), output = List<Finding(id, severity, titleFa, causeFa, actionFa, fix: ProfileChange?)>. Rules (each only when the measurement proves it):
+ - quic=false -> "H3 مسدود" -> fix: mark H3 blocked 6 h (existing mechanism).
+ - dnsPoisoned=true -> note + fix: do NOT use system DNS for gateway/Psiphon bootstrap (use the app's existing DNS-over-tunnel / IP-literal path); never enable DoH unless a new probe `dohReach` succeeds.
+ - add probe dohReach to NetworkProfiler: HTTPS GET https://1.1.1.1/dns-query?name=example.com&type=A with header accept: application/dns-json, 2 s; success = HTTP 200 JSON. Also dotReach: TCP+TLS to 1.1.1.1:853, 2 s.
+ - add probe tcpJitter: 5 sequential TLS handshakes to the h2Best gateway, record min/median/max; if max > 4x median or any fails -> finding "خط ناپایدار/Throttle" -> fix: prefer WireGuard-free ladder order, shorter h2 keepalive recovery (use existing recovery stage settings, no new engine code).
+ - MTU: only if the existing probeMtu shows a working size below the current MTU; set to that measured value, never a blanket 1280.
+ - IPv6: turn off only if an IPv6 probe (TCP to [2606:4700:4700::1111]:443) fails while IPv4 succeeds.
+2) UI (existing stats diagnostics screen, find onRunAutoNetworkProfile): under the profile card show the findings as cards (severity color from existing theme), each with a "اعمال" button; plus one "اعمال همهٔ پیشنهادها" button that applies all fixes in one DataStore edit, shows a Persian summary (before -> after) and a "بازگردانی" undo button that restores the previous profile (reuse the existing revert path that logs "تغییرات پروفایل به حالت قبل بازگردانده شد"). Show the card for the whole run even if some probes time out (partial results, never a blank card). Log tag NetProfile for every finding and applied fix.
+3) "کپی گزارش" must also include findings and the last 5 connect summaries (carrier, route, ms).
+4) Tests for DiagnosisPlanner: Rightel-like (quic=false, dnsPoisoned=true, doh=false) -> H3 blocked + no DoH; MCI-like (quic=true) -> no H3 block; MTU only when probeMtu gives a smaller proven value.
+
+B) AUTO-CONNECT RULE FOR MOBILE DATA
+Log: during ~2.5 h on mobile data only ONE AutoConnect evaluation was logged. The existing rules are Boot, Untrusted Wi-Fi (needs a Wi-Fi network callback) and App-launch (needs Usage Access). None fires for a user on cellular, and nothing logs why.
+1) Add rule `onAnyNetwork` (AutoConnectSettings, DataStore, default false), Persian label "اتصال خودکار روی هر شبکه (داده همراه و Wi‑Fi)": when a validated non-VPN network appears (reuse the existing NetworkRequest PendingIntent receiver; register a second request for TRANSPORT_CELLULAR + NET_CAPABILITY_VALIDATED + NOT_VPN) and the VPN is DISCONNECTED and the user-stop cooldown (10 min) has passed -> connect. Add it to AutoConnectDecider.evaluate for trigger NETWORK_CHANGE with a new skip reason RULE_DISABLED / matchedRule "any_network"; extend AutoConnectDeciderTest.
+2) Log EVERY evaluation (trigger, matchedRule/skipReason, detail) through LogRepository tag AutoConnect, including app-launch watcher start/stop and "Usage access missing".
+3) Settings UI: show a status line under the rules: "آخرین بررسی: <time> - <rule/skip reason in Persian>", and a "تست قانون" button that runs MANUAL_CHECK and shows the decision.
+End with: files created, functions changed, files to delete (blind applySafeFix callers if any).
+
+=== بخش ۳ از ۳ (۹ Firefox) — چت جدید ===
+TASK (Nova VPN, Kotlin). Firefox route (RouteChain.AETHER_FIREFOX, fxcore) drops mid-session and reconnects. Output ONLY changed functions (path + name + full body) and new small files. No whole files.
+HARD RULES: never touch .github/workflows/*, Gradle files, version.properties, dependency/core versions (fxcore version); no files in repo root; don't touch glass UI; no duplicate top-level declarations; strings in values AND values-fa.
+
+EVIDENCE (real log, Rightel):
+ 20:56:17 network blip (~4 s). Aether SELF-RECOVERED in 6 s ("socks5 server listening" again at 20:56:23). fxcore also got NetworkChanged(true) at :22.
+ 20:56:24 FirefoxNet observer fired; 20:56:28 "SOCKS probe passed=false, reconnect failed or skipped -> chain restart" (probe only waited ~4 s) -> Nova killed fxcore AND Aether AND the TUN ("libbox TUN stopped") and rebuilt everything.
+ After the restart fxcore's Guardian call (vpn.mozilla.org/api/v1/fpn/token) timed out 4 times for 60 s ("proxy is off again reason=other"), then fxcore restarted again. User-visible: one 4 s blip became a 60+ s outage with all apps cut.
+ Other facts: Mozilla proxy pass lives 10 min (proxy_pass_exp) and is redialed; bursts of "502 Bad Gateway" at session start; fxcore refuses every port except 80/443/8080/8443 (hundreds of WARN lines for 5228, 853, 22, 5222, 554...), those connections hang instead of failing fast.
+
+FIX 1 - no full chain restart after a blip. In the Firefox network-change handler (log tag FirefoxNet, "viaAether network change"): 
+ a) wait up to 15 s (poll every 1 s) for the CURRENT Aether upstream SOCKS port to accept a real SOCKS5 CONNECT to a Mozilla host (e.g. vpn.mozilla.org:443) with a 6 s timeout per try; keep the same Aether process if it answers.
+ b) if Aether is fine but fxcore is not (no successful Guardian/connection test within 20 s), restart ONLY the fxcore process with the same -upstream, keeping Aether and the TUN open (keepTunOpen = true).
+ c) only if Aether itself does not answer in 15 s, do the existing full chain restart.
+ d) Never restart the chain more than once per 2 minutes; log each decision (tag FirefoxNet).
+FIX 2 - after any fxcore restart wait for its "connection test passed" log line (or 25 s) before declaring connected; if the line "connection attempts ended; the proxy is off again" appears, restart fxcore once more after 3 s with exponential backoff (3, 6, 12 s, max 3), without touching Aether/TUN.
+FIX 3 - fast-fail for ports Mozilla's proxy refuses. While route is AETHER_FIREFOX, add sing-box route rules (in the config builder for this route only): TCP destination port not in {80,443,8080,8443} -> reject; UDP port 443 and all other UDP except DNS(53, answered locally) -> reject. So apps fall back to TCP/443 at once instead of hanging. Do not apply this to other routes. Make it a profile toggle "رد سریع پورت‌های غیرمجاز Firefox" default ON.
+FIX 4 - session renewal: ~9 min after fxcore connects (before proxy_pass_exp) trigger fxcore's own re-auth if it exposes a control/dashboard endpoint; otherwise just log the expiry time and, if 3 "502 Bad Gateway" arrive within 20 s, restart only fxcore (as in FIX 1b).
+Tests: unit-test the decision function (inputs: aetherAlive, fxcoreOk, secondsSinceLastRestart -> action none/restartFxcore/fullRestart) and the port-rule builder.
+List at the end: files changed, functions changed.

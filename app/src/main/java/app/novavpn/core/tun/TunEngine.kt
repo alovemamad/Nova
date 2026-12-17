@@ -697,6 +697,13 @@ class SingBoxTunEngine(
                         put("method", "default")
                     })
                 }
+                // Firefox behind Aether only forwards TCP {80,443,8080,8443}; fail other ports & UDP immediately
+                app.novavpn.core.firefox.FirefoxRouteRuleBuilder.buildFastRejectRules(
+                    route = effectiveRoute,
+                    enabled = profile.firefoxFastRejectPorts
+                ).forEach { ruleObj ->
+                    add(ruleObj)
+                }
                 // Capture & reject ::/0 only when ipv6Enabled == false AND opt-in blockIpv6Leak is enabled
                 if (TunIpv6Policy.shouldDropIpv6InEngine(profile.ipv6Enabled, settings.blockIpv6Leak)) {
                     add(buildJsonObject {

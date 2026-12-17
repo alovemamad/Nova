@@ -336,5 +336,121 @@ class MasqueFallbackLadderTest {
         )
         assertEquals(RouteChain.AETHER_PSIPHON, seq.first { it.masqueOverH2 }.applyToProfile(profile).routeChain)
     }
-}
 
+    @Test
+    fun `MCI preset orders H3 stun+quic-v2 first, H2 IPv6 www_chess_com only when v6 exists, H2 v4 next, WireGuard last`() {
+        val profile = VpnProfile(
+            id = "mci-auto",
+            name = "MCI Default",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            masqueSni = "chatgpt.com"
+        )
+        val seqWithV6 = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+            hasGlobalIpv6 = true,
+            learnedCombo = null,
+            operatorId = app.novavpn.domain.model.OperatorId.MCI
+        )
+        assertEquals("grok.com", seqWithV6[0].sni)
+        assertFalse(seqWithV6[0].masqueOverH2)
+        assertEquals(MasqueIpVersion.V4, seqWithV6[0].ipVersion)
+        assertEquals("stun", seqWithV6[0].opener)
+
+        assertEquals("grok.com", seqWithV6[1].sni)
+        assertFalse(seqWithV6[1].masqueOverH2)
+        assertEquals("quic-v2", seqWithV6[1].opener)
+
+        val h2V6ChessIdx = seqWithV6.indexOfFirst {
+            it.sni == "www.chess.com" && it.masqueOverH2 && it.ipVersion == MasqueIpVersion.V6
+        }
+        val firstH2V4Idx = seqWithV6.indexOfFirst {
+            it.masqueOverH2 && it.ipVersion == MasqueIpVersion.V4
+        }
+        val wireGuardIdx = seqWithV6.indexOfFirst {
+            it.protocolOverride == AetherProtocol.WIREGUARD
+        }
+        assertTrue("H2 IPv6 www.chess.com must exist when hasGlobalIpv6=true", h2V6ChessIdx > 1)
+        assertTrue("H2 IPv6 www.chess.com must precede H2 IPv4 steps on MCI", h2V6ChessIdx < firstH2V4Idx)
+        assertEquals("WireGuard must be the very last rung on MCI", seqWithV6.lastIndex, wireGuardIdx)
+
+        val seqWithoutV6 = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+            hasGlobalIpv6 = false,
+            learnedCombo = null,
+            operatorId = app.novavpn.domain.model.OperatorId.MCI
+        )
+        assertFalse(
+            "H2 IPv6 www.chess.com must be skipped when hasGlobalIpv6=false",
+            seqWithoutV6.any { it.ipVersion == MasqueIpVersion.V6 }
+        )
+        assertEquals(AetherProtocol.WIREGUARD, seqWithoutV6.last().protocolOverride)
+    }
+
+    @Test
+    fun `MCI preset never overwrites user custom SNI and learned combo still wins`() {
+        val customProfile = VpnProfile(
+            id = "mci-custom",
+            name = "Custom SNI",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            masqueSni = "my-private-sni.example"
+        )
+        val seqCustom = MasqueFallbackLadder.buildSequence(
+            profile = customProfile,
+            fallbackList = listOf("grok.com", "www.chess.com"),
+            hasGlobalIpv6 = false,
+            learnedCombo = null,
+            operatorId = app.novavpn.domain.model.OperatorId.MCI
+        )
+        assertEquals("my-private-sni.example", seqCustom.first().sni)
+
+        val defaultProfile = customProfile.copy(masqueSni = "chatgpt.com")
+        val learnedH2 = LearnedMasqueCombo(
+            sni = "spotify.com",
+            masqueOverH2 = true,
+            ipVersion = MasqueIpVersion.V4,
+            consecutiveFailures = 0,
+            lastWorkedAtMs = 1_000L
+        )
+        val seqLearned = MasqueFallbackLadder.buildSequence(
+            profile = defaultProfile,
+            fallbackList = listOf("grok.com", "spotify.com"),
+            hasGlobalIpv6 = false,
+            learnedCombo = learnedH2,
+            operatorId = app.novavpn.domain.model.OperatorId.MCI
+        )
+        assertEquals("spotify.com", seqLearned.first().sni)
+        assertTrue(seqLearned.first().masqueOverH2)
+    }
+
+    @Test
+    fun `Irancell preset places early WireGuard rung right after first H3 attempt`() {
+        val profile = VpnProfile(
+            id = "mtn-auto",
+            name = "Irancell",
+            routeChain = RouteChain.AETHER,
+            aetherProtocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            masqueSni = "chatgpt.com"
+        )
+        val seq = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = listOf("chatgpt.com", "www.cloudflare.com"),
+            hasGlobalIpv6 = false,
+            learnedCombo = null,
+            operatorId = app.novavpn.domain.model.OperatorId.IRANCELL
+        )
+        assertFalse("First attempt on Irancell must be H3", seq[0].masqueOverH2)
+        assertEquals("chatgpt.com", seq[0].sni)
+        assertEquals(
+            "Second attempt on Irancell must be early WireGuard",
+            AetherProtocol.WIREGUARD,
+            seq[1].protocolOverride
+        )
+    }
+}

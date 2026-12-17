@@ -19,7 +19,9 @@ class AutoConnectNetworkReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val appCtx = context.applicationContext
         val action = intent?.action ?: return
-        if (action != AutoConnectCoordinator.ACTION_WIFI_NETWORK_CALLBACK) return
+        val isWifi = action == AutoConnectCoordinator.ACTION_WIFI_NETWORK_CALLBACK
+        val isCellular = action == AutoConnectCoordinator.ACTION_CELLULAR_NETWORK_CALLBACK
+        if (!isWifi && !isCellular) return
 
         val pending = goAsync()
         receiverScope.launch {
@@ -28,6 +30,10 @@ class AutoConnectNetworkReceiver : BroadcastReceiver() {
                     ServiceLocator.init(appCtx)
                     if (ServiceLocator.initError != null) return@withTimeout
                     val caps = intent.getParcelableExtra<NetworkCapabilities>("android.net.extra.NETWORK_CAPABILITIES")
+                    LogRepository.i(
+                        "AutoConnect",
+                        "NetworkCallback received (${if (isCellular) "cellular" else "wifi"})"
+                    )
                     ServiceLocator.vpnController.evaluateAndMaybeAutoConnectWifi(caps)
                 }
             } catch (t: Throwable) {

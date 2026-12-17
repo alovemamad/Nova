@@ -25,6 +25,8 @@ class OperatorDetectorTest {
         assertEquals(OperatorId.RIGHTEL, OperatorDetector.classifyMccMnc("43220"))
 
         assertEquals(OperatorId.MCI, OperatorDetector.classifyMccMnc(null, "Hamrah-e Aval"))
+        assertEquals(OperatorId.MCI, OperatorDetector.classifyMccMnc(null, "TCI / Mokhaberat"))
+        assertEquals(OperatorId.MCI, OperatorDetector.classifyMccMnc(null, "مخابرات"))
         assertEquals(OperatorId.IRANCELL, OperatorDetector.classifyMccMnc(null, "MTN Irancell"))
         assertEquals(OperatorId.RIGHTEL, OperatorDetector.classifyMccMnc(null, "RighTel"))
         assertEquals(OperatorId.OTHER, OperatorDetector.classifyMccMnc("00101", "Test Carrier"))
@@ -44,14 +46,40 @@ class OperatorDetectorTest {
     }
 
     @Test
-    fun `mergeSniFallbackForOperator puts carrier preset SNIs first without altering exit country`() {
+    fun `mergeSniFallbackForOperator and presets reflect community presets without altering exit country`() {
         val userList = listOf("custom.example.com", "chatgpt.com")
+        val mciPreset = OperatorConfigCatalog.presetFor(OperatorId.MCI)
+        assertFalse(mciPreset.prefersH2OverH3)
+        assertEquals("grok.com", mciPreset.preferredSniOrder.first())
+        assertEquals(listOf("stun", "quic-v2"), mciPreset.preferredH3Openers)
+        assertEquals("www.chess.com", mciPreset.ipv6PreferredSni)
+        assertTrue(mciPreset.wireGuardLast)
+
+        val irancellPreset = OperatorConfigCatalog.presetFor(OperatorId.IRANCELL)
+        assertFalse(irancellPreset.prefersH2OverH3)
+        assertEquals("chatgpt.com", irancellPreset.preferredSniOrder.first())
+        assertTrue(irancellPreset.earlyWireGuard)
+
+        val rightelPreset = OperatorConfigCatalog.presetFor(OperatorId.RIGHTEL)
+        assertTrue(rightelPreset.prefersH2OverH3)
+        assertEquals("chatgpt.com", rightelPreset.preferredSniOrder.first())
+
         val mciMerged = OperatorConfigCatalog.mergeSniFallbackForOperator(OperatorId.MCI, userList)
-        assertTrue(mciMerged.indexOf("discord.com") < mciMerged.indexOf("custom.example.com"))
+        assertTrue(mciMerged.indexOf("grok.com") < mciMerged.indexOf("custom.example.com"))
         assertEquals(mciMerged.distinct().size, mciMerged.size)
 
         val autoMerged = OperatorConfigCatalog.mergeSniFallbackForOperator(OperatorId.AUTO, userList)
         assertEquals(userList, autoMerged)
+
+        val defaultList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST
+        assertEquals(defaultList.distinct().size, defaultList.size)
+        val expectedAdditions = listOf(
+            "grok.com", "www.chatgpt.com", "www.google.com", "google.com",
+            "www.microsoft.com", "www.apple.com", "chess.com", "www.chess.com",
+            "www.speedtest.net", "discord.com", "www.discord.com",
+            "www.amazon.com", "www.spotify.com", "www.netflix.com"
+        )
+        assertTrue(defaultList.containsAll(expectedAdditions))
 
         val profile = VpnProfile(id = "op1", name = "OperatorTest", exitCountryH3 = "DE")
         assertEquals("DE", profile.exitCountryH3)

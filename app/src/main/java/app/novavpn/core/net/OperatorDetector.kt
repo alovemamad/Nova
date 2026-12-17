@@ -50,7 +50,8 @@ object OperatorDetector {
         val name = carrierName?.trim()?.lowercase(Locale.US).orEmpty()
         return when {
             name.contains("mci") || name.contains("hamrah") || name.contains("ir-tci") ||
-                name.contains("irtci") || name.contains("tci") || name.contains("همراه اول") ->
+                name.contains("irtci") || name.contains("tci") || name.contains("mokhaberat") ||
+                name.contains("مخابرات") || name.contains("همراه اول") ->
                 OperatorId.MCI
             name.contains("irancell") || name.contains("mtn") || name.contains("ایرانسل") ->
                 OperatorId.IRANCELL

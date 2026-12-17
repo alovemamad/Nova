@@ -198,43 +198,52 @@ object AetherCoreAdapter : CoreAdapter {
             !isReverseRoute
 
         val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val carrierTag = if (useH2) "h2" else "h3"
         val hasExplicitHandshakeVia = extraArgs.any { it == "--handshake-via" || it.startsWith("--handshake-via=") }
         val hasExplicitNativeLibDir = extraArgs.any { it == "--native-lib-dir" || it.startsWith("--native-lib-dir=") }
         val isTwoLetterCountry = cleanExitCountry.matches(Regex("^[A-Za-z]{2}$"))
-        if (cleanExitCountry.isNotEmpty() && !hasExplicitHandshakeVia) {
-            if (routeChain == RouteChain.AETHER_PSIPHON && isTwoLetterCountry) {
-                val carrierTag = if (useH2) "h2" else "h3"
-                val psiphonSupported = ExitCountryCatalog.isCountrySupported(cleanExitCountry)
-                LogRepository.i(
-                    "ExitCountry",
-                    "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag route=AETHER_PSIPHON applied=$psiphonSupported reason=psiphon_region"
-                )
-            } else {
-                val ignoreReason = when {
-                    routeChain == RouteChain.PSIPHON_ONLY ||
-                        routeChain == RouteChain.TOR_ONLY ||
-                        routeChain == RouteChain.FIREFOX -> "route=${routeChain.name}"
-                    isReverseRoute -> "reverse_route_h2"
-                    !isMasqueFamily -> "protocol=${effectiveProtocol.name}"
-                    useH2 -> "carrier=h2"
-                    ipMode == MasqueIpVersion.V6 -> "ip=ipv6-only"
-                    else -> null
-                }
-                val carrierTag = if (useH2) "h2" else "h3"
-                val isApplied = ignoreReason == null
-                val reasonCode = ignoreReason ?: "applied"
-                LogRepository.i("ExitCountry", "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag applied=$isApplied reason=$reasonCode")
 
-                if (isApplied) {
-                    args.addAll(listOf("--handshake-via", cleanExitCountry))
-                    if (isTwoLetterCountry && !hasExplicitNativeLibDir) {
-                        args.addAll(listOf("--native-lib-dir", nativeDir.absolutePath))
-                    }
-                } else {
-                    val msg = "exit country ignored: $ignoreReason"
-                    onExitCountryIgnored?.invoke(msg)
-                    LogRepository.i("CoreAdapter", msg)
+        if (cleanExitCountry.isEmpty()) {
+            LogRepository.i(
+                "ExitCountry",
+                "ExitCountry: requested=NONE carrier=$carrierTag route=${routeChain.name} applied=false reason=none"
+            )
+        } else if (hasExplicitHandshakeVia) {
+            LogRepository.i(
+                "ExitCountry",
+                "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag route=${routeChain.name} applied=true reason=explicit_handshake_via"
+            )
+        } else if (routeChain == RouteChain.AETHER_PSIPHON && isTwoLetterCountry) {
+            val resolvedRegion = resolvePsiphonRegion(profile)
+            val psiphonSupported = resolvedRegion != null
+            LogRepository.i(
+                "ExitCountry",
+                "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag route=AETHER_PSIPHON psiphonRegion=$resolvedRegion applied=$psiphonSupported reason=psiphon_region"
+            )
+        } else {
+            val ignoreReason = when {
+                routeChain == RouteChain.PSIPHON_ONLY ||
+                    routeChain == RouteChain.TOR_ONLY ||
+                    routeChain == RouteChain.FIREFOX -> "route=${routeChain.name}"
+                isReverseRoute -> "reverse_route_h2"
+                !isMasqueFamily -> "protocol=${effectiveProtocol.name}"
+                useH2 -> "carrier=h2"
+                ipMode == MasqueIpVersion.V6 -> "ip=ipv6-only"
+                else -> null
+            }
+            val isApplied = ignoreReason == null
+            val reasonCode = ignoreReason ?: "applied"
+            LogRepository.i("ExitCountry", "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag applied=$isApplied reason=$reasonCode")
+
+            if (isApplied) {
+                args.addAll(listOf("--handshake-via", cleanExitCountry))
+                if (isTwoLetterCountry && !hasExplicitNativeLibDir) {
+                    args.addAll(listOf("--native-lib-dir", nativeDir.absolutePath))
                 }
+            } else {
+                val msg = "exit country ignored: $ignoreReason"
+                onExitCountryIgnored?.invoke(msg)
+                LogRepository.i("CoreAdapter", msg)
             }
         }
 
@@ -555,6 +564,18 @@ object AetherCoreAdapter : CoreAdapter {
         }
     }
 
+    fun resolvePsiphonRegion(profile: VpnProfile): String? {
+        val exitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        if (exitCountry.matches(Regex("^[A-Za-z]{2}$")) && ExitCountryCatalog.isCountrySupported(exitCountry)) {
+            return exitCountry.uppercase(Locale.US)
+        }
+        val explicitRegion = profile.psiphonRegion.trim()
+        if (explicitRegion.isNotBlank() && !explicitRegion.equals("AUTO", ignoreCase = true)) {
+            return explicitRegion.uppercase(Locale.US)
+        }
+        return null
+    }
+
     private fun appendPsiphonArgs(
         args: MutableList<String>,
         nativeDir: File,
@@ -579,18 +600,7 @@ object AetherCoreAdapter : CoreAdapter {
             args.addAll(listOf("--psiphon-http", httpBind))
         }
         args.addAll(listOf("--psiphon-mode", "auto"))
-        val explicitRegion = profile.psiphonRegion.trim()
-        val resolvedRegion = when {
-            explicitRegion.isNotBlank() && !explicitRegion.equals("AUTO", ignoreCase = true) -> explicitRegion
-            else -> {
-                val exitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
-                if (exitCountry.matches(Regex("^[A-Za-z]{2}$")) && ExitCountryCatalog.isCountrySupported(exitCountry)) {
-                    exitCountry.uppercase(Locale.US)
-                } else {
-                    null
-                }
-            }
-        }
+        val resolvedRegion = resolvePsiphonRegion(profile)
         if (resolvedRegion != null &&
             extraArgs.none { it == "--psiphon-region" || it.startsWith("--psiphon-region=") }
         ) {

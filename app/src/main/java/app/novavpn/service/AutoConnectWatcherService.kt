@@ -130,11 +130,18 @@ class AutoConnectWatcherService : Service() {
             combine(acFlow, vpnStateFlow, screenInteractiveFlow) { ac, state, interactive ->
                 Triple(ac, state, interactive)
             }.collectLatest { (ac, vpnState, interactive) ->
-                if (!ac.onAppLaunchEnabled || ac.triggerPackages.isEmpty() || !AutoConnectCoordinator.hasUsageAccess(this@AutoConnectWatcherService)) {
-                    LogRepository.i("AutoConnect", "Stopping App-Launch watcher (disabled, empty list, or Usage Access revoked)")
+                val hasAccess = AutoConnectCoordinator.hasUsageAccess(this@AutoConnectWatcherService)
+                if (!ac.onAppLaunchEnabled || ac.triggerPackages.isEmpty() || !hasAccess) {
+                    val stopReason = when {
+                        !ac.onAppLaunchEnabled -> "rule disabled"
+                        ac.triggerPackages.isEmpty() -> "empty app list"
+                        else -> "Usage access missing"
+                    }
+                    LogRepository.i("AutoConnect", "Stopping App-Launch watcher ($stopReason)")
                     stopSelfCompat()
                     return@collectLatest
                 }
+                LogRepository.i("AutoConnect", "App-Launch watcher active (${ac.triggerPackages.size} apps)")
                 if (!interactive) {
                     return@collectLatest
                 }

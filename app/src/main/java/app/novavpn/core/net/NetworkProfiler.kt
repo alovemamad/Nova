@@ -39,6 +39,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SNIHostName
@@ -68,6 +69,11 @@ data class NetworkProfile(
     val h2LatencyMs: Long?,
     val dnsPoisoned: Boolean,
     val tcp443: Boolean,
+    val dohReachable: Boolean = false,
+    val dotReachable: Boolean = false,
+    val tcpJitterStats: String? = null,
+    val ipv6Working: Boolean = true,
+    val probedMtu: Int? = null,
     val notes: List<String>,
     val probeLines: List<String> = emptyList()
 )
@@ -168,13 +174,15 @@ class NetworkProfiler(
     ): NetworkProfile = profile(
         operatorKey = operatorKey,
         force = force,
-        masqueSni = VpnProfile.DEFAULT_MASQUE_SNI
+        masqueSni = VpnProfile.DEFAULT_MASQUE_SNI,
+        includeExtendedDiagnostics = false
     )
 
     suspend fun profile(
         operatorKey: String,
         force: Boolean = false,
-        masqueSni: String = VpnProfile.DEFAULT_MASQUE_SNI
+        masqueSni: String = VpnProfile.DEFAULT_MASQUE_SNI,
+        includeExtendedDiagnostics: Boolean = false
     ): NetworkProfile {
         val normKey = normalizeOperatorKey(operatorKey).ifEmpty { "unknown" }
         if (!force) {
@@ -193,7 +201,8 @@ class NetworkProfiler(
             val result = withContext(Dispatchers.IO) {
                 executeAllProbes(
                     operatorKey = normKey,
-                    masqueSni = masqueSni.trim().ifBlank { VpnProfile.DEFAULT_MASQUE_SNI }
+                    masqueSni = masqueSni.trim().ifBlank { VpnProfile.DEFAULT_MASQUE_SNI },
+                    includeExtendedDiagnostics = includeExtendedDiagnostics
                 )
             }
             putCached(result)
@@ -203,7 +212,8 @@ class NetworkProfiler(
 
     private suspend fun executeAllProbes(
         operatorKey: String,
-        masqueSni: String
+        masqueSni: String,
+        includeExtendedDiagnostics: Boolean = false
     ): NetworkProfile {
         val cm = context?.getSystemService(ConnectivityManager::class.java)
         val underlyingNetwork = ConnectivityHelper.underlyingNetwork(cm)
@@ -233,6 +243,10 @@ class NetworkProfiler(
         val poisonedDetailRef = AtomicReference<String?>(null)
         val tcp443Ok = AtomicInteger(0)
         val tcp443Line = AtomicReference("tcp_443=FAIL")
+        val dohOkRef = AtomicBoolean(false)
+        val dotOkRef = AtomicBoolean(false)
+        val ipv6OkRef = AtomicBoolean(true)
+        val tcpJitterRef = AtomicReference<String?>(null)
 
         try {
             withTimeoutOrNull(TOTAL_CAP_MS) {
@@ -302,7 +316,28 @@ class NetworkProfiler(
                         }
                     }
 
-                    (dnsJobs + ntpJobs + quicJobs + listOf(h2Job, hijackJob, tcpJob)).awaitAll()
+                    val dohJob = async {
+                        dohOkRef.set(probeDoh(underlyingNetwork, openSockets))
+                    }
+
+                    val dotJob = async {
+                        dotOkRef.set(probeDot(underlyingNetwork, openSockets))
+                    }
+
+                    val ipv6Job = async {
+                        ipv6OkRef.set(probeIpv6(underlyingNetwork, openSockets))
+                    }
+
+                    (dnsJobs + ntpJobs + quicJobs + listOf(h2Job, hijackJob, tcpJob, dohJob, dotJob, ipv6Job)).awaitAll()
+                }
+            }
+            if (includeExtendedDiagnostics) {
+                val targetPort = h2Result.get()?.first ?: 443
+                withTimeoutOrNull(2_500L) {
+                    val jitter = probeTcpJitter(masqueSni, targetPort, underlyingNetwork, openSockets)
+                    if (jitter != null) {
+                        tcpJitterRef.set(jitter)
+                    }
                 }
             }
         } finally {
@@ -320,6 +355,10 @@ class NetworkProfiler(
         val finalH2 = h2Result.get()
         val finalDnsPoisoned = dnsPoisonedRef.get() > 0
         val finalTcp443 = tcp443Ok.get() > 0
+        val finalDoh = dohOkRef.get()
+        val finalDot = dotOkRef.get()
+        val finalIpv6Working = ipv6OkRef.get()
+        val finalTcpJitter = tcpJitterRef.get()
 
         val h2Line = if (finalH2 != null) {
             "h2_best=${finalH2.first} ${finalH2.second}ms"
@@ -339,6 +378,12 @@ class NetworkProfiler(
             add(h2Line)
             add(dnsHijackLine)
             add(tcp443Line.get())
+            add("doh_reachable=$finalDoh")
+            add("dot_reachable=$finalDot")
+            add("ipv6_working=$finalIpv6Working")
+            if (finalTcpJitter != null) {
+                add("tcp_jitter=$finalTcpJitter")
+            }
         }
 
         val notes = buildList {
@@ -349,6 +394,9 @@ class NetworkProfiler(
                 add("DNS سیستم آلوده است (${poisonedDetailRef.get() ?: "private/hijacked"})")
             }
             if (!finalTcp443) add("tcp_443_blocked")
+            if (!finalDoh) add("doh_blocked")
+            if (!finalIpv6Working && finalTcp443) add("ipv6_unreachable")
+            if (finalTcpJitter?.contains("THROTTLE", ignoreCase = true) == true) add("tcp_throttle")
         }
 
         val profile = NetworkProfile(
@@ -361,6 +409,11 @@ class NetworkProfiler(
             h2LatencyMs = finalH2?.second,
             dnsPoisoned = finalDnsPoisoned,
             tcp443 = finalTcp443,
+            dohReachable = finalDoh,
+            dotReachable = finalDot,
+            tcpJitterStats = finalTcpJitter,
+            ipv6Working = finalIpv6Working,
+            probedMtu = null,
             notes = notes,
             probeLines = allProbeLines
         )
@@ -379,6 +432,133 @@ class NetworkProfiler(
             "profile($operatorKey): udp=$finalUdpScore/4 quic=$finalQuic h2=$h2Summary dnsPoisoned=$finalDnsPoisoned tcp443=$finalTcp443 -> plan=$planTag"
         )
         return profile
+    }
+
+    private fun probeIpv6(network: Network?, registry: MutableSet<Closeable>): Boolean {
+        var sock: Socket? = null
+        return try {
+            sock = createBoundTcpSocket(network, registry)
+            sock.soTimeout = 1_500
+            sock.connect(InetSocketAddress("2606:4700:4700::1111", 443), 1_500)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            sock?.let {
+                registry.remove(it)
+                runCatching { it.close() }
+            }
+        }
+    }
+
+    private fun probeTcpJitter(
+        sni: String,
+        port: Int,
+        network: Network?,
+        registry: MutableSet<Closeable>
+    ): String? {
+        val gatewayIp = MASQUE_CANDIDATE_IPS.firstOrNull() ?: return null
+        val samples = mutableListOf<Long>()
+        var failCount = 0
+        for (i in 0 until 5) {
+            val t0 = System.nanoTime()
+            var raw: Socket? = null
+            var ssl: SSLSocket? = null
+            val ok = try {
+                raw = createBoundTcpSocket(network, registry)
+                raw.soTimeout = 900
+                raw.connect(InetSocketAddress(gatewayIp, port), 900)
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                val wrapped = factory.createSocket(raw, sni, port, true) as SSLSocket
+                ssl = wrapped
+                registry.add(wrapped)
+                wrapped.soTimeout = 900
+                val params = wrapped.sslParameters
+                params.serverNames = listOf(SNIHostName(sni))
+                wrapped.sslParameters = params
+                wrapped.startHandshake()
+                true
+            } catch (_: Throwable) {
+                false
+            } finally {
+                ssl?.let {
+                    registry.remove(it)
+                    runCatching { it.close() }
+                }
+                raw?.let {
+                    registry.remove(it)
+                    runCatching { it.close() }
+                }
+            }
+            if (ok) {
+                samples.add(elapsedMsSinceNano(t0))
+            } else {
+                failCount++
+            }
+        }
+        if (samples.isEmpty()) return "min=0ms median=0ms max=0ms fail=$failCount THROTTLE"
+        val sorted = samples.sorted()
+        val min = sorted.first()
+        val median = sorted[sorted.size / 2]
+        val max = sorted.last()
+        val isThrottle = failCount > 0 || (median > 0 && max > median * 4)
+        return "min=${min}ms median=${median}ms max=${max}ms fail=$failCount${if (isThrottle) " THROTTLE" else ""}"
+    }
+
+    private fun probeDoh(network: Network?, registry: MutableSet<Closeable>): Boolean {
+        var raw: Socket? = null
+        var ssl: SSLSocket? = null
+        return try {
+            raw = createBoundTcpSocket(network, registry)
+            raw.soTimeout = 2_000
+            raw.connect(InetSocketAddress("1.1.1.1", 443), 2_000)
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val wrapped = factory.createSocket(raw, "cloudflare-dns.com", 443, true) as SSLSocket
+            ssl = wrapped
+            registry.add(wrapped)
+            wrapped.soTimeout = 2_000
+            wrapped.startHandshake()
+            val out = wrapped.outputStream
+            val req = "GET /dns-query?name=example.com&type=A HTTP/1.1\r\nHost: cloudflare-dns.com\r\nAccept: application/dns-json\r\nConnection: close\r\n\r\n"
+                .toByteArray(Charsets.US_ASCII)
+            out.write(req)
+            out.flush()
+            val buf = ByteArray(256)
+            val read = wrapped.inputStream.read(buf)
+            if (read > 0) {
+                val resp = String(buf, 0, read, Charsets.US_ASCII)
+                resp.contains("200 OK") || resp.contains("Answer")
+            } else {
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { ssl?.close() }
+            runCatching { raw?.close() }
+        }
+    }
+
+    private fun probeDot(network: Network?, registry: MutableSet<Closeable>): Boolean {
+        var raw: Socket? = null
+        var ssl: SSLSocket? = null
+        return try {
+            raw = createBoundTcpSocket(network, registry)
+            raw.soTimeout = 2_000
+            raw.connect(InetSocketAddress("1.1.1.1", 853), 2_000)
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val wrapped = factory.createSocket(raw, "1.1.1.1", 853, true) as SSLSocket
+            ssl = wrapped
+            registry.add(wrapped)
+            wrapped.soTimeout = 2_000
+            wrapped.startHandshake()
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { ssl?.close() }
+            runCatching { raw?.close() }
+        }
     }
 
     private fun createBoundUdpSocket(
@@ -696,17 +876,16 @@ class NetworkProfiler(
             udpScore >= 1 || quicReachable
 
         fun isH3NotViable(udpScore: Int, quicReachable: Boolean): Boolean {
-            val udpOpen = classifyUdpOpen(udpScore, quicReachable)
-            return (!udpOpen && !quicReachable) || (udpScore <= 1 && !quicReachable)
+            return !quicReachable
         }
 
         fun recommendPlan(p: NetworkProfile, hasCountry: Boolean): ConnectPlan {
             val h3Blocked = isH3NotViable(p.udpScore, p.quicReachable)
             return if (h3Blocked) {
                 val reason = if (hasCountry) {
-                    "UDP روی این اپراتور بسته است؛ H3 غیرفعال و از H2 + Psiphon استفاده می‌شود"
+                    "QUIC روی این اپراتور پاسخ نداد (امتیاز UDP=${p.udpScore})؛ H3 غیرفعال و از H2 + Psiphon استفاده می‌شود"
                 } else {
-                    "UDP روی این اپراتور بسته است؛ H3 غیرفعال و از H2 استفاده می‌شود"
+                    "QUIC روی این اپراتور پاسخ نداد (امتیاز UDP=${p.udpScore})؛ H3 غیرفعال و از H2 استفاده می‌شود"
                 }
                 ConnectPlan(
                     carrier = CarrierChoice.H2,

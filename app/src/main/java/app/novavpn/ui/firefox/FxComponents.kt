@@ -132,6 +132,19 @@ fun FxServerSettingsCard(
                 modifier = Modifier.testTag("fx_via_aether_switch")
             )
 
+            if (norm.viaAether) {
+                GlassSwitchRow(
+                    title = stringResource(R.string.firefox_fast_reject_ports),
+                    subtitle = stringResource(R.string.firefox_fast_reject_ports_desc),
+                    icon = GlassIcons.Bolt,
+                    checked = norm.firefoxFastRejectPorts,
+                    onCheckedChange = { checked ->
+                        onUpdate { cur -> cur.copy(firefoxFastRejectPorts = checked) }
+                    },
+                    modifier = Modifier.testTag("fx_fast_reject_ports_switch")
+                )
+            }
+
             GlassDivider()
 
             Text(

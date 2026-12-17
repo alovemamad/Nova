@@ -46,6 +46,7 @@ sealed class CoreStartResult {
     data class PortConflict(val port: Int) : CoreStartResult()
     data class TimedOut(val reason: String) : CoreStartResult()
     data class H3NoGateway(val reason: String) : CoreStartResult()
+    data class HandshakeViaFailed(val reason: String) : CoreStartResult()
     data class Failed(val reason: String) : CoreStartResult()
 }
 
@@ -133,6 +134,7 @@ class CoreProcessManager(
 
     private class PortConflictException(val port: Int) : RuntimeException("TCP port $port in use")
     private class H3NoUsableGatewayException(message: String) : RuntimeException(message)
+    private class HandshakeViaFailedException(message: String) : RuntimeException(message)
 
     private val mutex = Mutex()
     private val procLock = Any()
@@ -177,6 +179,18 @@ class CoreProcessManager(
             activeExternalHandle = handle
             shuttingDown = false
         }
+    }
+
+    /**
+     * Stops only the active external core handle (e.g. `libfxcore.so`) while keeping
+     * all managed processes (e.g. Aether upstream) running uninterrupted.
+     */
+    suspend fun stopExternalHandleOnly() = withContext(Dispatchers.IO) {
+        val ext = synchronized(procLock) {
+            activeExternalHandle.also { activeExternalHandle = null }
+        }
+        Fx.session = null
+        runCatching { ext?.stop() }
     }
 
     fun notifyExternalUnexpectedExit(code: Int, binaryName: String) {
@@ -416,6 +430,8 @@ class CoreProcessManager(
             }
 
             val resetTracker = if (debugConnections) ConnectionResetTracker() else null
+            val handshakeWatchdog = PsiphonHandshakeWatchdog(timeoutMs = 15_000L)
+            var handshakeTimerJob: Job? = null
             val job = scope.launch(Dispatchers.IO) {
                 var readySignaled = false
                 var fatalSignaled = false
@@ -426,6 +442,40 @@ class CoreProcessManager(
                         while (isActive) {
                             line = reader.readLine() ?: break
                             LogRepository.i(stageName, line)
+                            when (handshakeWatchdog.onLine(line, elapsedMsFn())) {
+                                HandshakeWatchdogAction.START_TIMER -> {
+                                    handshakeTimerJob?.cancel()
+                                    handshakeTimerJob = scope.launch(Dispatchers.IO) {
+                                        delayFn(15_000L)
+                                        if (handshakeWatchdog.onTimerExpired() == HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA) {
+                                            LogRepository.w(
+                                                "CoreProcess",
+                                                "Psiphon handshake helper not up in 15 s; retrying without --handshake-via"
+                                            )
+                                            readyDeferred.complete(
+                                                Result.failure(HandshakeViaFailedException("Psiphon handshake helper not up in 15 s"))
+                                            )
+                                        }
+                                    }
+                                }
+                                HandshakeWatchdogAction.CANCEL_TIMER -> {
+                                    handshakeTimerJob?.cancel()
+                                    handshakeTimerJob = null
+                                }
+                                HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA -> {
+                                    handshakeTimerJob?.cancel()
+                                    handshakeTimerJob = null
+                                    LogRepository.w(
+                                        "CoreProcess",
+                                        "Psiphon handshake helper not up in 15 s; retrying without --handshake-via"
+                                    )
+                                    readyDeferred.complete(
+                                        Result.failure(HandshakeViaFailedException("Psiphon handshake helper failed to fetch server list"))
+                                    )
+                                    break
+                                }
+                                HandshakeWatchdogAction.NONE -> Unit
+                            }
                             if (stageName == AetherCoreAdapter.id) {
                                 AetherCoreAdapter.captureVersionFromLine(line)
                                 ExitCountryCatalog.parsePsiphonCanLeaveFromLine(line, context)
@@ -636,6 +686,7 @@ class CoreProcessManager(
             val remainingMs = (readinessDeadlineMs - elapsedMsFn()).coerceAtLeast(1L)
             val readyResult = withTimeoutOrNull(remainingMs) { readyDeferred.await() }
             probeJob.cancel()
+            handshakeTimerJob?.cancel()
             currentReadyDeferred = null
 
             if (readyResult == null) {
@@ -653,6 +704,9 @@ class CoreProcessManager(
                 stopInternal(killOrphans = cleanupOrphans)
                 if (ex is H3NoUsableGatewayException) {
                     return@withLock CoreStartResult.H3NoGateway(ex.message ?: "no usable MASQUE gateway found")
+                }
+                if (ex is HandshakeViaFailedException) {
+                    return@withLock CoreStartResult.HandshakeViaFailed(ex.message ?: "Psiphon handshake helper failed")
                 }
                 val msg = ex?.message ?: "$stageName failed to start"
                 return@withLock CoreStartResult.Failed(msg)

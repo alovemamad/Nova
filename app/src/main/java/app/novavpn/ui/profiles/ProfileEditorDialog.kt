@@ -123,6 +123,7 @@ fun ProfileEditorDialog(
     var upstreamProxy by remember { mutableStateOf(initial?.upstreamProxyUri ?: "") }
     var directRules by remember { mutableStateOf(initial?.directRules ?: "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir") }
     var blockRules by remember { mutableStateOf(initial?.blockRules ?: "geosite:category-ads-all") }
+    var firefoxFastRejectPorts by remember { mutableStateOf(initial?.firefoxFastRejectPorts ?: true) }
 
     val presetExitCountries = remember {
         listOf("DE", "NL", "GB", "FI", "US", "FR", "SE", "CH", "AT", "CA", "JP", "SG")
@@ -309,6 +310,7 @@ fun ProfileEditorDialog(
                 upstreamProxyUri = upstreamProxy.trim(),
                 directRules = directRules,
                 blockRules = blockRules,
+                firefoxFastRejectPorts = firefoxFastRejectPorts,
                 exitCountryH3 = resolvedExitH3,
                 goolNat64 = InputValidators.normalizeNat64(goolNat64),
                 opener = InputValidators.normalizeOpener(opener)
@@ -952,6 +954,37 @@ fun ProfileEditorDialog(
                         ) {
                             Text("IPv6", color = look.textPrimary)
                             GlassSwitch(checked = ipv6, onCheckedChange = if (isTv) null else { { ipv6 = it } })
+                        }
+                    }
+
+                    if (routeChain == RouteChain.AETHER_FIREFOX) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .then(
+                                    if (isTv) {
+                                        Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) {
+                                            firefoxFastRejectPorts = !firefoxFastRejectPorts
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                stringResource(R.string.firefox_fast_reject_ports),
+                                color = look.textPrimary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            GlassSwitch(
+                                checked = firefoxFastRejectPorts,
+                                onCheckedChange = if (isTv) null else { { firefoxFastRejectPorts = it } },
+                                modifier = Modifier.testTag("profile_firefox_fast_reject_ports_switch")
+                            )
                         }
                     }
 

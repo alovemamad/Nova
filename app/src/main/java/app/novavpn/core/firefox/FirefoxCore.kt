@@ -205,9 +205,24 @@ class FirefoxCore(
 ) : CoreHandle {
     private var proc: Process? = null
     private val stdinLock = Any()
+    private val logEventLock = Any()
+    private val badGatewayTimestampsMs = ArrayDeque<Long>()
     @Volatile private var stdinStream: OutputStream? = null
     @Volatile private var addr: String? = null
     @Volatile private var token: String? = null
+    @Volatile var upstreamAddress: String? = null
+        private set
+    @Volatile var listenAddress: String? = null
+        private set
+    @Volatile var hasConnectionTestPassed: Boolean = false
+        private set
+    @Volatile var proxyOffAgainDetected: Boolean = false
+        private set
+    @Volatile var connectedAtMs: Long = 0L
+        private set
+    @Volatile var onConnectionTestPassed: (() -> Unit)? = null
+    @Volatile var onProxyOffAgain: (() -> Unit)? = null
+    @Volatile var on502Burst: (() -> Unit)? = null
     @Volatile var lastCallFailure: String? = null
         private set
     @Volatile var lastHttpCode: Int = 0
@@ -216,6 +231,11 @@ class FirefoxCore(
 
     override val alive: Boolean get() = proc?.isAlive == true
     val apiReady: Boolean get() = addr != null && token != null
+
+    fun resetConnectionTestSignal() {
+        hasConnectionTestPassed = false
+        proxyOffAgainDetected = false
+    }
 
     /** Sends a single newline-delimited control command (e.g. `NET 1`, `NET 0`) to fxcore stdin. */
     fun sendControl(line: String): Boolean {
@@ -246,6 +266,13 @@ class FirefoxCore(
     ) {
         val nl = ctx.applicationInfo.nativeLibraryDir
         val dir = Fx.dataDir(ctx).apply { mkdirs() }
+        this.listenAddress = listenAddress
+        this.upstreamAddress = upstream?.trim()?.takeIf { it.isNotEmpty() }
+        this.hasConnectionTestPassed = false
+        this.proxyOffAgainDetected = false
+        this.connectedAtMs = 0L
+        synchronized(logEventLock) { badGatewayTimestampsMs.clear() }
+
         val args = buildArgs(
             nativeLibDir = nl,
             dataDir = dir,
@@ -280,6 +307,7 @@ class FirefoxCore(
                     } else {
                         LogRepository.i("fxcore", line)
                     }
+                    processLogEventSignals(line)
                 }
             } catch (_: Exception) {
             }
@@ -291,6 +319,41 @@ class FirefoxCore(
             LogRepository.i("FirefoxCore", "firefox core exited (code $code)")
             if (!intentionalStop.get()) {
                 onUnexpectedExit?.invoke(code)
+            }
+        }
+    }
+
+    private fun processLogEventSignals(line: String) {
+        val low = line.lowercase(Locale.US)
+        if (low.contains("connection test passed")) {
+            hasConnectionTestPassed = true
+            proxyOffAgainDetected = false
+            if (connectedAtMs == 0L) {
+                connectedAtMs = System.currentTimeMillis()
+            }
+            runCatching { onConnectionTestPassed?.invoke() }
+        }
+        if (low.contains("connection attempts ended; the proxy is off again")) {
+            proxyOffAgainDetected = true
+            hasConnectionTestPassed = false
+            runCatching { onProxyOffAgain?.invoke() }
+        }
+        if (low.contains("502 bad gateway")) {
+            val triggerBurst = synchronized(logEventLock) {
+                val now = SystemClock.elapsedRealtime()
+                badGatewayTimestampsMs.addLast(now)
+                while (badGatewayTimestampsMs.isNotEmpty() && now - badGatewayTimestampsMs.first() > 20_000L) {
+                    badGatewayTimestampsMs.removeFirst()
+                }
+                if (badGatewayTimestampsMs.size >= 3) {
+                    badGatewayTimestampsMs.clear()
+                    true
+                } else {
+                    false
+                }
+            }
+            if (triggerBurst) {
+                runCatching { on502Burst?.invoke() }
             }
         }
     }
@@ -1186,6 +1249,94 @@ class FirefoxCore(
                 "location_refused" -> ctx.getString(R.string.fx_err_location)
                 else -> status.connectFailure.takeIf { it.isNotBlank() }
             }
+        }
+
+        fun parseUpstreamPort(upstream: String?): Int? {
+            val raw = upstream?.trim().orEmpty()
+            if (raw.isEmpty()) return null
+            return raw.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 }
+        }
+
+        fun probeSocks5Connect(
+            socksHost: String = "127.0.0.1",
+            socksPort: Int,
+            targetHost: String = "vpn.mozilla.org",
+            targetPort: Int = 443,
+            timeoutMs: Int = 6_000
+        ): Boolean {
+            if (socksPort !in 1..65535) return false
+            val hostBytes = targetHost.toByteArray(Charsets.US_ASCII)
+            if (hostBytes.isEmpty() || hostBytes.size > 255) return false
+            return runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(socksHost, socksPort), timeoutMs)
+                    s.soTimeout = timeoutMs
+                    val out = s.getOutputStream()
+                    val inp = s.getInputStream()
+                    // SOCKS5 no-auth greeting
+                    out.write(byteArrayOf(0x05, 0x01, 0x00))
+                    out.flush()
+                    val greet = ByteArray(2)
+                    var read = 0
+                    while (read < 2) {
+                        val n = inp.read(greet, read, 2 - read)
+                        if (n < 0) return@runCatching false
+                        read += n
+                    }
+                    if (greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) {
+                        return@runCatching false
+                    }
+                    // SOCKS5 CONNECT domain
+                    val req = ByteArray(7 + hostBytes.size)
+                    req[0] = 0x05
+                    req[1] = 0x01 // CONNECT
+                    req[2] = 0x00 // RSV
+                    req[3] = 0x03 // DOMAINNAME
+                    req[4] = hostBytes.size.toByte()
+                    System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
+                    req[5 + hostBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
+                    req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
+                    out.write(req)
+                    out.flush()
+                    val respHead = ByteArray(4)
+                    var respRead = 0
+                    while (respRead < 4) {
+                        val n = inp.read(respHead, respRead, 4 - respRead)
+                        if (n < 0) return@runCatching false
+                        respRead += n
+                    }
+                    respHead[0] == 0x05.toByte() && respHead[1] == 0x00.toByte()
+                }
+            }.getOrDefault(false)
+        }
+
+        suspend fun pollSocks5UpstreamReady(
+            socksHost: String = "127.0.0.1",
+            socksPort: Int,
+            targetHost: String = "vpn.mozilla.org",
+            targetPort: Int = 443,
+            maxWaitMs: Long = 15_000L,
+            intervalMs: Long = 1_000L,
+            perTryTimeoutMs: Int = 6_000
+        ): Boolean {
+            if (socksPort !in 1..65535) return false
+            val deadline = SystemClock.elapsedRealtime() + maxWaitMs
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    probeSocks5Connect(
+                        socksHost = socksHost,
+                        socksPort = socksPort,
+                        targetHost = targetHost,
+                        targetPort = targetPort,
+                        timeoutMs = perTryTimeoutMs
+                    )
+                }
+                if (ok) return true
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) break
+                delay(minOf(intervalMs, remaining))
+            }
+            return false
         }
     }
 }

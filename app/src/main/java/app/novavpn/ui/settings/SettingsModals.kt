@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,10 @@ import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
 import app.novavpn.domain.model.SplitTunnelMode
 import app.novavpn.domain.validation.InputValidators
+import app.novavpn.service.AutoConnectDecider
+import app.novavpn.service.AutoConnectDecision
+import app.novavpn.service.AutoConnectRuntimeStatus
+import app.novavpn.service.AutoConnectSkipReason
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
@@ -63,6 +68,10 @@ import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.glass.tvFocusVisual
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import app.novavpn.ui.theme.JetBrainsMonoFamily
 import app.novavpn.ui.theme.tr
 import com.example.R
@@ -252,17 +261,67 @@ fun SplitTunnelPickerDialog(
 @Composable
 fun AutoConnectDialog(
     current: AutoConnectSettings,
+    runtimeStatus: AutoConnectRuntimeStatus = AutoConnectRuntimeStatus(),
+    onTestRule: (suspend (AutoConnectSettings) -> AutoConnectDecision)? = null,
     onSave: (AutoConnectSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
+    val scope = rememberCoroutineScope()
     val firstFocus = remember { FocusRequester() }
     var startOnBoot by remember { mutableStateOf(current.startOnBoot) }
+    var onAnyNetwork by remember { mutableStateOf(current.onAnyNetwork) }
     var onUntrustedWifi by remember { mutableStateOf(current.onUntrustedWifi) }
     var trustedSsidsText by remember { mutableStateOf(current.trustedWifiSsids.joinToString("\n")) }
     var onAppLaunch by remember { mutableStateOf(current.onAppLaunchEnabled) }
     var triggerPkgsText by remember { mutableStateOf(current.triggerPackages.joinToString("\n")) }
+    var manualDecision by remember { mutableStateOf<AutoConnectDecision?>(null) }
+    var testingRule by remember { mutableStateOf(false) }
+
+    val draftSettings = remember(
+        startOnBoot,
+        onAnyNetwork,
+        onUntrustedWifi,
+        trustedSsidsText,
+        onAppLaunch,
+        triggerPkgsText
+    ) {
+        AutoConnectSettings(
+            startOnBoot = startOnBoot,
+            onUntrustedWifi = onUntrustedWifi,
+            trustedWifiSsids = trustedSsidsText.lines().map { it.trim() }.filter { it.isNotEmpty() },
+            onAppLaunchEnabled = onAppLaunch,
+            triggerPackages = triggerPkgsText.lines().map { it.trim() }.filter { it.isNotEmpty() },
+            onAnyNetwork = onAnyNetwork
+        )
+    }
+
+    val lastTimeLabel = remember(runtimeStatus.lastEvalAtMs) {
+        if (runtimeStatus.lastEvalAtMs > 0L) {
+            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(runtimeStatus.lastEvalAtMs))
+        } else {
+            "—"
+        }
+    }
+    val lastReasonLabel = remember(runtimeStatus) {
+        if (runtimeStatus.lastEvalAtMs <= 0L) {
+            "هنوز بررسی ثبت نشده"
+        } else {
+            val skip = runCatching {
+                AutoConnectSkipReason.valueOf(runtimeStatus.lastEvalSkipReason)
+            }.getOrDefault(AutoConnectSkipReason.NONE)
+            AutoConnectDecider.toPersianSummary(
+                AutoConnectDecision(
+                    shouldConnect = runtimeStatus.lastEvalShouldConnect,
+                    matchedRule = runtimeStatus.lastEvalMatchedRule.ifBlank { null },
+                    skipReason = skip,
+                    reasonDetail = runtimeStatus.lastEvalDetail,
+                    logMessage = ""
+                )
+            )
+        }
+    }
 
     GlassModalDialog(
         onDismissRequest = onDismiss,
@@ -273,7 +332,7 @@ fun AutoConnectDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = if (isTv) 320.dp else 460.dp)
+                .heightIn(max = if (isTv) 320.dp else 500.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -298,6 +357,32 @@ fun AutoConnectDialog(
             ) {
                 Text(tr("Start on device boot", "اجرا هنگام روشن شدن دستگاه"), color = look.textPrimary)
                 GlassSwitch(checked = startOnBoot, onCheckedChange = if (isTv) null else { { startOnBoot = it } })
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .then(
+                        if (isTv) {
+                            Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) { onAnyNetwork = !onAnyNetwork }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.auto_connect_any_network),
+                    color = look.textPrimary,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                GlassSwitch(
+                    checked = onAnyNetwork,
+                    onCheckedChange = if (isTv) null else { { onAnyNetwork = it } },
+                    modifier = Modifier.testTag("auto_connect_any_network_switch")
+                )
             }
             Row(
                 Modifier
@@ -359,6 +444,47 @@ fun AutoConnectDialog(
                     modifier = Modifier.fillMaxWidth().tvFocusVisual(RoundedCornerShape(14.dp), 1.01f)
                 )
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.auto_connect_last_check, lastTimeLabel, lastReasonLabel),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = look.textSecondary,
+                    modifier = Modifier.testTag("auto_connect_last_check_text")
+                )
+                manualDecision?.let { decision ->
+                    Text(
+                        text = AutoConnectDecider.toPersianSummary(decision),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (decision.shouldConnect) MaterialTheme.colorScheme.primary else look.textPrimary,
+                        modifier = Modifier.testTag("auto_connect_manual_decision_text")
+                    )
+                }
+                if (onTestRule != null) {
+                    TextButton(
+                        enabled = !testingRule,
+                        onClick = {
+                            testingRule = true
+                            scope.launch {
+                                try {
+                                    manualDecision = onTestRule(draftSettings)
+                                } finally {
+                                    testingRule = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("auto_connect_test_rule_button")
+                    ) {
+                        Text(stringResource(R.string.auto_connect_test_rule))
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 GlassCapsuleButton(
@@ -369,17 +495,7 @@ fun AutoConnectDialog(
                 GlassCapsuleButton(
                     text = stringResource(R.string.common_save),
                     prominent = true,
-                    onClick = {
-                        onSave(
-                            AutoConnectSettings(
-                                startOnBoot = startOnBoot,
-                                onUntrustedWifi = onUntrustedWifi,
-                                trustedWifiSsids = trustedSsidsText.lines().map { it.trim() }.filter { it.isNotEmpty() },
-                                onAppLaunchEnabled = onAppLaunch,
-                                triggerPackages = triggerPkgsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                            )
-                        )
-                    }
+                    onClick = { onSave(draftSettings) }
                 )
             }
         }

@@ -229,6 +229,7 @@ fun SettingsScreen(
             )
         }
     },
+    onTestAutoConnect: (suspend (app.novavpn.domain.model.AutoConnectSettings) -> app.novavpn.service.AutoConnectDecision)? = null,
     onOpenExtensions: () -> Unit = {},
     onOpenFirefox: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
@@ -629,6 +630,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_auto_connect),
                     subtitle = buildString {
                         if (settings.autoConnect.startOnBoot) append("Boot · ")
+                        if (settings.autoConnect.onAnyNetwork) append("Any Network · ")
                         if (settings.autoConnect.onUntrustedWifi) append("Untrusted Wi-Fi · ")
                         if (settings.autoConnect.onAppLaunchEnabled) append("${settings.autoConnect.triggerPackages.size} apps")
                         if (isEmpty()) append(disabledLabel)
@@ -1748,8 +1750,15 @@ fun SettingsScreen(
     }
 
     if (showAutoConnect) {
+        val autoConnectContext = LocalContext.current
+        LaunchedEffect(showAutoConnect) {
+            app.novavpn.service.AutoConnectCoordinator.getStatus(autoConnectContext)
+        }
+        val autoConnectStatus by app.novavpn.service.AutoConnectCoordinator.runtimeStatus.collectAsStateWithLifecycle()
         AutoConnectDialog(
             current = settings.autoConnect,
+            runtimeStatus = autoConnectStatus,
+            onTestRule = onTestAutoConnect,
             onSave = { updated ->
                 onUpdateSettings { it.copy(autoConnect = updated) }
                 showAutoConnect = false

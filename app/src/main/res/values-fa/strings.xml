@@ -904,6 +904,7 @@
     <string name="home_operator_rightel">رایتل</string>
     <string name="home_operator_other">سایر</string>
     <string name="home_operator_exit_country_hint">اپراتور سیم‌کارت فقط مسیر محلی اتصال را بهینه می‌کند و با کشور خروجی (در بخش پیشرفته) متفاوت است.</string>
+    <string name="home_operator_mci_hint">روی همراه اول H3 پایدارتر از H2 است؛ SNI پیشنهادی grok.com</string>
     <string name="home_exit_country_unverified">کشور خروجی هنوز تأیید نشده است</string>
     <string name="home_technical_details">جزئیات فنی و پیشرفته</string>
     <string name="diag_before_summary">وضعیت قبل: %1$s</string>
@@ -962,4 +963,14 @@
     <string name="stats_diag_auto_network_report_copied">گزارش پروفایل شبکه کپی شد</string>
     <string name="stats_diag_auto_network_retry_h3">دوباره امتحان H3</string>
     <string name="stats_diag_auto_network_retry_h3_done">قفل موقت H3 و کش شبکه پاک شد؛ اتصال بعدی H3 را امتحان می‌کند</string>
+    <string name="auto_connect_any_network">اتصال خودکار روی هر شبکه (داده همراه و Wi‑Fi)</string>
+    <string name="auto_connect_last_check">آخرین بررسی: %1$s - %2$s</string>
+    <string name="auto_connect_test_rule">تست قانون</string>
+    <string name="diagnostic_apply">اعمال</string>
+    <string name="diagnostic_apply_all">اعمال همهٔ پیشنهادها</string>
+    <string name="diagnostic_undo">بازگردانی</string>
+    <string name="diagnostic_applied_summary">اصلاحات اعمال‌شده: %1$s</string>
+    <string name="diagnostic_reverted">تغییرات پروفایل به حالت قبل بازگردانده شد</string>
+    <string name="firefox_fast_reject_ports">رد سریع پورت‌های غیرمجاز Firefox</string>
+    <string name="firefox_fast_reject_ports_desc">رد فوری پورت‌های غیرمجاز برای جلوگیری از مکث برنامه‌ها</string>
 </resources>

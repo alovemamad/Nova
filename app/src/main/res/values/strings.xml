@@ -904,6 +904,7 @@
     <string name="home_operator_rightel">Rightel</string>
     <string name="home_operator_other">Other</string>
     <string name="home_operator_exit_country_hint">SIM operator optimizes the local transport; exit country stays separate under Advanced.</string>
+    <string name="home_operator_mci_hint">On MCI, H3 is more stable than H2; suggested SNI: grok.com</string>
     <string name="home_exit_country_unverified">Exit country unverified</string>
     <string name="home_technical_details">Technical Details</string>
     <string name="diag_before_summary">Before: %1$s</string>
@@ -962,4 +963,14 @@
     <string name="stats_diag_auto_network_report_copied">Network profile report copied</string>
     <string name="stats_diag_auto_network_retry_h3">Retry H3</string>
     <string name="stats_diag_auto_network_retry_h3_done">H3 block and network profile cache cleared</string>
+    <string name="auto_connect_any_network">Auto-connect on any network (cellular &amp; Wi‑Fi)</string>
+    <string name="auto_connect_last_check">Last check: %1$s - %2$s</string>
+    <string name="auto_connect_test_rule">Test rule</string>
+    <string name="diagnostic_apply">Apply</string>
+    <string name="diagnostic_apply_all">Apply all suggestions</string>
+    <string name="diagnostic_undo">Restore</string>
+    <string name="diagnostic_applied_summary">Applied fixes: %1$s</string>
+    <string name="diagnostic_reverted">Profile restored to previous state</string>
+    <string name="firefox_fast_reject_ports">Fast-reject unauthorized Firefox ports</string>
+    <string name="firefox_fast_reject_ports_desc">Immediately fail TCP ports outside 80/443/8080/8443 and non-DNS UDP</string>
 </resources>

@@ -44,6 +44,30 @@ object ConnectivityHelper {
             isNotSuspended(caps)
     }
 
+    fun hasValidatedNonVpnNetwork(
+        cm: ConnectivityManager?,
+        capsOverride: NetworkCapabilities? = null
+    ): Boolean {
+        if (capsOverride != null) {
+            return !capsOverride.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                capsOverride.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                capsOverride.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capsOverride.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                isNotSuspended(capsOverride)
+        }
+        if (cm == null) return false
+        if (isPhysicalValidatedAndNotSuspended(cm)) return true
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.any { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@any false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                isNotSuspended(caps)
+        }
+    }
+
     fun isVpnNetwork(cm: ConnectivityManager?, network: Network?): Boolean {
         if (cm == null || network == null) return false
         val caps = cm.getNetworkCapabilities(network) ?: return false

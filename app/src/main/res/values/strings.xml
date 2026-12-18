@@ -973,4 +973,10 @@
     <string name="diagnostic_reverted">Profile restored to previous state</string>
     <string name="firefox_fast_reject_ports">Fast-reject unauthorized Firefox ports</string>
     <string name="firefox_fast_reject_ports_desc">Immediately fail TCP ports outside 80/443/8080/8443 and non-DNS UDP</string>
+    <string name="settings_advanced_mode">Advanced Mode</string>
+    <string name="settings_advanced_mode_desc">Show technical parameters, MTU, obfuscation, and core logs</string>
+    <string name="stats_engine_solution">Nova Selected Solution</string>
+    <string name="stats_reset_learning">Reset Learning for Operator</string>
+    <string name="auto_connect_app_search">Search installed apps…</string>
+    <string name="auto_connect_uninstalled">(Uninstalled)</string>
 </resources>

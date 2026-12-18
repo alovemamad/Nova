@@ -13,7 +13,8 @@ enum class AutoConnectTrigger {
     MANUAL_CHECK,
     NETWORK_CHANGE,
     BOOT,
-    APP_LAUNCH
+    APP_LAUNCH,
+    PERIODIC
 }
 
 enum class AutoConnectSkipReason {
@@ -112,7 +113,7 @@ object AutoConnectDecider {
                 trigger = trigger
             )
             AutoConnectTrigger.APP_LAUNCH -> evaluateAppLaunch(settings, hasUsageAccess, foregroundPackage, hasTunnelPermission, trigger)
-            AutoConnectTrigger.MANUAL_CHECK -> evaluateManualCheck(
+            AutoConnectTrigger.MANUAL_CHECK, AutoConnectTrigger.PERIODIC -> evaluateManualCheck(
                 settings = settings,
                 wifiStatus = wifiStatus,
                 hasValidatedNonVpnNetwork = hasValidatedNonVpnNetwork,

@@ -197,14 +197,14 @@ object AutoConnectCoordinator {
                 cm.registerNetworkCallback(req, pi)
             }.onSuccess {
                 wifiCallbackRegistered.set(true)
-                LogRepository.i("AutoConnect", "Registered event-driven Wi-Fi NetworkCallback")
+                LogRepository.i("AutoConnect", "registered wifi callback: success")
             }.onFailure { err ->
                 wifiCallbackRegistered.set(false)
-                LogRepository.w("AutoConnect", "Failed to register Wi-Fi NetworkCallback: ${err.message}")
+                LogRepository.w("AutoConnect", "registered wifi callback: failed: ${err.message}")
             }
         } else {
             if (wifiCallbackRegistered.getAndSet(false)) {
-                LogRepository.i("AutoConnect", "Unregistered Wi-Fi NetworkCallback")
+                LogRepository.i("AutoConnect", "registered wifi callback: disabled")
             }
             runCatching { cm.unregisterNetworkCallback(pi) }
         }
@@ -225,14 +225,14 @@ object AutoConnectCoordinator {
                 cm.registerNetworkCallback(req, pi)
             }.onSuccess {
                 cellularCallbackRegistered.set(true)
-                LogRepository.i("AutoConnect", "Registered event-driven Cellular NetworkCallback (onAnyNetwork)")
+                LogRepository.i("AutoConnect", "registered cellular callback: success")
             }.onFailure { err ->
                 cellularCallbackRegistered.set(false)
-                LogRepository.w("AutoConnect", "Failed to register Cellular NetworkCallback: ${err.message}")
+                LogRepository.w("AutoConnect", "registered cellular callback: failed: ${err.message}")
             }
         } else {
             if (cellularCallbackRegistered.getAndSet(false)) {
-                LogRepository.i("AutoConnect", "Unregistered Cellular NetworkCallback")
+                LogRepository.i("AutoConnect", "registered cellular callback: disabled")
             }
             runCatching { cm.unregisterNetworkCallback(pi) }
         }

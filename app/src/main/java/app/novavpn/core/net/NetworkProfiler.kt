@@ -830,18 +830,23 @@ class NetworkProfiler(
     companion object {
         const val LOG_TAG = "NetProfile"
         const val CACHE_TTL_MS = 10L * 60L * 1000L // 10 minutes
-        const val TOTAL_CAP_MS = 3_500L
+        const val TOTAL_CAP_MS = 5_000L
         const val PROBE_TIMEOUT_MS = 1_500
         const val H2_RACE_TIMEOUT_MS = 3_000
         private const val PREFS_NAME = "nova_network_profiler"
         private const val PREF_KEY_PREFIX = "profile_"
 
         val MASQUE_CANDIDATE_IPS: List<String> = listOf(
-            "162.159.193.1",
-            "162.159.192.1",
-            "162.159.195.1",
-            "162.159.198.1"
+            "162.159.198.1",
+            "162.159.198.2",
+            "162.159.199.1",
+            "162.159.199.2"
         )
+        val MASQUE_CANDIDATE_IPV6S: List<String> = listOf(
+            "2606:4700:103::1",
+            "2606:4700:103::2"
+        )
+        val QUIC_CANDIDATE_PORTS: List<Int> = listOf(443, 4500, 4443, 8443, 500, 1701, 8095)
         val H2_CANDIDATE_PORTS: List<Int> = listOf(443, 4500)
         val UDP_DNS_TARGETS: List<String> = listOf("1.1.1.1", "8.8.8.8")
         val NTP_HOSTS: List<String> = listOf("time.google.com", "time.windows.com")

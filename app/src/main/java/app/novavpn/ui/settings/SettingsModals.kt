@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -23,6 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -262,12 +267,16 @@ fun SplitTunnelPickerDialog(
 fun AutoConnectDialog(
     current: AutoConnectSettings,
     runtimeStatus: AutoConnectRuntimeStatus = AutoConnectRuntimeStatus(),
+    installedApps: List<InstalledAppInfo> = emptyList(),
+    userStoppedAtMs: Long = 0L,
+    onLoadApps: () -> Unit = {},
     onTestRule: (suspend (AutoConnectSettings) -> AutoConnectDecision)? = null,
     onSave: (AutoConnectSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val firstFocus = remember { FocusRequester() }
     var startOnBoot by remember { mutableStateOf(current.startOnBoot) }
@@ -275,9 +284,16 @@ fun AutoConnectDialog(
     var onUntrustedWifi by remember { mutableStateOf(current.onUntrustedWifi) }
     var trustedSsidsText by remember { mutableStateOf(current.trustedWifiSsids.joinToString("\n")) }
     var onAppLaunch by remember { mutableStateOf(current.onAppLaunchEnabled) }
-    var triggerPkgsText by remember { mutableStateOf(current.triggerPackages.joinToString("\n")) }
+    var selectedPackages by remember { mutableStateOf(current.triggerPackages.toSet()) }
+    var searchQuery by remember { mutableStateOf("") }
     var manualDecision by remember { mutableStateOf<AutoConnectDecision?>(null) }
     var testingRule by remember { mutableStateOf(false) }
+
+    LaunchedEffect(onAppLaunch) {
+        if (onAppLaunch) {
+            onLoadApps()
+        }
+    }
 
     val draftSettings = remember(
         startOnBoot,
@@ -285,14 +301,14 @@ fun AutoConnectDialog(
         onUntrustedWifi,
         trustedSsidsText,
         onAppLaunch,
-        triggerPkgsText
+        selectedPackages
     ) {
         AutoConnectSettings(
             startOnBoot = startOnBoot,
             onUntrustedWifi = onUntrustedWifi,
             trustedWifiSsids = trustedSsidsText.lines().map { it.trim() }.filter { it.isNotEmpty() },
             onAppLaunchEnabled = onAppLaunch,
-            triggerPackages = triggerPkgsText.lines().map { it.trim() }.filter { it.isNotEmpty() },
+            triggerPackages = selectedPackages.toList(),
             onAnyNetwork = onAnyNetwork
         )
     }
@@ -323,6 +339,12 @@ fun AutoConnectDialog(
         }
     }
 
+    val remainingCooldownMs = AutoConnectDecider.remainingCooldownMs(userStoppedAtMs, System.currentTimeMillis())
+    val cooldownNote = if (remainingCooldownMs > 0L) {
+        val mins = (remainingCooldownMs + 59_999L) / 60_000L
+        " / مکث بعد از قطع دستی: $mins دقیقه"
+    } else ""
+
     GlassModalDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.settings_auto_connect),
@@ -332,7 +354,7 @@ fun AutoConnectDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = if (isTv) 320.dp else 500.dp)
+                .heightIn(max = if (isTv) 360.dp else 560.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -432,17 +454,160 @@ fun AutoConnectDialog(
                 Text(tr("Trigger on selected apps", "اتصال هنگام باز شدن برنامه‌ها"), color = look.textPrimary)
                 GlassSwitch(checked = onAppLaunch, onCheckedChange = if (isTv) null else { { onAppLaunch = it } })
             }
+
             if (onAppLaunch) {
-                OutlinedTextField(
-                    value = triggerPkgsText,
-                    onValueChange = { triggerPkgsText = it },
-                    label = { Text(tr("Package names (1 per line)", "نام پکیج برنامه‌ها")) },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = novaOutlinedTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth().tvFocusVisual(RoundedCornerShape(14.dp), 1.01f)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(look.fill)
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text(stringResource(R.string.auto_connect_app_search), color = look.textSecondary) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = novaOutlinedTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    val filteredApps = remember(installedApps, selectedPackages, searchQuery) {
+                        AutoConnectAppPicker.filterAndSortApps(installedApps, selectedPackages.toList(), searchQuery)
+                    }
+
+                    val uninstalledPkgs = remember(installedApps, selectedPackages) {
+                        AutoConnectAppPicker.uninstalledSelectedPackages(installedApps, selectedPackages.toList())
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        uninstalledPkgs.forEach { pkg ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(look.fill2.copy(alpha = 0.5f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pkg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.textSecondary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.auto_connect_uninstalled),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = look.danger
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { selectedPackages = selectedPackages - pkg },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = GlassIcons.Close,
+                                        contentDescription = null,
+                                        tint = look.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        filteredApps.forEach { app ->
+                            val isChecked = app.packageName in selectedPackages
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        selectedPackages = if (isChecked) {
+                                            selectedPackages - app.packageName
+                                        } else {
+                                            selectedPackages + app.packageName
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    val iconBitmap = remember(app.packageName) {
+                                        runCatching {
+                                            val pm = context.packageManager
+                                            val drawable = pm.getApplicationIcon(app.packageName)
+                                            val bmp = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888)
+                                            val canvas = android.graphics.Canvas(bmp)
+                                            drawable.setBounds(0, 0, canvas.width, canvas.height)
+                                            drawable.draw(canvas)
+                                            bmp.asImageBitmap()
+                                        }.getOrNull()
+                                    }
+                                    if (iconBitmap != null) {
+                                        Image(
+                                            bitmap = iconBitmap,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(look.fill2),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = GlassIcons.Apps,
+                                                contentDescription = null,
+                                                tint = look.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = look.textPrimary
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = look.textSecondary
+                                        )
+                                    }
+                                }
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        selectedPackages = if (checked) {
+                                            selectedPackages + app.packageName
+                                        } else {
+                                            selectedPackages - app.packageName
+                                        }
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Column(
@@ -452,7 +617,7 @@ fun AutoConnectDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.auto_connect_last_check, lastTimeLabel, lastReasonLabel),
+                    text = stringResource(R.string.auto_connect_last_check, lastTimeLabel, lastReasonLabel) + cooldownNote,
                     style = MaterialTheme.typography.bodySmall,
                     color = look.textSecondary,
                     modifier = Modifier.testTag("auto_connect_last_check_text")

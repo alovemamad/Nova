@@ -111,6 +111,41 @@ class VpnController(
         )
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
+
+    init {
+        scope.launch {
+            while (isActive) {
+                delay(60_000L)
+                runCatching {
+                    val settings = settingsRepo.getSettings()
+                    val st = _status.value.state
+                    if (st == VpnState.DISCONNECTED || st == VpnState.ERROR) {
+                        val ac = settings.autoConnect
+                        if (ac.onUntrustedWifi || ac.onAnyNetwork || ac.onAppLaunchEnabled || ac.startOnBoot) {
+                            val cm = context.getSystemService(ConnectivityManager::class.java)
+                            val wifiStatus = ConnectivityHelper.resolveWifiSsid(context, null)
+                            val hasValidated = ConnectivityHelper.hasValidatedNonVpnNetwork(cm, null)
+                            val decision = AutoConnectDecider.evaluate(
+                                trigger = AutoConnectTrigger.PERIODIC,
+                                settings = ac,
+                                vpnState = st,
+                                wifiStatus = wifiStatus,
+                                userStoppedAtMs = userStoppedAtMs,
+                                nowMs = System.currentTimeMillis(),
+                                hasVpnPermission = !needsVpnPermission(settings),
+                                isProxyOnly = settings.vpnMode == VpnMode.PROXY_ONLY,
+                                hasValidatedNonVpnNetwork = hasValidated
+                            )
+                            if (decision.shouldConnect) {
+                                LogRepository.i("AutoConnect", "trigger=PERIODIC matchedRule=${decision.matchedRule ?: "periodic"} | ${decision.logMessage}")
+                                connectInternal(false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     private val stateMutex = Mutex()
 
     private val _status = MutableStateFlow(VpnRuntimeStatus())

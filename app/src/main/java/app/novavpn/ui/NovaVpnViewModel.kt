@@ -2223,7 +2223,15 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     fun saveAutoConnectSettings(updated: AutoConnectSettings) {
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(autoConnect = updated) }
+            LogRepository.i(
+                "AutoConnect",
+                "AutoConnect settings saved: untrustedWifi=${updated.onUntrustedWifi} anyNetwork=${updated.onAnyNetwork} appLaunch=${updated.onAppLaunchEnabled} boot=${updated.startOnBoot}"
+            )
             app.novavpn.service.AutoConnectCoordinator.sync(appCtx, updated)
+            val readBack = settingsRepo.getSettings().autoConnect
+            if (readBack != updated) {
+                LogRepository.w("AutoConnect", "AutoConnect settings readback mismatch! Saved=$updated ReadBack=$readBack")
+            }
             vpnController.checkAutoConnectRules()
         }
     }

@@ -436,7 +436,8 @@ data class AppSettings(
     val autoHealSensitivity: AutoHealSensitivity = AutoHealSensitivity.NORMAL,
     val manualOperatorOverride: OperatorId = OperatorId.AUTO,
     val tourCompleted: Boolean = false,
-    val xiaomiBatteryConfirmed: Boolean = false
+    val xiaomiBatteryConfirmed: Boolean = false,
+    val advancedMode: Boolean = false
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16
@@ -497,6 +498,9 @@ data class VpnRuntimeStatus(
     val lanShareActive: Boolean = false,
     val sessionProxyUser: String? = null,
     val sessionProxyPass: String? = null,
+    val tunnelSocksHost: String = "127.0.0.1",
+    val tunnelSocksPort: Int = 0,
+    val tunnelSocksUsesAuth: Boolean = false,
     val waitingForNetwork: Boolean = false,
     val optimizingConnection: Boolean = false,
     val applyingChanges: Boolean = false,

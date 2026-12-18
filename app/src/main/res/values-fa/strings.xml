@@ -973,4 +973,10 @@
     <string name="diagnostic_reverted">تغییرات پروفایل به حالت قبل بازگردانده شد</string>
     <string name="firefox_fast_reject_ports">رد سریع پورت‌های غیرمجاز Firefox</string>
     <string name="firefox_fast_reject_ports_desc">رد فوری پورت‌های غیرمجاز برای جلوگیری از مکث برنامه‌ها</string>
+    <string name="settings_advanced_mode">حالت پیشرفته</string>
+    <string name="settings_advanced_mode_desc">نمایش پارامترهای فنی، MTU، اوبفوسکیشن و لاگ‌های هسته</string>
+    <string name="stats_engine_solution">راهکار انتخاب‌شده توسط Nova</string>
+    <string name="stats_reset_learning">ریست یادگیری این اپراتور</string>
+    <string name="auto_connect_app_search">جستجوی برنامه‌های نصب‌شده…</string>
+    <string name="auto_connect_uninstalled">(حذف‌شده)</string>
 </resources>

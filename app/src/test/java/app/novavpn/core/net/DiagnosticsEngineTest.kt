@@ -91,7 +91,7 @@ class DiagnosticsEngineTest {
     }
 
     @Test(expected = CancellationException::class)
-    fun `traffic check does not convert user cancellation into a failed probe`() = runBlocking {
+    fun `traffic check does not convert user cancellation into a failed probe`(): Unit = runBlocking {
         DiagnosticsEngine().verifyTunnelTraffic(
             socksPort = 32123,
             auth = null,

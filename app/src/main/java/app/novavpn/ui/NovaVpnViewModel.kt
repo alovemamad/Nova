@@ -810,8 +810,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     private fun activeProxyForDownloads(): Pair<Int?, SessionProxyAuth?> {
         val status = runtimeStatus.value
-        return if (status.state == VpnState.CONNECTED && status.socksPort > 0) {
-            status.socksPort to vpnController.currentProxyAuth()
+        return if (status.state == VpnState.CONNECTED && status.tunnelSocksPort in 1..65535) {
+            status.tunnelSocksPort to vpnController.currentProxyAuth().takeIf { status.tunnelSocksUsesAuth }
         } else {
             null to null
         }
@@ -1152,8 +1152,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
                 val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
                 val effectiveRoute = if (isConnected) status.activeRoute else prof.routeChain
-                val port = if (isConnected) status.socksPort else null
-                val auth = if (isConnected) vpnController.currentProxyAuth() else null
+                val port = if (isConnected) status.tunnelSocksPort.takeIf { it in 1..65535 } else null
+                val auth = if (isConnected && status.tunnelSocksUsesAuth) vpnController.currentProxyAuth() else null
                 val isFa = resolveLanguageCode(currentSettings.language).startsWith("fa")
                 val result = diagnosticsEngine.testDomain(
                     rawQuery = trimmed,
@@ -1222,8 +1222,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
             val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
-            val port = if (isConnected) status.socksPort else null
-            val auth = if (isConnected) vpnController.currentProxyAuth() else null
+            val port = if (isConnected) status.tunnelSocksPort.takeIf { it in 1..65535 } else null
+            val auth = if (isConnected && status.tunnelSocksUsesAuth) vpnController.currentProxyAuth() else null
             val report = diagnosticsEngine.runFullDiagnostics(
                 context = appCtx,
                 profile = prof,
@@ -1277,8 +1277,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
             val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
-            val port = if (isConnected) status.socksPort else null
-            val auth = if (isConnected) vpnController.currentProxyAuth() else null
+            val port = if (isConnected) status.tunnelSocksPort.takeIf { it in 1..65535 } else null
+            val auth = if (isConnected && status.tunnelSocksUsesAuth) vpnController.currentProxyAuth() else null
             val report = diagnosticsEngine.runFullDiagnostics(
                 context = appCtx,
                 profile = prof,
@@ -1330,14 +1330,15 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             )
             val status = runtimeStatus.value
             val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
-            val port = if (isConnected) status.socksPort else null
-            val auth = if (isConnected) vpnController.currentProxyAuth() else null
+            val port = if (isConnected) status.tunnelSocksPort.takeIf { it in 1..65535 } else null
+            val auth = if (isConnected && status.tunnelSocksUsesAuth) vpnController.currentProxyAuth() else null
             val result = diagnosticsEngine.runSpeedAndBufferbloatTest(
                 socksPort = port,
                 auth = auth,
                 vpnConnected = isConnected,
                 baselineLatencyMs = null,
                 languageCode = activeLanguageCode(),
+                route = status.activeRoute.name,
                 onProgress = { pct ->
                     _diagnosticReport.value = _diagnosticReport.value.copy(speedTestProgress = pct)
                 }
@@ -1654,8 +1655,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
         val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
         val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
-        val port = if (isConnected) status.socksPort else null
-        val auth = if (isConnected) vpnController.currentProxyAuth() else null
+        val port = if (isConnected) status.tunnelSocksPort.takeIf { it in 1..65535 } else null
+        val auth = if (isConnected && status.tunnelSocksUsesAuth) vpnController.currentProxyAuth() else null
         val updated = diagnosticsEngine.runSingleDiagnosticCheck(
             checkId = checkId,
             context = appCtx,

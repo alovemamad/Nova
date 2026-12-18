@@ -1140,7 +1140,9 @@ class NovaVpnService : VpnService() {
                         suggestedFix = SuggestedFixAction.NONE,
                         smartAutoDecisionReason = null,
                         sessionProxyUser = null,
-                        sessionProxyPass = null
+                        sessionProxyPass = null,
+                        tunnelSocksPort = 0,
+                        tunnelSocksUsesAuth = false
                     )
                 }
                 updateNotification(getString(R.string.status_connecting), isPaused = false)
@@ -1180,12 +1182,10 @@ class NovaVpnService : VpnService() {
                         suggestedFix = SuggestedFixAction.SWITCH_TO_HEV_TUN
                     )
                 }
-                val isSlow = AutoHealPolicy.isSlowRoute(route)
-                val probeTimeout = if (isSlow) 8_000L else 4_500L
-                val probe = ServiceLocator.diagnosticsEngine.verifyRealHttpsConnectivity(
+                val probe = ServiceLocator.diagnosticsEngine.verifyTunnelTraffic(
                     socksPort = socksPort,
                     auth = auth,
-                    timeoutMs = probeTimeout
+                    route = route.name
                 )
                 if (isUserStopping()) {
                     return TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
@@ -1194,18 +1194,19 @@ class NovaVpnService : VpnService() {
                         suggestedFix = SuggestedFixAction.NONE
                     )
                 }
-                return if (probe.isSuccess) {
-                    TunnelLifecycleCoordinator.TunnelValidationResult.Valid(pingMs = probe.getOrNull())
-                } else {
-                    val reason = probe.exceptionOrNull()?.message
-                        ?.let { InputValidators.redactSensitiveForLog(it) }
-                        ?.take(120)
-                        ?: "End-to-end HTTPS probe did not complete"
-                    TunnelLifecycleCoordinator.TunnelValidationResult.Degraded(
-                        reason = reason,
-                        pingMs = null
-                    )
+                if (probe.isSuccess) {
+                    return TunnelLifecycleCoordinator.TunnelValidationResult.Valid(pingMs = probe.getOrNull())
                 }
+                val reason = probe.exceptionOrNull()?.message
+                    ?.let { InputValidators.redactSensitiveForLog(it) }
+                    ?.take(180)
+                    ?: "TrafficCheck failed: no expected HTTP response"
+                LogRepository.w("TrafficCheck", "TUN validation rejected route=$route reason=$reason")
+                return TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
+                    reason = DropReason.CORE_EXITED,
+                    errorMessage = reason,
+                    suggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
+                )
             }
 
             override suspend fun onDegraded(
@@ -1307,7 +1308,7 @@ class NovaVpnService : VpnService() {
                     waitForOnline = { waitUntilPhysicalNetworkAvailable() },
                     isCancelled = isUserStopping,
                     onProbeProgress = { label -> controller.updateSmartProbeStatus(label) },
-                    verifyHttpsAfterCoreStart = false,
+                    verifyHttpsAfterCoreStart = true,
                     allowCrossRouteFallback = !isFx && excluded.isNotEmpty(),
                     excludedRoutesOnFailover = excluded,
                     networkOperatorKey = networkOpKey,
@@ -1683,6 +1684,9 @@ class NovaVpnService : VpnService() {
                         exitCountryVerified = if (resumed) it.exitCountryVerified else false,
                         reconnectAttempt = 0,
                         socksPort = socksPort,
+                        tunnelSocksHost = "127.0.0.1",
+                        tunnelSocksPort = socksPort,
+                        tunnelSocksUsesAuth = auth != null,
                         httpPort = httpPort,
                         lanShareActive = settings.shareProxyOnLan,
                         sessionProxyUser = auth?.username,
@@ -1911,7 +1915,9 @@ class NovaVpnService : VpnService() {
                         errorMessage = errorMessage,
                         suggestedFix = suggestedFix,
                         sessionProxyUser = null,
-                        sessionProxyPass = null
+                        sessionProxyPass = null,
+                        tunnelSocksPort = 0,
+                        tunnelSocksUsesAuth = false
                     )
                 }
                 if (stopService) {

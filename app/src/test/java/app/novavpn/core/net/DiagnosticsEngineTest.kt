@@ -5,6 +5,8 @@ import app.novavpn.domain.model.DiagnosticCheckRow
 import app.novavpn.domain.model.DiagnosticCheckStatus
 import app.novavpn.domain.model.DiagnosticReport
 import app.novavpn.domain.model.SpeedTestResult
+import app.novavpn.core.SessionProxyAuth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +24,85 @@ import kotlin.system.measureTimeMillis
 class DiagnosticsEngineTest {
 
     @Test
+    fun `traffic check retries blocked endpoint then accepts expected response from alternate tunnel target`() = runBlocking {
+        val auth = SessionProxyAuth("user", "pass")
+        val attempts = mutableListOf<TunnelTrafficEndpoint>()
+        val result = DiagnosticsEngine().verifyTunnelTraffic(
+            socksPort = 32123,
+            auth = auth,
+            route = "AETHER",
+            languageCode = "en",
+            endpointProber = TunnelTrafficEndpointProber { port, passedAuth, endpoint, timeoutMs ->
+                assertEquals(32123, port)
+                assertEquals(auth, passedAuth)
+                assertEquals(6_000L, timeoutMs)
+                attempts += endpoint
+                if (endpoint.expectedStatusCode == 204) {
+                    Result.failure(java.net.SocketTimeoutException("blocked"))
+                } else {
+                    Result.success(TunnelTrafficProbeResponse(statusCode = 200, latencyMs = 37))
+                }
+            }
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(37, result.getOrThrow())
+        assertEquals(listOf(204, 204, 200), attempts.map { it.expectedStatusCode })
+        assertTrue(attempts.last().useCloudflareIp)
+        assertEquals("cloudflare.com", attempts.last().hostHeader)
+    }
+
+    @Test
+    fun `traffic check fails only after both targets exhaust their bounded retries`() = runBlocking {
+        val attempts = mutableListOf<TunnelTrafficEndpoint>()
+        val result = DiagnosticsEngine().verifyTunnelTraffic(
+            socksPort = 32123,
+            auth = null,
+            route = "SMART_AUTO",
+            languageCode = "fa",
+            endpointProber = TunnelTrafficEndpointProber { _, _, endpoint, _ ->
+                attempts += endpoint
+                Result.failure(java.net.SocketTimeoutException("timeout"))
+            }
+        )
+
+        assertTrue(result.isFailure)
+        assertEquals(4, attempts.size)
+        assertTrue(result.exceptionOrNull()?.message?.contains("مهلت") == true)
+    }
+
+    @Test
+    fun `traffic check never probes directly when final tunnel port is missing`() = runBlocking {
+        var probeCalled = false
+        val result = DiagnosticsEngine().verifyTunnelTraffic(
+            socksPort = null,
+            auth = null,
+            route = "AETHER",
+            languageCode = "fa",
+            endpointProber = TunnelTrafficEndpointProber { _, _, _, _ ->
+                probeCalled = true
+                Result.success(TunnelTrafficProbeResponse(204, 1))
+            }
+        )
+
+        assertTrue(result.isFailure)
+        assertFalse(probeCalled)
+        assertTrue(result.exceptionOrNull()?.message?.contains("پورت") == true)
+    }
+
+    @Test(expected = CancellationException::class)
+    fun `traffic check does not convert user cancellation into a failed probe`(): Unit = runBlocking {
+        DiagnosticsEngine().verifyTunnelTraffic(
+            socksPort = 32123,
+            auth = null,
+            route = "AETHER",
+            endpointProber = TunnelTrafficEndpointProber { _, _, _, _ ->
+                throw CancellationException("user stopped")
+            }
+        )
+    }
+
+    @Test
     fun `Socks5RemoteDns preserves domain hostname for SOCKS5 ATYP 0x03 without local DNS`() {
         val resolved = Socks5RemoteDns.lookup("cloudflare-dns.com")
         assertEquals(1, resolved.size)
@@ -33,6 +114,14 @@ class DiagnosticsEngineTest {
     @Test
     fun `Socks5RemoteDns passes IP literals through cleanly`() {
         val resolved = Socks5RemoteDns.lookup("1.1.1.1")
+        assertEquals(1, resolved.size)
+        assertEquals("1.1.1.1", resolved.first().hostAddress)
+    }
+
+    @Test
+    fun `Cloudflare trace domain resolves to pinned IP`() {
+        val resolved = Socks5CloudflareIpDns.lookup("cloudflare.com")
+
         assertEquals(1, resolved.size)
         assertEquals("1.1.1.1", resolved.first().hostAddress)
     }

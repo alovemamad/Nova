@@ -3,7 +3,9 @@ package app.novavpn.core.net
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
+import android.telephony.SubscriptionManager
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.VpnProfile
 import kotlinx.coroutines.CancellationException
@@ -75,7 +77,8 @@ data class NetworkProfile(
     val ipv6Working: Boolean = true,
     val probedMtu: Int? = null,
     val notes: List<String>,
-    val probeLines: List<String> = emptyList()
+    val probeLines: List<String> = emptyList(),
+    val cacheContextKey: String = ""
 )
 
 /**
@@ -86,7 +89,10 @@ data class NetworkProfile(
  */
 class NetworkProfiler(
     private val context: Context? = null,
-    private val nowMs: () -> Long = System::currentTimeMillis
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val cacheContextProvider: (String) -> String = { operatorKey ->
+        context?.let { buildCacheContextKey(it, operatorKey) } ?: normalizeOperatorKey(operatorKey)
+    }
 ) {
     private val memoryCache = ConcurrentHashMap<String, NetworkProfile>()
     private val profileMutex = Mutex()
@@ -95,6 +101,8 @@ class NetworkProfiler(
 
     @Volatile
     private var lastObservedNetworkHandle: Long? = null
+    @Volatile
+    private var lastObservedCacheContextKey: String? = null
 
     private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -103,17 +111,19 @@ class NetworkProfiler(
     fun cached(operatorKey: String): NetworkProfile? {
         val normKey = normalizeOperatorKey(operatorKey)
         if (normKey.isEmpty()) return null
+        val expectedContextKey = cacheContextProvider(normKey)
+        observeCacheContext(expectedContextKey)
         val now = nowMs()
         val inMem = memoryCache[normKey]
         if (inMem != null) {
-            if (!isCacheExpired(inMem.atMs, now)) {
+            if (!isCacheExpired(inMem.atMs, now) && inMem.cacheContextKey == expectedContextKey) {
                 return inMem
             }
             memoryCache.remove(normKey)
         }
         val storedJson = prefs?.getString(prefKey(normKey), null) ?: return null
         val decoded = runCatching { cacheJson.decodeFromString<NetworkProfile>(storedJson) }.getOrNull()
-        if (decoded == null || isCacheExpired(decoded.atMs, now)) {
+        if (decoded == null || isCacheExpired(decoded.atMs, now) || decoded.cacheContextKey != expectedContextKey) {
             prefs?.edit()?.remove(prefKey(normKey))?.apply()
             return null
         }
@@ -124,7 +134,9 @@ class NetworkProfiler(
     internal fun putCached(profile: NetworkProfile) {
         val normKey = normalizeOperatorKey(profile.operatorKey)
         if (normKey.isEmpty()) return
-        val normalized = if (profile.operatorKey == normKey) profile else profile.copy(operatorKey = normKey)
+        val contextKey = cacheContextProvider(normKey)
+        observeCacheContext(contextKey)
+        val normalized = profile.copy(operatorKey = normKey, cacheContextKey = contextKey)
         memoryCache[normKey] = normalized
         _latestProfile.value = normalized
         runCatching {
@@ -136,6 +148,7 @@ class NetworkProfiler(
         if (operatorKey.isNullOrBlank()) {
             memoryCache.clear()
             _latestProfile.value = null
+            lastObservedCacheContextKey = null
             runCatching { prefs?.edit()?.clear()?.apply() }
         } else {
             val normKey = normalizeOperatorKey(operatorKey)
@@ -145,6 +158,15 @@ class NetworkProfiler(
             }
             runCatching { prefs?.edit()?.remove(prefKey(normKey))?.apply() }
         }
+    }
+
+    private fun observeCacheContext(contextKey: String) {
+        val previous = lastObservedCacheContextKey
+        if (previous != null && previous != contextKey) {
+            clearCache()
+            LogRepository.i(LOG_TAG, "cache invalidated on operator/SIM/transport change")
+        }
+        lastObservedCacheContextKey = contextKey
     }
 
     fun onNetworkChanged(networkHandle: Long?, invalidateNow: Boolean = false) {
@@ -204,7 +226,7 @@ class NetworkProfiler(
                     masqueSni = masqueSni.trim().ifBlank { VpnProfile.DEFAULT_MASQUE_SNI },
                     includeExtendedDiagnostics = includeExtendedDiagnostics
                 )
-            }
+            }.copy(cacheContextKey = cacheContextProvider(normKey))
             putCached(result)
             result
         }
@@ -865,6 +887,30 @@ class NetworkProfiler(
 
         private fun normalizeOperatorKey(key: String): String =
             key.trim().lowercase(Locale.US)
+
+        private fun buildCacheContextKey(context: Context, operatorKey: String): String {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val network = ConnectivityHelper.underlyingNetwork(cm)
+            val capabilities = network?.let { runCatching { cm?.getNetworkCapabilities(it) }.getOrNull() }
+                ?: ConnectivityHelper.underlyingNetworkCapabilities(cm)
+            val transport = capabilities?.let { caps ->
+                listOf(
+                    NetworkCapabilities.TRANSPORT_CELLULAR to "cellular",
+                    NetworkCapabilities.TRANSPORT_WIFI to "wifi",
+                    NetworkCapabilities.TRANSPORT_ETHERNET to "ethernet"
+                ).filter { (type, _) -> caps.hasTransport(type) }
+                    .joinToString("+") { it.second }
+                    .ifBlank { "other" }
+            } ?: "offline"
+            val subId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+                    .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+            } else {
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            }
+            val networkHandle = network?.let { runCatching { it.networkHandle }.getOrNull() } ?: -1L
+            return "${normalizeOperatorKey(operatorKey)}|handle=$networkHandle|transport=$transport|subId=$subId"
+        }
 
         private fun prefKey(normKey: String): String = "$PREF_KEY_PREFIX$normKey"
 

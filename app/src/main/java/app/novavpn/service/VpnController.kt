@@ -610,9 +610,18 @@ class VpnController(
                 if (st.state != VpnState.CONNECTED && st.state != VpnState.DEGRADED) return@launch
                 val auth = currentSessionAuth
                 coroutineScope {
-                    val pingDeferred = async { diagnostics.verifyRealHttpsConnectivity(st.socksPort, auth) }
-                    val geoDeferred = async { diagnostics.fetchExitIpInfo(st.socksPort, auth) }
-                    val pingMs = pingDeferred.await().getOrNull()
+                    val tunnelPort = st.tunnelSocksPort.takeIf { it in 1..65535 }
+                    val tunnelAuth = auth.takeIf { st.tunnelSocksUsesAuth }
+                    if (tunnelPort == null) {
+                        LogRepository.w("Telemetry", "skipping tunnel probes: final SOCKS endpoint unavailable")
+                    }
+                    val pingDeferred = async {
+                        tunnelPort?.let { diagnostics.verifyRealHttpsConnectivity(it, tunnelAuth) }?.getOrNull()
+                    }
+                    val geoDeferred = async {
+                        tunnelPort?.let { diagnostics.fetchExitIpInfo(it, tunnelAuth) }
+                    }
+                    val pingMs = pingDeferred.await()
                     val geo = geoDeferred.await()
                     val curState = _status.value.state
                     if (curState == VpnState.CONNECTED || curState == VpnState.DEGRADED) {
@@ -936,7 +945,7 @@ class VpnController(
                 useFreshScan = useFreshScan,
                 isCancelled = { proxyUserCancelled },
                 onProbeProgress = { label -> updateSmartProbeStatus(label) },
-                verifyHttpsAfterCoreStart = false,
+                verifyHttpsAfterCoreStart = true,
                 networkOperatorKey = networkOperatorKey,
                 hasGlobalIpv6 = hasGlobalIpv6,
                 isAutomaticRestart = isAutomaticRestart || useFreshScan,
@@ -1036,6 +1045,9 @@ class VpnController(
                         applyingChanges = false,
                         waitingForNetwork = false,
                         socksPort = outcome.socksPort,
+                        tunnelSocksHost = "127.0.0.1",
+                        tunnelSocksPort = outcome.socksPort,
+                        tunnelSocksUsesAuth = outcome.auth != null,
                         httpPort = outcome.httpPort,
                         lanShareActive = latestSettings.shareProxyOnLan,
                         sessionProxyUser = outcome.auth?.username,
@@ -1052,17 +1064,23 @@ class VpnController(
                     )
                 }
                 notifySystemSurfaces()
-                val probeRes = diagnostics.verifyRealHttpsConnectivity(
+                val probeRes = diagnostics.verifyTunnelTraffic(
                     socksPort = outcome.socksPort,
                     auth = outcome.auth,
-                    timeoutMs = 5_000L
+                    route = outcome.route.name
                 )
                 if (proxyUserCancelled) {
                     handleProxyStopLocked(DropReason.USER_DISCONNECTED, null, SuggestedFixAction.NONE)
                     return
                 }
-                val finalState = if (probeRes.isSuccess) VpnState.CONNECTED else VpnState.DEGRADED
-                val validationNote = if (probeRes.isSuccess) null else (probeRes.exceptionOrNull()?.message ?: "HTTPS probe timed out")
+                if (probeRes.isFailure) {
+                    val reason = probeRes.exceptionOrNull()?.message ?: "TrafficCheck failed"
+                    LogRepository.w("TrafficCheck", "proxy-only connection rejected route=${outcome.route} reason=$reason")
+                    handleProxyStopLocked(DropReason.CORE_EXITED, reason, SuggestedFixAction.RUN_DIAGNOSTICS)
+                    return
+                }
+                val finalState = VpnState.CONNECTED
+                val validationNote = null
                 val validatedPing = probeRes.getOrNull() ?: outcome.initialPingMs
                 _status.update {
                     it.copy(
@@ -1387,7 +1405,9 @@ class VpnController(
                 errorMessage = errorMsg,
                 suggestedFix = suggestedFix,
                 sessionProxyUser = null,
-                sessionProxyPass = null
+                sessionProxyPass = null,
+                tunnelSocksPort = 0,
+                tunnelSocksUsesAuth = false
             )
         }
         notifySystemSurfaces()

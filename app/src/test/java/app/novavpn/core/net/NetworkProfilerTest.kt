@@ -134,6 +134,38 @@ class NetworkProfilerTest {
     }
 
     @Test
+    fun `cache invalidates when SIM subId operator or transport context changes`() {
+        var now = 1_000_000L
+        var contextKey = "mobile|mci|subId=1|cellular"
+        val profiler = NetworkProfiler(
+            context = null,
+            nowMs = { now },
+            cacheContextProvider = { contextKey }
+        )
+        val sample = NetworkProfile(
+            operatorKey = "mobile|mci",
+            atMs = now,
+            udpOpen = true,
+            udpScore = 2,
+            quicReachable = true,
+            h2Port = 443,
+            h2LatencyMs = 80L,
+            dnsPoisoned = false,
+            tcp443 = true,
+            notes = emptyList()
+        )
+        profiler.putCached(sample)
+        assertNotNull(profiler.cached("mobile|mci"))
+
+        contextKey = "mobile|mci|subId=2|cellular"
+        assertNull(profiler.cached("mobile|mci"))
+        profiler.putCached(sample.copy(atMs = now))
+
+        contextKey = "wifi|mci|subId=2|wifi"
+        assertNull(profiler.cached("mobile|mci"))
+    }
+
+    @Test
     fun `DNS query builder and txid reply matcher work cleanly`() {
         val query = NetworkProfiler.buildDnsAQuery("example.com", txId = 0x4A21)
         assertEquals(0x4A.toByte(), query[0])

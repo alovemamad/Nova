@@ -56,7 +56,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -104,6 +106,9 @@ import javax.net.ssl.SSLSocketFactory
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.system.measureTimeMillis
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 data class ExitGeoInfo(
     val ip: String,
@@ -119,6 +124,28 @@ data class Ipv6Evaluation(
     val suggestedFix: String? = null,
     val fixAction: DiagnosticFixAction = DiagnosticFixAction.NONE
 )
+
+internal data class TunnelTrafficEndpoint(
+    val label: String,
+    val url: String,
+    val expectedStatusCode: Int,
+    val hostHeader: String? = null,
+    val useCloudflareIp: Boolean = false
+)
+
+internal data class TunnelTrafficProbeResponse(
+    val statusCode: Int,
+    val latencyMs: Int
+)
+
+internal fun interface TunnelTrafficEndpointProber {
+    suspend fun execute(
+        socksPort: Int,
+        auth: SessionProxyAuth?,
+        endpoint: TunnelTrafficEndpoint,
+        timeoutMs: Long
+    ): Result<TunnelTrafficProbeResponse>
+}
 
 /**
  * Custom SocketFactory performing RFC 1928 / RFC 1929 SOCKS5 greeting + username/password
@@ -261,6 +288,15 @@ internal object Socks5RemoteDns : Dns {
     }
 }
 
+internal object Socks5CloudflareIpDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> =
+        if (hostname.equals("cloudflare.com", ignoreCase = true)) {
+            listOf(InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
+        } else {
+            Socks5RemoteDns.lookup(hostname)
+        }
+}
+
 internal fun createProxiedHttpClient(
     socksPort: Int,
     auth: SessionProxyAuth?,
@@ -298,12 +334,13 @@ class DiagnosticsEngine {
         readTimeoutMs: Long = timeoutMs,
         writeTimeoutMs: Long = timeoutMs,
         callTimeoutMs: Long = 0L,
-        followRedirects: Boolean = true
+        followRedirects: Boolean = true,
+        dns: Dns = Socks5RemoteDns
     ): OkHttpClient {
         val connectClamped = timeoutMs.coerceIn(3_000L, 60_000L)
         return if (socksPort != null) {
             val proxied = SharedHttpClient.forProxy(
-                dns = Socks5RemoteDns,
+                dns = dns,
                 socketFactory = Socks5AuthSocketFactory("127.0.0.1", socksPort, auth),
                 timeoutMs = connectClamped,
                 readTimeoutMs = readTimeoutMs,
@@ -454,6 +491,155 @@ class DiagnosticsEngine {
             }
         }
     }
+
+    internal suspend fun verifyTunnelTraffic(
+        socksPort: Int?,
+        auth: SessionProxyAuth?,
+        route: String,
+        languageCode: String = Locale.getDefault().language,
+        endpointProber: TunnelTrafficEndpointProber? = null
+    ): Result<Int> {
+        val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
+        if (socksPort == null || socksPort !in 1..65535) {
+            val reason = if (isFa) "پورت نهایی تونل در دسترس نیست" else "Final tunnel SOCKS port is unavailable"
+            LogRepository.w("TrafficCheck", "failed route=$route reason=no_tunnel_port")
+            return Result.failure(IOException(reason))
+        }
+
+        val prober = endpointProber ?: TunnelTrafficEndpointProber { port, proxyAuth, endpoint, timeoutMs ->
+            probeTunnelTrafficEndpoint(port, proxyAuth, endpoint, timeoutMs)
+        }
+        val endpoints = listOf(
+            TunnelTrafficEndpoint(
+                label = "www.gstatic.com/generate_204",
+                url = "https://www.gstatic.com/generate_204",
+                expectedStatusCode = 204
+            ),
+            TunnelTrafficEndpoint(
+                label = "1.1.1.1/cdn-cgi/trace",
+                url = "https://cloudflare.com/cdn-cgi/trace",
+                expectedStatusCode = 200,
+                hostHeader = "cloudflare.com",
+                useCloudflareIp = true
+            )
+        )
+        val errors = mutableListOf<Pair<TunnelTrafficEndpoint, Throwable>>()
+        var latencyMs: Int? = null
+
+        for (endpoint in endpoints) {
+            var endpointSucceeded = false
+            repeat(TUNNEL_TRAFFIC_MAX_ATTEMPTS) { attemptIndex ->
+                if (endpointSucceeded) return@repeat
+                currentCoroutineContext().ensureActive()
+                val attempt = attemptIndex + 1
+                LogRepository.i(
+                    "TrafficCheck",
+                    "probe route=$route port=$socksPort endpoint=${endpoint.label} attempt=$attempt/$TUNNEL_TRAFFIC_MAX_ATTEMPTS"
+                )
+                val result = prober.execute(
+                    socksPort = socksPort,
+                    auth = auth,
+                    endpoint = endpoint,
+                    timeoutMs = TUNNEL_TRAFFIC_TIMEOUT_MS
+                )
+                if (result.isSuccess && result.getOrThrow().statusCode == endpoint.expectedStatusCode) {
+                    val response = result.getOrThrow()
+                    latencyMs = response.latencyMs
+                    endpointSucceeded = true
+                    LogRepository.i(
+                        "TrafficCheck",
+                        "ok route=$route port=$socksPort endpoint=${endpoint.label} ${response.latencyMs}ms HTTP ${response.statusCode}"
+                    )
+                } else {
+                    val error = result.exceptionOrNull()
+                        ?: IOException("HTTP ${result.getOrThrow().statusCode}; expected ${endpoint.expectedStatusCode}")
+                    errors += endpoint to error
+                    LogRepository.w(
+                        "TrafficCheck",
+                        "failed route=$route port=$socksPort endpoint=${endpoint.label} attempt=$attempt reason=${error.message}"
+                    )
+                }
+            }
+            if (endpointSucceeded) return Result.success(latencyMs ?: 1)
+        }
+
+        val failedTargets = errors.map { it.first.label }.distinct().joinToString()
+        val lastError = errors.lastOrNull()?.second
+        val reason = if (isFa) {
+            val category = when {
+                lastError is java.net.SocketTimeoutException -> "مهلت اتصال یا دریافت پاسخ به پایان رسید"
+                lastError?.message.orEmpty().contains("resolve", ignoreCase = true) ||
+                    lastError?.message.orEmpty().contains("DNS", ignoreCase = true) -> "خطای DNS در مسیر تونل"
+                else -> "میزبان مسدود است یا پاسخ HTTP مورد انتظار دریافت نشد"
+            }
+            "بررسی ترافیک تونل ناموفق بود ($failedTargets): $category"
+        } else {
+            "TrafficCheck failed ($failedTargets): ${lastError?.message ?: "no expected HTTP response"}"
+        }
+        LogRepository.w("TrafficCheck", "failed route=$route port=$socksPort endpoints=$failedTargets")
+        return Result.failure(IOException(reason, lastError))
+    }
+
+    private suspend fun probeTunnelTrafficEndpoint(
+        socksPort: Int,
+        auth: SessionProxyAuth?,
+        endpoint: TunnelTrafficEndpoint,
+        timeoutMs: Long
+    ): Result<TunnelTrafficProbeResponse> = withContext(Dispatchers.IO) {
+        try {
+            val dns = if (endpoint.useCloudflareIp) Socks5CloudflareIpDns else Socks5RemoteDns
+            val client = SharedHttpClient.forProxy(
+                dns = dns,
+                socketFactory = Socks5AuthSocketFactory("127.0.0.1", socksPort, auth),
+                timeoutMs = timeoutMs,
+                readTimeoutMs = timeoutMs,
+                writeTimeoutMs = timeoutMs,
+                callTimeoutMs = timeoutMs
+            ).newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val requestBuilder = Request.Builder()
+                .url(endpoint.url)
+                .header("User-Agent", "NovaVPN/1.0")
+            endpoint.hostHeader?.let { requestBuilder.header("Host", it) }
+            val startNs = System.nanoTime()
+            val statusCode = executeTrafficRequest(client, requestBuilder.build())
+            val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
+            Result.success(TunnelTrafficProbeResponse(statusCode, latencyMs))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Result.failure(error)
+        }
+    }
+
+    private suspend fun executeTrafficRequest(client: OkHttpClient, request: Request): Int =
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            activeDiagnosticCalls.add(call)
+            continuation.invokeOnCancellation {
+                call.cancel()
+                activeDiagnosticCalls.remove(call)
+            }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    activeDiagnosticCalls.remove(call)
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
+
+                override fun onResponse(call: Call, response: okhttp3.Response) {
+                    activeDiagnosticCalls.remove(call)
+                    try {
+                        response.use { received ->
+                            if (continuation.isActive) continuation.resume(received.code)
+                        }
+                    } catch (error: Throwable) {
+                        if (continuation.isActive) continuation.resumeWithException(error)
+                    }
+                }
+            })
+        }
 
     /**
      * 8VPN-aligned connection monitor probe: tries `cp.cloudflare.com/generate_204` first,
@@ -2197,11 +2383,18 @@ class DiagnosticsEngine {
             listOf(uploadUrl)
         },
         httpClientOverride: OkHttpClient? = null,
+        route: String = "unknown",
         onProgress: (Float) -> Unit
     ): Result<SpeedTestResult> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             if (vpnConnected && httpClientOverride == null && (socksPort == null || socksPort <= 0)) {
-                error("VPN is connected but local proxy port is unavailable; try reconnecting.")
+                val reason = if (languageCode.trim().lowercase(Locale.US).startsWith("fa")) {
+                    "پورت نهایی تونل در دسترس نیست؛ اتصال را دوباره برقرار کنید."
+                } else {
+                    "VPN is connected but the final tunnel SOCKS port is unavailable; try reconnecting."
+                }
+                LogRepository.w("SpeedTest", "failed route=$route port=${socksPort ?: 0} reason=no_tunnel_port")
+                error(reason)
             }
             val effectivePort = if (vpnConnected) socksPort else null
             val effectiveAuth = if (effectivePort != null) auth else null
@@ -2213,7 +2406,8 @@ class DiagnosticsEngine {
                 timeoutMs = 15_000L,
                 readTimeoutMs = 45_000L,
                 writeTimeoutMs = 45_000L,
-                callTimeoutMs = 60_000L
+                callTimeoutMs = 60_000L,
+                dns = Socks5CloudflareIpDns
             )
 
             // 1. Warm up socket / TLS / HTTP2 / tunnel path with fallback probes
@@ -2222,13 +2416,16 @@ class DiagnosticsEngine {
             var warmupOk = false
             var lastWarmupErr: Throwable? = null
             for (candidateProbe in probeUrls) {
+                LogRepository.i("SpeedTest", "probe route=$route port=${effectivePort ?: 0} endpoint=$candidateProbe")
                 val attempt = runCatchingCancellable {
-                    val warmReq = Request.Builder()
+                    val warmReqBuilder = Request.Builder()
                         .url(candidateProbe)
                         .header("User-Agent", SPEED_MOBILE_USER_AGENT)
                         .header(NOVA_CLIENT_HEADER, NOVA_CLIENT_VALUE)
-                        .build()
-                    executeTracked(activeSpeedCalls, client, warmReq) { resp ->
+                    if (candidateProbe.contains("cloudflare.com/cdn-cgi/trace")) {
+                        warmReqBuilder.header("Host", "cloudflare.com")
+                    }
+                    executeTracked(activeSpeedCalls, client, warmReqBuilder.build()) { resp ->
                         resp.body?.close()
                         if (resp.code !in 200..299) error("Warmup HTTP ${resp.code}")
                     }
@@ -2236,15 +2433,33 @@ class DiagnosticsEngine {
                 if (attempt.isSuccess) {
                     activeProbeUrl = candidateProbe
                     warmupOk = true
+                    LogRepository.i("SpeedTest", "ok route=$route port=${effectivePort ?: 0} endpoint=$candidateProbe")
                     break
                 } else {
                     lastWarmupErr = attempt.exceptionOrNull()
+                    LogRepository.w(
+                        "SpeedTest",
+                        "failed route=$route port=${effectivePort ?: 0} endpoint=$candidateProbe exception=${lastWarmupErr?.message}"
+                    )
                 }
             }
             if (!warmupOk) {
                 val pathLabel = testedPathLabel(viaTunnel, isFa)
+                val warmupReason = if (!isFa) {
+                    lastWarmupErr?.message ?: "connection failed"
+                } else {
+                    when {
+                        lastWarmupErr is java.net.SocketTimeoutException ->
+                            "مهلت اتصال یا دریافت پاسخ به پایان رسید"
+                        lastWarmupErr?.message.orEmpty().contains("resolve", ignoreCase = true) ||
+                            lastWarmupErr?.message.orEmpty().contains("DNS", ignoreCase = true) ->
+                            "خطای DNS در مسیر تونل"
+                        else -> "میزبان آزمایش مسدود است یا پاسخ معتبری نداد"
+                    }
+                }
                 throw IOException(
-                    "Test server unreachable ($pathLabel): ${lastWarmupErr?.message ?: "connection failed"}",
+                    if (isFa) "سرور آزمایش در دسترس نیست ($pathLabel): $warmupReason"
+                    else "Test server unreachable ($pathLabel): $warmupReason",
                     lastWarmupErr
                 )
             }
@@ -2272,6 +2487,10 @@ class DiagnosticsEngine {
                 if (idx < 3) delay(40L)
             }
             val idleMedianMs = medianInt(idleSamples) ?: baselineLatencyMs
+            LogRepository.i(
+                "SpeedTest",
+                "baseline route=$route port=${effectivePort ?: 0} endpoint=$activeProbeUrl samples=${idleSamples.size} medianMs=$idleMedianMs"
+            )
 
             // 3. Download test + concurrent latency under download load (~300ms spacing)
             val dlSamples = Collections.synchronizedList(mutableListOf<Int>())
@@ -2310,6 +2529,7 @@ class DiagnosticsEngine {
                     for (candidateUrl in activeDlUrls) {
                         val host = extractHost(candidateUrl)
                         for (attemptIdx in 0 until 2) {
+                            LogRepository.i("SpeedTest", "download route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl attempt=${attemptIdx + 1}/2")
                             totalDownloaded = 0L
                             var lastHttpCode: Int? = null
                             var lastHeadersSummary = ""
@@ -2357,10 +2577,12 @@ class DiagnosticsEngine {
                             if (attemptRes.isSuccess) {
                                 downloadHostUsed = host
                                 succeededMs = attemptRes.getOrThrow()
+                                LogRepository.i("SpeedTest", "download ok route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl ${succeededMs}ms")
                                 break
                             }
                             val err = attemptRes.exceptionOrNull()
                             if (err is CancellationException) throw err
+                            LogRepository.w("SpeedTest", "download failed route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl exception=${err?.message}")
                             dlFailures += SpeedEndpointAttemptFailure(
                                 host = host,
                                 httpCode = lastHttpCode,
@@ -2435,6 +2657,7 @@ class DiagnosticsEngine {
                         for (candidateUrl in activeUlUrls) {
                             val host = extractHost(candidateUrl)
                             for (attemptIdx in 0 until 2) {
+                                LogRepository.i("SpeedTest", "upload route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl attempt=${attemptIdx + 1}/2")
                                 var lastHttpCode: Int? = null
                                 var lastHeadersSummary = ""
                                 val attemptRes = runCatchingCancellable {
@@ -2484,10 +2707,12 @@ class DiagnosticsEngine {
                                     uploadHostUsed = host
                                     bytesUploaded = uploadTargetBytes
                                     ulSucceededMs = attemptRes.getOrThrow()
+                                    LogRepository.i("SpeedTest", "upload ok route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl ${ulSucceededMs}ms")
                                     break
                                 }
                                 val err = attemptRes.exceptionOrNull()
                                 if (err is CancellationException) throw err
+                                LogRepository.w("SpeedTest", "upload failed route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl exception=${err?.message}")
                                 ulFailures += SpeedEndpointAttemptFailure(
                                     host = host,
                                     httpCode = lastHttpCode,
@@ -2674,6 +2899,8 @@ class DiagnosticsEngine {
     companion object {
         const val MAX_CONCURRENT_CHECKS = 4
         const val MAX_ALLOWED_CLOCK_SKEW_MS = 120_000L
+        const val TUNNEL_TRAFFIC_TIMEOUT_MS = 6_000L
+        const val TUNNEL_TRAFFIC_MAX_ATTEMPTS = 2
         const val DEFAULT_SPEED_PROBE_URL = "https://cp.cloudflare.com/generate_204"
         const val DEFAULT_SPEED_DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=4000000"
         const val DEFAULT_SPEED_UPLOAD_URL = "https://speed.cloudflare.com/__up"
@@ -2690,7 +2917,8 @@ class DiagnosticsEngine {
         val SPEED_PROBE_ENDPOINTS = listOf(
             DEFAULT_SPEED_PROBE_URL,
             "https://www.gstatic.com/generate_204",
-            "https://connectivitycheck.gstatic.com/generate_204"
+            "https://connectivitycheck.gstatic.com/generate_204",
+            "https://cloudflare.com/cdn-cgi/trace"
         )
 
         val SPEED_DOWNLOAD_ENDPOINTS = listOf(

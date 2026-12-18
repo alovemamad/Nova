@@ -349,6 +349,7 @@ class TunnelStartOrchestrator(
                 startOverallMs = startOverallMs,
                 isCancelled = isCancelled,
                 onProbeProgress = onProbeProgress,
+                verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart,
                 excludedRoutesOnFailover = excludedRoutesOnFailover,
                 networkOperatorKey = networkOperatorKey,
                 hasGlobalIpv6 = hasGlobalIpv6,
@@ -622,7 +623,8 @@ class TunnelStartOrchestrator(
                 isNetworkOnline = isNetworkOnline,
                 waitForOnline = waitForOnline,
                 isCancelled = isCancelled,
-                onProbeProgress = onProbeProgress
+                onProbeProgress = onProbeProgress,
+                verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart
             )
         }
 
@@ -639,6 +641,7 @@ class TunnelStartOrchestrator(
             isCancelled = isCancelled,
             onProbeProgress = onProbeProgress,
             settings = effectiveSettings,
+            verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart,
             networkOperatorKey = networkOperatorKey,
             hasGlobalIpv6 = hasGlobalIpv6,
             isAutomaticRestart = isAutomaticRestart,
@@ -791,6 +794,32 @@ class TunnelStartOrchestrator(
         )
     }
 
+    private suspend fun verifyCandidateTraffic(
+        result: SmartCandidateResult.Success,
+        enabled: Boolean,
+        isCancelled: () -> Boolean,
+        stopAttempt: suspend () -> Unit
+    ): SmartCandidateResult {
+        if (!enabled || isCancelled()) return result
+        val check = diagnostics.verifyTunnelTraffic(
+            socksPort = result.socksPort,
+            auth = result.auth,
+            route = result.route.name
+        )
+        if (isCancelled()) return result
+        if (check.isSuccess) {
+            return result.copy(pingMs = check.getOrThrow())
+        }
+        val reason = check.exceptionOrNull()?.message ?: "TrafficCheck failed: no expected HTTP response"
+        LogRepository.w("TrafficCheck", "attempt rejected route=${result.route} reason=$reason")
+        stopAttempt()
+        return SmartCandidateResult.Failed(
+            candidate = result.candidate,
+            reason = reason,
+            dropReason = DropReason.CORE_EXITED
+        )
+    }
+
     internal suspend fun executeSingleRouteRetry(
         backend: SingleRouteBackend,
         profile: VpnProfile,
@@ -804,6 +833,7 @@ class TunnelStartOrchestrator(
         isCancelled: () -> Boolean,
         onProbeProgress: (String) -> Unit,
         settings: AppSettings = AppSettings(),
+        verifyHttpsAfterCoreStart: Boolean = false,
         networkOperatorKey: String = networkKey,
         hasGlobalIpv6: Boolean = false,
         isAutomaticRestart: Boolean = false,
@@ -825,6 +855,20 @@ class TunnelStartOrchestrator(
         var lastError = "Failed to establish tunnel core"
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
+
+        suspend fun runAttemptWithTraffic(
+            useFreshScan: Boolean,
+            attemptProfile: VpnProfile
+        ): SmartCandidateResult {
+            val result = backend.runAttemptWithSpec(useFreshScan, attemptProfile)
+            if (result !is SmartCandidateResult.Success) return result
+            return verifyCandidateTraffic(
+                result = result,
+                enabled = verifyHttpsAfterCoreStart,
+                isCancelled = isCancelled,
+                stopAttempt = { backend.stopAll(killOrphans = true) }
+            )
+        }
 
         val operatorId = context?.let {
             OperatorDetector.detect(it, settings.manualOperatorOverride).operatorId
@@ -919,8 +963,15 @@ class TunnelStartOrchestrator(
                 }
                 onProbeProgress("${profile.routeChain.name} ($attemptNum/$totalAttempts · $sniLabel)…")
 
-                when (val res = backend.runAttemptWithSpec(useFreshScan = attemptFresh, attemptProfile = attemptProfile)) {
+                when (val res = runAttemptWithTraffic(useFreshScan = attemptFresh, attemptProfile = attemptProfile)) {
                     is SmartCandidateResult.Success -> {
+                        if (isCancelled()) {
+                            return CoreProbeOutcome.Failure(
+                                DropReason.USER_DISCONNECTED,
+                                "Connection cancelled",
+                                SuggestedFixAction.NONE
+                            )
+                        }
                         if (usesLadder) {
                             val nowCheckMs = nowMsProvider()
                             val unstableExit = LearnedComboPolicy.hasActiveUnstableExit(
@@ -1034,8 +1085,15 @@ class TunnelStartOrchestrator(
                                 val plainStep = step.copy(suppressExitCountryH3 = true)
                                 val plainProfile = attemptProfile.copy(exitCountryH3 = "")
                                 LogRepository.i("TunnelStart", "Retrying same carrier without --handshake-via after helper timeout/failure")
-                                when (val plainRes = backend.runAttemptWithSpec(useFreshScan = attemptFresh, attemptProfile = plainProfile)) {
+                                when (val plainRes = runAttemptWithTraffic(useFreshScan = attemptFresh, attemptProfile = plainProfile)) {
                                     is SmartCandidateResult.Success -> {
+                                        if (isCancelled()) {
+                                            return CoreProbeOutcome.Failure(
+                                                DropReason.USER_DISCONNECTED,
+                                                "Connection cancelled",
+                                                SuggestedFixAction.NONE
+                                            )
+                                        }
                                         return handleSingleRouteSuccess(
                                             res = plainRes,
                                             attemptProfile = plainProfile,
@@ -1122,8 +1180,15 @@ class TunnelStartOrchestrator(
                             if (!isCancelled()) {
                                 delayFn(RETRY_PAUSE_MS)
                                 val fallbackProfile = attemptProfile.copy(exitCountryH3 = "")
-                                when (val fbRes = backend.runAttemptWithSpec(useFreshScan = true, attemptProfile = fallbackProfile)) {
+                                when (val fbRes = runAttemptWithTraffic(useFreshScan = true, attemptProfile = fallbackProfile)) {
                                     is SmartCandidateResult.Success -> {
+                                        if (isCancelled()) {
+                                            return CoreProbeOutcome.Failure(
+                                                DropReason.USER_DISCONNECTED,
+                                                "Connection cancelled",
+                                                SuggestedFixAction.NONE
+                                            )
+                                        }
                                         return handleSingleRouteSuccess(
                                             res = fbRes,
                                             attemptProfile = fallbackProfile,
@@ -1384,6 +1449,7 @@ class TunnelStartOrchestrator(
         startOverallMs: Long,
         isCancelled: () -> Boolean,
         onProbeProgress: (String) -> Unit,
+        verifyHttpsAfterCoreStart: Boolean = false,
         excludedRoutesOnFailover: Set<RouteChain> = emptySet(),
         networkOperatorKey: String = networkKey,
         hasGlobalIpv6: Boolean = false,
@@ -1459,6 +1525,27 @@ class TunnelStartOrchestrator(
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
 
+        suspend fun runCandidateWithTraffic(
+            candidate: SmartAutoCandidate,
+            attemptProfile: VpnProfile,
+            useQuickCache: Boolean,
+            readinessTimeoutOverrideMs: Long?
+        ): SmartCandidateResult {
+            val result = backend.runCandidate(
+                candidate = candidate,
+                profile = attemptProfile,
+                useQuickCache = useQuickCache,
+                readinessTimeoutOverrideMs = readinessTimeoutOverrideMs
+            )
+            if (result !is SmartCandidateResult.Success) return result
+            return verifyCandidateTraffic(
+                result = result,
+                enabled = verifyHttpsAfterCoreStart,
+                isCancelled = isCancelled,
+                stopAttempt = { backend.stopAll(killOrphans = true) }
+            )
+        }
+
         suspend fun runCandidateAttempt(
             candidate: SmartAutoCandidate,
             attemptProfileRaw: VpnProfile,
@@ -1529,14 +1616,21 @@ class TunnelStartOrchestrator(
                 onProbeProgress("Trying: ${candidate.label}…")
 
                 when (
-                    val res = backend.runCandidate(
+                    val res = runCandidateWithTraffic(
                         candidate = candidate,
-                        profile = attemptProfile,
+                        attemptProfile = attemptProfile,
                         useQuickCache = useQuick,
                         readinessTimeoutOverrideMs = candidateCapMs
                     )
                 ) {
                     is SmartCandidateResult.Success -> {
+                        if (isCancelled()) {
+                            return CoreProbeOutcome.Failure(
+                                DropReason.USER_DISCONNECTED,
+                                "Connection cancelled",
+                                SuggestedFixAction.NONE
+                            )
+                        }
                         val elapsedSec = String.format(Locale.US, "%.1f", res.connectElapsedMs / 1000.0)
                         networkScores = SmartAutoScorer.recordSuccess(
                             existing = networkScores,
@@ -1650,14 +1744,21 @@ class TunnelStartOrchestrator(
                                 val plainProfile = attemptProfile.copy(exitCountryH3 = "")
                                 LogRepository.i("SmartAuto", "Retrying same carrier without --handshake-via after helper timeout/failure")
                                 when (
-                                    val plainRes = backend.runCandidate(
+                                    val plainRes = runCandidateWithTraffic(
                                         candidate = candidate,
-                                        profile = plainProfile,
+                                        attemptProfile = plainProfile,
                                         useQuickCache = useQuick,
                                         readinessTimeoutOverrideMs = candidateCapMs
                                     )
                                 ) {
                                     is SmartCandidateResult.Success -> {
+                                        if (isCancelled()) {
+                                            return CoreProbeOutcome.Failure(
+                                                DropReason.USER_DISCONNECTED,
+                                                "Connection cancelled",
+                                                SuggestedFixAction.NONE
+                                            )
+                                        }
                                         val elapsedSec = String.format(Locale.US, "%.1f", plainRes.connectElapsedMs / 1000.0)
                                         networkScores = SmartAutoScorer.recordSuccess(
                                             existing = networkScores,
@@ -1740,14 +1841,21 @@ class TunnelStartOrchestrator(
                             if (!isCancelled()) {
                                 delayFn(RETRY_PAUSE_MS)
                                 val fbProfile = attemptProfile.copy(exitCountryH3 = "")
-                                val fbRes = backend.runCandidate(
+                                val fbRes = runCandidateWithTraffic(
                                     candidate = candidate,
-                                    profile = fbProfile,
+                                    attemptProfile = fbProfile,
                                     useQuickCache = false,
                                     readinessTimeoutOverrideMs = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS
                                 )
                                 when (fbRes) {
                                     is SmartCandidateResult.Success -> {
+                                        if (isCancelled()) {
+                                            return CoreProbeOutcome.Failure(
+                                                DropReason.USER_DISCONNECTED,
+                                                "Connection cancelled",
+                                                SuggestedFixAction.NONE
+                                            )
+                                        }
                                         val elapsedSec = String.format(Locale.US, "%.1f", fbRes.connectElapsedMs / 1000.0)
                                         networkScores = SmartAutoScorer.recordSuccess(
                                             existing = networkScores,
@@ -2358,7 +2466,8 @@ class TunnelStartOrchestrator(
         isNetworkOnline: () -> Boolean,
         waitForOnline: suspend () -> Unit,
         isCancelled: () -> Boolean,
-        onProbeProgress: (String) -> Unit
+        onProbeProgress: (String) -> Unit,
+        verifyHttpsAfterCoreStart: Boolean
     ): CoreProbeOutcome {
         while (true) {
             if (isCancelled()) {
@@ -2372,7 +2481,25 @@ class TunnelStartOrchestrator(
                 }
             }
             onProbeProgress(context?.getString(R.string.fx_stage_mozilla) ?: "Connecting to Mozilla…")
-            when (val res = backend.runAttemptWithSpec(useFreshScan = useFreshScan, attemptProfile = profile)) {
+            val attemptResult = backend.runAttemptWithSpec(useFreshScan = useFreshScan, attemptProfile = profile)
+            val verifiedResult = if (attemptResult is SmartCandidateResult.Success) {
+                verifyCandidateTraffic(
+                    result = attemptResult,
+                    enabled = verifyHttpsAfterCoreStart,
+                    isCancelled = isCancelled,
+                    stopAttempt = { backend.stopAll(killOrphans = true) }
+                )
+            } else {
+                attemptResult
+            }
+            if (isCancelled()) {
+                return CoreProbeOutcome.Failure(
+                    DropReason.USER_DISCONNECTED,
+                    "Connection cancelled",
+                    SuggestedFixAction.NONE
+                )
+            }
+            when (val res = verifiedResult) {
                 is SmartCandidateResult.Success -> {
                     val carrierDesc = describeCarrier(RouteChain.FIREFOX, profile, fxSettings)
                     runCatching {

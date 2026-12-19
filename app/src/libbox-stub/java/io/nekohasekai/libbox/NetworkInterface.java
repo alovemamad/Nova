@@ -8,5 +8,6 @@ public class NetworkInterface {
   public int getFlags() { return 0; } public void setFlags(int v) {}
   public int getType() { return 0; } public void setType(int v) {}
   public StringIterator getDNSServer() { return null; } public void setDNSServer(StringIterator v) {}
+  public StringIterator getGateway() { return null; } public void setGateway(StringIterator v) {}
   public boolean getMetered() { return false; } public void setMetered(boolean v) {}
 }

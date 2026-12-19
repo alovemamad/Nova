@@ -1,0 +1,67 @@
+NOVA VPN - ROUND 3 (Google AI Studio). Kotlin/Compose, package app.novavpn, repo root, main @ v2.0.32.
+ATTACH to this chat: AISTUDIO-SOURCES-BUNDLE.txt (network-checker masque scanner/presets/ip-ranges in Dart + 8vpn SingBox.kt). Port from it; do not invent from memory.
+Order: X1 -> X2 -> X3. X3 (libbox) is the riskiest, do it LAST. This prompt replaces NOVA-ROUND2-FIX F1-F6 ONLY IF those are already DONE; otherwise do ROUND2 first.
+
+=== HOW TO WORK ===
+1. grep first; if an item already exists print "Xn DONE (evidence)" and skip. Output ONLY changed code: path + function + full body. Max 2 lines of text per item.
+2. NO build/test run after each item. Write unit tests as you go (fake probes, no live network, no SIM). ONE consolidated verification at the very end (unit tests, compile, assemble) + exact commands/results.
+3. If output is about to run out print "STOPPED AT Xn.m - reply 'continue'".
+4. End with COMPLETION GATE: one line per item `Xn.m | DONE/NOT DONE | evidence (file+function)`. No evidence = NOT DONE. Then a short manual-test checklist (real SIM testing is mine).
+
+=== HARD RULES ===
+- Do NOT edit: Gradle files, version.properties, aether/fxcore versions, GitHubUpdater / update-check / release-publishing code. I will edit the workflow and scripts/build-libbox.sh myself (see X3).
+- No new files in repo root or public/assets/aistudio/. Grep a name before creating a top-level declaration (duplicates broke CI). Keep glass UI helpers (Glass*/LocalGlassLook); do not restyle.
+- Strings in BOTH values/strings.xml and values-fa/strings.xml (Persian, English technical terms). Keep "unofficial / not affiliated with Mozilla" wording.
+- Everything bounded, cancellable, sockets/coroutines released. User cancel/stop is neutral (never a failure, never a learned negative). Never two TUN owners; probes that prove a route go through the FINAL outbound SOCKS endpoint the TUN dials (the app is excluded from the TUN).
+- Learned results are scoped by operatorKey + SIM/subId + transport + route/config, have a TTL, never override a manual choice, never overwrite saved profiles/country/user SNI; remedies change only temporary attempt state unless the user taps "ذخیره".
+- Port freely from the attached sources with `// Adapted from <owner/repo> (<license>), <path>` above each ported file/function, keep original author lines, list sources at the end. Never write license text.
+
+=== X1 ANTI-FILTERING ENGINE (Network Intelligence) ===
+Goal: for ANY operator/network find the real cause of a failed/slow connection by a real scan, apply the matching fix, verify it through the tunnel, keep it if it works, roll back if not, and remember it for that scope.
+Put the new code in a new package app.novavpn.core.antifilter (several small files, not one big one). Reuse existing NetworkProfiler, DiagnosisPlanner, NetworkLinkTracker, OperatorDetector, verifyTunnelTraffic, TunnelStartOrchestrator, ConnectStrategy pieces; do NOT duplicate them.
+
+X1.1 AntiFilterScanner (real scan; all steps bounded, total <= 25 s, results streamed to the UI):
+ a) Gateway race (port network-checker MasqueSniScanner.findFastestH2Gateway/_probeH2Gateway + MasqueIpRanges seeds): parallel TCP+TLS(h2) probes to the seed gateways (162.159.198.1/.2, 199.1/.2, 196.1 + IPv6 2606:4700:103::1/::2 when ipv6_working) x ports 443,4443,8443,500,1701,4500,8095; concurrency <= 24; per-probe 2 s; keep the ordered list of working ip:port with RTT.
+ b) SNI scan on the best gateway (port MasqueSniScanner.testSni/_testOverHttp2 and MasqueSniPresets): for each candidate SNI (user list + presets, max 12): TLS ok + `/cdn-cgi/trace` shows Cloudflare markers + a small UPLOAD (256 KB) must reach >= minUploadKbps (default 50 KB/s) because throttled SNIs connect but stall; maxWorkers 3. Output a ranked list with kbps and a reason per rejected SNI (tls_fail, no_trace, throttled, timeout).
+ c) H3 check: existing QUIC VN probes + (if Aether exposes it) the STUN-opener result; reuse NetworkProfiler, do not re-implement.
+ d) DNS: poisoned (existing), DoH/DoT reachability, whether DNS works inside the tunnel after connect.
+ e) Reachability matrix of what the user needs (port network-checker domain checker idea): google, youtube, instagram, telegram, whatsapp, chatgpt, vpn.mozilla.org, github, cloudflare - via the tunnel when up, direct when down; report which are blocked.
+ f) MTU black-hole probe: find the largest working payload (1500/1400/1280 steps) with don't-fragment pings or small TCP MSS tests; store measured MTU, never guess.
+X1.2 Diagnosis -> Remedy table (pure function, unit-tested with fake probe results). Each rule returns Remedy(kind, params, evidence, confidence):
+ - h3 blocked -> carrier H2 (+Psiphon if a country is set); mark h3 skip for 6 h in this scope
+ - gateway ip:port filtered -> next working gateway/port from X1.1a
+ - SNI throttled/blocked -> best SNI from X1.1b (temporary; user SNI untouched unless "ذخیره")
+ - TCP/443 to Cloudflare edges blocked or all Aether candidates fail -> Psiphon-only, then WireGuard, then Firefox route, then Tor bridges (in this order, only routes the app supports and only if enabled)
+ - DNS poisoned / DoH blocked -> use in-tunnel DNS, never system/DoH direct
+ - MTU black hole -> measured MTU
+ - IPv6 broken -> ip=4; IPv6-only path works -> h2_v6 rung
+ - WireGuard dead (handshake ok, no data) -> skip WG in this scope
+X1.3 RemedyApplier: apply one remedy as TEMPORARY attempt state -> reconnect via the normal orchestrator -> verifyTunnelTraffic (real traffic through the tunnel) -> success: keep + learn; failure: roll back to the exact previous state and try the next remedy; max 4 remedies per run, max 60 s total, cancellable; log tag "AntiFilter" with cause, remedy, result, ms.
+X1.4 AntiFilterStore: DataStore-backed, scope key operatorKey|simId|transport, entries (remedy, result, lastOk, count), TTL 24 h (H3-block 6 h), cap 50 entries, clear on SIM/operator change, "فراموش کن" button. A saved good entry is tried FIRST on the next connect in that scope (only in SMART_AUTO; manual routes never changed silently).
+X1.5 Trigger + UI: (1) automatically when a SMART_AUTO connect fails twice or a session drops with confirmed zero traffic (existing recovery stage 2) - once per 10 min per scope; (2) button "اسکن و رفع خودکار" in Settings > شبکه with live Persian steps ("در حال یافتن دروازه…", "تست SNIها…", "بررسی DNS…"), a result summary (what is blocked, what was applied, what works), buttons "ذخیره"/"بازگردانی"; (3) toggle "اجرای خودکار هنگام اتصال ناموفق" (default ON, SMART_AUTO only). Add a one-line consent text: scans only contact public Cloudflare/known sites and nothing is uploaded.
+X1.6 Tests: remedy table (each cause -> expected remedy), applier (success / rollback / budget / cancel), store (TTL, scope, clear on SIM change), scanner with injected fake sockets/probes. No live network.
+
+=== X2 DIAGNOSTICS: STRONGER, FROM network-checker (GPL-3.0; Dart -> Kotlin) ===
+Add as small files under core/net/diag/ and call them from the existing DiagnosticsEngine/DiagnosisPlanner (do not grow DiagnosticsEngine.kt):
+ X2.1 Packet-loss + latency to several destinations (1.1.1.1, 8.8.8.8, 9.9.9.9, cloudflare trace host, github.com) with jitter, using TCP/UDP echo-style probes allowed on Android; show loss % and p50/p90.
+ X2.2 DNS provider analysis: for several providers (system, 1.1.1.1, 8.8.8.8, 9.9.9.9, Quad9/DoH, DoT) measure latency, success, and poisoned answers (private/filter-page IPs like 10.10.x.x); recommend the best working resolver.
+ X2.3 TLS analysis: connect to known targets, read the certificate chain and detect interception (unexpected issuer/short chain/SNI-dependent failure); Cloudflare trace (colo, ip, loc, warp) as a quick "is the exit healthy" check.
+ X2.4 Website/social reachability list with per-service status (reuse X1.1e results to avoid scanning twice).
+ X2.5 Report: "کپی گزارش" in a compact AI-friendly format (sections, key=value lines) with findings, engine decisions, last 5 connect summaries and the X1 scan result; the report must use data from the LAST session (route, carrier, speed via=tunnel|direct, timestamp).
+ X2.6 Every finding row has: cause, evidence, measured value, and a Remedy button only when X1.2 has a rule for it. Tests with fake probes.
+
+=== X3 LIBBOX: sing-box v1.12.25 -> v1.14.10 (stable). Do this LAST, Kotlin only ===
+I (the user) will change .github/workflows/android-ci.yml (only the build-libbox job) and scripts/build-libbox.sh myself, on a branch together with your Kotlin change. You must NOT touch workflows/scripts. Facts (verified from sing-box source):
+- v1.14.10 needs Go 1.26 and gomobile v0.1.13 (build side, mine). Android libbox no longer has Libbox.newService()/BoxService. The lifecycle is now: Libbox.setup(SetupOptions) once -> `val server = CommandServer(handler, platform)` -> `server.startOrReloadService(configJson, OverrideOptions())` -> stop with `server.closeService()` then `server.close()`. Do NOT call server.start() (it opens a gRPC socket Nova does not need; 8vpn does the same). Keep Libbox.checkConfig(configJson) and Libbox.version().
+- SetupOptions (Java setters): basePath, workingPath, tempPath, fixAndroidStack, logMaxLines, debug (removed: username, isTVOS). Use logMaxLines = 500, debug = false.
+- CommandServerHandler (new, implement as no-ops where unused): serviceStop(), serviceReload(), getSystemProxyStatus(): SystemProxyStatus?, setSystemProxyEnabled(Boolean), triggerNativeCrash(), writeDebugMessage(String?), connectSSHAgent(): Int (return -1).
+- PlatformInterface in v1.14.10 is EXACTLY: localDNSTransport(); usePlatformAutoDetectInterfaceControl(); autoDetectInterfaceControl(fd:Int); openTun(options:TunOptions):Int; findConnectionOwner(ipProtocol,sourceAddress,sourcePort,destinationAddress,destinationPort): ConnectionOwner (set userId; throw if unknown); startDefaultInterfaceMonitor(listener); closeDefaultInterfaceMonitor(listener); getInterfaces(): NetworkInterfaceIterator; underNetworkExtension(); underAppStore(): Boolean(false); includeAllNetworks(); readWIFIState(): WIFIState?(null); clearDNSCache(); sendNotification(Notification); cancelNotification(identifier:String, typeID:Int); startNeighborMonitor(listener); closeNeighborMonitor(listener); registerMyInterface(name:String); usePlatformShell():Boolean(false); checkPlatformShell(); openShellSession(...)(throw unsupported); lookupUser(username)(throw); lookupSFTPServer():String(throw); readSystemSSHHostKey():String(throw); tailscaleHostname():String(""); usePlatformBridge():Boolean(false); createBridge(options: BridgeOptions): BridgeSession (throw unsupported).
+  REMOVED vs 1.12: writeLog, useProcFS, packageNameByUid, uidByPackageName, systemCertificates. Move any useful logic (log forwarding) to the handler's writeDebugMessage; certificates are handled by libbox itself.
+- Changed types: TunOptions.getDNSServerAddress() now returns StringIterator (and new getDNSMode()); NetworkInterface has new `gateway` (StringIterator, fill from LinkProperties routes or empty iterator); InterfaceUpdateListener has new updateNetworkPath(networkPath: String) - call it with "" or a short description when the default network changes, in addition to updateDefaultInterface.
+Do:
+ X3.1 Rewrite app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt to the above (keep ALL existing behaviour: dupFd handling/closeLeakedDupFd, DNS transport, interface monitor with Network callback, expected-cancel message handling, stop/cleanup order, errors as TunEngineException). Port the lifecycle from SingBox.kt in the bundle with `// Adapted from clubapp8/8vpn (AGPL-3.0), app/src/main/java/app/vpn8/SingBox.kt`.
+ X3.2 Update the stub sources in app/src/libbox-stub/java/io/nekohasekai/libbox/ so they EXACTLY match the real 1.14.10 gomobile output used by Kotlin: add CommandServer (ctor(CommandServerHandler, PlatformInterface), startOrReloadService(String, OverrideOptions), closeService(), close()), CommandServerHandler, OverrideOptions (autoRedirect, includePackage, excludePackage), SystemProxyStatus, new PlatformInterface, ConnectionOwner (userId, userName, processPath), BridgeOptions/BridgeSession/ShellSession/PlatformUser/NeighborUpdateListener already exist (verify members), SetupOptions fields, updated TunOptions/NetworkInterface/InterfaceUpdateListener. Remove Libbox.newService/BoxService from the stub only if nothing uses them after X3.1. The stub must compile so unit tests build without libbox.aar.
+ X3.3 sing-box JSON config: confirm by grep that TunEngine config builders use only formats valid in 1.14 (action-based route rules, typed DNS servers, no legacy inbound sniff/domain_strategy fields, no "dns"/"block" special outbounds, no address_filter DNS fields, no deprecated store_rdrc). Fix anything that is removed in 1.14 (migration notes: legacy DNS server format removed, address-filter fields -> response matching, independent DNS cache). Keep SingBoxConfigTest passing and add cases for what you change.
+ X3.4 Print at the end the exact list of Kotlin files you changed so I can commit them on the branch together with the workflow/script change.
+
+=== END ===

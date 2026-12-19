@@ -170,6 +170,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val diagReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
         val networkProfile by viewModel.networkProfile.collectAsStateWithLifecycle()
         val networkProfileRunning by viewModel.networkProfileRunning.collectAsStateWithLifecycle()
+        val antiFilterUiState by viewModel.antiFilterUiState.collectAsStateWithLifecycle()
         val networkFindings by viewModel.networkFindings.collectAsStateWithLifecycle()
         val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
         val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
@@ -836,6 +837,12 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         activeMtu = activeProfile?.mtu,
                                                         networkProfile = networkProfile,
                                                         onRunAutoNetworkProfile = { viewModel.runAutoNetworkProfile() },
+                                                        antiFilterUiState = antiFilterUiState,
+                                                        onRunAntiFilterScanAndFix = { viewModel.runAntiFilterScanAndFix() },
+                                                        onCancelAntiFilterScan = { viewModel.cancelAntiFilterScan() },
+                                                        onSaveAntiFilterRemedy = { viewModel.saveAntiFilterRemedy() },
+                                                        onRevertAntiFilterRemedy = { viewModel.revertAntiFilterRemedy() },
+                                                        onForgetAntiFilter = { viewModel.forgetAntiFilterStore() },
                                                         onResetLearnedSettings = { viewModel.resetLearnedSettings() },
                                                         onTestAutoConnect = { draft -> viewModel.testAutoConnectRules(draft) },
                                                         userStoppedAtMs = viewModel.userStoppedAtMs(),

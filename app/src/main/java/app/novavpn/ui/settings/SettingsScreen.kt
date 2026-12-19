@@ -227,6 +227,12 @@ fun SettingsScreen(
     activeMtu: Int? = null,
     networkProfile: app.novavpn.core.net.NetworkProfile? = null,
     onRunAutoNetworkProfile: () -> Unit = {},
+    antiFilterUiState: AntiFilterUiState = AntiFilterUiState(),
+    onRunAntiFilterScanAndFix: () -> Unit = {},
+    onCancelAntiFilterScan: () -> Unit = {},
+    onSaveAntiFilterRemedy: () -> Unit = {},
+    onRevertAntiFilterRemedy: () -> Unit = {},
+    onForgetAntiFilter: () -> Unit = {},
     onResetLearnedSettings: () -> Unit = {
         onUpdateSettings {
             it.copy(
@@ -913,6 +919,17 @@ fun SettingsScreen(
                     iconTint = look.accent,
                     onClick = onRunAutoNetworkProfile,
                     modifier = Modifier.testTag("settings_net_diagnose_row")
+                )
+                GlassDivider()
+                AntiFilterSettingsCard(
+                    state = antiFilterUiState,
+                    autoRunEnabled = settings.antiFilterAutoRun,
+                    onToggleAutoRun = { enabled -> onUpdateSettings { it.copy(antiFilterAutoRun = enabled) } },
+                    onRunScanAndFix = onRunAntiFilterScanAndFix,
+                    onCancelScan = onCancelAntiFilterScan,
+                    onSaveRemedy = onSaveAntiFilterRemedy,
+                    onRevertRemedy = onRevertAntiFilterRemedy,
+                    onForget = onForgetAntiFilter
                 )
                 GlassDivider()
                 GlassSwitchRow(

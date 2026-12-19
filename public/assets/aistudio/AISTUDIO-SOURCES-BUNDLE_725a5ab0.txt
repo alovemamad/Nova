@@ -1,0 +1,1702 @@
+SOURCES BUNDLE for Nova prompt. Licenses: network-checker = GPL-3.0 (mirarr-app/network-checker), 8vpn = AGPL-3.0 (clubapp8/8vpn). Keep copyright/author lines when porting.
+
+=================== FILE: mirarr/network-checker/lib/core/services/masque_sni_scanner.dart ===================
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:http2/http2.dart';
+
+/// Configuration for the Aether MASQUE SNI Scanner.
+class MasqueSniConfig {
+  /// Cloudflare MASQUE gateway IP (or edge IP) to test SNIs against.
+  final String gatewayHost;
+
+  /// Target port on the gateway (default 443).
+  final int gatewayPort;
+
+  /// Per-phase timeout (connect, TLS handshake, trace, and per-chunk upload ack).
+  final Duration timeout;
+
+  /// Maximum concurrent SNI workers.
+  /// Kept low by default (3) so concurrent uploads don't compete for uplink bandwidth.
+  final int maxWorkers;
+
+  /// Total upload payload size per SNI in KiB (e.g. 256, 512, 1024).
+  final int uploadSizeKb;
+
+  /// Minimum upload speed in KB/s required to mark an SNI as working.
+  /// Failing/throttled SNIs often connect over TLS but stall or upload very slowly.
+  final double minUploadKbps;
+
+  /// When true, verifies `/cdn-cgi/trace` responds with Cloudflare edge markers.
+  final bool requireCloudflareTrace;
+
+  /// When true, automatically runs a fast parallel H2 pre-check across MASQUE
+  /// seeds (and any working H2/H3 endpoints) before scanning SNIs to pick the
+  /// fastest reachable gateway.
+  final bool autoSelectGateway;
+
+  const MasqueSniConfig({
+    this.gatewayHost = '162.159.196.1',
+    this.gatewayPort = 443,
+    this.timeout = const Duration(seconds: 6),
+    this.maxWorkers = 3,
+    this.uploadSizeKb = 512,
+    this.minUploadKbps = 50.0,
+    this.requireCloudflareTrace = true,
+    this.autoSelectGateway = true,
+  });
+
+  String get gatewayEndpoint {
+    final isV6 = gatewayHost.contains(':');
+    return isV6 ? '[$gatewayHost]:$gatewayPort' : '$gatewayHost:$gatewayPort';
+  }
+
+  MasqueSniConfig copyWith({
+    String? gatewayHost,
+    int? gatewayPort,
+    Duration? timeout,
+    int? maxWorkers,
+    int? uploadSizeKb,
+    double? minUploadKbps,
+    bool? requireCloudflareTrace,
+    bool? autoSelectGateway,
+  }) {
+    return MasqueSniConfig(
+      gatewayHost: gatewayHost ?? this.gatewayHost,
+      gatewayPort: gatewayPort ?? this.gatewayPort,
+      timeout: timeout ?? this.timeout,
+      maxWorkers: maxWorkers ?? this.maxWorkers,
+      uploadSizeKb: uploadSizeKb ?? this.uploadSizeKb,
+      minUploadKbps: minUploadKbps ?? this.minUploadKbps,
+      requireCloudflareTrace:
+          requireCloudflareTrace ?? this.requireCloudflareTrace,
+      autoSelectGateway: autoSelectGateway ?? this.autoSelectGateway,
+    );
+  }
+}
+
+/// Result of a fast H2 gateway pre-check.
+class H2GatewayProbeResult {
+  final String host;
+  final int port;
+  final double latencyMs;
+  final String probeSni;
+
+  const H2GatewayProbeResult({
+    required this.host,
+    required this.port,
+    required this.latencyMs,
+    required this.probeSni,
+  });
+
+  String get endpoint {
+    final isV6 = host.contains(':');
+    return isV6 ? '[$host]:$port' : '$host:$port';
+  }
+}
+
+/// Result of scanning a single candidate SNI for Aether `--masque-sni`.
+class MasqueSniResult {
+  final String sni;
+  final String gateway;
+  final bool success;
+  final bool connected;
+  final bool isCloudflare;
+  final String? colo;
+  final String? negotiatedProtocol;
+  final double? latencyMs;
+  final double? uploadSpeedKbps;
+  final int uploadedBytes;
+  final String? details;
+  final String? errorMessage;
+  final DateTime timestamp;
+
+  MasqueSniResult({
+    required this.sni,
+    required this.gateway,
+    required this.success,
+    this.connected = false,
+    this.isCloudflare = false,
+    this.colo,
+    this.negotiatedProtocol,
+    this.latencyMs,
+    this.uploadSpeedKbps,
+    this.uploadedBytes = 0,
+    this.details,
+    this.errorMessage,
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now();
+
+  /// True when the TLS handshake succeeded but upload speed was below threshold or stalled.
+  bool get isThrottled => connected && !success && (isCloudflare || errorMessage != null);
+
+  String get formattedUploadSpeed {
+    final kbps = uploadSpeedKbps;
+    if (kbps == null) return 'N/A';
+    if (kbps >= 1024) {
+      return '${(kbps / 1024).toStringAsFixed(2)} MB/s';
+    }
+    return '${kbps.toStringAsFixed(0)} KB/s';
+  }
+
+  Map<String, dynamic> toMap() => {
+        'sni': sni,
+        'gateway': gateway,
+        'success': success,
+        'connected': connected,
+        'isCloudflare': isCloudflare,
+        'colo': colo,
+        'negotiatedProtocol': negotiatedProtocol,
+        'latencyMs': latencyMs,
+        'uploadSpeedKbps': uploadSpeedKbps,
+        'uploadedBytes': uploadedBytes,
+        'details': details,
+        'errorMessage': errorMessage,
+        'timestamp': timestamp.toIso8601String(),
+      };
+}
+
+/// Stream progress event emitted by [MasqueSniScanner].
+class MasqueSniProgress {
+  final MasqueSniResult? result;
+  final int completed;
+  final int total;
+  final int successful;
+  final int throttled;
+  final List<MasqueSniResult> workingSnis;
+
+  MasqueSniProgress({
+    this.result,
+    required this.completed,
+    required this.total,
+    required this.successful,
+    required this.throttled,
+    required this.workingSnis,
+  });
+
+  double get progress => total > 0 ? completed / total : 0;
+  int get remaining => total - completed;
+  bool get isComplete => completed >= total;
+  int get failed => completed - successful;
+}
+
+/// Pure-Dart scanner for validating Cloudflare SNIs and measuring real uplink
+/// throughput for Aether's `--masque-sni` parameter.
+class MasqueSniScanner {
+  final MasqueSniConfig config;
+
+  /// Pre-generated 64 KiB pseudo-random upload chunk (avoids all-zero compression artifacts).
+  static final Uint8List _uploadChunk64k = _generatePayloadChunk(64 * 1024);
+
+  static Uint8List _generatePayloadChunk(int length) {
+    final rng = Random(0xA374E2);
+    final data = Uint8List(length);
+    for (var i = 0; i < length; i++) {
+      data[i] = rng.nextInt(256);
+    }
+    return data;
+  }
+
+  MasqueSniScanner({MasqueSniConfig? config})
+      : config = config ?? const MasqueSniConfig();
+
+  /// Parses user-entered domains (newline or comma separated).
+  /// Supports comments (`#`), strips `http(s)://`, paths, ports, and trailing dots,
+  /// rejects IP literals (matching Aether's `--masque-sni` validation), and deduplicates.
+  static List<String> parseDomainInput(String input) {
+    final domains = <String>[];
+    final seen = <String>{};
+
+    for (final rawLine in input.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+
+      for (final rawPart in line.split(',')) {
+        final cleaned = normalizeDomain(rawPart);
+        if (cleaned != null && seen.add(cleaned)) {
+          domains.add(cleaned);
+        }
+      }
+    }
+
+    return domains;
+  }
+
+  /// Normalizes and validates a single domain name. Returns `null` if invalid.
+  static String? normalizeDomain(String raw) {
+    var s = raw.trim().toLowerCase();
+    if (s.isEmpty || s.startsWith('#')) return null;
+
+    // Strip scheme if pasted as a URL
+    if (s.startsWith('https://')) {
+      s = s.substring(8);
+    } else if (s.startsWith('http://')) {
+      s = s.substring(7);
+    }
+
+    // Strip path/query/fragment
+    final slashIdx = s.indexOf('/');
+    if (slashIdx != -1) s = s.substring(0, slashIdx);
+    final queryIdx = s.indexOf('?');
+    if (queryIdx != -1) s = s.substring(0, queryIdx);
+    final hashIdx = s.indexOf('#');
+    if (hashIdx != -1) s = s.substring(0, hashIdx);
+
+    // Strip trailing port (e.g. example.com:443)
+    if (!s.startsWith('[')) {
+      final colonIdx = s.lastIndexOf(':');
+      if (colonIdx != -1) {
+        final portPart = s.substring(colonIdx + 1);
+        if (int.tryParse(portPart) != null) {
+          s = s.substring(0, colonIdx);
+        }
+      }
+    }
+
+    // Strip trailing dot (FQDN form)
+    while (s.endsWith('.')) {
+      s = s.substring(0, s.length - 1);
+    }
+
+    if (s.isEmpty || s.length > 253 || !s.contains('.')) return null;
+
+    // Reject IP literals (Aether rejects IP addresses for --masque-sni)
+    if (InternetAddress.tryParse(s) != null) return null;
+
+    // Validate DNS labels
+    final labels = s.split('.');
+    if (labels.length < 2) return null;
+    final labelRegex = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+    for (final label in labels) {
+      if (label.isEmpty || !labelRegex.hasMatch(label)) {
+        return null;
+      }
+    }
+
+    // Reject numeric-only TLD
+    if (RegExp(r'^\d+$').hasMatch(labels.last)) return null;
+
+    return s;
+  }
+
+  /// Races all [candidates] `(host, port)` concurrently with a lightweight
+  /// TCP + TLS (ALPN `h2`) + HTTP/2 SETTINGS probe, returning immediately as
+  /// soon as the fastest working gateway responds.
+  ///
+  /// Tries [probeSnis] round by round (stopping at the first round that finds a
+  /// working gateway) so even if the first SNI is blocked on the user's ISP,
+  /// subsequent SNIs can still locate a reachable MASQUE H2 gateway.
+  static Future<H2GatewayProbeResult?> findFastestH2Gateway({
+    required List<(String, int)> candidates,
+    required List<String> probeSnis,
+    Duration timeout = const Duration(seconds: 3),
+    bool Function()? isCancelled,
+  }) async {
+    if (candidates.isEmpty) return null;
+    final snis = probeSnis.isNotEmpty ? probeSnis : const ['www.cloudflare.com'];
+
+    for (final sni in snis) {
+      if (isCancelled?.call() == true) return null;
+
+      final winner = Completer<H2GatewayProbeResult?>();
+      var pending = candidates.length;
+
+      for (final (host, port) in candidates) {
+        _probeH2Gateway(
+          host: host,
+          port: port,
+          sni: sni,
+          timeout: timeout,
+        ).then((result) {
+          pending--;
+          if (result != null && !winner.isCompleted) {
+            winner.complete(result);
+          } else if (pending == 0 && !winner.isCompleted) {
+            winner.complete(null);
+          }
+        }).catchError((_) {
+          pending--;
+          if (pending == 0 && !winner.isCompleted) {
+            winner.complete(null);
+          }
+        });
+      }
+
+      final found = await winner.future.timeout(
+        timeout + const Duration(milliseconds: 500),
+        onTimeout: () => null,
+      );
+      if (found != null) return found;
+    }
+
+    return null;
+  }
+
+  static Future<H2GatewayProbeResult?> _probeH2Gateway({
+    required String host,
+    required int port,
+    required String sni,
+    required Duration timeout,
+  }) async {
+    final sw = Stopwatch()..start();
+    final deadline = DateTime.now().add(timeout);
+    Duration remaining() {
+      final rem = deadline.difference(DateTime.now());
+      return rem.isNegative ? const Duration(milliseconds: 50) : rem;
+    }
+
+    Socket? rawSocket;
+    SecureSocket? secureSocket;
+    ClientTransportConnection? transport;
+
+    try {
+      rawSocket = await Socket.connect(host, port, timeout: remaining());
+      rawSocket.setOption(SocketOption.tcpNoDelay, true);
+
+      secureSocket = await SecureSocket.secure(
+        rawSocket,
+        host: sni,
+        supportedProtocols: ['h2', 'http/1.1'],
+        onBadCertificate: (_) => true,
+      ).timeout(remaining());
+
+      if (secureSocket.selectedProtocol == 'h2') {
+        transport = ClientTransportConnection.viaSocket(secureSocket);
+        await transport.onInitialPeerSettingsReceived.timeout(remaining());
+      }
+
+      sw.stop();
+      return H2GatewayProbeResult(
+        host: host,
+        port: port,
+        latencyMs: sw.elapsedMilliseconds.toDouble(),
+        probeSni: sni,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await transport?.terminate();
+      } catch (_) {}
+      try {
+        secureSocket?.destroy();
+      } catch (_) {}
+      try {
+        rawSocket?.destroy();
+      } catch (_) {}
+    }
+  }
+
+  /// Tests a single SNI against [config.gatewayHost]:[config.gatewayPort]:
+  /// 1. TCP + TLS handshake with `host: sni` and ALPN `['h2', 'http/1.1']`
+  /// 2. Optional Cloudflare edge verification via `GET /cdn-cgi/trace`
+  /// 3. Real uplink throughput test using chunked POST uploads + wire-level confirmation
+  ///    (HTTP/2 PING ack after each chunk, or HTTP/1.1 response header after each chunk)
+  Future<MasqueSniResult> testSni(String sni) async {
+    final gateway = config.gatewayEndpoint;
+    final handshakeSw = Stopwatch()..start();
+
+    Socket? rawSocket;
+    SecureSocket? secureSocket;
+    ClientTransportConnection? transport;
+
+    try {
+      rawSocket = await Socket.connect(
+        config.gatewayHost,
+        config.gatewayPort,
+        timeout: config.timeout,
+      );
+      rawSocket.setOption(SocketOption.tcpNoDelay, true);
+
+      secureSocket = await SecureSocket.secure(
+        rawSocket,
+        host: sni,
+        supportedProtocols: ['h2', 'http/1.1'],
+        onBadCertificate: (_) => true,
+      ).timeout(config.timeout);
+
+      handshakeSw.stop();
+      final handshakeMs = handshakeSw.elapsedMilliseconds.toDouble();
+      final negotiated = secureSocket.selectedProtocol ?? 'http/1.1';
+
+      if (negotiated == 'h2') {
+        return await _testOverHttp2(
+          sni: sni,
+          gateway: gateway,
+          secureSocket: secureSocket,
+          handshakeMs: handshakeMs,
+          onTransportCreated: (t) => transport = t,
+        );
+      } else {
+        return await _testOverHttp1(
+          sni: sni,
+          gateway: gateway,
+          secureSocket: secureSocket,
+          handshakeMs: handshakeMs,
+          negotiatedProtocol: negotiated,
+        );
+      }
+    } catch (e) {
+      handshakeSw.stop();
+      return MasqueSniResult(
+        sni: sni,
+        gateway: gateway,
+        success: false,
+        connected: false,
+        latencyMs: handshakeSw.elapsedMilliseconds.toDouble(),
+        errorMessage: _formatError(e),
+      );
+    } finally {
+      try {
+        await transport?.terminate();
+      } catch (_) {}
+      try {
+        secureSocket?.destroy();
+      } catch (_) {}
+      try {
+        rawSocket?.destroy();
+      } catch (_) {}
+    }
+  }
+
+  Future<MasqueSniResult> _testOverHttp2({
+    required String sni,
+    required String gateway,
+    required SecureSocket secureSocket,
+    required double handshakeMs,
+    required void Function(ClientTransportConnection) onTransportCreated,
+  }) async {
+    final transport = ClientTransportConnection.viaSocket(secureSocket);
+    onTransportCreated(transport);
+
+    await transport.onInitialPeerSettingsReceived.timeout(config.timeout);
+
+    // Phase A: Cloudflare edge check via GET /cdn-cgi/trace
+    bool isCf = false;
+    String? colo;
+    try {
+      final traceStream = transport.makeRequest([
+        Header.ascii(':method', 'GET'),
+        Header.ascii(':path', '/cdn-cgi/trace'),
+        Header.ascii(':scheme', 'https'),
+        Header.ascii(':authority', sni),
+        Header.ascii('user-agent', 'MasqueScout'),
+      ], endStream: true);
+
+      final bodyBuilder = BytesBuilder(copy: false);
+      await for (final msg
+          in traceStream.incomingMessages.timeout(config.timeout)) {
+        if (msg is DataStreamMessage) {
+          if (bodyBuilder.length < 4096) {
+            bodyBuilder.add(msg.bytes);
+          }
+        }
+      }
+      final traceText = utf8.decode(bodyBuilder.toBytes(), allowMalformed: true);
+      final parsed = _parseCloudflareTrace(traceText);
+      isCf = parsed.$1;
+      colo = parsed.$2;
+    } catch (_) {
+      isCf = false;
+    }
+
+    if (config.requireCloudflareTrace && !isCf) {
+      return MasqueSniResult(
+        sni: sni,
+        gateway: gateway,
+        success: false,
+        connected: true,
+        isCloudflare: false,
+        negotiatedProtocol: 'h2',
+        latencyMs: handshakeMs,
+        errorMessage: 'Not behind Cloudflare CDN (/cdn-cgi/trace missing)',
+      );
+    }
+
+    // Phase B: Real Upload Speed Test
+    // Send 64 KiB POST streams followed by HTTP/2 PING on the same TCP+TLS
+    // connection. Because TCP is strictly FIFO, PING ACK cannot arrive until
+    // all DATA bytes preceding it have physically reached Cloudflare.
+    final targetBytes = max(64 * 1024, config.uploadSizeKb * 1024);
+    final chunkSize = _uploadChunk64k.length;
+    final totalChunks = (targetBytes / chunkSize).ceil();
+    final uploadBudget = Duration(
+      seconds: max(config.timeout.inSeconds * 2, 10),
+    );
+
+    final uploadSw = Stopwatch()..start();
+    var confirmedBytes = 0;
+    String? uploadError;
+
+    for (var i = 0; i < totalChunks; i++) {
+      if (!transport.isOpen) {
+        uploadError = 'HTTP/2 connection closed during upload';
+        break;
+      }
+      final remainingBudget = uploadBudget - uploadSw.elapsed;
+      if (remainingBudget <= Duration.zero) {
+        break;
+      }
+
+      final bytesLeft = targetBytes - confirmedBytes;
+      final thisChunkLen = min(chunkSize, bytesLeft);
+      final chunk = thisChunkLen == chunkSize
+          ? _uploadChunk64k
+          : Uint8List.sublistView(_uploadChunk64k, 0, thisChunkLen);
+
+      final stepTimeout = remainingBudget < config.timeout
+          ? remainingBudget
+          : config.timeout;
+
+      try {
+        final stream = transport.makeRequest([
+          Header.ascii(':method', 'POST'),
+          Header.ascii(':path', '/'),
+          Header.ascii(':scheme', 'https'),
+          Header.ascii(':authority', sni),
+          Header.ascii('content-type', 'application/octet-stream'),
+          Header.ascii('content-length', '$thisChunkLen'),
+          Header.ascii('user-agent', 'MasqueScout'),
+        ], endStream: false);
+
+        // Drain server response silently (403/404/405/500 are expected for POST /)
+        stream.incomingMessages.listen((_) {}, onError: (_) {});
+
+        stream.sendData(chunk, endStream: true);
+        await transport.ping().timeout(stepTimeout);
+        confirmedBytes += thisChunkLen;
+      } catch (e) {
+        uploadError = _formatError(e);
+        break;
+      }
+    }
+
+    uploadSw.stop();
+    return _buildUploadVerdict(
+      sni: sni,
+      gateway: gateway,
+      isCf: isCf,
+      colo: colo,
+      negotiatedProtocol: 'h2',
+      handshakeMs: handshakeMs,
+      confirmedBytes: confirmedBytes,
+      uploadElapsed: uploadSw.elapsed,
+      uploadError: uploadError,
+    );
+  }
+
+  Future<MasqueSniResult> _testOverHttp1({
+    required String sni,
+    required String gateway,
+    required SecureSocket secureSocket,
+    required double handshakeMs,
+    required String negotiatedProtocol,
+  }) async {
+    final reader = _SocketLineReader(secureSocket);
+
+    // Phase A: GET /cdn-cgi/trace over HTTP/1.1
+    bool isCf = false;
+    String? colo;
+    try {
+      final traceReq = 'GET /cdn-cgi/trace HTTP/1.1\r\n'
+          'Host: $sni\r\n'
+          'User-Agent: MasqueScout\r\n'
+          'Connection: keep-alive\r\n\r\n';
+      secureSocket.add(ascii.encode(traceReq));
+      await secureSocket.flush().timeout(config.timeout);
+
+      final resp = await reader.readHttp1Response(config.timeout);
+      final traceText = utf8.decode(resp.body, allowMalformed: true);
+      final parsed = _parseCloudflareTrace(traceText);
+      isCf = parsed.$1;
+      colo = parsed.$2;
+
+      if (resp.connectionClose) {
+        // Server asked to close after trace; fail only if trace failed, else open fresh upload conn
+        if (config.requireCloudflareTrace && !isCf) {
+          return MasqueSniResult(
+            sni: sni,
+            gateway: gateway,
+            success: false,
+            connected: true,
+            isCloudflare: false,
+            negotiatedProtocol: negotiatedProtocol,
+            latencyMs: handshakeMs,
+            errorMessage: 'Not behind Cloudflare CDN (/cdn-cgi/trace missing)',
+          );
+        }
+      }
+    } catch (_) {
+      isCf = false;
+    }
+
+    if (config.requireCloudflareTrace && !isCf) {
+      return MasqueSniResult(
+        sni: sni,
+        gateway: gateway,
+        success: false,
+        connected: true,
+        isCloudflare: false,
+        negotiatedProtocol: negotiatedProtocol,
+        latencyMs: handshakeMs,
+        errorMessage: 'Not behind Cloudflare CDN (/cdn-cgi/trace missing)',
+      );
+    }
+
+    // Phase B: Chunked HTTP/1.1 POST upload test
+    final targetBytes = max(64 * 1024, config.uploadSizeKb * 1024);
+    final chunkSize = _uploadChunk64k.length;
+    final totalChunks = (targetBytes / chunkSize).ceil();
+    final uploadBudget = Duration(
+      seconds: max(config.timeout.inSeconds * 2, 10),
+    );
+
+    final uploadSw = Stopwatch()..start();
+    var confirmedBytes = 0;
+    String? uploadError;
+
+    for (var i = 0; i < totalChunks; i++) {
+      final remainingBudget = uploadBudget - uploadSw.elapsed;
+      if (remainingBudget <= Duration.zero) break;
+
+      final bytesLeft = targetBytes - confirmedBytes;
+      final thisChunkLen = min(chunkSize, bytesLeft);
+      final chunk = thisChunkLen == chunkSize
+          ? _uploadChunk64k
+          : Uint8List.sublistView(_uploadChunk64k, 0, thisChunkLen);
+
+      final stepTimeout = remainingBudget < config.timeout
+          ? remainingBudget
+          : config.timeout;
+
+      try {
+        final reqHeader = 'POST / HTTP/1.1\r\n'
+            'Host: $sni\r\n'
+            'User-Agent: MasqueScout\r\n'
+            'Content-Type: application/octet-stream\r\n'
+            'Content-Length: $thisChunkLen\r\n'
+            'Connection: keep-alive\r\n\r\n';
+        secureSocket.add(ascii.encode(reqHeader));
+        secureSocket.add(chunk);
+        await secureSocket.flush().timeout(stepTimeout);
+
+        final resp = await reader.readHttp1Response(stepTimeout);
+        confirmedBytes += thisChunkLen;
+        if (resp.connectionClose) {
+          break;
+        }
+      } catch (e) {
+        uploadError = _formatError(e);
+        break;
+      }
+    }
+
+    uploadSw.stop();
+    reader.dispose();
+
+    return _buildUploadVerdict(
+      sni: sni,
+      gateway: gateway,
+      isCf: isCf,
+      colo: colo,
+      negotiatedProtocol: negotiatedProtocol,
+      handshakeMs: handshakeMs,
+      confirmedBytes: confirmedBytes,
+      uploadElapsed: uploadSw.elapsed,
+      uploadError: uploadError,
+    );
+  }
+
+  MasqueSniResult _buildUploadVerdict({
+    required String sni,
+    required String gateway,
+    required bool isCf,
+    required String? colo,
+    required String negotiatedProtocol,
+    required double handshakeMs,
+    required int confirmedBytes,
+    required Duration uploadElapsed,
+    required String? uploadError,
+  }) {
+    final elapsedSec = uploadElapsed.inMicroseconds / 1000000.0;
+    final uploadKbps = (confirmedBytes > 0 && elapsedSec > 0)
+        ? (confirmedBytes / 1024.0) / elapsedSec
+        : 0.0;
+
+    if (confirmedBytes == 0) {
+      return MasqueSniResult(
+        sni: sni,
+        gateway: gateway,
+        success: false,
+        connected: true,
+        isCloudflare: isCf,
+        colo: colo,
+        negotiatedProtocol: negotiatedProtocol,
+        latencyMs: handshakeMs,
+        uploadSpeedKbps: 0,
+        uploadedBytes: 0,
+        errorMessage: uploadError ?? 'Upload stalled (0 KB confirmed)',
+      );
+    }
+
+    final passedSpeed = uploadKbps >= config.minUploadKbps;
+    final coloPart = colo != null ? ' • CF: $colo' : (isCf ? ' • CF' : '');
+    final protoLabel = negotiatedProtocol.toUpperCase();
+    final uploadedKb = (confirmedBytes / 1024).round();
+
+    if (!passedSpeed) {
+      return MasqueSniResult(
+        sni: sni,
+        gateway: gateway,
+        success: false,
+        connected: true,
+        isCloudflare: isCf,
+        colo: colo,
+        negotiatedProtocol: negotiatedProtocol,
+        latencyMs: handshakeMs,
+        uploadSpeedKbps: uploadKbps,
+        uploadedBytes: confirmedBytes,
+        details: '$protoLabel$coloPart • Uploaded ${uploadedKb}KB',
+        errorMessage:
+            'Upload throttled (${uploadKbps.toStringAsFixed(1)} KB/s < ${config.minUploadKbps.toStringAsFixed(0)} KB/s)',
+      );
+    }
+
+    return MasqueSniResult(
+      sni: sni,
+      gateway: gateway,
+      success: true,
+      connected: true,
+      isCloudflare: isCf,
+      colo: colo,
+      negotiatedProtocol: negotiatedProtocol,
+      latencyMs: handshakeMs,
+      uploadSpeedKbps: uploadKbps,
+      uploadedBytes: confirmedBytes,
+      details:
+          '${handshakeMs.toStringAsFixed(0)}ms • $protoLabel$coloPart • ${uploadedKb}KB up',
+    );
+  }
+
+  static (bool, String?) _parseCloudflareTrace(String text) {
+    if (text.isEmpty) return (false, null);
+    bool hasFl = false;
+    String? colo;
+    for (final line in text.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('fl=')) {
+        hasFl = true;
+      } else if (trimmed.startsWith('colo=')) {
+        final val = trimmed.substring(5).trim();
+        if (val.isNotEmpty) colo = val;
+      }
+    }
+    return (hasFl && colo != null, colo);
+  }
+
+  /// Scans multiple SNI domains concurrently (with controlled concurrency)
+  /// emitting progress updates on a stream.
+  Stream<MasqueSniProgress> scanSnis(List<String> snis) {
+    late StreamController<MasqueSniProgress> controller;
+    var isCancelled = false;
+    controller = StreamController<MasqueSniProgress>(
+      onCancel: () {
+        isCancelled = true;
+      },
+    );
+    _runScan(snis, controller, () => isCancelled);
+    return controller.stream;
+  }
+
+  Future<void> _runScan(
+    List<String> snis,
+    StreamController<MasqueSniProgress> controller,
+    bool Function() isCancelled,
+  ) async {
+    if (snis.isEmpty) {
+      await controller.close();
+      return;
+    }
+
+    var completed = 0;
+    var successful = 0;
+    var throttled = 0;
+    final total = snis.length;
+    final working = <MasqueSniResult>[];
+
+    final workerCount = min(max(1, config.maxWorkers), snis.length);
+    var nextIndex = 0;
+
+    Future<void> worker() async {
+      while (nextIndex < snis.length && !isCancelled() && !controller.isClosed) {
+        final i = nextIndex++;
+        final sni = snis[i];
+
+        MasqueSniResult result;
+        try {
+          final hardDeadline = Duration(
+            seconds: max(config.timeout.inSeconds * 3 + 4, 18),
+          );
+          result = await testSni(sni).timeout(hardDeadline);
+        } on TimeoutException {
+          result = MasqueSniResult(
+            sni: sni,
+            gateway: config.gatewayEndpoint,
+            success: false,
+            errorMessage: 'SNI scan timed out',
+          );
+        } catch (e) {
+          result = MasqueSniResult(
+            sni: sni,
+            gateway: config.gatewayEndpoint,
+            success: false,
+            errorMessage: _formatError(e),
+          );
+        }
+
+        if (isCancelled() || controller.isClosed) break;
+
+        completed++;
+        if (result.success) {
+          successful++;
+          working.add(result);
+        } else if (result.connected && result.isCloudflare) {
+          throttled++;
+        }
+
+        controller.add(MasqueSniProgress(
+          result: result,
+          completed: completed,
+          total: total,
+          successful: successful,
+          throttled: throttled,
+          workingSnis: List.unmodifiable(working),
+        ));
+      }
+    }
+
+    try {
+      final workers = List.generate(workerCount, (_) => worker());
+      await Future.wait(workers);
+    } catch (e) {
+      if (!controller.isClosed && !isCancelled()) {
+        controller.addError(e);
+      }
+    } finally {
+      if (!controller.isClosed) {
+        await controller.close();
+      }
+    }
+  }
+
+  static String _formatError(dynamic e) {
+    if (e is TimeoutException) {
+      return 'Connection timed out';
+    } else if (e is SocketException) {
+      return e.osError?.message ?? e.message;
+    } else if (e is HandshakeException) {
+      return 'TLS handshake failed: ${e.message}';
+    }
+    return e.toString();
+  }
+}
+
+class _Http1Response {
+  final int statusCode;
+  final Uint8List body;
+  final bool connectionClose;
+
+  _Http1Response({
+    required this.statusCode,
+    required this.body,
+    required this.connectionClose,
+  });
+}
+
+/// Minimal buffered reader for sequential HTTP/1.1 requests over a single TLS socket.
+class _SocketLineReader {
+  final List<int> _buffer = [];
+  StreamSubscription<Uint8List>? _sub;
+  Completer<void>? _dataAvailable;
+  bool _done = false;
+  Object? _error;
+
+  _SocketLineReader(Stream<Uint8List> stream) {
+    _sub = stream.listen(
+      (chunk) {
+        _buffer.addAll(chunk);
+        _wake();
+      },
+      onError: (Object err) {
+        _error = err;
+        _done = true;
+        _wake();
+      },
+      onDone: () {
+        _done = true;
+        _wake();
+      },
+      cancelOnError: true,
+    );
+  }
+
+  void _wake() {
+    final c = _dataAvailable;
+    if (c != null && !c.isCompleted) {
+      _dataAvailable = null;
+      c.complete();
+    }
+  }
+
+  Future<void> _waitForMore(DateTime deadline) async {
+    if (_error != null) throw _error!;
+    if (_done) {
+      throw const SocketException('Socket closed unexpectedly');
+    }
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining <= Duration.zero) {
+      throw TimeoutException('HTTP/1.1 read timed out');
+    }
+    _dataAvailable ??= Completer<void>();
+    await _dataAvailable!.future.timeout(remaining);
+  }
+
+  Future<_Http1Response> readHttp1Response(Duration timeout) async {
+    final deadline = DateTime.now().add(timeout);
+
+    // 1. Read until \r\n\r\n
+    int headerEnd = -1;
+    while (headerEnd == -1) {
+      headerEnd = _findHeaderEnd();
+      if (headerEnd != -1) break;
+      await _waitForMore(deadline);
+    }
+
+    final headerBytes = _buffer.sublist(0, headerEnd);
+    _buffer.removeRange(0, headerEnd + 4);
+
+    final headerText = latin1.decode(headerBytes);
+    final lines = headerText.split('\r\n');
+    var statusCode = 0;
+    if (lines.isNotEmpty) {
+      final parts = lines.first.split(' ');
+      if (parts.length >= 2) {
+        statusCode = int.tryParse(parts[1]) ?? 0;
+      }
+    }
+
+    int? contentLength;
+    bool isChunked = false;
+    bool connectionClose = false;
+
+    for (var i = 1; i < lines.length; i++) {
+      final colon = lines[i].indexOf(':');
+      if (colon == -1) continue;
+      final name = lines[i].substring(0, colon).trim().toLowerCase();
+      final value = lines[i].substring(colon + 1).trim().toLowerCase();
+      if (name == 'content-length') {
+        contentLength = int.tryParse(value);
+      } else if (name == 'transfer-encoding' && value.contains('chunked')) {
+        isChunked = true;
+      } else if (name == 'connection' && value.contains('close')) {
+        connectionClose = true;
+      }
+    }
+
+    final bodyBuilder = BytesBuilder(copy: false);
+    if (contentLength != null && contentLength > 0) {
+      var remaining = contentLength;
+      while (remaining > 0) {
+        if (_buffer.isEmpty) {
+          await _waitForMore(deadline);
+        }
+        final take = min(remaining, _buffer.length);
+        if (bodyBuilder.length < 4096) {
+          final keep = min(take, 4096 - bodyBuilder.length);
+          bodyBuilder.add(_buffer.sublist(0, keep));
+        }
+        _buffer.removeRange(0, take);
+        remaining -= take;
+      }
+    } else if (isChunked) {
+      while (true) {
+        final sizeLine = await _readLine(deadline);
+        final semi = sizeLine.indexOf(';');
+        final hexStr = (semi == -1 ? sizeLine : sizeLine.substring(0, semi)).trim();
+        final chunkLen = int.tryParse(hexStr, radix: 16) ?? 0;
+        if (chunkLen == 0) {
+          // Consume trailing \r\n
+          await _readLine(deadline);
+          break;
+        }
+        var remaining = chunkLen;
+        while (remaining > 0) {
+          if (_buffer.isEmpty) {
+            await _waitForMore(deadline);
+          }
+          final take = min(remaining, _buffer.length);
+          if (bodyBuilder.length < 4096) {
+            final keep = min(take, 4096 - bodyBuilder.length);
+            bodyBuilder.add(_buffer.sublist(0, keep));
+          }
+          _buffer.removeRange(0, take);
+          remaining -= take;
+        }
+        // Consume \r\n after chunk
+        await _readLine(deadline);
+      }
+    }
+
+    return _Http1Response(
+      statusCode: statusCode,
+      body: bodyBuilder.toBytes(),
+      connectionClose: connectionClose,
+    );
+  }
+
+  int _findHeaderEnd() {
+    for (var i = 0; i <= _buffer.length - 4; i++) {
+      if (_buffer[i] == 13 &&
+          _buffer[i + 1] == 10 &&
+          _buffer[i + 2] == 13 &&
+          _buffer[i + 3] == 10) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  Future<String> _readLine(DateTime deadline) async {
+    while (true) {
+      for (var i = 0; i <= _buffer.length - 2; i++) {
+        if (_buffer[i] == 13 && _buffer[i + 1] == 10) {
+          final line = latin1.decode(_buffer.sublist(0, i));
+          _buffer.removeRange(0, i + 2);
+          return line;
+        }
+      }
+      await _waitForMore(deadline);
+    }
+  }
+
+  void dispose() {
+    _sub?.cancel();
+    _sub = null;
+  }
+}
+
+=================== FILE: mirarr/network-checker/lib/features/masque_scout/data/masque_sni_presets.dart ===================
+/// Curated Cloudflare CDN domain presets for Aether's `--masque-sni` parameter.
+class MasqueSniPresets {
+  // ── Aether Built-in SNI Pool (from Aether aether/src/sni.rs & consts.rs) ────
+  static const List<String> aetherPool = [
+    'www.cloudflare.com',
+    'cdnjs.cloudflare.com',
+    'imagedelivery.net',
+    'static.cloudflareinsights.com',
+    'developers.cloudflare.com',
+    'blog.cloudflare.com',
+    'speed.cloudflare.com',
+    'dash.cloudflare.com',
+    'cloudflareaccess.com',
+    'consumer-masque.cloudflareclient.com',
+  ];
+
+  // ── Popular Domains Behind Cloudflare CDN ──────────────────────────────────
+  static const List<String> popularCloudflareDomains = [
+    // Cloudflare infrastructure & properties
+    'www.cloudflare.com',
+    'cdnjs.cloudflare.com',
+    'imagedelivery.net',
+    'static.cloudflareinsights.com',
+    'developers.cloudflare.com',
+    'blog.cloudflare.com',
+    'speed.cloudflare.com',
+    'dash.cloudflare.com',
+    'cloudflare.com',
+    'community.cloudflare.com',
+    'support.cloudflare.com',
+    'cloudflare-dns.com',
+    'one.one.one.one',
+    'workers.dev',
+    'pages.dev',
+
+    // Major web services & CDNs behind Cloudflare
+    'chatgpt.com',
+    'discord.com',
+    'unpkg.com',
+    'hcaptcha.com',
+    'www.hcaptcha.com',
+    'npmjs.com',
+    'registry.npmjs.org',
+    'cdnjs.com',
+    'medium.com',
+    'codepen.io',
+    'canva.com',
+    'notion.so',
+    'udemy.com',
+    'coursera.org',
+    'shopify.com',
+    'gitlab.com',
+    'digitalocean.com',
+    'namecheap.com',
+    'archive.org',
+    'patreon.com',
+    'substack.com',
+    'dribbble.com',
+    'figma.com',
+    'supabase.com',
+    'sentry.io',
+    'hashicorp.com',
+    'grafana.com',
+    'goodreads.com',
+    'yelp.com',
+    'glassdoor.com',
+    'crunchbase.com',
+    'producthunt.com',
+    'chess.com',
+    'sciencedirect.com',
+    'www.speedtest.net',
+    'jsdelivr.com',
+    'nodejs.org',
+    'creativecommons.org',
+    'phpbb.com',
+    'coingecko.com',
+    'coinmarketcap.com',
+    'tradingview.com',
+    'okx.com',
+    'kucoin.com',
+    'kraken.com',
+    'upwork.com',
+    'fiverr.com',
+    'quizlet.com',
+    'khanacademy.org',
+    'stackoverflow.com',
+    'stackexchange.com',
+  ];
+
+  // ── Text Presets ────────────────────────────────────────────────────────────
+
+  /// Aether's built-in SNI pool (fast check)
+  static String get aetherPoolPresetText {
+    final buffer = StringBuffer();
+    buffer.writeln('# Aether Default MASQUE SNI Pool');
+    for (final domain in aetherPool) {
+      buffer.writeln(domain);
+    }
+    return buffer.toString();
+  }
+
+  /// Popular Cloudflare-proxied domains
+  static String get popularPresetText {
+    final buffer = StringBuffer();
+    buffer.writeln('# Popular Cloudflare CDN Domains');
+    for (final domain in popularCloudflareDomains) {
+      buffer.writeln(domain);
+    }
+    return buffer.toString();
+  }
+
+  /// Combined deduplicated preset list
+  static String get allPresetsText {
+    final seen = <String>{};
+    final buffer = StringBuffer();
+    buffer.writeln('# Aether Default SNI Pool');
+    for (final domain in aetherPool) {
+      if (seen.add(domain)) {
+        buffer.writeln(domain);
+      }
+    }
+    buffer.writeln('');
+    buffer.writeln('# Popular Cloudflare CDN Domains');
+    for (final domain in popularCloudflareDomains) {
+      if (seen.add(domain)) {
+        buffer.writeln(domain);
+      }
+    }
+    return buffer.toString();
+  }
+}
+
+=================== FILE: mirarr/network-checker/lib/features/masque_scout/data/masque_ip_ranges.dart ===================
+/// Cloudflare MASQUE IP ranges, seeds, and ports extracted from Aether project
+class MasqueIpRanges {
+  // ── MASQUE IPv4 Seeds ───────────────────────────────────────────────────────
+  static const List<String> masqueSeedsV4 = [
+    '162.159.196.1',
+    '162.159.195.1',
+    '162.159.192.1',
+    '162.159.197.3',
+    '162.159.197.1',
+    '162.159.198.2',
+    '162.159.198.1',
+    '162.159.193.1',
+  ];
+
+  // ── MASQUE IPv4 CIDRs ───────────────────────────────────────────────────────
+  static const List<String> masqueCidrsV4 = [
+    '162.159.196.0/24',
+    '162.159.195.0/24',
+    '162.159.192.0/24',
+    '162.159.193.0/24',
+    '162.159.204.0/24',
+    '162.159.197.0/24',
+    '162.159.198.0/24',
+    '172.65.251.0/24',
+    '188.114.96.0/24',
+    '188.114.97.0/24',
+    '188.114.98.0/24',
+    '188.114.99.0/24',
+    '162.159.36.0/24',
+    '162.159.46.0/24',
+  ];
+
+  // ── Aether MASQUE Ports ─────────────────────────────────────────────────────
+  // Aether prober.rs: pub const MASQUE_PORTS: &[u16] = &[443, 500, 1701, 4500, 4443, 8443, 8095];
+  static const List<int> masquePorts = [
+    443,
+    500,
+    1701,
+    4500,
+    4443,
+    8443,
+    8095,
+  ];
+
+  // ── MASQUE IPv6 Seeds ───────────────────────────────────────────────────────
+  static const List<String> masqueSeedsV6 = [
+    '2606:4700:d0::a29f:c602',
+    '2606:4700:d1::a29f:c602',
+    '2606:4700:d0::a29f:c601',
+    '2606:4700:d0::a29f:c001',
+  ];
+
+  // ── MASQUE IPv6 CIDRs ───────────────────────────────────────────────────────
+  static const List<String> masqueCidrsV6 = [
+    '2606:4700:d0::/48',
+    '2606:4700:102::/48',
+    '2606:4700:d1::/48',
+  ];
+
+  // ── CDN Anycast Pool ────────────────────────────────────────────────────────
+  static const List<String> cdnAnycastPool = [
+    '104.16.0.0/24',
+    '104.17.0.0/24',
+    '104.18.0.0/24',
+    '104.19.0.0/24',
+    '104.20.0.0/24',
+    '104.21.0.0/24',
+    '104.22.0.0/24',
+    '104.24.0.0/24',
+    '104.25.0.0/24',
+    '104.26.0.0/24',
+    '104.27.0.0/24',
+    '104.28.0.0/24',
+    '172.64.0.0/24',
+    '172.65.0.0/24',
+    '172.66.0.0/24',
+    '172.67.0.0/24',
+    '188.114.96.0/24',
+    '188.114.97.0/24',
+    '188.114.98.0/24',
+    '188.114.99.0/24',
+  ];
+
+  // ── Text Presets ────────────────────────────────────────────────────────────
+
+  /// Seeds Only (Fast)
+  static String get seedsPresetText {
+    final buffer = StringBuffer();
+    buffer.writeln('# MASQUE Seeds (Fastest Check)');
+    for (final s in masqueSeedsV4) {
+      buffer.writeln(s);
+    }
+    return buffer.toString();
+  }
+
+  /// Default MASQUE preset text (seeds + CIDRs)
+  static String get defaultPresetText {
+    final buffer = StringBuffer();
+    buffer.writeln('# MASQUE Seeds');
+    for (final s in masqueSeedsV4) {
+      buffer.writeln(s);
+    }
+    buffer.writeln('');
+    buffer.writeln('# MASQUE Subnets');
+    for (final c in masqueCidrsV4) {
+      buffer.writeln(c);
+    }
+    return buffer.toString();
+  }
+
+  /// Sampled CIDRs preset for balanced scan
+  static String get balancedPresetText {
+    final buffer = StringBuffer();
+    buffer.writeln('# MASQUE Seeds');
+    for (final s in masqueSeedsV4) {
+      buffer.writeln(s);
+    }
+    buffer.writeln('');
+    buffer.writeln('# Sampled MASQUE Subnet IPs');
+    final sampled = sampleIpsFromCidrs(masqueCidrsV4, perCidr: 5);
+    for (final ip in sampled) {
+      buffer.writeln(ip);
+    }
+    return buffer.toString();
+  }
+
+  /// Multi-port Seeds Preset
+  static String get multiPortSeedsPresetText {
+    final buffer = StringBuffer();
+    buffer.writeln('# MASQUE Seeds Multi-Port (Aether Ports: 443, 500, 1701, 4500, 4443, 8443, 8095)');
+    for (final s in masqueSeedsV4) {
+      for (final port in masquePorts) {
+        buffer.writeln('$s:$port');
+      }
+    }
+    return buffer.toString();
+  }
+
+  /// Generates a sample of IPs from CIDRs
+  static List<String> sampleIpsFromCidrs(List<String> cidrs, {int perCidr = 5}) {
+    final sampled = <String>[];
+    for (final cidr in cidrs) {
+      final parts = cidr.split('/');
+      if (parts.length != 2) continue;
+      final ipParts = parts[0].split('.').map((p) => int.tryParse(p) ?? 0).toList();
+      if (ipParts.length != 4) continue;
+      final prefix = int.tryParse(parts[1]) ?? 24;
+      if (prefix < 16 || prefix > 30) continue;
+
+      final hostBits = 32 - prefix;
+      final maxHosts = (1 << hostBits) - 2;
+      final count = maxHosts < perCidr ? maxHosts : perCidr;
+
+      final base = (ipParts[0] << 24) | (ipParts[1] << 16) | (ipParts[2] << 8) | ipParts[3];
+      final seen = <int>{};
+      var counter = 1;
+      while (seen.length < count && counter <= maxHosts) {
+        final offset = counter++;
+        if (seen.add(offset)) {
+          final ipInt = base + offset;
+          final ipStr = '${(ipInt >> 24) & 0xFF}.${(ipInt >> 16) & 0xFF}.${(ipInt >> 8) & 0xFF}.${ipInt & 0xFF}';
+          sampled.add(ipStr);
+        }
+      }
+    }
+    return sampled;
+  }
+}
+
+=================== FILE: clubapp8/8vpn/app/src/main/java/app/vpn8/SingBox.kt ===================
+package app.vpn8
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.system.OsConstants
+import android.util.Base64
+import android.util.Log
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.Inet6Address
+import java.net.InterfaceAddress
+import java.net.NetworkInterface
+import java.security.KeyStore
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
+import io.nekohasekai.libbox.Notification as LibboxNotification
+
+/**
+ * sing-box (libbox) as the TUN engine:
+ *   apps -> TUN -> sing-box (gVisor stack, DNS hijack) -> SOCKS5 on 127.0.0.1 -> Aether / Psiphon / Tor
+ *
+ * The TUN itself is built by TunnelService (split tunneling, DNS, the core's own app excluded);
+ * sing-box is handed that same descriptor from openTun(). Only the pieces of the platform
+ * interface that a loopback-only SOCKS outbound needs are real; the rest are inert.
+ */
+object SingBox {
+    /** False when libbox.aar (or its native library for this ABI) is missing; the caller falls back to hev. */
+    val available: Boolean by lazy {
+        try {
+            Class.forName("io.nekohasekai.libbox.Libbox")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private var server: CommandServer? = null
+    private var platform: Platform? = null
+    private var setupDone = false
+
+    /** Starts sing-box on [tun]. Returns null on success, or an error message. */
+    @Synchronized
+    fun start(ctx: Context, tun: ParcelFileDescriptor, config: String, protect: (Int) -> Boolean): String? {
+        stop()
+        return try {
+            val app = ctx.applicationContext
+            if (!setupDone) {
+                val base = File(app.filesDir, "singbox").apply { mkdirs() }
+                val work = File(base, "work").apply { mkdirs() }
+                Libbox.setup(
+                    SetupOptions().also {
+                        it.basePath = base.path
+                        it.workingPath = work.path
+                        it.tempPath = app.cacheDir.path
+                        it.fixAndroidStack = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        it.logMaxLines = 500
+                        it.debug = false
+                    }
+                )
+                setupDone = true
+            }
+            val p = Platform(app, tun, protect)
+            platform = p
+            val s = CommandServer(Handler, p)
+            server = s
+            // The gRPC command socket is for a UI client; nothing here needs it, so it is not started.
+            s.startOrReloadService(config, OverrideOptions())
+            null
+        } catch (t: Throwable) {
+            stop()
+            t.message ?: t.javaClass.simpleName
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        val s = server
+        server = null
+        if (s != null) {
+            runCatching { s.closeService() }
+            runCatching { s.close() }
+        }
+        platform?.release()
+        platform = null
+    }
+
+    /**
+     * The resolver sing-box asks through the proxy. Aether, Psiphon and Tor carry any TCP port, so
+     * plain DNS over TCP works. Mozilla's proxy only connects to the web ports (80, 443, 8080, 8443),
+     * so for Firefox VPN the names are resolved over HTTPS (port 443) instead.
+     */
+    private fun dnsServer(s: Settings, dns: String): JSONObject {
+        if (!s.route.usesFirefox) {
+            return JSONObject().put("type", "tcp").put("tag", "remote").put("server", dns).put("detour", "proxy")
+        }
+        // Public resolvers that answer DoH on their IP address; anything else falls back to Cloudflare.
+        val dohByIp = setOf("1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112")
+        return JSONObject().put("type", "https").put("tag", "remote")
+            .put("server", if (dns in dohByIp) dns else "1.1.1.1").put("detour", "proxy")
+    }
+
+    /** sing-box configuration for one session. [dns] is the resolver reached through the proxy over TCP. */
+    fun buildConfig(s: Settings, port: Int, v6: Boolean, dns: String): String {
+        val addresses = JSONArray().put("198.18.0.1/32")
+        if (v6) addresses.put("fc00::1/128")
+        val rules = JSONArray()
+            .put(JSONObject().put("action", "sniff"))
+            .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+        // QUIC (UDP 443) is refused at once on every route, so apps such as X/Twitter, YouTube and
+        // Instagram fall back to TCP immediately instead of waiting for a slow UDP relay and then
+        // backing off for a while. Tor has no UDP at all, so all other UDP is refused there too.
+        rules.put(JSONObject().put("network", "udp").put("port", 443).put("action", "reject"))
+        if (s.route.usesTor) rules.put(JSONObject().put("network", "udp").put("action", "reject"))
+        val root = JSONObject()
+            .put("log", JSONObject().put("level", "warn"))
+            .put(
+                "dns",
+                JSONObject()
+                    .put(
+                        "servers",
+                        JSONArray().put(dnsServer(s, dns))
+                    )
+                    .put("strategy", if (v6) "prefer_ipv4" else "ipv4_only")
+            )
+            .put(
+                "inbounds",
+                JSONArray().put(
+                    JSONObject().put("type", "tun").put("tag", "tun-in")
+                        .put("address", addresses).put("mtu", s.mtu())
+                        .put("auto_route", true).put("stack", "gvisor")
+                )
+            )
+            .put(
+                "outbounds",
+                JSONArray()
+                    .put(
+                        JSONObject().put("type", "socks").put("tag", "proxy")
+                            .put("server", LocalHost.host).put("server_port", port).put("version", "5")
+                    )
+                    .put(JSONObject().put("type", "direct").put("tag", "direct"))
+            )
+            .put("route", JSONObject().put("rules", rules).put("final", "proxy"))
+        return root.toString()
+    }
+
+    private object Handler : CommandServerHandler {
+        override fun serviceStop() {}
+        override fun serviceReload() {}
+        override fun getSystemProxyStatus(): SystemProxyStatus? = SystemProxyStatus()
+        override fun setSystemProxyEnabled(isEnabled: Boolean) {}
+        override fun writeDebugMessage(message: String?) {
+            if (message != null) Log.d("sing-box", message)
+        }
+    }
+
+    private class Platform(
+        private val ctx: Context,
+        private val tun: ParcelFileDescriptor,
+        private val protectFd: (Int) -> Boolean,
+    ) : PlatformInterface {
+        private val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        private var callback: ConnectivityManager.NetworkCallback? = null
+
+        fun release() {
+            callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+            callback = null
+        }
+
+        override fun localDNSTransport(): LocalDNSTransport? = null
+
+        // Sockets to the local SOCKS port are protected so they can never loop into the TUN.
+        override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+        override fun autoDetectInterfaceControl(fd: Int) {
+            protectFd(fd)
+        }
+
+        // The TUN was already established by TunnelService; hand its descriptor over.
+        override fun openTun(options: TunOptions): Int = tun.fd
+
+        override fun useProcFS(): Boolean = false
+
+        override fun findConnectionOwner(
+            ipProtocol: Int,
+            sourceAddress: String,
+            sourcePort: Int,
+            destinationAddress: String,
+            destinationPort: Int,
+        ): ConnectionOwner = error("not supported")
+
+        override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+            release()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = report(network, listener)
+                override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) = report(network, listener)
+                override fun onLost(network: Network) {
+                    runCatching { listener.updateDefaultInterface("", -1, false, false) }
+                }
+            }
+            callback = cb
+            runCatching { cm.registerDefaultNetworkCallback(cb) }
+        }
+
+        private fun report(network: Network, listener: InterfaceUpdateListener) {
+            runCatching {
+                val name = cm.getLinkProperties(network)?.interfaceName ?: return
+                val index = NetworkInterface.getByName(name)?.index ?: return
+                listener.updateDefaultInterface(name, index, false, false)
+            }
+        }
+
+        override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) = release()
+
+        override fun getInterfaces(): NetworkInterfaceIterator {
+            val interfaces = mutableListOf<LibboxNetworkInterface>()
+            val all = runCatching { NetworkInterface.getNetworkInterfaces().toList() }.getOrDefault(emptyList())
+            for (network in cm.allNetworks) {
+                val lp = cm.getLinkProperties(network) ?: continue
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                val ni = all.find { it.name == lp.interfaceName } ?: continue
+                val box = LibboxNetworkInterface()
+                box.name = lp.interfaceName
+                box.dnsServer = Strings(lp.dnsServers.mapNotNull { it.hostAddress }.iterator())
+                box.type = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                    else -> Libbox.InterfaceTypeOther
+                }
+                box.index = ni.index
+                runCatching { box.mtu = ni.mtu }
+                box.addresses = Strings(ni.interfaceAddresses.map { it.toPrefix() }.iterator())
+                var flags = 0
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    flags = OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+                }
+                if (ni.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
+                if (ni.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
+                if (ni.supportsMulticast()) flags = flags or OsConstants.IFF_MULTICAST
+                box.flags = flags
+                box.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                interfaces.add(box)
+            }
+            return Interfaces(interfaces.iterator())
+        }
+
+        override fun underNetworkExtension(): Boolean = false
+        override fun includeAllNetworks(): Boolean = false
+        override fun readWIFIState(): WIFIState? = null
+        override fun clearDNSCache() {}
+        override fun sendNotification(notification: LibboxNotification) {}
+
+        override fun systemCertificates(): StringIterator {
+            val certs = mutableListOf<String>()
+            runCatching {
+                val ks = KeyStore.getInstance("AndroidCAStore")
+                ks.load(null, null)
+                val aliases = ks.aliases()
+                while (aliases.hasMoreElements()) {
+                    val cert = ks.getCertificate(aliases.nextElement()) ?: continue
+                    certs.add(
+                        "-----BEGIN CERTIFICATE-----\n" +
+                            Base64.encodeToString(cert.encoded, Base64.NO_WRAP) +
+                            "\n-----END CERTIFICATE-----"
+                    )
+                }
+            }
+            return Strings(certs.iterator())
+        }
+
+        private fun InterfaceAddress.toPrefix(): String =
+            if (address is Inet6Address) {
+                "${Inet6Address.getByAddress(address.address).hostAddress}/$networkPrefixLength"
+            } else {
+                "${address.hostAddress}/$networkPrefixLength"
+            }
+    }
+
+    private class Interfaces(private val it: Iterator<LibboxNetworkInterface>) : NetworkInterfaceIterator {
+        override fun hasNext(): Boolean = it.hasNext()
+        override fun next(): LibboxNetworkInterface = it.next()
+    }
+
+    private class Strings(private val it: Iterator<String>) : StringIterator {
+        override fun len(): Int = 0
+        override fun hasNext(): Boolean = it.hasNext()
+        override fun next(): String = it.next()
+    }
+}

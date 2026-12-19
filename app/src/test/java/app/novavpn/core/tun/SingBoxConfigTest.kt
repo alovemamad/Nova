@@ -72,6 +72,11 @@ class SingBoxConfigTest {
         assertEquals("socks", socksOutbound["type"]!!.jsonPrimitive.content)
         assertEquals("nova_user", socksOutbound["username"]!!.jsonPrimitive.content)
         assertEquals("p@ss\"word\\test", socksOutbound["password"]!!.jsonPrimitive.content)
+
+        // X3.3 explicit v1.14 compatibility guards
+        assertFalse(raw.contains("store_rdrc"))
+        assertFalse(raw.contains("address_filter"))
+        assertFalse(raw.contains("domain_strategy"))
     }
 
     @Test

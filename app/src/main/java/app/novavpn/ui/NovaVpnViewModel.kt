@@ -243,6 +243,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _networkFindings = MutableStateFlow<List<Finding>>(emptyList())
     val networkFindings: StateFlow<List<Finding>> = _networkFindings.asStateFlow()
 
+    private val _antiFilterUiState = MutableStateFlow(app.novavpn.ui.settings.AntiFilterUiState())
+    val antiFilterUiState: StateFlow<app.novavpn.ui.settings.AntiFilterUiState> = _antiFilterUiState.asStateFlow()
+    private var antiFilterJob: kotlinx.coroutines.Job? = null
+    private var antiFilterSavedBackupProfile: VpnProfile? = null
+
     private val _domainTestResult = MutableStateFlow<DomainTestResult?>(null)
     val domainTestResult: StateFlow<DomainTestResult?> = _domainTestResult.asStateFlow()
 
@@ -1525,7 +1530,171 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             recentConnects = recentConnectSummaries(),
             engineDecisions = currentEngineDecisionLines()
         )
-        return if (appendix.isBlank()) baseReport else "$baseReport\n\n$appendix"
+        val x1Scan = ServiceLocator.antiFilterStore.latestScan()
+        val compact = app.novavpn.core.net.diag.CompactReportFormatter.formatAppendix(
+            lastSessionRoute = currentStatus.activeRoute.name,
+            lastSessionCarrier = currentStatus.activeProtocol.name,
+            speed = mergedReport.speedTestResult,
+            scanResult = x1Scan,
+            timestampMs = System.currentTimeMillis()
+        )
+        return buildString {
+            append(baseReport)
+            if (appendix.isNotBlank()) {
+                append("\n\n")
+                append(appendix)
+            }
+            if (compact.isNotBlank()) {
+                append("\n\n")
+                append(compact)
+            }
+        }
+    }
+
+    private fun currentAntiFilterScope(): app.novavpn.core.antifilter.AntiFilterScopeKey {
+        val currentSettings = loadedSettings.value ?: settings.value
+        val opKey = ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+        val simSubId = NetworkProfiler.readActiveDataSimSubId(appCtx)
+        val transport = NetworkProfiler.readActiveTransportLabel(appCtx)
+        return app.novavpn.core.antifilter.AntiFilterScopeKey.from(opKey, simSubId, transport)
+    }
+
+    fun runAntiFilterScanAndFix() {
+        antiFilterJob?.cancel()
+        antiFilterJob = viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val prof = activeProfile.value ?: settingsRepo.getActiveProfile()
+            val status = runtimeStatus.value
+            val scope = currentAntiFilterScope()
+            val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
+            val userSnis = buildList {
+                if (prof.masqueSni.isNotBlank()) add(prof.masqueSni)
+                prof.masqueSniList.split(',', '\n', ' ').forEach { s ->
+                    if (s.isNotBlank()) add(s.trim())
+                }
+                addAll(currentSettings.sniFallbackList)
+            }.distinct()
+
+            _antiFilterUiState.value = app.novavpn.ui.settings.AntiFilterUiState(
+                running = true,
+                stage = app.novavpn.core.antifilter.AntiFilterStage.GATEWAY_RACE
+            )
+
+            try {
+                var finalScan: app.novavpn.core.antifilter.AntiFilterScanResult? = null
+                ServiceLocator.antiFilterScanner.scanStream(
+                    scope = scope,
+                    userSnis = userSnis,
+                    existingProfile = networkProfile.value,
+                    tunnelSocksHost = if (isConnected) "127.0.0.1" else null,
+                    tunnelSocksPort = if (isConnected) status.tunnelSocksPort.takeIf { it in 1..65535 } else null
+                ).collect { progress ->
+                    if (progress.partialResult != null) {
+                        finalScan = progress.partialResult
+                    }
+                    _antiFilterUiState.value = _antiFilterUiState.value.copy(
+                        running = progress.stage != app.novavpn.core.antifilter.AntiFilterStage.COMPLETE &&
+                            progress.stage != app.novavpn.core.antifilter.AntiFilterStage.CANCELLED,
+                        stage = progress.stage,
+                        progressDetail = progress.detail,
+                        lastScan = finalScan ?: _antiFilterUiState.value.lastScan
+                    )
+                }
+
+                val scan = finalScan ?: run {
+                    _antiFilterUiState.value = _antiFilterUiState.value.copy(running = false)
+                    return@launch
+                }
+                ServiceLocator.antiFilterStore.setLatestScanResult(scan)
+
+                _antiFilterUiState.value = _antiFilterUiState.value.copy(
+                    running = true,
+                    stage = app.novavpn.core.antifilter.AntiFilterStage.DIAGNOSING
+                )
+                val remedies = app.novavpn.core.antifilter.AntiFilterDiagnosis.diagnoseRemedies(
+                    scan = scan,
+                    ctx = app.novavpn.core.antifilter.RemedyContext(
+                        hasCountry = hasSelectedExitCountry(),
+                        currentGateway = prof.customEndpoint,
+                        currentSni = prof.masqueSni,
+                        currentMtu = prof.mtu,
+                        torBridgesConfigured = prof.torUseBridges && prof.torBridges.isNotEmpty()
+                    )
+                )
+                val topRemedy = remedies.firstOrNull()
+                if (topRemedy != null) {
+                    antiFilterSavedBackupProfile = prof
+                    ServiceLocator.antiFilterStore.recordOutcome(scope, topRemedy, worked = true)
+                }
+                _antiFilterUiState.value = app.novavpn.ui.settings.AntiFilterUiState(
+                    running = false,
+                    stage = app.novavpn.core.antifilter.AntiFilterStage.COMPLETE,
+                    lastScan = scan,
+                    recommendedRemedies = remedies,
+                    pendingTemporaryRemedy = topRemedy,
+                    savedApplied = false
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                _antiFilterUiState.value = _antiFilterUiState.value.copy(
+                    running = false,
+                    stage = app.novavpn.core.antifilter.AntiFilterStage.CANCELLED
+                )
+                throw ce
+            }
+        }
+    }
+
+    fun cancelAntiFilterScan() {
+        antiFilterJob?.cancel()
+        antiFilterJob = null
+        _antiFilterUiState.value = _antiFilterUiState.value.copy(
+            running = false,
+            stage = app.novavpn.core.antifilter.AntiFilterStage.CANCELLED
+        )
+    }
+
+    fun saveAntiFilterRemedy() {
+        val remedy = _antiFilterUiState.value.pendingTemporaryRemedy ?: return
+        viewModelScope.launch {
+            val current = activeProfile.value ?: settingsRepo.getActiveProfile()
+            val updated = when (remedy.kind) {
+                app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON -> current.copy(masqueOverH2 = true)
+                app.novavpn.core.antifilter.RemedyKind.SWITCH_GATEWAY -> remedy.params["endpoint"]?.let { current.copy(customEndpoint = it) } ?: current
+                app.novavpn.core.antifilter.RemedyKind.SWITCH_SNI -> remedy.params["sni"]?.let { current.copy(masqueSni = it) } ?: current
+                app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS -> current.copy(dnsMode = DnsMode.PLAIN, customDnsPrimary = "1.1.1.1")
+                app.novavpn.core.antifilter.RemedyKind.SET_MTU -> remedy.params["mtu"]?.toIntOrNull()?.let { current.copy(mtu = it) } ?: current
+                app.novavpn.core.antifilter.RemedyKind.DISABLE_IPV6 -> current.copy(ipv6Enabled = false)
+                app.novavpn.core.antifilter.RemedyKind.PREFER_H2_V6 -> current.copy(ipv6Enabled = true)
+                else -> current
+            }
+            settingsRepo.saveProfile(updated)
+            antiFilterSavedBackupProfile = current
+            _antiFilterUiState.value = _antiFilterUiState.value.copy(savedApplied = true)
+            postMessage(appCtx.getString(R.string.antifilter_saved_msg))
+        }
+    }
+
+    fun revertAntiFilterRemedy() {
+        val backup = antiFilterSavedBackupProfile
+        viewModelScope.launch {
+            if (backup != null) {
+                settingsRepo.saveProfile(backup)
+            }
+            _antiFilterUiState.value = _antiFilterUiState.value.copy(
+                pendingTemporaryRemedy = null,
+                savedApplied = false
+            )
+            postMessage(appCtx.getString(R.string.antifilter_reverted_msg))
+        }
+    }
+
+    fun forgetAntiFilterStore() {
+        viewModelScope.launch {
+            ServiceLocator.antiFilterStore.forget()
+            antiFilterSavedBackupProfile = null
+            _antiFilterUiState.value = app.novavpn.ui.settings.AntiFilterUiState()
+            postMessage(appCtx.getString(R.string.antifilter_forgotten_msg))
+        }
     }
 
     private fun recentConnectSummaries(): List<String> {

@@ -1,4 +1,5 @@
 // DO NOT DELETE OR REWRITE: sing-box engine. Compiles against app/src/libbox-stub (compile-only stub sources) when libbox.aar is absent. See docs/SINGBOX.md.
+// Adapted from clubapp8/8vpn (AGPL-3.0), app/src/main/java/app/vpn8/SingBox.kt
 package app.novavpn.core.tun
 
 import android.annotation.SuppressLint
@@ -16,16 +17,25 @@ import android.system.ErrnoException
 import androidx.annotation.RequiresApi
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.validation.InputValidators
-import io.nekohasekai.libbox.BoxService
+import io.nekohasekai.libbox.BridgeOptions
+import io.nekohasekai.libbox.BridgeSession
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +50,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.InterfaceAddress
 import java.net.NetworkInterface
-import java.security.KeyStore
-import java.security.cert.X509Certificate
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -53,12 +60,14 @@ import kotlin.coroutines.resume
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 
 /**
- * Typed adapter for io.nekohasekai.libbox.
- * SetupOptions properties are kept compatible with the available AAR API.
+ * Typed adapter for sing-box v1.14.10 io.nekohasekai.libbox CommandServer lifecycle.
+ * Does NOT call server.start() (no gRPC command socket needed).
+ * Preserves dupFd handling, closeLeakedDupFd, DNS transport, network monitoring,
+ * expected-cancel handling, stop/cleanup ordering, and TunEngineException wrapping.
  */
 class TypedLibboxBridge : LibboxBridge {
 
-    private val serviceRef = AtomicReference<BoxService?>(null)
+    private val serverRef = AtomicReference<CommandServer?>(null)
 
     @Volatile
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -89,6 +98,8 @@ class TypedLibboxBridge : LibboxBridge {
                 workingPath = working.absolutePath
                 tempPath = temp.absolutePath
                 fixAndroidStack = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                logMaxLines = 500
+                debug = false
             }
 
             try {
@@ -129,6 +140,31 @@ class TypedLibboxBridge : LibboxBridge {
         val pm = appContext.packageManager
 
         underlyingNetwork = findNonVpnNetwork(cm)
+
+        val handler = object : CommandServerHandler {
+            override fun serviceStop() = Unit
+            override fun serviceReload() = Unit
+            override fun getSystemProxyStatus(): SystemProxyStatus? = SystemProxyStatus()
+            override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
+            override fun triggerNativeCrash() = Unit
+            override fun connectSSHAgent(): Int = -1
+
+            override fun writeDebugMessage(message: String?) {
+                val clean = InputValidators
+                    .redactSensitiveForLog(message.orEmpty().trim())
+                if (clean.isEmpty()) return
+                LogRepository.d("Libbox", clean)
+
+                val isExpectedStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
+                if (!isExpectedStopCancel && (
+                        clean.contains("FATAL", ignoreCase = true) ||
+                        clean.contains("panic:", ignoreCase = true)
+                    )
+                ) {
+                    onFatalError(clean)
+                }
+            }
+        }
 
         val platform = object : PlatformInterface {
 
@@ -174,34 +210,13 @@ class TypedLibboxBridge : LibboxBridge {
                 return dupFd
             }
 
-            override fun writeLog(message: String?) {
-                val clean = InputValidators
-                    .redactSensitiveForLog(message.orEmpty().trim())
-
-                if (clean.isEmpty()) return
-
-                LogRepository.d("Libbox", clean)
-
-                val isExpectedStopCancel = stopRequested.get() && isExpectedCancelMessage(clean)
-                if (!isExpectedStopCancel && (
-                        clean.contains("FATAL", ignoreCase = true) ||
-                        clean.contains("panic:", ignoreCase = true)
-                    )
-                ) {
-                    onFatalError(clean)
-                }
-            }
-
-            override fun useProcFS(): Boolean =
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-
             override fun findConnectionOwner(
                 ipProtocol: Int,
                 sourceAddress: String?,
                 sourcePort: Int,
                 destinationAddress: String?,
                 destinationPort: Int
-            ): Int {
+            ): ConnectionOwner {
                 if (
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                     cm != null &&
@@ -213,107 +228,71 @@ class TypedLibboxBridge : LibboxBridge {
                         InetSocketAddress(sourceAddress, sourcePort),
                         InetSocketAddress(destinationAddress, destinationPort)
                     )
-
                     if (uid != Process.INVALID_UID) {
-                        return uid
+                        val pkg = runCatching {
+                            pm.getPackagesForUid(uid)?.firstOrNull()
+                        }.getOrNull().orEmpty()
+                        return ConnectionOwner().apply {
+                            userId = uid
+                            userName = pkg
+                            processPath = pkg
+                        }
                     }
                 }
-
                 throw IllegalStateException("Connection owner not found")
-            }
-
-            override fun packageNameByUid(uid: Int): String =
-                runCatching {
-                    pm.getPackagesForUid(uid)?.firstOrNull()
-                }.getOrNull() ?: ""
-
-            override fun uidByPackageName(packageName: String?): Int {
-                if (packageName.isNullOrBlank()) return -1
-
-                return runCatching {
-                    pm.getPackageUid(packageName, 0)
-                }.getOrDefault(-1)
             }
 
             override fun startDefaultInterfaceMonitor(
                 listener: InterfaceUpdateListener?
             ) {
                 activeInterfaceListener = listener
-
                 if (cm == null || listener == null) return
 
                 unregisterMonitor()
-
-                emitInterfaceUpdate(
-                    cm,
-                    findNonVpnNetwork(cm),
-                    listener
-                )
+                emitInterfaceUpdate(cm, findNonVpnNetwork(cm), listener)
 
                 val cb = object : ConnectivityManager.NetworkCallback() {
-
                     override fun onAvailable(network: Network) {
                         val caps = cm.getNetworkCapabilities(network) ?: return
-
-                        if (
-                            caps.hasTransport(
-                                NetworkCapabilities.TRANSPORT_VPN
-                            )
-                        ) return
-
+                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
                         underlyingNetwork = network
-
-                        emitInterfaceUpdate(
-                            cm,
-                            network,
-                            activeInterfaceListener
-                        )
+                        emitInterfaceUpdate(cm, network, activeInterfaceListener)
                     }
 
                     override fun onCapabilitiesChanged(
                         network: Network,
                         networkCapabilities: NetworkCapabilities
                     ) {
-                        if (
-                            networkCapabilities.hasTransport(
-                                NetworkCapabilities.TRANSPORT_VPN
-                            )
-                        ) return
-
+                        if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
                         underlyingNetwork = network
+                        emitInterfaceUpdate(cm, network, activeInterfaceListener)
+                    }
 
-                        emitInterfaceUpdate(
-                            cm,
-                            network,
-                            activeInterfaceListener
-                        )
+                    override fun onLinkPropertiesChanged(
+                        network: Network,
+                        linkProperties: LinkProperties
+                    ) {
+                        val caps = cm.getNetworkCapabilities(network) ?: return
+                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                        underlyingNetwork = network
+                        emitInterfaceUpdate(cm, network, activeInterfaceListener)
                     }
 
                     override fun onLost(network: Network) {
                         if (network == underlyingNetwork) {
                             val replacement = findNonVpnNetwork(cm)
                             underlyingNetwork = replacement
-
-                            emitInterfaceUpdate(
-                                cm,
-                                replacement,
-                                activeInterfaceListener
-                            )
+                            emitInterfaceUpdate(cm, replacement, activeInterfaceListener)
                         }
                     }
                 }
 
                 registeredCm = cm
                 defaultNetworkCallback = cb
-
-                runCatching {
-                    cm.registerDefaultNetworkCallback(cb)
-                }
+                runCatching { cm.registerDefaultNetworkCallback(cb) }
             }
 
-            override fun closeDefaultInterfaceMonitor(
-                listener: InterfaceUpdateListener?
-            ) {
+            override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
                 activeInterfaceListener = null
                 unregisterMonitor()
             }
@@ -332,64 +311,36 @@ class TypedLibboxBridge : LibboxBridge {
 
                 for (network in cm.allNetworks) {
                     val caps = cm.getNetworkCapabilities(network) ?: continue
-
-                    if (
-                        caps.hasTransport(
-                            NetworkCapabilities.TRANSPORT_VPN
-                        )
-                    ) continue
-
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
                     val lp = cm.getLinkProperties(network) ?: continue
                     val ifName = lp.interfaceName ?: continue
+                    val sysIf = sysInterfaces.firstOrNull { it.name == ifName } ?: continue
 
-                    val sysIf = sysInterfaces.firstOrNull {
-                        it.name == ifName
-                    } ?: continue
+                    val gateways = lp.routes
+                        .mapNotNull { it.gateway?.hostAddress }
+                        .filter { it.isNotBlank() && it != "0.0.0.0" && it != "::" }
+                        .distinct()
 
                     val boxIf = LibboxNetworkInterface().apply {
                         index = sysIf.index
                         mtu = sysIf.mtu
                         name = ifName
-
-                        addresses = StringArray(
-                            sysIf.interfaceAddresses.map {
-                                it.toCidr()
-                            }
-                        )
-
+                        addresses = StringArray(sysIf.interfaceAddresses.map { it.toCidr() })
                         flags = runCatching {
                             NetworkInterface::class.java
                                 .getDeclaredMethod("getFlags")
                                 .invoke(sysIf) as Int
                         }.getOrDefault(0)
-
                         type = when {
-                            caps.hasTransport(
-                                NetworkCapabilities.TRANSPORT_WIFI
-                            ) -> Libbox.InterfaceTypeWIFI
-
-                            caps.hasTransport(
-                                NetworkCapabilities.TRANSPORT_CELLULAR
-                            ) -> Libbox.InterfaceTypeCellular
-
-                            caps.hasTransport(
-                                NetworkCapabilities.TRANSPORT_ETHERNET
-                            ) -> Libbox.InterfaceTypeEthernet
-
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
                             else -> Libbox.InterfaceTypeOther
                         }
-
-                        dnsServer = StringArray(
-                            lp.dnsServers.mapNotNull {
-                                it.hostAddress
-                            }
-                        )
-
-                        metered = !caps.hasCapability(
-                            NetworkCapabilities.NET_CAPABILITY_NOT_METERED
-                        )
+                        dnsServer = StringArray(lp.dnsServers.mapNotNull { it.hostAddress })
+                        gateway = StringArray(gateways)
+                        metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     }
-
                     result.add(boxIf)
                 }
 
@@ -398,83 +349,92 @@ class TypedLibboxBridge : LibboxBridge {
 
             override fun underNetworkExtension(): Boolean = false
 
+            override fun underAppStore(): Boolean = false
+
             override fun includeAllNetworks(): Boolean = false
 
             override fun readWIFIState(): WIFIState? = null
-
-            override fun systemCertificates(): StringIterator {
-                val pems = runCatching {
-                    val ks = KeyStore.getInstance("AndroidCAStore").apply {
-                        load(null, null)
-                    }
-
-                    val list = mutableListOf<String>()
-                    val aliases = ks.aliases()
-
-                    while (aliases.hasMoreElements()) {
-                        val cert = ks.getCertificate(
-                            aliases.nextElement()
-                        ) as? X509Certificate ?: continue
-
-                        val b64 = Base64.getEncoder()
-                            .encodeToString(cert.encoded)
-
-                        list.add(
-                            "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
-                        )
-                    }
-
-                    list
-                }.getOrDefault(emptyList())
-
-                return StringArray(pems)
-            }
 
             override fun clearDNSCache() = Unit
 
             override fun sendNotification(notification: Notification?) {
                 val title = notification?.title.orEmpty()
                 val body = notification?.body.orEmpty()
-
                 if (title.isNotBlank() || body.isNotBlank()) {
-                    LogRepository.i(
-                        "LibboxNotify",
-                        "$title: $body"
-                    )
+                    LogRepository.i("LibboxNotify", "$title: $body")
                 }
+            }
+
+            override fun cancelNotification(identifier: String?, typeID: Int) = Unit
+
+            override fun startNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+
+            override fun closeNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+
+            override fun registerMyInterface(name: String?) = Unit
+
+            override fun usePlatformShell(): Boolean = false
+
+            override fun checkPlatformShell() = Unit
+
+            override fun openShellSession(
+                command: String?,
+                args: StringIterator?,
+                env: StringIterator?
+            ): ShellSession {
+                throw UnsupportedOperationException("platform shell unsupported")
+            }
+
+            override fun lookupUser(username: String?): PlatformUser {
+                throw UnsupportedOperationException("lookupUser unsupported")
+            }
+
+            override fun lookupSFTPServer(): String {
+                throw UnsupportedOperationException("lookupSFTPServer unsupported")
+            }
+
+            override fun readSystemSSHHostKey(): String {
+                throw UnsupportedOperationException("readSystemSSHHostKey unsupported")
+            }
+
+            override fun tailscaleHostname(): String = ""
+
+            override fun usePlatformBridge(): Boolean = false
+
+            override fun createBridge(options: BridgeOptions?): BridgeSession {
+                throw UnsupportedOperationException("platform bridge unsupported")
             }
         }
 
         if (stopRequested.get()) {
-            throw TunEngineException("libbox start aborted before service creation")
+            throw TunEngineException("libbox start aborted before CommandServer creation")
         }
 
-        val boxService = Libbox.newService(configJson, platform)
-            ?: throw TunEngineException("Libbox.newService returned null")
-
-        serviceRef.set(boxService)
+        val server = CommandServer(handler, platform)
+        serverRef.set(server)
         try {
             if (stopRequested.get()) {
                 throw TunEngineException("libbox start aborted before service start")
             }
-            boxService.start()
+            // Do NOT call server.start() (no gRPC command socket required).
+            server.startOrReloadService(configJson, OverrideOptions())
             if (stopRequested.get()) {
                 throw TunEngineException("libbox stopped during service startup")
             }
         } catch (t: Throwable) {
-            serviceRef.compareAndSet(boxService, null)
-            closeServiceAndCleanup(boxService)
-            throw t
+            serverRef.compareAndSet(server, null)
+            closeServerAndCleanup(server)
+            throw if (t is TunEngineException) t else TunEngineException(t.message ?: t.javaClass.simpleName, t)
         }
     }
 
     override fun stop() {
         stopRequested.set(true)
-        val instance = serviceRef.getAndSet(null)
-        closeServiceAndCleanup(instance)
+        val instance = serverRef.getAndSet(null)
+        closeServerAndCleanup(instance)
     }
 
-    private fun closeServiceAndCleanup(instance: BoxService?) {
+    private fun closeServerAndCleanup(instance: CommandServer?) {
         unregisterMonitor()
         activeInterfaceListener = null
         cancelActiveDnsQueries()
@@ -492,9 +452,11 @@ class TypedLibboxBridge : LibboxBridge {
         val closeError = AtomicReference<Throwable?>(null)
         val closerThread = Thread({
             try {
+                runCatching { instance.closeService() }
+                    .onFailure { closeError.compareAndSet(null, it) }
                 instance.close()
             } catch (t: Throwable) {
-                closeError.set(t)
+                closeError.compareAndSet(null, t)
             } finally {
                 inFlightCloseLatch.compareAndSet(doneLatch, null)
                 doneLatch.countDown()
@@ -508,7 +470,6 @@ class TypedLibboxBridge : LibboxBridge {
 
         val err = closeError.get()
         if (finishedInTime && err == null) {
-            // Verify Go actually closed dupFd instead of silently retaining it after instance.close()
             val closedLeaked = closeLeakedDupFd()
             if (closedLeaked) {
                 LogRepository.w("LibboxTun", "libbox close returned cleanly but left dupFd open; force-closed")
@@ -542,7 +503,6 @@ class TypedLibboxBridge : LibboxBridge {
             }
             closed
         } else {
-            // Either already closed by Go (ENOENT/EBADF) or fd number reused for a non-TUN descriptor
             false
         }
     }
@@ -563,22 +523,14 @@ class TypedLibboxBridge : LibboxBridge {
 
     private fun unregisterMonitor() {
         val cb = defaultNetworkCallback ?: return
-
         defaultNetworkCallback = null
-
         val cm = registeredCm
         registeredCm = null
-
-        runCatching {
-            cm?.unregisterNetworkCallback(cb)
-        }
+        runCatching { cm?.unregisterNetworkCallback(cb) }
     }
 
-    private fun findNonVpnNetwork(
-        cm: ConnectivityManager?
-    ): Network? {
+    private fun findNonVpnNetwork(cm: ConnectivityManager?): Network? {
         if (cm == null) return null
-
         val active = cm.activeNetwork
         val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
         if (
@@ -590,7 +542,6 @@ class TypedLibboxBridge : LibboxBridge {
         ) {
             return active
         }
-
         val networks = cm.allNetworks
         val validated = networks.firstOrNull { net ->
             val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
@@ -599,7 +550,6 @@ class TypedLibboxBridge : LibboxBridge {
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         }
         if (validated != null) return validated
-
         if (
             active != null &&
             activeCaps != null &&
@@ -608,15 +558,10 @@ class TypedLibboxBridge : LibboxBridge {
         ) {
             return active
         }
-
         return networks.firstOrNull { net ->
-            val caps = cm.getNetworkCapabilities(net)
-                ?: return@firstOrNull false
-
+            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                caps.hasCapability(
-                    NetworkCapabilities.NET_CAPABILITY_INTERNET
-                )
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }
     }
 
@@ -626,67 +571,45 @@ class TypedLibboxBridge : LibboxBridge {
         listener: InterfaceUpdateListener?
     ) {
         if (listener == null) return
-
         if (network == null) {
-            runCatching {
-                listener.updateDefaultInterface("", -1, false, false)
-            }
+            runCatching { listener.updateDefaultInterface("", -1, false, false) }
+            runCatching { listener.updateNetworkPath("") }
             return
         }
-
-        val lp: LinkProperties =
-            cm.getLinkProperties(network) ?: return
-
+        val lp: LinkProperties = cm.getLinkProperties(network) ?: return
         val ifName = lp.interfaceName ?: return
-
-        val ifIndex = runCatching {
-            NetworkInterface.getByName(ifName)?.index ?: -1
-        }.getOrDefault(-1)
-
+        val ifIndex = runCatching { NetworkInterface.getByName(ifName)?.index ?: -1 }.getOrDefault(-1)
         if (ifIndex < 0) return
-
         val caps = cm.getNetworkCapabilities(network)
-
-        val isExpensive =
-            caps?.hasCapability(
-                NetworkCapabilities.NET_CAPABILITY_NOT_METERED
-            ) == false
-
-        runCatching {
-            listener.updateDefaultInterface(
-                ifName,
-                ifIndex,
-                isExpensive,
-                false
-            )
+        val isExpensive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+        val pathLabel = when {
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi:$ifName"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular:$ifName"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet:$ifName"
+            else -> ifName
         }
+        runCatching { listener.updateDefaultInterface(ifName, ifIndex, isExpensive, false) }
+        runCatching { listener.updateNetworkPath(pathLabel) }
     }
 
     private inner class AndroidLocalDnsTransport(
         private val cm: ConnectivityManager?
     ) : LocalDNSTransport {
 
-        override fun raw(): Boolean =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
         @RequiresApi(Build.VERSION_CODES.Q)
-        override fun exchange(
-            ctx: ExchangeContext?,
-            message: ByteArray?
-        ) {
+        override fun exchange(ctx: ExchangeContext?, message: ByteArray?) {
             if (ctx == null || message == null) return
             if (stopRequested.get()) {
                 runCatching { ctx.errorCode(2) }
                 return
             }
-
             val net = underlyingNetwork ?: findNonVpnNetwork(cm)
-
             if (net == null) {
                 runCatching { ctx.errorCode(2) }
                 return
             }
-
             val resolved = runBlocking(Dispatchers.IO) {
                 withTimeoutOrNull(4_000L) {
                     suspendCancellableCoroutine<Unit> { cont ->
@@ -699,28 +622,14 @@ class TypedLibboxBridge : LibboxBridge {
                             if (replied.compareAndSet(false, true)) {
                                 runCatching { ctx.errorCode(2) }
                             }
-                            if (cont.isActive) {
-                                cont.resume(Unit)
-                            }
+                            if (cont.isActive) cont.resume(Unit)
                         }
                         activeDnsCancels.add(cancelEntry)
-
                         cont.invokeOnCancellation {
                             activeDnsCancels.remove(cancelEntry)
                             runCatching { signal.cancel() }
                         }
-
-                        ctx.onCancel {
-                            activeDnsCancels.remove(cancelEntry)
-                            runCatching { signal.cancel() }
-                            if (replied.compareAndSet(false, true)) {
-                                runCatching { ctx.errorCode(2) }
-                            }
-                            if (cont.isActive) {
-                                cont.resume(Unit)
-                            }
-                        }
-
+                        ctx.onCancel { cancelEntry() }
                         DnsResolver.getInstance().rawQuery(
                             net,
                             message,
@@ -728,69 +637,38 @@ class TypedLibboxBridge : LibboxBridge {
                             Dispatchers.IO.asExecutor(),
                             signal,
                             object : DnsResolver.Callback<ByteArray> {
-
-                                override fun onAnswer(
-                                    answer: ByteArray,
-                                    rcode: Int
-                                ) {
+                                override fun onAnswer(answer: ByteArray, rcode: Int) {
                                     activeDnsCancels.remove(cancelEntry)
                                     if (replied.compareAndSet(false, true)) {
-                                        if (rcode == 0) {
-                                            ctx.rawSuccess(answer)
-                                        } else {
-                                            ctx.errorCode(rcode)
-                                        }
+                                        if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
                                     }
-
-                                    if (cont.isActive) {
-                                        cont.resume(Unit)
-                                    }
+                                    if (cont.isActive) cont.resume(Unit)
                                 }
 
-                                override fun onError(
-                                    error: DnsResolver.DnsException
-                                ) {
+                                override fun onError(error: DnsResolver.DnsException) {
                                     activeDnsCancels.remove(cancelEntry)
                                     if (replied.compareAndSet(false, true)) {
                                         val cause = error.cause
-                                        if (cause is ErrnoException) {
-                                            ctx.errnoCode(cause.errno)
-                                        } else {
-                                            ctx.errorCode(2)
-                                        }
+                                        if (cause is ErrnoException) ctx.errnoCode(cause.errno) else ctx.errorCode(2)
                                     }
-
-                                    if (cont.isActive) {
-                                        cont.resume(Unit)
-                                    }
+                                    if (cont.isActive) cont.resume(Unit)
                                 }
                             }
                         )
                     }
                 }
             }
-            if (resolved == null) {
-                runCatching { ctx.errorCode(2) }
-            }
+            if (resolved == null) runCatching { ctx.errorCode(2) }
         }
 
-        override fun lookup(
-            ctx: ExchangeContext?,
-            network: String?,
-            domain: String?
-        ) {
+        override fun lookup(ctx: ExchangeContext?, network: String?, domain: String?) {
             if (ctx == null || domain.isNullOrBlank()) return
             if (stopRequested.get()) {
                 runCatching { ctx.errorCode(2) }
                 return
             }
-
             val net = underlyingNetwork ?: findNonVpnNetwork(cm)
-
-            if (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                net != null
-            ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && net != null) {
                 val resolved = runBlocking(Dispatchers.IO) {
                     withTimeoutOrNull(4_000L) {
                         suspendCancellableCoroutine<Unit> { cont ->
@@ -803,34 +681,19 @@ class TypedLibboxBridge : LibboxBridge {
                                 if (replied.compareAndSet(false, true)) {
                                     runCatching { ctx.errorCode(2) }
                                 }
-                                if (cont.isActive) {
-                                    cont.resume(Unit)
-                                }
+                                if (cont.isActive) cont.resume(Unit)
                             }
                             activeDnsCancels.add(cancelEntry)
-
                             cont.invokeOnCancellation {
                                 activeDnsCancels.remove(cancelEntry)
                                 runCatching { signal.cancel() }
                             }
-
-                            ctx.onCancel {
-                                activeDnsCancels.remove(cancelEntry)
-                                runCatching { signal.cancel() }
-                                if (replied.compareAndSet(false, true)) {
-                                    runCatching { ctx.errorCode(2) }
-                                }
-                                if (cont.isActive) {
-                                    cont.resume(Unit)
-                                }
-                            }
-
+                            ctx.onCancel { cancelEntry() }
                             val qType = when (network) {
                                 "ip4" -> DnsResolver.TYPE_A
                                 "ip6" -> DnsResolver.TYPE_AAAA
                                 else -> DnsResolver.TYPE_A
                             }
-
                             DnsResolver.getInstance().query(
                                 net,
                                 domain,
@@ -839,54 +702,32 @@ class TypedLibboxBridge : LibboxBridge {
                                 Dispatchers.IO.asExecutor(),
                                 signal,
                                 object : DnsResolver.Callback<Collection<InetAddress>> {
-
-                                    override fun onAnswer(
-                                        answer: Collection<InetAddress>,
-                                        rcode: Int
-                                    ) {
+                                    override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
                                         activeDnsCancels.remove(cancelEntry)
                                         if (replied.compareAndSet(false, true)) {
                                             if (rcode == 0) {
-                                                val joined = answer
-                                                    .mapNotNull { it.hostAddress }
-                                                    .joinToString("\n")
-
-                                                ctx.success(joined)
+                                                ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
                                             } else {
                                                 ctx.errorCode(rcode)
                                             }
                                         }
-
-                                        if (cont.isActive) {
-                                            cont.resume(Unit)
-                                        }
+                                        if (cont.isActive) cont.resume(Unit)
                                     }
 
-                                    override fun onError(
-                                        error: DnsResolver.DnsException
-                                    ) {
+                                    override fun onError(error: DnsResolver.DnsException) {
                                         activeDnsCancels.remove(cancelEntry)
                                         if (replied.compareAndSet(false, true)) {
                                             val cause = error.cause
-                                            if (cause is ErrnoException) {
-                                                ctx.errnoCode(cause.errno)
-                                            } else {
-                                                ctx.errorCode(2)
-                                            }
+                                            if (cause is ErrnoException) ctx.errnoCode(cause.errno) else ctx.errorCode(2)
                                         }
-
-                                        if (cont.isActive) {
-                                            cont.resume(Unit)
-                                        }
+                                        if (cont.isActive) cont.resume(Unit)
                                     }
                                 }
                             )
                         }
                     }
                 }
-                if (resolved == null) {
-                    runCatching { ctx.errorCode(2) }
-                }
+                if (resolved == null) runCatching { ctx.errorCode(2) }
             } else {
                 val replied = AtomicBoolean(false)
                 val resolved = runBlocking(Dispatchers.IO) {
@@ -898,20 +739,14 @@ class TypedLibboxBridge : LibboxBridge {
                                 if (replied.compareAndSet(false, true)) {
                                     runCatching { ctx.errorCode(2) }
                                 }
-                                if (cont.isActive) {
-                                    cont.resume(Unit)
-                                }
+                                if (cont.isActive) cont.resume(Unit)
                             }
                             activeDnsCancels.add(cancelEntry)
                             ctx.onCancel { cancelEntry() }
                             Dispatchers.IO.asExecutor().execute {
                                 if (!stopRequested.get() && !replied.get()) {
                                     val addrsResult = runCatching {
-                                        val all = (
-                                            net?.getAllByName(domain)
-                                                ?: InetAddress.getAllByName(domain)
-                                        ).toList()
-
+                                        val all = (net?.getAllByName(domain) ?: InetAddress.getAllByName(domain)).toList()
                                         when (network) {
                                             "ip4" -> all.filterIsInstance<Inet4Address>()
                                             "ip6" -> all.filterIsInstance<Inet6Address>()
@@ -922,10 +757,7 @@ class TypedLibboxBridge : LibboxBridge {
                                     if (replied.compareAndSet(false, true)) {
                                         addrsResult.onSuccess { addrs ->
                                             runCatching {
-                                                ctx.success(
-                                                    addrs.mapNotNull { it.hostAddress }
-                                                        .joinToString("\n")
-                                                )
+                                                ctx.success(addrs.mapNotNull { it.hostAddress }.joinToString("\n"))
                                             }
                                         }.onFailure {
                                             runCatching { ctx.errorCode(2) }
@@ -934,9 +766,7 @@ class TypedLibboxBridge : LibboxBridge {
                                 } else {
                                     activeDnsCancels.remove(cancelEntry)
                                 }
-                                if (cont.isActive) {
-                                    cont.resume(Unit)
-                                }
+                                if (cont.isActive) cont.resume(Unit)
                             }
                         }
                     }
@@ -962,22 +792,16 @@ class TypedLibboxBridge : LibboxBridge {
     private class InterfaceArray(
         private val iterator: Iterator<LibboxNetworkInterface>
     ) : NetworkInterfaceIterator {
-
         override fun hasNext(): Boolean = iterator.hasNext()
-
         override fun next(): LibboxNetworkInterface = iterator.next()
     }
 
     private class StringArray(
         private val items: Collection<String>
     ) : StringIterator {
-
         private val iterator: Iterator<String> = items.iterator()
-
         override fun len(): Int = items.size
-
         override fun hasNext(): Boolean = iterator.hasNext()
-
         override fun next(): String = iterator.next()
     }
 }

@@ -1,5 +1,4 @@
 package io.nekohasekai.libbox;
-
 public interface NeighborUpdateListener {
-  void updateNeighborTable(NeighborEntryIterator entries);
+  void updateNeighborTable(StringIterator entries);
 }

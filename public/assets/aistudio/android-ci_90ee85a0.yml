@@ -1,0 +1,808 @@
+name: Nova VPN Android CI & Release
+
+on:
+  push:
+    branches: [ main, develop ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional version (e.g. 2.0.0). Leave empty to auto-bump from version.properties"
+        required: false
+        default: ""
+      aether_repo:
+        description: "Aether repository (owner/name)"
+        required: false
+        default: "CluvexStudio/Aether"
+      aether_ref:
+        description: "Aether git ref/commit"
+        required: false
+        default: "88393a60b4976f334446ce59f125fa7426fa4ec7"
+      fxcore_repo:
+        description: "Firefox VPN core repository (owner/name)"
+        required: false
+        default: "armanlife/arman-vpn-client"
+      fxcore_ref:
+        description: "Firefox VPN core git ref/commit"
+        required: false
+        default: "984fcea2a2380bb9f591a52d60accb70f5726a7d"
+
+permissions:
+  contents: write
+
+jobs:
+  native:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+            goarch: arm64
+            goarm: ""
+            ndk_clang: aarch64-linux-android26-clang
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+            goarch: arm
+            goarm: "7"
+            ndk_clang: armv7a-linux-androideabi26-clang
+          - abi: x86_64
+            target: x86_64-linux-android
+            goarch: amd64
+            goarm: ""
+            ndk_clang: x86_64-linux-android26-clang
+    env:
+      AETHER_REPO: ${{ github.event.inputs.aether_repo || 'CluvexStudio/Aether' }}
+      AETHER_REF: ${{ github.event.inputs.aether_ref || '88393a60b4976f334446ce59f125fa7426fa4ec7' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Checkout Aether
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.AETHER_REPO }}
+          ref: ${{ env.AETHER_REF }}
+          path: aether-src
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Install CMake
+        uses: lukka/get-cmake@latest
+
+      - name: Install Android NDK r26d
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Psiphon and Lyrebird (Go)
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/stage/pt"
+          mkdir -p "$out"
+          cc_bin="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.ndk_clang }}"
+          psiphon_fallback=false
+          lyrebird_fallback=false
+          build_go_transport() {
+            local script="$1"
+            local kind="$2"
+            if [[ -x "$script" || -f "$script" ]]; then
+              echo "Building $kind with GOOS=android and CC=$cc_bin..."
+              if CC="$cc_bin" GOOS=android GOARCH="${{ matrix.goarch }}" GOARM="${{ matrix.goarm }}" CGO_ENABLED=1 bash "$script" android "${{ matrix.goarch }}" "$out" "${{ matrix.goarm }}"; then
+                echo "Android PIE build succeeded for $kind"
+                return 0
+              fi
+            fi
+            echo "::warning::Android build for $script failed; falling back to linux (GOOS=linux CGO=0) for $kind"
+            if [[ "$kind" == "lyrebird" ]]; then
+              lyrebird_fallback=true
+            else
+              psiphon_fallback=true
+            fi
+            bash "$script" linux "${{ matrix.goarch }}" "$out" "${{ matrix.goarm }}"
+          }
+          build_go_transport "aether-src/pt-build.sh" "lyrebird"
+          build_go_transport "aether-src/psiphon-build.sh" "psiphon-tunnel-core"
+          check_pie() {
+            local bin_file="$1"
+            local is_fallback="$2"
+            if [[ ! -f "$bin_file" ]]; then
+              echo "ERROR: Missing expected transport binary $bin_file"
+              exit 1
+            fi
+            local elf_type
+            elf_type=$(readelf -h "$bin_file" | grep 'Type:' || true)
+            echo "$bin_file ($elf_type, fallback=$is_fallback)"
+            if ! echo "$elf_type" | grep -Fq 'DYN'; then
+              if [[ "$is_fallback" == "true" ]]; then
+                echo "::warning::$bin_file is not DYN ELF (built via linux fallback)"
+              else
+                echo "ERROR: $bin_file built for Android is not PIE shared library (DYN)"
+                exit 1
+              fi
+            fi
+          }
+          check_pie "$out/lyrebird" "$lyrebird_fallback"
+          check_pie "$out/psiphon-tunnel-core" "$psiphon_fallback"
+
+      - name: Build Aether (Rust, with Tor)
+        working-directory: aether-src/aether
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          under=$(echo "${{ matrix.target }}" | tr '-' '_')
+          export "BORING_BSSL_RUST_CPPLIB_${under}=static:-bundle=c++"
+          cargo ndk -t ${{ matrix.abi }} --platform 26 build --release --features tor
+          if readelf -d "target/${{ matrix.target }}/release/aether" | grep -Fq 'libc++_shared.so'; then
+            echo "ERROR: libaether.so dynamically links libc++_shared.so"
+            exit 1
+          fi
+
+      - name: Stage native binaries
+        run: |
+          set -euo pipefail
+          d="stage/jni/${{ matrix.abi }}"
+          mkdir -p "$d"
+          cp "aether-src/aether/target/${{ matrix.target }}/release/aether" "$d/libaether.so"
+          cp stage/pt/psiphon-tunnel-core "$d/libpsiphon.so"
+          cp stage/pt/lyrebird "$d/liblyrebird.so"
+          ls -lh "$d/"
+
+      - name: Upload native artifact (${{ matrix.abi }})
+        uses: actions/upload-artifact@v5
+        with:
+          name: native-${{ matrix.abi }}
+          path: stage/jni
+          retention-days: 7
+
+  fxcore:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            goarch: arm64
+            goarm: ""
+          - abi: armeabi-v7a
+            goarch: arm
+            goarm: "7"
+          - abi: x86_64
+            goarch: amd64
+            goarm: ""
+    env:
+      FXCORE_REPO: ${{ github.event.inputs.fxcore_repo || 'armanlife/arman-vpn-client' }}
+      FXCORE_REF: ${{ github.event.inputs.fxcore_ref || '984fcea2a2380bb9f591a52d60accb70f5726a7d' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Checkout Firefox VPN core source
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.FXCORE_REPO }}
+          ref: ${{ env.FXCORE_REF }}
+          path: fx-src
+          persist-credentials: false
+
+      - name: Set up Go from core module
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: fx-src/core/go.mod
+          cache: false
+
+      - name: Build libfxcore.so (${{ matrix.abi }})
+        run: |
+          set -euo pipefail
+          [ -s fxcore/extra-roots.pem ] || { echo "::error::fxcore/extra-roots.pem is missing or empty"; exit 1; }
+          mkdir -p fx-src/core/cmd/fxcore
+          cp fxcore/main.go fxcore/extra-roots.pem fx-src/core/cmd/fxcore/
+          d="$GITHUB_WORKSPACE/stage/jni/${{ matrix.abi }}"
+          mkdir -p "$d"
+          cd fx-src/core
+          CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" GOARM="${{ matrix.goarm }}" \
+            go build -trimpath -ldflags "-s -w -buildid= -X github.com/armanlife/arman-vpn-client/core/internal/version.Current=1.0.22" \
+            -o "$d/libfxcore.so" ./cmd/fxcore
+          ls -lh "$d/libfxcore.so"
+
+      - name: Upload fxcore artifact (${{ matrix.abi }})
+        uses: actions/upload-artifact@v5
+        with:
+          name: fxcore-${{ matrix.abi }}
+          path: stage/jni
+          retention-days: 7
+
+  build-libbox:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      SING_BOX_REF: v1.14.10
+      GOMOBILE_REF: v0.1.13
+      NDK_VERSION: 28.0.13004108
+      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17 for gomobile
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Go 1.26 (required by sing-box v1.14.x)
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: false
+
+      - name: Install Android NDK (${{ env.NDK_VERSION }})
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cache Go modules & compiled libbox.aar
+        continue-on-error: true
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/go/pkg/mod
+            app/libs/libbox.aar
+          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_REF }}-${{ env.GOMOBILE_REF }}-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-libbox.sh') }}-${{ hashFiles('.github/workflows/android-ci.yml') }}
+
+      - name: Build sing-box libbox.aar
+        id: build
+        env:
+          BUILD_TAGS: ${{ env.LIBBOX_BUILD_TAGS }}
+        run: |
+          chmod +x scripts/build-libbox.sh
+          ./scripts/build-libbox.sh
+
+      - name: Verify libbox.so build tags (with_clash_api) and Libbox Java bindings
+        run: |
+          set -euo pipefail
+          AAR="app/libs/libbox.aar"
+          test -f "$AAR"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          unzip -q -o "$AAR" "jni/arm64-v8a/*" "classes.jar" -d "$TMP_DIR"
+          SO_PATH="$(find "$TMP_DIR/jni/arm64-v8a" -maxdepth 1 -type f -name 'lib*.so' | head -n 1)"
+          if [[ -z "$SO_PATH" || ! -f "$SO_PATH" ]]; then
+            echo "ERROR: Missing arm64-v8a native .so in $AAR"
+            exit 1
+          fi
+          if ! { go version -m "$SO_PATH" 2>/dev/null || true; strings "$SO_PATH"; } | grep -Fq "with_clash_api"; then
+            echo "ERROR: $SO_PATH was NOT built with with_clash_api"
+            exit 1
+          fi
+          if ! javap -cp "$TMP_DIR/classes.jar" io.nekohasekai.libbox.Libbox >/dev/null 2>&1; then
+            echo "ERROR: io.nekohasekai.libbox.Libbox missing from $AAR/classes.jar"
+            exit 1
+          fi
+          echo "Verified with_clash_api in $SO_PATH and io.nekohasekai.libbox.Libbox in classes.jar"
+
+      - name: Upload libbox.aar artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v5
+        with:
+          name: libbox-aar
+          path: app/libs/libbox.aar
+          if-no-files-found: ignore
+          retention-days: 7
+
+  test-and-build-debug:
+    needs: [native, fxcore, build-libbox]
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Download native core artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: native-*
+          merge-multiple: false
+          path: ci-native
+
+      - name: Download fxcore artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: fxcore-*
+          merge-multiple: false
+          path: ci-fxcore
+
+      - name: Stage and verify native cores (Aether 2.5.0 & fxcore)
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "app/src/main/jniLibs/${abi}"
+            find ci-native -type f -path "*/${abi}/lib*.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            find ci-fxcore -type f -path "*/${abi}/libfxcore.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            test -f "app/src/main/jniLibs/${abi}/libaether.so"
+            test -f "app/src/main/jniLibs/${abi}/libpsiphon.so"
+            test -f "app/src/main/jniLibs/${abi}/liblyrebird.so"
+            test -f "app/src/main/jniLibs/${abi}/libfxcore.so"
+            ls -lh "app/src/main/jniLibs/${abi}/"
+          done
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni"; then
+            echo "ERROR: libaether.so does not contain masque-sni"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.5.0"; then
+            echo "ERROR: libaether.so does not contain 2.5.0"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "handshake-via"; then
+            echo "ERROR: libaether.so does not contain handshake-via"
+            exit 1
+          fi
+          rm -rf ci-native ci-fxcore
+
+      - name: Download optional libbox.aar
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          name: libbox-aar
+          path: app/libs
+
+      - name: Report bundled TUN engines
+        run: |
+          if [[ -f app/libs/libbox.aar ]]; then
+            echo "libbox.aar present:"
+            ls -lh app/libs/libbox.aar
+          else
+            echo "libbox.aar absent — building with hev-socks5-tunnel only"
+          fi
+
+      - name: Configure Maven Central mirror & Gradle wrapper
+        run: |
+          chmod +x gradlew
+          cat > "${{ runner.temp }}/ci-maven-mirror.gradle" <<'EOF'
+          gradle.settingsEvaluated { settings ->
+              def mirrorUrl = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  def existing = new ArrayList(repos)
+                  repos.clear()
+                  existing.each { repo ->
+                      if (repo.name == "MavenRepo") {
+                          repos.maven {
+                              name = "MavenCentralGoogleMirror"
+                              url = mirrorUrl
+                          }
+                      }
+                      repos.add(repo)
+                  }
+              }
+          }
+          EOF
+
+      - name: Run Nova VPN unit tests (Phone & TV)
+        run: |
+          GRADLE_ARGS=(--init-script "${{ runner.temp }}/ci-maven-mirror.gradle" --max-workers=2 -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2/ --stacktrace)
+          run_with_retry() {
+            local attempt=1
+            until "$@"; do
+              if [[ "$attempt" -ge 3 ]]; then
+                return 1
+              fi
+              echo "Gradle attempt ${attempt} failed; retrying after backoff..."
+              sleep "$((attempt * 10))"
+              attempt="$((attempt + 1))"
+            done
+          }
+          run_with_retry ./gradlew :app:testDebugUnitTest "${GRADLE_ARGS[@]}"
+          run_with_retry ./gradlew :app:testDebugUnitTest -PtvBuild=true "${GRADLE_ARGS[@]}"
+
+      - name: Build Debug APKs (Phone & TV)
+        run: |
+          GRADLE_ARGS=(--init-script "${{ runner.temp }}/ci-maven-mirror.gradle" --max-workers=2 --stacktrace)
+          mkdir -p ci-debug-apks/phone ci-debug-apks/tv
+          ./gradlew :app:assembleDebug "${GRADLE_ARGS[@]}"
+          cp app/build/outputs/apk/debug/*.apk ci-debug-apks/phone/
+          rm -rf app/build/outputs/apk
+          ./gradlew :app:assembleDebug -PtvBuild=true "${GRADLE_ARGS[@]}"
+          cp app/build/outputs/apk/debug/*.apk ci-debug-apks/tv/
+          ls -lh ci-debug-apks/phone/ ci-debug-apks/tv/
+
+      - name: Verify Debug APKs contain libbox JNI & TypedLibboxBridge dex classes
+        if: hashFiles('app/libs/libbox.aar') != ''
+        run: |
+          set -euo pipefail
+          for apk in ci-debug-apks/phone/*.apk ci-debug-apks/tv/*.apk; do
+            echo "Verifying $apk..."
+            entries="$(unzip -Z1 "$apk")"
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              if ! grep -qx "lib/${abi}/libbox.so" <<<"$entries"; then
+                echo "ERROR: Missing lib/${abi}/libbox.so in $apk"
+                exit 1
+              fi
+            done
+            dex_dump="$(mktemp)"
+            for dex in $(grep -E '^classes[0-9]*\.dex$' <<<"$entries"); do
+              unzip -p "$apk" "$dex" | strings -n 8 >> "$dex_dump"
+            done
+            grep -Fq 'Lio/nekohasekai/libbox/Libbox;' "$dex_dump" || { rm -f "$dex_dump"; echo "ERROR: Missing Lio/nekohasekai/libbox/Libbox; in $apk"; exit 1; }
+            grep -Fq 'Lapp/novavpn/core/tun/TypedLibboxBridge;' "$dex_dump" || { rm -f "$dex_dump"; echo "ERROR: Missing Lapp/novavpn/core/tun/TypedLibboxBridge; in $apk"; exit 1; }
+            rm -f "$dex_dump"
+          done
+          echo "sing-box: verified in debug APKs"
+
+      - name: Upload Debug APK artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: nova-vpn-debug-apk
+          path: ci-debug-apks/**/*.apk
+
+  publish-github-release:
+    needs: [test-and-build-debug, native, fxcore, build-libbox]
+    runs-on: ubuntu-latest
+    if: >
+      !contains(github.event.head_commit.message, '[skip ci]') &&
+      (github.event_name == 'workflow_dispatch' ||
+       startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # --- اصلاحات مربوط به کلید امضا ---
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Download native core artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: native-*
+          merge-multiple: false
+          path: ci-native
+
+      - name: Download fxcore artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: fxcore-*
+          merge-multiple: false
+          path: ci-fxcore
+
+      - name: Stage and verify native cores (Aether 2.5.0 & fxcore)
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "app/src/main/jniLibs/${abi}"
+            find ci-native -type f -path "*/${abi}/lib*.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            find ci-fxcore -type f -path "*/${abi}/libfxcore.so" -exec cp -f {} "app/src/main/jniLibs/${abi}/" \;
+            test -f "app/src/main/jniLibs/${abi}/libaether.so"
+            test -f "app/src/main/jniLibs/${abi}/libpsiphon.so"
+            test -f "app/src/main/jniLibs/${abi}/liblyrebird.so"
+            test -f "app/src/main/jniLibs/${abi}/libfxcore.so"
+            ls -lh "app/src/main/jniLibs/${abi}/"
+          done
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "masque-sni"; then
+            echo "ERROR: libaether.so does not contain masque-sni"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "2.5.0"; then
+            echo "ERROR: libaether.so does not contain 2.5.0"
+            exit 1
+          fi
+          if ! strings app/src/main/jniLibs/arm64-v8a/libaether.so | grep -Fq "handshake-via"; then
+            echo "ERROR: libaether.so does not contain handshake-via"
+            exit 1
+          fi
+          rm -rf ci-native ci-fxcore
+
+      - name: Download optional libbox.aar
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          name: libbox-aar
+          path: app/libs
+
+      - name: Resolve Release Version & Tag
+        id: ver
+        run: |
+          set -euo pipefail
+          source app/version.properties
+          CUR_CODE="${VERSION_CODE:-42}"
+          CUR_NAME="${VERSION_NAME:-2.0.0}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TARGET_NAME="${GITHUB_REF_NAME#v}"
+            TAG="v${TARGET_NAME}"
+            NEXT_CODE="${CUR_CODE}"
+          elif [[ -n "${{ github.event.inputs.release_version }}" ]]; then
+            TARGET_NAME="${{ github.event.inputs.release_version }}"
+            TARGET_NAME="${TARGET_NAME#v}"
+            TAG="v${TARGET_NAME}"
+            NEXT_CODE="$((CUR_CODE + 1))"
+          else
+            TAG="v${CUR_NAME}"
+            TARGET_NAME="${CUR_NAME}"
+            NEXT_CODE="${CUR_CODE}"
+            while gh release view "${TAG}" >/dev/null 2>&1 || git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; do
+              NEXT_CODE="$((NEXT_CODE + 1))"
+              IFS='.' read -r MAJ MIN PAT <<< "${TARGET_NAME}"
+              PAT="$(( ${PAT:-0} + 1 ))"
+              TARGET_NAME="${MAJ}.${MIN}.${PAT}"
+              TAG="v${TARGET_NAME}"
+            done
+          fi
+
+          cat > app/version.properties <<EOF
+          VERSION_CODE=${NEXT_CODE}
+          VERSION_NAME=${TARGET_NAME}
+          EOF
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${TARGET_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${NEXT_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release ${TAG} (code ${NEXT_CODE})"
+
+      - name: Verify hev-socks5-tunnel AAR
+        run: |
+          test -f app/libs/hev-socks5-tunnel.aar
+
+      - name: Configure Maven Central mirror & Gradle wrapper
+        run: |
+          chmod +x gradlew
+          cat > "${{ runner.temp }}/ci-maven-mirror.gradle" <<'EOF'
+          gradle.settingsEvaluated { settings ->
+              def mirrorUrl = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  def existing = new ArrayList(repos)
+                  repos.clear()
+                  existing.each { repo ->
+                      if (repo.name == "MavenRepo") {
+                          repos.maven {
+                              name = "MavenCentralGoogleMirror"
+                              url = mirrorUrl
+                          }
+                      }
+                      repos.add(repo)
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Multi-ABI Phone & TV APKs (arm64-v8a, armeabi-v7a, x86_64, universal)
+        id: build_apks
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          TAG="${{ steps.ver.outputs.tag }}"
+          shopt -s nullglob
+          GRADLE_INIT=(--init-script "${{ runner.temp }}/ci-maven-mirror.gradle" --max-workers=2 --stacktrace)
+
+          if [[ -f app/libs/libbox.aar ]]; then
+            echo "libbox_included=true" >> "$GITHUB_OUTPUT"
+            ls -lh app/libs/libbox.aar
+          else
+            echo "libbox_included=false" >> "$GITHUB_OUTPUT"
+            echo "WARNING: libbox.aar not found — building release APKs with hev-socks5-tunnel only."
+          fi
+
+          copy_split_apks() {
+            local apk_dir="$1"
+            local prefix="$2"
+            local variant="$3"
+            for apk in "${apk_dir}"/*.apk; do
+              base="$(basename "$apk")"
+              if [[ "$prefix" == "NovaVPN-TV" ]]; then
+                case "$base" in
+                  *arm64-v8a*)   cp "$apk" "dist/${prefix}-${TAG}-a64.apk" ;;
+                  *armeabi-v7a*) cp "$apk" "dist/${prefix}-${TAG}-a32.apk" ;;
+                  *x86_64*)      cp "$apk" "dist/${prefix}-${TAG}-intel.apk" ;;
+                  *universal*)   cp "$apk" "dist/${prefix}-${TAG}-all.apk" ;;
+                  *)             cp "$apk" "dist/${prefix}-${TAG}-${variant}.apk" ;;
+                esac
+              else
+                case "$base" in
+                  *arm64-v8a*)   cp "$apk" "dist/${prefix}-${TAG}-arm64-v8a.apk" ;;
+                  *armeabi-v7a*) cp "$apk" "dist/${prefix}-${TAG}-armeabi-v7a.apk" ;;
+                  *x86_64*)      cp "$apk" "dist/${prefix}-${TAG}-x86_64.apk" ;;
+                  *universal*)   cp "$apk" "dist/${prefix}-${TAG}-universal.apk" ;;
+                  *)             cp "$apk" "dist/${prefix}-${TAG}-${variant}.apk" ;;
+                esac
+              fi
+            done
+          }
+
+          if [[ -n "${KEYSTORE_BASE64}" && -n "${KEYSTORE_PASSWORD}" && -n "${KEY_PASSWORD}" && -n "${KEY_ALIAS}" ]]; then
+            echo "${KEYSTORE_BASE64}" | base64 --decode > release-key.p12
+
+            # Phone split APKs
+            ./gradlew :app:assembleRelease -PsplitApks=true \
+              -Pandroid.injected.signing.store.file="${PWD}/release-key.p12" \
+              -Pandroid.injected.signing.store.password="${KEYSTORE_PASSWORD}" \
+              -Pandroid.injected.signing.key.alias="${KEY_ALIAS}" \
+              -Pandroid.injected.signing.key.password="${KEY_PASSWORD}" \
+              "${GRADLE_INIT[@]}"
+            copy_split_apks "app/build/outputs/apk/release" "NovaVPN" "release"
+
+            # Clean APK outputs before TV build so artifacts cannot collide
+            rm -rf app/build/outputs/apk
+
+            # Android TV split APKs (same signing certificate & version)
+            ./gradlew :app:assembleRelease -PsplitApks=true -PtvBuild=true \
+              -Pandroid.injected.signing.store.file="${PWD}/release-key.p12" \
+              -Pandroid.injected.signing.store.password="${KEYSTORE_PASSWORD}" \
+              -Pandroid.injected.signing.key.alias="${KEY_ALIAS}" \
+              -Pandroid.injected.signing.key.password="${KEY_PASSWORD}" \
+              "${GRADLE_INIT[@]}"
+            copy_split_apks "app/build/outputs/apk/release" "NovaVPN-TV" "release"
+
+            rm -f release-key.p12
+          else
+            if [[ -f debug.keystore.base64 && ! -f debug.keystore ]]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            fi
+
+            ./gradlew :app:assembleDebug -PsplitApks=true "${GRADLE_INIT[@]}"
+            copy_split_apks "app/build/outputs/apk/debug" "NovaVPN" "debug"
+
+            rm -rf app/build/outputs/apk
+
+            ./gradlew :app:assembleDebug -PsplitApks=true -PtvBuild=true "${GRADLE_INIT[@]}"
+            copy_split_apks "app/build/outputs/apk/debug" "NovaVPN-TV" "debug"
+          fi
+
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Verify Release APKs include libbox.so & TypedLibboxBridge dex classes
+        id: verify_apks
+        run: |
+          set -euo pipefail
+          LIBBOX_INCLUDED="${{ steps.build_apks.outputs.libbox_included }}"
+          if [[ "${LIBBOX_INCLUDED}" != "true" ]]; then
+            echo "singbox_status=sing-box: NOT included" >> "$GITHUB_OUTPUT"
+            echo "sing-box: NOT included (libbox.aar absent)"
+            exit 0
+          fi
+
+          shopt -s nullglob
+          apk_count=0
+          for apk in dist/*.apk; do
+            apk_count="$((apk_count + 1))"
+            base="$(basename "$apk")"
+            entries="$(unzip -Z1 "$apk")"
+            case "$base" in
+              *arm64-v8a*|*-a64.apk) abis="arm64-v8a" ;;
+              *armeabi-v7a*|*-a32.apk) abis="armeabi-v7a" ;;
+              *x86_64*|*-intel.apk) abis="x86_64" ;;
+              *) abis="arm64-v8a armeabi-v7a x86_64" ;;
+            esac
+            for abi in $abis; do
+              if ! grep -qx "lib/${abi}/libbox.so" <<<"$entries"; then
+                echo "singbox_status=sing-box: MISSING" >> "$GITHUB_OUTPUT"
+                echo "ERROR: sing-box: MISSING — $base lacks lib/${abi}/libbox.so"
+                exit 1
+              fi
+            done
+
+            dex_dump="$(mktemp)"
+            for dex in $(grep -E '^classes[0-9]*\.dex$' <<<"$entries"); do
+              unzip -p "$apk" "$dex" | strings -n 8 >> "$dex_dump"
+            done
+            if ! grep -Fq 'Lio/nekohasekai/libbox/Libbox;' "$dex_dump"; then
+              rm -f "$dex_dump"
+              echo "singbox_status=sing-box: MISSING" >> "$GITHUB_OUTPUT"
+              echo "ERROR: sing-box: MISSING — $base lacks Lio/nekohasekai/libbox/Libbox; in dex"
+              exit 1
+            fi
+            if ! grep -Fq 'Lapp/novavpn/core/tun/TypedLibboxBridge;' "$dex_dump"; then
+              rm -f "$dex_dump"
+              echo "singbox_status=sing-box: MISSING" >> "$GITHUB_OUTPUT"
+              echo "ERROR: sing-box: MISSING — $base lacks Lapp/novavpn/core/tun/TypedLibboxBridge; in dex"
+              exit 1
+            fi
+            rm -f "$dex_dump"
+            echo "Verified sing-box in $base ($abis)"
+          done
+
+          if [[ "$apk_count" -eq 0 ]]; then
+            echo "singbox_status=sing-box: MISSING" >> "$GITHUB_OUTPUT"
+            echo "ERROR: No APKs found in dist/"
+            exit 1
+          fi
+          echo "singbox_status=sing-box: verified in APK" >> "$GITHUB_OUTPUT"
+
+      - name: Commit updated version.properties (best-effort)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          if ! git diff --quiet app/version.properties; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add app/version.properties
+            git commit -m "chore(release): bump version to ${{ steps.ver.outputs.tag }} [skip ci]" || true
+            git push || true
+          fi
+
+      - name: Create GitHub Release with Phone & TV ABI APKs
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          LIBBOX_INCLUDED="${{ steps.build_apks.outputs.libbox_included }}"
+          SINGBOX_STATUS="${{ steps.verify_apks.outputs.singbox_status }}"
+          NOTES_FILE="release-notes/${TAG}.md"
+          TMP_NOTES="$(mktemp)"
+          trap 'rm -f "${TMP_NOTES}"' EXIT
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/*.apk dist/SHA256SUMS.txt --clobber
+          else
+            if [[ -f "${NOTES_FILE}" && -s "${NOTES_FILE}" ]]; then
+              cp "${NOTES_FILE}" "${TMP_NOTES}"
+              {
+                echo ""
+                echo "- ${SINGBOX_STATUS}"
+              } >> "${TMP_NOTES}"
+            else
+              PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "${TAG}" | head -n 1 || true)"
+              COMMIT_RANGE="${PREV_TAG:+${PREV_TAG}..}HEAD"
+              COMMIT_SUBJECTS="$(git log --no-merges --pretty=format:'- %s' "${COMMIT_RANGE}" | grep -vE 'chore\(release\)' | head -n 40 || true)"
+              {
+                echo "<!-- en -->"
+                if [[ -n "${COMMIT_SUBJECTS}" ]]; then
+                  echo "${COMMIT_SUBJECTS}"
+                else
+                  echo "- Bug fixes and improvements"
+                fi
+                echo "- ${SINGBOX_STATUS}"
+                echo ""
+                echo "<!-- fa -->"
+                echo "- رفع اشکالات و بهبود عملکرد"
+                if [[ "${LIBBOX_INCLUDED}" != "true" ]]; then
+                  echo "- وضعیت sing-box: در این نسخه قرار نگرفته است (فقط hev-socks5-tunnel)."
+                else
+                  echo "- وضعیت sing-box: بررسی و تاییدشده در APK."
+                fi
+              } > "${TMP_NOTES}"
+            fi
+
+            gh release create "${TAG}" dist/*.apk dist/SHA256SUMS.txt \
+              --title "Nova VPN ${TAG}" \
+              --notes-file "${TMP_NOTES}" \
+              --latest
+          fi

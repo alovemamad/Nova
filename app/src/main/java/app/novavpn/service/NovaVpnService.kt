@@ -2574,6 +2574,42 @@ class NovaVpnService : VpnService() {
                     }
                 }
                 if (configuredRouteAtConnect == RouteChain.SMART_AUTO) {
+                    if (settings.antiFilterAutoRun) {
+                        val opKey = ConnectivityHelper.currentNetworkOperatorKey(
+                            applicationContext,
+                            settings.manualOperatorOverride
+                        )
+                        val scope = app.novavpn.core.antifilter.AntiFilterScopeKey.from(
+                            operatorKey = opKey,
+                            simSubId = app.novavpn.core.net.NetworkProfiler.readActiveDataSimSubId(applicationContext),
+                            transport = app.novavpn.core.net.NetworkProfiler.readActiveTransportLabel(applicationContext)
+                        )
+                        serviceScope.launch {
+                            if (ServiceLocator.antiFilterStore.canAutoTrigger(scope)) {
+                                ServiceLocator.antiFilterStore.markAutoTriggered(scope)
+                                runCatching {
+                                    val scan = ServiceLocator.antiFilterScanner.scan(
+                                        scope = scope,
+                                        existingProfile = ServiceLocator.networkProfiler.cached(opKey)
+                                    )
+                                    ServiceLocator.antiFilterStore.setLatestScanResult(scan)
+                                    val remedies = app.novavpn.core.antifilter.AntiFilterDiagnosis.diagnoseRemedies(
+                                        scan = scan,
+                                        ctx = app.novavpn.core.antifilter.RemedyContext(
+                                            hasCountry = profile.psiphonRegion.isNotBlank() && profile.psiphonRegion != "AUTO",
+                                            currentGateway = profile.customEndpoint,
+                                            currentSni = profile.masqueSni,
+                                            currentMtu = profile.mtu
+                                        )
+                                    )
+                                    LogRepository.i(
+                                        "AntiFilter",
+                                        "auto_trigger cause=${remedies.firstOrNull()?.cause ?: "none"} remedies=${remedies.size}"
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (prepareSmartAutoDropSwitch("tunnel_drop_$summary")) {
                         forceFreshForDrop = true
                     }

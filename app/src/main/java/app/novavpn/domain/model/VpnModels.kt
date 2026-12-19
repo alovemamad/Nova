@@ -447,7 +447,8 @@ data class AppSettings(
     val xiaomiBatteryConfirmed: Boolean = false,
     val firstRunPermissionsSheetDone: Boolean = false,
     val notificationDenialCount: Int = 0,
-    val advancedMode: Boolean = false
+    val advancedMode: Boolean = false,
+    val antiFilterAutoRun: Boolean = true
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16

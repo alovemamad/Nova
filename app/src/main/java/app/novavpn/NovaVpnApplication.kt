@@ -136,6 +136,10 @@ object ServiceLocator {
         private set
     lateinit var networkProfiler: NetworkProfiler
         private set
+    lateinit var antiFilterStore: app.novavpn.core.antifilter.AntiFilterStore
+        private set
+    lateinit var antiFilterScanner: app.novavpn.core.antifilter.AntiFilterScanner
+        private set
     lateinit var tunnelOrchestrator: TunnelStartOrchestrator
         private set
     lateinit var vpnController: VpnController
@@ -156,6 +160,10 @@ object ServiceLocator {
             geoResourceRepository = GeoResourceRepository(appCtx)
             diagnosticsEngine = DiagnosticsEngine()
             networkProfiler = NetworkProfiler(appCtx)
+            antiFilterStore = app.novavpn.core.antifilter.AntiFilterStore(
+                app.novavpn.core.antifilter.DataStoreAntiFilterStorage(appCtx)
+            )
+            antiFilterScanner = app.novavpn.core.antifilter.AntiFilterScanner()
             tunnelOrchestrator = TunnelStartOrchestrator(
                 settingsRepository,
                 diagnosticsEngine,

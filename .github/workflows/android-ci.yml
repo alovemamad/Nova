@@ -237,10 +237,10 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     env:
-      SING_BOX_REF: v1.12.25
-      GOMOBILE_REF: v0.1.8
+      SING_BOX_REF: v1.14.10
+      GOMOBILE_REF: v0.1.13
       NDK_VERSION: 28.0.13004108
-      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_conntrack
+      LIBBOX_BUILD_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -251,10 +251,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Go 1.23.1
+      - name: Set up Go 1.26 (required by sing-box v1.14.x)
         uses: actions/setup-go@v6
         with:
-          go-version: '1.23.1'
+          go-version: '1.26'
           cache: false
 
       - name: Install Android NDK (${{ env.NDK_VERSION }})

@@ -214,10 +214,12 @@ internal class Socks5AuthSocketFactory(
                 if (authVer != 0x01 || authStatus != 0x00) throw IOException("SOCKS5 auth failed")
             }
 
-            val hostStr = target.hostString
+            val hostStr = target.hostString.trim()
             val port = target.port
             val resolvedAddr = target.address
-            val req = if (!target.isUnresolved && resolvedAddr is Inet4Address && InputValidators.isValidIpv4(hostStr)) {
+            val isIpv4Literal = InputValidators.isValidIpv4(hostStr)
+            val isIpv6Literal = hostStr.contains(':') && !hostStr.any { it.isLetter() && it.lowercaseChar() !in 'a'..'f' }
+            val req = if (isIpv4Literal && !target.isUnresolved && resolvedAddr is Inet4Address) {
                 val ipBytes = resolvedAddr.address
                 ByteArray(10).apply {
                     this[0] = 0x05
@@ -228,7 +230,7 @@ internal class Socks5AuthSocketFactory(
                     this[8] = ((port ushr 8) and 0xFF).toByte()
                     this[9] = (port and 0xFF).toByte()
                 }
-            } else if (!target.isUnresolved && resolvedAddr is Inet6Address && hostStr.contains(':')) {
+            } else if (isIpv6Literal && !target.isUnresolved && resolvedAddr is Inet6Address) {
                 val ipBytes = resolvedAddr.address
                 ByteArray(22).apply {
                     this[0] = 0x05
@@ -240,6 +242,7 @@ internal class Socks5AuthSocketFactory(
                     this[21] = (port and 0xFF).toByte()
                 }
             } else {
+                // Force ATYP=0x03 (socks5h / remote DNS) so synthetic 127.0.0.1 placeholders never leak.
                 val hostBytes = hostStr.toByteArray(Charsets.UTF_8)
                 ByteArray(7 + hostBytes.size).apply {
                     this[0] = 0x05
@@ -259,7 +262,7 @@ internal class Socks5AuthSocketFactory(
             val rep = readByteChecked(inp)
             readByteChecked(inp) // rsv
             val atyp = readByteChecked(inp)
-            if (rVer != 0x05 || rep != 0x00) throw IOException("SOCKS5 connect failed (rep=$rep)")
+            if (rVer != 0x05 || rep != 0x00) throw IOException("SOCKS5 connect failed for $hostStr:$port (rep=$rep)")
             val skipBytes = when (atyp) {
                 0x01 -> 4 + 2
                 0x04 -> 16 + 2
@@ -497,7 +500,8 @@ class DiagnosticsEngine {
         auth: SessionProxyAuth?,
         route: String,
         languageCode: String = Locale.getDefault().language,
-        endpointProber: TunnelTrafficEndpointProber? = null
+        endpointProber: TunnelTrafficEndpointProber? = null,
+        retryPortProvider: (suspend () -> Int?)? = null
     ): Result<Int> {
         val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
         if (socksPort == null || socksPort !in 1..65535) {
@@ -525,6 +529,8 @@ class DiagnosticsEngine {
         )
         val errors = mutableListOf<Pair<TunnelTrafficEndpoint, Throwable>>()
         var latencyMs: Int? = null
+        var activePort: Int = socksPort
+        var didPortRefreshRetry = false
 
         for (endpoint in endpoints) {
             var endpointSucceeded = false
@@ -534,10 +540,10 @@ class DiagnosticsEngine {
                 val attempt = attemptIndex + 1
                 LogRepository.i(
                     "TrafficCheck",
-                    "probe route=$route port=$socksPort endpoint=${endpoint.label} attempt=$attempt/$TUNNEL_TRAFFIC_MAX_ATTEMPTS"
+                    "probe route=$route port=$activePort endpoint=${endpoint.label} attempt=$attempt/$TUNNEL_TRAFFIC_MAX_ATTEMPTS"
                 )
                 val result = prober.execute(
-                    socksPort = socksPort,
+                    socksPort = activePort,
                     auth = auth,
                     endpoint = endpoint,
                     timeoutMs = TUNNEL_TRAFFIC_TIMEOUT_MS
@@ -548,7 +554,7 @@ class DiagnosticsEngine {
                     endpointSucceeded = true
                     LogRepository.i(
                         "TrafficCheck",
-                        "ok route=$route port=$socksPort endpoint=${endpoint.label} ${response.latencyMs}ms HTTP ${response.statusCode}"
+                        "ok route=$route port=$activePort endpoint=${endpoint.label} ${response.latencyMs}ms HTTP ${response.statusCode}"
                     )
                 } else {
                     val error = result.exceptionOrNull()
@@ -556,8 +562,27 @@ class DiagnosticsEngine {
                     errors += endpoint to error
                     LogRepository.w(
                         "TrafficCheck",
-                        "failed route=$route port=$socksPort endpoint=${endpoint.label} attempt=$attempt reason=${error.message}"
+                        "failed route=$route port=$activePort endpoint=${endpoint.label} attempt=$attempt reason=${error.message}"
                     )
+                    if (!didPortRefreshRetry && retryPortProvider != null) {
+                        didPortRefreshRetry = true
+                        val refreshedPort = runCatching { retryPortProvider() }.getOrNull()
+                        if (refreshedPort != null && refreshedPort in 1..65535) {
+                            activePort = refreshedPort
+                        }
+                        if (endpointProber == null) {
+                            runCatching {
+                                app.novavpn.core.firefox.FirefoxCore.pollSocks5UpstreamReady(
+                                    socksHost = "127.0.0.1",
+                                    socksPort = activePort,
+                                    targetHost = "www.gstatic.com",
+                                    targetPort = 443,
+                                    maxWaitMs = 5_000L,
+                                    intervalMs = 500L
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (endpointSucceeded) return Result.success(latencyMs ?: 1)
@@ -2451,17 +2476,24 @@ class DiagnosticsEngine {
                     when {
                         lastWarmupErr is java.net.SocketTimeoutException ->
                             "مهلت اتصال یا دریافت پاسخ به پایان رسید"
+                        lastWarmupErr?.message.orEmpty().contains("SOCKS5", ignoreCase = true) ->
+                            "خطا در ارتباط با پورت محلی تونل"
                         lastWarmupErr?.message.orEmpty().contains("resolve", ignoreCase = true) ||
                             lastWarmupErr?.message.orEmpty().contains("DNS", ignoreCase = true) ->
                             "خطای DNS در مسیر تونل"
                         else -> "میزبان آزمایش مسدود است یا پاسخ معتبری نداد"
                     }
                 }
-                throw IOException(
-                    if (isFa) "سرور آزمایش در دسترس نیست ($pathLabel): $warmupReason"
-                    else "Test server unreachable ($pathLabel): $warmupReason",
-                    lastWarmupErr
+                val errMsg = if (isFa) {
+                    "سرور آزمایش در دسترس نیست ($pathLabel): $warmupReason"
+                } else {
+                    "Test server unreachable ($pathLabel): $warmupReason"
+                }
+                LogRepository.w(
+                    "SpeedTest",
+                    "result route=$route port=${effectivePort ?: 0} viaTunnel=$viaTunnel result=failed reason=${lastWarmupErr?.message ?: warmupReason}"
                 )
+                throw IOException(errMsg, lastWarmupErr)
             }
 
             // 2. Idle latency baseline: 4 samples on kept-alive client -> median
@@ -2497,6 +2529,7 @@ class DiagnosticsEngine {
             val dlRunning = AtomicBoolean(true)
             var totalDownloaded = 0L
             var downloadHostUsed: String? = null
+            var dlFallbackErrorMsg: String? = null
             val dlElapsedMs = coroutineScope {
                 val sampler = launch {
                     var first = true
@@ -2527,16 +2560,23 @@ class DiagnosticsEngine {
                 try {
                     val activeDlUrls = downloadUrls.filter { url -> extractHost(url) !in blockedSpeedHosts }
                     for (candidateUrl in activeDlUrls) {
+                        val effectiveCandidateUrl = if (candidateUrl.contains("speed.cloudflare.com/__down") && !candidateUrl.contains("measId=")) {
+                            val sep = if (candidateUrl.contains("?")) "&" else "?"
+                            "$candidateUrl${sep}measId=${System.currentTimeMillis()}"
+                        } else {
+                            candidateUrl
+                        }
                         val host = extractHost(candidateUrl)
                         for (attemptIdx in 0 until 2) {
-                            LogRepository.i("SpeedTest", "download route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl attempt=${attemptIdx + 1}/2")
+                            LogRepository.i("SpeedTest", "download route=$route port=${effectivePort ?: 0} endpoint=$effectiveCandidateUrl attempt=${attemptIdx + 1}/2")
                             totalDownloaded = 0L
                             var lastHttpCode: Int? = null
                             var lastHeadersSummary = ""
                             val attemptRes = runCatchingCancellable {
                                 val reqBuilder = Request.Builder()
-                                    .url(candidateUrl)
+                                    .url(effectiveCandidateUrl)
                                     .header("User-Agent", SPEED_MOBILE_USER_AGENT)
+                                    .header("Accept", "*/*")
                                     .header(NOVA_CLIENT_HEADER, NOVA_CLIENT_VALUE)
                                 if (downloadTargetBytes > 0L) {
                                     reqBuilder.header("Range", "bytes=0-${downloadTargetBytes - 1}")
@@ -2577,40 +2617,69 @@ class DiagnosticsEngine {
                             if (attemptRes.isSuccess) {
                                 downloadHostUsed = host
                                 succeededMs = attemptRes.getOrThrow()
-                                LogRepository.i("SpeedTest", "download ok route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl ${succeededMs}ms")
+                                LogRepository.i("SpeedTest", "chosen download endpoint=$effectiveCandidateUrl route=$route port=${effectivePort ?: 0} ${succeededMs}ms")
                                 break
                             }
                             val err = attemptRes.exceptionOrNull()
                             if (err is CancellationException) throw err
-                            LogRepository.w("SpeedTest", "download failed route=$route port=${effectivePort ?: 0} endpoint=$candidateUrl exception=${err?.message}")
+                            val errMsgLower = err?.message.orEmpty().lowercase(Locale.US)
+                            val isEndpointBlocked = lastHttpCode == 403 || lastHttpCode == 404 ||
+                                lastHttpCode == 429 || err is EOFException ||
+                                errMsgLower.contains("unexpected end of stream")
+                            LogRepository.w(
+                                "SpeedTest",
+                                "download failed route=$route port=${effectivePort ?: 0} endpoint=$effectiveCandidateUrl blocked=$isEndpointBlocked exception=${err?.message}"
+                            )
                             dlFailures += SpeedEndpointAttemptFailure(
                                 host = host,
                                 httpCode = lastHttpCode,
                                 headersSummary = lastHeadersSummary,
-                                errorDetail = err?.message ?: "error"
+                                errorDetail = if (isEndpointBlocked) "endpoint blocked (${err?.message ?: "HTTP $lastHttpCode"})" else (err?.message ?: "error")
                             )
-                            if (lastHttpCode == 403 || lastHttpCode == 429) {
-                                blockedSpeedHosts.add(host)
+                            if (isEndpointBlocked) {
+                                if (lastHttpCode == 403 || lastHttpCode == 429) {
+                                    blockedSpeedHosts.add(host)
+                                }
                                 break
                             }
                         }
                         if (succeededMs != null) break
                     }
                     if (succeededMs == null) {
-                        throw IOException(
-                            formatSpeedFailureMessage(
-                                direction = "Download",
-                                viaTunnel = viaTunnel,
-                                isFa = isFa,
-                                failures = dlFailures
-                            )
+                        val errMsg = formatSpeedFailureMessage(
+                            direction = "Download",
+                            viaTunnel = viaTunnel,
+                            isFa = isFa,
+                            failures = dlFailures
                         )
+                        LogRepository.w(
+                            "SpeedTest",
+                            "result route=$route port=${effectivePort ?: 0} viaTunnel=$viaTunnel result=partial_latency_only idleMs=${idleMedianMs ?: -1} reason=download_failed"
+                        )
+                        if (idleMedianMs != null) {
+                            dlFallbackErrorMsg = errMsg
+                            onProgress(1f)
+                            return@coroutineScope -1L
+                        }
+                        throw IOException(errMsg)
                     }
                 } finally {
                     dlRunning.set(false)
                 }
                 sampler.join()
                 succeededMs!!
+            }
+            if (dlElapsedMs == -1L && idleMedianMs != null) {
+                return@runCatchingCancellable SpeedTestResult(
+                    downloadMbps = 0.0,
+                    bytesDownloaded = 0L,
+                    durationMs = 0L,
+                    baselineLatencyMs = idleMedianMs,
+                    viaTunnel = viaTunnel,
+                    errorMessage = dlFallbackErrorMsg,
+                    route = route,
+                    timestampMs = System.currentTimeMillis()
+                )
             }
             onProgress(0.55f)
 
@@ -2773,6 +2842,21 @@ class DiagnosticsEngine {
             val ulDelta = computeBufferbloatDeltaMs(idleMedianMs, ulMedian)
             val ulGrade = classifyBufferbloatGrade(ulDelta)
 
+            LogRepository.i(
+                "SpeedTest",
+                String.format(
+                    Locale.US,
+                    "result route=%s port=%d viaTunnel=%s dl=%.2fMbps ul=%.2fMbps idleMs=%s dlErr=%s",
+                    route,
+                    effectivePort ?: 0,
+                    viaTunnel,
+                    dlMbps,
+                    ulMbps,
+                    idleMedianMs?.toString() ?: "none",
+                    uploadErrorMsg ?: "none"
+                )
+            )
+
             SpeedTestResult(
                 downloadMbps = dlMbps,
                 bytesDownloaded = totalDownloaded,
@@ -2792,7 +2876,9 @@ class DiagnosticsEngine {
                 uploadBufferbloatDeltaMs = ulDelta,
                 uploadBufferbloatGrade = ulGrade,
                 viaTunnel = viaTunnel,
-                errorMessage = uploadErrorMsg
+                errorMessage = uploadErrorMsg,
+                route = route,
+                timestampMs = System.currentTimeMillis()
             )
         }
     }
@@ -2829,7 +2915,11 @@ class DiagnosticsEngine {
             } else {
                 "The test server refused this exit IP; trying another server"
             }
-            return "$direction endpoints all skipped for this session ($pathLabel) — $allBlockedHint"
+            return if (isFa) {
+                "همهٔ سرورهای ${if (direction == "Download") "دانلود" else "آپلود"} ناموفق بودند ($pathLabel) — $allBlockedHint"
+            } else {
+                "$direction endpoints all skipped for this session ($pathLabel) — $allBlockedHint"
+            }
         }
         val hadRefusal = failures.any { it.httpCode == 403 || it.httpCode == 429 }
         val hint = if (hadRefusal) {
@@ -2857,7 +2947,12 @@ class DiagnosticsEngine {
                 }
             }
         return buildString {
-            append("$direction endpoints failed ($pathLabel)")
+            if (isFa) {
+                val dirFa = if (direction == "Download") "تست دانلود" else "تست آپلود"
+                append("$dirFa ناموفق بود ($pathLabel)")
+            } else {
+                append("$direction endpoints failed ($pathLabel)")
+            }
             if (hint != null) {
                 append(" — ")
                 append(hint)
@@ -2902,7 +2997,7 @@ class DiagnosticsEngine {
         const val TUNNEL_TRAFFIC_TIMEOUT_MS = 6_000L
         const val TUNNEL_TRAFFIC_MAX_ATTEMPTS = 2
         const val DEFAULT_SPEED_PROBE_URL = "https://cp.cloudflare.com/generate_204"
-        const val DEFAULT_SPEED_DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=4000000"
+        const val DEFAULT_SPEED_DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=10000000"
         const val DEFAULT_SPEED_UPLOAD_URL = "https://speed.cloudflare.com/__up"
         const val NOVA_CLIENT_HEADER = "X-Nova-Client"
         const val NOVA_CLIENT_VALUE = "NovaVPN/1.0"
@@ -2923,9 +3018,8 @@ class DiagnosticsEngine {
 
         val SPEED_DOWNLOAD_ENDPOINTS = listOf(
             DEFAULT_SPEED_DOWNLOAD_URL,
-            "https://fsn1-speed.hetzner.com/10MB.bin",
-            "https://proof.ovh.net/files/10M.dat",
-            "https://hel1-speed.hetzner.com/10MB.bin"
+            "https://cachefly.cachefly.net/10mb.test",
+            "https://speed.hetzner.de/10MB.bin"
         )
 
         val SPEED_UPLOAD_ENDPOINTS = listOf(
@@ -3356,7 +3450,10 @@ class DiagnosticsEngine {
                 if (!report.lastClassifiedExitReason.isNullOrBlank()) {
                     appendLine("Last exit classification: ${report.lastClassifiedExitReason}")
                 }
-                if (report.recommendedMtu != null) {
+                if (report.activeMtu != null) {
+                    val reasonSuffix = report.activeMtuReason.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    appendLine("Active MTU: ${report.activeMtu}$reasonSuffix")
+                } else if (report.recommendedMtu != null) {
                     appendLine("Recommended MTU: ${report.recommendedMtu}")
                 }
                 if (report.autoHealDecisions.isNotEmpty()) {
@@ -3396,12 +3493,19 @@ class DiagnosticsEngine {
                 }
                 report.speedTestResult?.let { sp ->
                     appendLine()
-                    appendLine("--- Speed & Bufferbloat (${if (sp.viaTunnel) "via tunnel" else "direct"}) ---")
+                    val spRoute = sp.route.takeIf { it.isNotBlank() }?.let { ", route=$it" } ?: ""
+                    val spTime = if (sp.timestampMs > 0L) {
+                        ", at=${DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(sp.timestampMs))}"
+                    } else ""
+                    appendLine("--- Speed & Bufferbloat (via=${if (sp.viaTunnel) "tunnel" else "direct"}$spRoute$spTime) ---")
                     val dlHostSuffix = sp.downloadHost.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
                     appendLine(String.format(Locale.US, "Download: %.2f Mbps (%d bytes in %d ms)%s", sp.downloadMbps, sp.bytesDownloaded, sp.durationMs, dlHostSuffix))
                     if (sp.bytesUploaded > 0L) {
                         val ulHostSuffix = sp.uploadHost.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
                         appendLine(String.format(Locale.US, "Upload: %.2f Mbps (%d bytes in %d ms)%s", sp.uploadMbps, sp.bytesUploaded, sp.uploadDurationMs, ulHostSuffix))
+                    }
+                    if (!sp.errorMessage.isNullOrBlank()) {
+                        appendLine("Note: ${sp.errorMessage}")
                     }
                     if (sp.bufferbloatDeltaMs != null) {
                         appendLine(

@@ -6,7 +6,10 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
+import app.novavpn.core.tun.LearnedComboPolicy
 import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.LearnedMasqueCombo
 import app.novavpn.domain.model.VpnProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -22,13 +25,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.Closeable
+import java.io.DataInputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -37,8 +43,8 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
 import java.time.Instant
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,6 +66,12 @@ data class ConnectPlan(
     val reasonFa: String
 )
 
+data class H3PolicyDecision(
+    val blockH3: Boolean,
+    val disagreedWithHistory: Boolean,
+    val reason: String
+)
+
 @Serializable
 data class NetworkProfile(
     val operatorKey: String,
@@ -78,7 +90,15 @@ data class NetworkProfile(
     val probedMtu: Int? = null,
     val notes: List<String>,
     val probeLines: List<String> = emptyList(),
-    val cacheContextKey: String = ""
+    val cacheContextKey: String = "",
+    val h2V6Reachable: Boolean? = null,
+    val h2V6LatencyMs: Long? = null,
+    val tcpPortsOpen: List<Int> = emptyList(),
+    val dnsOverTcpReachable: Boolean? = null,
+    val dnsOverTcpLatencyMs: Long? = null,
+    val rttMedianMs: Long? = null,
+    val quicAnsweredEndpoints: List<String> = emptyList(),
+    val mobileNetworkToken: String = ""
 )
 
 /**
@@ -246,28 +266,34 @@ class NetworkProfiler(
         }
 
         val openSockets = ConcurrentHashMap.newKeySet<Closeable>()
-        val dnsLines = arrayOf("udp_dns_1.1.1.1=FAIL", "udp_dns_8.8.8.8=FAIL")
+        val dnsLines = arrayOf("udp_dns_1.1.1.1=TIMEOUT", "udp_dns_8.8.8.8=TIMEOUT")
         val dnsScore = AtomicInteger(0)
 
         val ntpLines = arrayOf(
-            "udp_ntp_time.google.com=FAIL",
-            "udp_ntp_time.windows.com=FAIL"
+            "udp_ntp_time.google.com=TIMEOUT",
+            "udp_ntp_time.windows.com=TIMEOUT"
         )
         val ntpScore = AtomicInteger(0)
 
-        val quicLines = Array(MASQUE_CANDIDATE_IPS.size) { i ->
-            "quic_${MASQUE_CANDIDATE_IPS[i]}=FAIL"
+        val quicTargets = MASQUE_CANDIDATE_IPS.flatMap { ip ->
+            QUIC_CANDIDATE_PORTS.map { port -> ip to port }
         }
+        val quicAnswered = Collections.synchronizedList(mutableListOf<String>())
         val quicAnyOk = AtomicInteger(0)
+        val quicSemaphore = Semaphore(QUIC_PROBE_MAX_CONCURRENCY)
 
         val h2Result = AtomicReference<Pair<Int, Long>?>(null)
         val dnsPoisonedRef = AtomicInteger(0)
         val poisonedDetailRef = AtomicReference<String?>(null)
         val tcp443Ok = AtomicInteger(0)
-        val tcp443Line = AtomicReference("tcp_443=FAIL")
+        val tcp443Line = AtomicReference("tcp_443=TIMEOUT")
+        val openPortsMap = ConcurrentHashMap<Int, Long>()
+        val dnsTcpResultRef = AtomicReference<Pair<Boolean, Long>?>(null)
+        val rttMedianRef = AtomicReference<Long?>(null)
         val dohOkRef = AtomicBoolean(false)
         val dotOkRef = AtomicBoolean(false)
-        val ipv6OkRef = AtomicBoolean(true)
+        val ipv6OkRef = AtomicReference<Boolean?>(null)
+        val h2V6ResultRef = AtomicReference<Pair<Boolean, Long>?>(null)
         val tcpJitterRef = AtomicReference<String?>(null)
 
         try {
@@ -303,13 +329,25 @@ class NetworkProfiler(
                         }
                     }
 
-                    val quicJobs = MASQUE_CANDIDATE_IPS.mapIndexed { idx, ip ->
-                        async {
-                            val start = System.nanoTime()
-                            val ok = probeQuicReach(ip, underlyingNetwork, openSockets)
-                            val ms = elapsedMsSinceNano(start)
-                            quicLines[idx] = if (ok) "quic_${ip}=OK ${ms}ms" else "quic_${ip}=FAIL"
-                            if (ok) quicAnyOk.incrementAndGet()
+                    val quicJob = async {
+                        withTimeoutOrNull(QUIC_PROBE_CAP_MS) {
+                            coroutineScope {
+                                quicTargets.map { (ip, port) ->
+                                    async {
+                                        quicSemaphore.withPermit {
+                                            val start = System.nanoTime()
+                                            val ok = probeQuicReach(ip, port, underlyingNetwork, openSockets)
+                                            if (ok) {
+                                                val ms = elapsedMsSinceNano(start)
+                                                val ep = "$ip:$port"
+                                                quicAnswered.add(ep)
+                                                quicAnyOk.incrementAndGet()
+                                                LogRepository.i(LOG_TAG, "quic_answered=$ep (${ms}ms)")
+                                            }
+                                        }
+                                    }
+                                }.awaitAll()
+                            }
                         }
                     }
 
@@ -330,11 +368,38 @@ class NetworkProfiler(
 
                     val tcpJob = async {
                         val start = System.nanoTime()
-                        val ok = probeTcp443(underlyingNetwork, openSockets)
+                        val ok = probeTcpPort(UDP_DNS_TARGETS, 443, PROBE_TIMEOUT_MS, underlyingNetwork, openSockets)
                         val ms = elapsedMsSinceNano(start)
                         if (ok) {
                             tcp443Ok.set(1)
+                            openPortsMap[443] = ms
                             tcp443Line.set("tcp_443=OK ${ms}ms")
+                        } else {
+                            tcp443Line.set("tcp_443=FAIL")
+                        }
+                    }
+
+                    val extraTcpJobs = EXTRA_TCP_PORTS.map { port ->
+                        async {
+                            val start = System.nanoTime()
+                            val ok = probeTcpPort(UDP_DNS_TARGETS, port, PROBE_TIMEOUT_MS, underlyingNetwork, openSockets)
+                            if (ok) {
+                                openPortsMap[port] = elapsedMsSinceNano(start)
+                            }
+                        }
+                    }
+
+                    val dnsTcpJob = async {
+                        val start = System.nanoTime()
+                        val ok = probeDnsOverTcp53(UDP_DNS_TARGETS, underlyingNetwork, openSockets)
+                        val ms = elapsedMsSinceNano(start)
+                        dnsTcpResultRef.set(ok to ms)
+                    }
+
+                    val rttJob = async {
+                        val med = probeRttMedian(underlyingNetwork, openSockets)
+                        if (med != null) {
+                            rttMedianRef.set(med)
                         }
                     }
 
@@ -346,11 +411,28 @@ class NetworkProfiler(
                         dotOkRef.set(probeDot(underlyingNetwork, openSockets))
                     }
 
-                    val ipv6Job = async {
-                        ipv6OkRef.set(probeIpv6(underlyingNetwork, openSockets))
+                    val ipv6AndH2V6Job = async {
+                        val v6Ok = probeIpv6(underlyingNetwork, openSockets)
+                        ipv6OkRef.set(v6Ok)
+                        if (v6Ok) {
+                            val t0 = System.nanoTime()
+                            val h2V6Ok = probeH2Ipv6(underlyingNetwork, openSockets)
+                            val ms = elapsedMsSinceNano(t0)
+                            h2V6ResultRef.set(h2V6Ok to ms)
+                        }
                     }
 
-                    (dnsJobs + ntpJobs + quicJobs + listOf(h2Job, hijackJob, tcpJob, dohJob, dotJob, ipv6Job)).awaitAll()
+                    (dnsJobs + ntpJobs + extraTcpJobs + listOf(
+                        quicJob,
+                        h2Job,
+                        hijackJob,
+                        tcpJob,
+                        dnsTcpJob,
+                        rttJob,
+                        dohJob,
+                        dotJob,
+                        ipv6AndH2V6Job
+                    )).awaitAll()
                 }
             }
             if (includeExtendedDiagnostics) {
@@ -372,20 +454,45 @@ class NetworkProfiler(
         }
 
         val finalUdpScore = (dnsScore.get() + ntpScore.get()).coerceIn(0, 4)
-        val finalQuic = quicAnyOk.get() > 0
+        val answeredList = synchronized(quicAnswered) { quicAnswered.distinct() }
+        val finalQuic = answeredList.isNotEmpty() || quicAnyOk.get() > 0
         val finalUdpOpen = classifyUdpOpen(finalUdpScore, finalQuic)
         val finalH2 = h2Result.get()
         val finalDnsPoisoned = dnsPoisonedRef.get() > 0
         val finalTcp443 = tcp443Ok.get() > 0
         val finalDoh = dohOkRef.get()
         val finalDot = dotOkRef.get()
-        val finalIpv6Working = ipv6OkRef.get()
+        val finalIpv6Working = ipv6OkRef.get() ?: false
+        val finalH2V6 = h2V6ResultRef.get()
+        val finalOpenPorts = openPortsMap.keys.sorted()
+        val finalDnsTcp = dnsTcpResultRef.get()
+        val finalRttMedian = rttMedianRef.get()
         val finalTcpJitter = tcpJitterRef.get()
 
         val h2Line = if (finalH2 != null) {
             "h2_best=${finalH2.first} ${finalH2.second}ms"
         } else {
             "h2_best=FAIL"
+        }
+        val quicSummaryLines = if (answeredList.isNotEmpty()) {
+            answeredList.map { ep -> "quic_$ep=OK" }
+        } else {
+            listOf("quic_ports(${QUIC_CANDIDATE_PORTS.joinToString(",")})=FAIL")
+        }
+        val h2V6Line = when {
+            ipv6OkRef.get() == false -> "h2_v6=SKIP(ipv6_down)"
+            finalH2V6 == null -> "h2_v6=TIMEOUT"
+            finalH2V6.first -> "h2_v6=OK ${finalH2V6.second}ms"
+            else -> "h2_v6=FAIL"
+        }
+        val dnsTcpLine = when {
+            finalDnsTcp == null -> "dns_tcp_53=TIMEOUT"
+            finalDnsTcp.first -> "dns_tcp_53=OK ${finalDnsTcp.second}ms"
+            else -> "dns_tcp_53=FAIL"
+        }
+        val extraTcpLines = EXTRA_TCP_PORTS.map { port ->
+            val lat = openPortsMap[port]
+            if (lat != null) "tcp_${port}=OK ${lat}ms" else "tcp_${port}=FAIL"
         }
         val dnsHijackLine = buildString {
             append("dns_poisoned=").append(finalDnsPoisoned)
@@ -396,10 +503,14 @@ class NetworkProfiler(
         val allProbeLines = buildList {
             addAll(dnsLines)
             addAll(ntpLines)
-            addAll(quicLines)
+            addAll(quicSummaryLines)
             add(h2Line)
+            add(h2V6Line)
             add(dnsHijackLine)
             add(tcp443Line.get())
+            addAll(extraTcpLines)
+            add(dnsTcpLine)
+            if (finalRttMedian != null) add("rtt_median=${finalRttMedian}ms")
             add("doh_reachable=$finalDoh")
             add("dot_reachable=$finalDot")
             add("ipv6_working=$finalIpv6Working")
@@ -410,12 +521,15 @@ class NetworkProfiler(
 
         val notes = buildList {
             if (!finalUdpOpen && !finalQuic) add("udp_blocked")
+            else if (finalUdpScore == 0 && finalQuic) add("udp_partial_quic_ok")
             else if (finalUdpScore <= 1 && !finalQuic) add("udp_degraded_no_quic")
             if (finalH2 != null) add("h2_port_${finalH2.first}")
+            if (finalH2V6?.first == true) add("h2_v6_ok")
             if (finalDnsPoisoned) {
                 add("DNS سیستم آلوده است (${poisonedDetailRef.get() ?: "private/hijacked"})")
             }
             if (!finalTcp443) add("tcp_443_blocked")
+            if (finalDnsTcp?.first == true) add("dns_tcp_53_ok")
             if (!finalDoh) add("doh_blocked")
             if (!finalIpv6Working && finalTcp443) add("ipv6_unreachable")
             if (finalTcpJitter?.contains("THROTTLE", ignoreCase = true) == true) add("tcp_throttle")
@@ -437,7 +551,15 @@ class NetworkProfiler(
             ipv6Working = finalIpv6Working,
             probedMtu = null,
             notes = notes,
-            probeLines = allProbeLines
+            probeLines = allProbeLines,
+            h2V6Reachable = finalH2V6?.first,
+            h2V6LatencyMs = finalH2V6?.second,
+            tcpPortsOpen = finalOpenPorts,
+            dnsOverTcpReachable = finalDnsTcp?.first,
+            dnsOverTcpLatencyMs = finalDnsTcp?.second,
+            rttMedianMs = finalRttMedian,
+            quicAnsweredEndpoints = answeredList,
+            mobileNetworkToken = context?.let { readMobileNetworkToken(it) }.orEmpty()
         )
 
         allProbeLines.forEach { line ->
@@ -451,26 +573,144 @@ class NetworkProfiler(
         val h2Summary = if (finalH2 != null) "${finalH2.first}@${finalH2.second}ms" else "none"
         LogRepository.i(
             LOG_TAG,
-            "profile($operatorKey): udp=$finalUdpScore/4 quic=$finalQuic h2=$h2Summary dnsPoisoned=$finalDnsPoisoned tcp443=$finalTcp443 -> plan=$planTag"
+            "profile($operatorKey): udp=$finalUdpScore/4 quic=$finalQuic answered=${answeredList.size} h2=$h2Summary h2_v6=${finalH2V6?.first} dnsTcp53=${finalDnsTcp?.first} rttMed=${finalRttMedian}ms dnsPoisoned=$finalDnsPoisoned tcp443=$finalTcp443 -> plan=$planTag"
         )
         return profile
     }
 
-    private fun probeIpv6(network: Network?, registry: MutableSet<Closeable>): Boolean {
-        var sock: Socket? = null
+    private suspend fun probeIpv6(network: Network?, registry: MutableSet<Closeable>): Boolean = coroutineScope {
+        val winner = CompletableDeferred<Boolean>()
+        val jobs = IPV6_CONNECTIVITY_TARGETS.map { ip ->
+            launch {
+                var sock: Socket? = null
+                try {
+                    sock = createBoundTcpSocket(network, registry)
+                    sock.soTimeout = IPV6_PROBE_TIMEOUT_MS
+                    sock.connect(InetSocketAddress(ip, 443), IPV6_PROBE_TIMEOUT_MS)
+                    winner.complete(true)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                } finally {
+                    sock?.let {
+                        registry.remove(it)
+                        runCatching { it.close() }
+                    }
+                }
+            }
+        }
+        val watcher = launch {
+            jobs.forEach { it.join() }
+            if (!winner.isCompleted) winner.complete(false)
+        }
+        val ok = try {
+            withTimeoutOrNull(IPV6_PROBE_TIMEOUT_MS.toLong()) { winner.await() } ?: false
+        } finally {
+            watcher.cancel()
+            jobs.forEach { it.cancel() }
+        }
+        ok
+    }
+
+    private fun probeH2Ipv6(network: Network?, registry: MutableSet<Closeable>): Boolean {
+        var raw: Socket? = null
+        var ssl: SSLSocket? = null
         return try {
-            sock = createBoundTcpSocket(network, registry)
-            sock.soTimeout = 1_500
-            sock.connect(InetSocketAddress("2606:4700:4700::1111", 443), 1_500)
+            raw = createBoundTcpSocket(network, registry)
+            raw.soTimeout = IPV6_PROBE_TIMEOUT_MS
+            raw.connect(InetSocketAddress(H2_V6_TARGET_IP, 443), IPV6_PROBE_TIMEOUT_MS)
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val wrapped = factory.createSocket(raw, H2_V6_SNI, 443, true) as SSLSocket
+            ssl = wrapped
+            registry.add(wrapped)
+            wrapped.soTimeout = IPV6_PROBE_TIMEOUT_MS
+            val params = wrapped.sslParameters
+            params.serverNames = listOf(SNIHostName(H2_V6_SNI))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                params.applicationProtocols = arrayOf("h2", "http/1.1")
+            }
+            wrapped.sslParameters = params
+            wrapped.startHandshake()
             true
         } catch (_: Throwable) {
             false
         } finally {
-            sock?.let {
+            ssl?.let {
+                registry.remove(it)
+                runCatching { it.close() }
+            }
+            raw?.let {
                 registry.remove(it)
                 runCatching { it.close() }
             }
         }
+    }
+
+    private fun probeDnsOverTcp53(
+        dnsServerIps: List<String>,
+        network: Network?,
+        registry: MutableSet<Closeable>
+    ): Boolean {
+        val txId = rng.nextInt(0x10000)
+        val framedQuery = buildTcpDnsQueryFrame("example.com", txId)
+        for (ip in dnsServerIps) {
+            var sock: Socket? = null
+            try {
+                sock = createBoundTcpSocket(network, registry)
+                sock.soTimeout = PROBE_TIMEOUT_MS
+                sock.connect(InetSocketAddress(ip, 53), PROBE_TIMEOUT_MS)
+                val out = sock.getOutputStream()
+                out.write(framedQuery)
+                out.flush()
+                val dis = DataInputStream(sock.getInputStream())
+                val len = dis.readUnsignedShort()
+                if (len in 12..4096) {
+                    val reply = ByteArray(len)
+                    dis.readFully(reply)
+                    if (isValidDnsReply(reply, len, txId)) {
+                        return true
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            } finally {
+                sock?.let {
+                    registry.remove(it)
+                    runCatching { it.close() }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun probeRttMedian(
+        network: Network?,
+        registry: MutableSet<Closeable>
+    ): Long? {
+        val targetIp = UDP_DNS_TARGETS.firstOrNull() ?: return null
+        val samples = mutableListOf<Long>()
+        repeat(3) {
+            val t0 = System.nanoTime()
+            var sock: Socket? = null
+            val ok = try {
+                sock = createBoundTcpSocket(network, registry)
+                sock.soTimeout = 1_200
+                sock.connect(InetSocketAddress(targetIp, 443), 1_200)
+                true
+            } catch (_: Throwable) {
+                false
+            } finally {
+                sock?.let {
+                    registry.remove(it)
+                    runCatching { it.close() }
+                }
+            }
+            if (ok) {
+                samples.add(elapsedMsSinceNano(t0))
+            }
+        }
+        return computeMedianMs(samples)
     }
 
     private fun probeTcpJitter(
@@ -691,6 +931,7 @@ class NetworkProfiler(
 
     private fun probeQuicReach(
         gatewayIp: String,
+        port: Int,
         network: Network?,
         registry: MutableSet<Closeable>
     ): Boolean {
@@ -700,7 +941,7 @@ class NetworkProfiler(
         return try {
             ds = createBoundUdpSocket(network, PROBE_TIMEOUT_MS, registry)
             val addr = InetAddress.getByName(gatewayIp)
-            ds.send(DatagramPacket(pkt, pkt.size, addr, 443))
+            ds.send(DatagramPacket(pkt, pkt.size, addr, port))
             val rxBuf = ByteArray(1500)
             val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
             ds.receive(rxPacket)
@@ -811,23 +1052,25 @@ class NetworkProfiler(
         checks.awaitAll().firstOrNull { !it.isNullOrBlank() }
     }
 
-    private suspend fun probeTcp443(
+    private suspend fun probeTcpPort(
+        ips: List<String>,
+        port: Int,
+        timeoutMs: Int,
         network: Network?,
         registry: MutableSet<Closeable>
     ): Boolean = coroutineScope {
         val winner = CompletableDeferred<Boolean>()
-        val jobs = UDP_DNS_TARGETS.map { ip ->
+        val jobs = ips.map { ip ->
             launch {
                 var sock: Socket? = null
                 try {
                     sock = createBoundTcpSocket(network, registry)
-                    sock.soTimeout = PROBE_TIMEOUT_MS
-                    sock.connect(InetSocketAddress(ip, 443), PROBE_TIMEOUT_MS)
+                    sock.soTimeout = timeoutMs
+                    sock.connect(InetSocketAddress(ip, port), timeoutMs)
                     winner.complete(true)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
-                    // Ignore failure of single IP
                 } finally {
                     sock?.let {
                         registry.remove(it)
@@ -841,7 +1084,7 @@ class NetworkProfiler(
             if (!winner.isCompleted) winner.complete(false)
         }
         val ok = try {
-            withTimeoutOrNull(PROBE_TIMEOUT_MS.toLong()) { winner.await() } ?: false
+            withTimeoutOrNull(timeoutMs.toLong()) { winner.await() } ?: false
         } finally {
             watcher.cancel()
             jobs.forEach { it.cancel() }
@@ -854,6 +1097,9 @@ class NetworkProfiler(
         const val CACHE_TTL_MS = 10L * 60L * 1000L // 10 minutes
         const val TOTAL_CAP_MS = 5_000L
         const val PROBE_TIMEOUT_MS = 1_500
+        const val QUIC_PROBE_CAP_MS = 1_500L
+        const val QUIC_PROBE_MAX_CONCURRENCY = 24
+        const val IPV6_PROBE_TIMEOUT_MS = 2_000
         const val H2_RACE_TIMEOUT_MS = 3_000
         private const val PREFS_NAME = "nova_network_profiler"
         private const val PREF_KEY_PREFIX = "profile_"
@@ -868,6 +1114,13 @@ class NetworkProfiler(
             "2606:4700:103::1",
             "2606:4700:103::2"
         )
+        val IPV6_CONNECTIVITY_TARGETS: List<String> = listOf(
+            "2606:4700:4700::1111",
+            "2606:4700:103::1"
+        )
+        const val H2_V6_TARGET_IP = "2606:4700:103::1"
+        const val H2_V6_SNI = "www.chess.com"
+        val EXTRA_TCP_PORTS: List<Int> = listOf(80, 8080, 8443)
         val QUIC_CANDIDATE_PORTS: List<Int> = listOf(443, 4500, 4443, 8443, 500, 1701, 8095)
         val H2_CANDIDATE_PORTS: List<Int> = listOf(443, 4500)
         val UDP_DNS_TARGETS: List<String> = listOf("1.1.1.1", "8.8.8.8")
@@ -888,12 +1141,42 @@ class NetworkProfiler(
         private fun normalizeOperatorKey(key: String): String =
             key.trim().lowercase(Locale.US)
 
-        private fun buildCacheContextKey(context: Context, operatorKey: String): String {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
+        fun readActiveDataSimSubId(context: Context): Int? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
+            val subId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+                .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+            return subId.takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+        }
+
+        fun readMobileNetworkToken(context: Context): String {
+            val tm = runCatching { context.applicationContext.getSystemService(TelephonyManager::class.java) }.getOrNull()
+                ?: return ""
+            val subId = readActiveDataSimSubId(context)
+            val scopedTm = if (subId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching { tm.createForSubscriptionId(subId) }.getOrDefault(tm)
+            } else {
+                tm
+            }
+            val op = runCatching {
+                scopedTm.networkOperator?.trim()?.takeIf { it.isNotBlank() }
+                    ?: scopedTm.simOperator?.trim()?.takeIf { it.isNotBlank() }
+            }.getOrNull().orEmpty()
+            val netType = try {
+                @Suppress("MissingPermission")
+                scopedTm.dataNetworkType
+            } catch (_: Throwable) {
+                TelephonyManager.NETWORK_TYPE_UNKNOWN
+            }
+            return "$op#$netType"
+        }
+
+        fun readActiveTransportLabel(context: Context): String {
+            val cm = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
+                ?: return "offline"
             val network = ConnectivityHelper.underlyingNetwork(cm)
-            val capabilities = network?.let { runCatching { cm?.getNetworkCapabilities(it) }.getOrNull() }
+            val capabilities = network?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
                 ?: ConnectivityHelper.underlyingNetworkCapabilities(cm)
-            val transport = capabilities?.let { caps ->
+            return capabilities?.let { caps ->
                 listOf(
                     NetworkCapabilities.TRANSPORT_CELLULAR to "cellular",
                     NetworkCapabilities.TRANSPORT_WIFI to "wifi",
@@ -902,14 +1185,31 @@ class NetworkProfiler(
                     .joinToString("+") { it.second }
                     .ifBlank { "other" }
             } ?: "offline"
-            val subId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
-                    .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
-            } else {
-                SubscriptionManager.INVALID_SUBSCRIPTION_ID
-            }
+        }
+
+        internal fun buildCacheContextKey(
+            operatorKey: String,
+            networkHandle: Long,
+            transport: String,
+            subId: Int?,
+            mobileNetwork: String
+        ): String =
+            "${normalizeOperatorKey(operatorKey)}|handle=$networkHandle|transport=$transport|subId=${subId ?: -1}|mobile=${mobileNetwork.trim()}"
+
+        private fun buildCacheContextKey(context: Context, operatorKey: String): String {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val network = ConnectivityHelper.underlyingNetwork(cm)
+            val transport = readActiveTransportLabel(context)
+            val subId = readActiveDataSimSubId(context)
+            val mobileNetwork = readMobileNetworkToken(context)
             val networkHandle = network?.let { runCatching { it.networkHandle }.getOrNull() } ?: -1L
-            return "${normalizeOperatorKey(operatorKey)}|handle=$networkHandle|transport=$transport|subId=$subId"
+            return buildCacheContextKey(
+                operatorKey = operatorKey,
+                networkHandle = networkHandle,
+                transport = transport,
+                subId = subId,
+                mobileNetwork = mobileNetwork
+            )
         }
 
         private fun prefKey(normKey: String): String = "$PREF_KEY_PREFIX$normKey"
@@ -926,8 +1226,84 @@ class NetworkProfiler(
         fun classifyUdpOpen(udpScore: Int, quicReachable: Boolean): Boolean =
             udpScore >= 1 || quicReachable
 
-        fun isH3NotViable(udpScore: Int, quicReachable: Boolean): Boolean {
+        fun isH3NotViable(@Suppress("UNUSED_PARAMETER") udpScore: Int, quicReachable: Boolean): Boolean {
             return !quicReachable
+        }
+
+        fun resolveH3Policy(
+            profile: NetworkProfile?,
+            learnedCombo: LearnedMasqueCombo?,
+            operatorKey: String,
+            simSubId: Int?,
+            transport: String,
+            nowMs: Long,
+            isManualChoice: Boolean = false,
+            currentHardFailure: Boolean = false,
+            verifyTrafficFailed: Boolean = false
+        ): H3PolicyDecision {
+            if (isManualChoice) {
+                return H3PolicyDecision(
+                    blockH3 = false,
+                    disagreedWithHistory = false,
+                    reason = "manual_choice"
+                )
+            }
+            if (currentHardFailure || verifyTrafficFailed) {
+                return H3PolicyDecision(
+                    blockH3 = true,
+                    disagreedWithHistory = false,
+                    reason = if (verifyTrafficFailed) "verify_tunnel_traffic_failed" else "current_hard_failure"
+                )
+            }
+            if (LearnedComboPolicy.isH3Blocked(learnedCombo, nowMs)) {
+                return H3PolicyDecision(
+                    blockH3 = true,
+                    disagreedWithHistory = false,
+                    reason = "recent_h3_hard_block"
+                )
+            }
+            if (profile != null && isH3NotViable(profile.udpScore, profile.quicReachable)) {
+                val hasFreshH3 = LearnedComboPolicy.hasFreshH3Success(
+                    combo = learnedCombo,
+                    networkOperatorKey = operatorKey,
+                    simSubId = simSubId,
+                    transport = transport,
+                    nowMs = nowMs
+                )
+                return if (hasFreshH3) {
+                    H3PolicyDecision(
+                        blockH3 = false,
+                        disagreedWithHistory = true,
+                        reason = "profile disagrees with history"
+                    )
+                } else {
+                    H3PolicyDecision(
+                        blockH3 = true,
+                        disagreedWithHistory = false,
+                        reason = "quic_unreachable"
+                    )
+                }
+            }
+            return H3PolicyDecision(
+                blockH3 = false,
+                disagreedWithHistory = false,
+                reason = "quic_viable"
+            )
+        }
+
+        fun computeMedianMs(samples: List<Long>): Long? {
+            if (samples.isEmpty()) return null
+            val sorted = samples.sorted()
+            return sorted[sorted.size / 2]
+        }
+
+        fun buildTcpDnsQueryFrame(domain: String, txId: Int): ByteArray {
+            val payload = buildDnsAQuery(domain, txId)
+            val framed = ByteArray(2 + payload.size)
+            framed[0] = ((payload.size ushr 8) and 0xFF).toByte()
+            framed[1] = (payload.size and 0xFF).toByte()
+            System.arraycopy(payload, 0, framed, 2, payload.size)
+            return framed
         }
 
         fun recommendPlan(p: NetworkProfile, hasCountry: Boolean): ConnectPlan {

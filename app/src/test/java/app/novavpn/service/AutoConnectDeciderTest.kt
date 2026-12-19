@@ -16,7 +16,6 @@ class AutoConnectDeciderTest {
             trigger = AutoConnectTrigger.BOOT,
             settings = settings,
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.NotOnWifi,
             userStoppedAtMs = 0L,
             nowMs = 1000L,
             hasVpnPermission = true,
@@ -28,14 +27,14 @@ class AutoConnectDeciderTest {
 
     @Test
     fun `suppresses auto-connect during 10-minute user stopped cooldown`() {
-        val settings = AutoConnectSettings(onUntrustedWifi = true, trustedWifiSsids = listOf("Home"))
+        val settings = AutoConnectSettings(onWifi = true)
         val now = 500_000L
         val userStoppedAt = 100_000L // 400 seconds ago (< 10 min)
         val decision = AutoConnectDecider.evaluate(
             trigger = AutoConnectTrigger.NETWORK_CHANGE,
             settings = settings,
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.Known("PublicGuest"),
+            hasValidatedWifi = true,
             userStoppedAtMs = userStoppedAt,
             nowMs = now,
             hasVpnPermission = true,
@@ -46,38 +45,69 @@ class AutoConnectDeciderTest {
     }
 
     @Test
-    fun `does not treat unknown or blank SSID as untrusted`() {
-        val settings = AutoConnectSettings(onUntrustedWifi = true, trustedWifiSsids = listOf("Home"))
-        val decision = AutoConnectDecider.evaluate(
+    fun `connects on validated Wi-Fi without needing SSID or location permission`() {
+        val settings = AutoConnectSettings(onWifi = true)
+        val notOnWifi = AutoConnectDecider.evaluate(
             trigger = AutoConnectTrigger.NETWORK_CHANGE,
             settings = settings,
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.Unknown("unknown_ssid"),
+            hasValidatedWifi = false,
+            hasValidatedCellular = true,
             userStoppedAtMs = 0L,
             nowMs = 1000L,
             hasVpnPermission = true,
             isProxyOnly = false
         )
-        assertFalse(decision.shouldConnect)
-        assertEquals(AutoConnectSkipReason.WIFI_SSID_UNKNOWN, decision.skipReason)
+        assertFalse(notOnWifi.shouldConnect)
+        assertEquals(AutoConnectSkipReason.NOT_ON_WIFI, notOnWifi.skipReason)
+
+        val onWifi = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.NETWORK_CHANGE,
+            settings = settings,
+            vpnState = VpnState.DISCONNECTED,
+            hasValidatedWifi = true,
+            hasValidatedCellular = false,
+            userStoppedAtMs = 0L,
+            nowMs = 1000L,
+            hasVpnPermission = true,
+            isProxyOnly = false
+        )
+        assertTrue(onWifi.shouldConnect)
+        assertEquals("wifi", onWifi.matchedRule)
+        assertTrue(AutoConnectDecider.toPersianSummary(onWifi).contains("Wi‑Fi"))
     }
 
     @Test
-    fun `connects on untrusted Wi-Fi when SSID is known and not in trusted list`() {
-        val settings = AutoConnectSettings(onUntrustedWifi = true, trustedWifiSsids = listOf("Home"))
-        val decision = AutoConnectDecider.evaluate(
+    fun `connects on validated cellular when onCellular is enabled`() {
+        val settings = AutoConnectSettings(onCellular = true)
+        val notOnCellular = AutoConnectDecider.evaluate(
             trigger = AutoConnectTrigger.NETWORK_CHANGE,
             settings = settings,
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.Known("PublicGuest"),
+            hasValidatedWifi = true,
+            hasValidatedCellular = false,
             userStoppedAtMs = 0L,
             nowMs = 1000L,
             hasVpnPermission = true,
             isProxyOnly = false
         )
-        assertTrue(decision.shouldConnect)
-        assertEquals("untrusted_wifi", decision.matchedRule)
-        assertEquals("PublicGuest", decision.reasonDetail)
+        assertFalse(notOnCellular.shouldConnect)
+        assertEquals(AutoConnectSkipReason.NOT_ON_CELLULAR, notOnCellular.skipReason)
+
+        val onCellular = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.NETWORK_CHANGE,
+            settings = settings,
+            vpnState = VpnState.DISCONNECTED,
+            hasValidatedWifi = false,
+            hasValidatedCellular = true,
+            userStoppedAtMs = 0L,
+            nowMs = 1000L,
+            hasVpnPermission = true,
+            isProxyOnly = false
+        )
+        assertTrue(onCellular.shouldConnect)
+        assertEquals("cellular", onCellular.matchedRule)
+        assertTrue(AutoConnectDecider.toPersianSummary(onCellular).contains("داده همراه"))
     }
 
     @Test
@@ -87,7 +117,8 @@ class AutoConnectDeciderTest {
             trigger = AutoConnectTrigger.NETWORK_CHANGE,
             settings = settings,
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.NotOnWifi,
+            hasValidatedWifi = false,
+            hasValidatedCellular = false,
             userStoppedAtMs = 0L,
             nowMs = 1000L,
             hasVpnPermission = true,
@@ -96,7 +127,7 @@ class AutoConnectDeciderTest {
         )
         assertTrue(decision.shouldConnect)
         assertEquals("any_network", decision.matchedRule)
-        assertTrue(AutoConnectDecider.toPersianSummary(decision).contains("هر شبکه معتبر"))
+        assertTrue(AutoConnectDecider.toPersianSummary(decision).contains("هر شبکه"))
     }
 
     @Test
@@ -106,7 +137,8 @@ class AutoConnectDeciderTest {
             trigger = AutoConnectTrigger.NETWORK_CHANGE,
             settings = settings,
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.NotOnWifi,
+            hasValidatedWifi = false,
+            hasValidatedCellular = false,
             userStoppedAtMs = 0L,
             nowMs = 1000L,
             hasVpnPermission = true,
@@ -120,7 +152,7 @@ class AutoConnectDeciderTest {
             trigger = AutoConnectTrigger.NETWORK_CHANGE,
             settings = settings,
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.NotOnWifi,
+            hasValidatedWifi = true,
             userStoppedAtMs = 100_000L,
             nowMs = 200_000L,
             hasVpnPermission = true,
@@ -132,12 +164,11 @@ class AutoConnectDeciderTest {
     }
 
     @Test
-    fun `MANUAL_CHECK reports rule disabled, usage access missing, or active match accurately`() {
+    fun `MANUAL_CHECK reports rule disabled, NO_APPS, USAGE_ACCESS_MISSING accurately`() {
         val disabledDecision = AutoConnectDecider.evaluate(
             trigger = AutoConnectTrigger.MANUAL_CHECK,
             settings = AutoConnectSettings(),
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.NotOnWifi,
             userStoppedAtMs = 0L,
             nowMs = 1000L,
             hasVpnPermission = true,
@@ -146,11 +177,24 @@ class AutoConnectDeciderTest {
         assertFalse(disabledDecision.shouldConnect)
         assertEquals(AutoConnectSkipReason.RULE_DISABLED, disabledDecision.skipReason)
 
+        val noAppsDecision = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.MANUAL_CHECK,
+            settings = AutoConnectSettings(onAppLaunchEnabled = true, triggerPackages = emptyList()),
+            vpnState = VpnState.DISCONNECTED,
+            userStoppedAtMs = 0L,
+            nowMs = 1000L,
+            hasVpnPermission = true,
+            isProxyOnly = false,
+            hasUsageAccess = true
+        )
+        assertFalse(noAppsDecision.shouldConnect)
+        assertEquals(AutoConnectSkipReason.NO_APPS, noAppsDecision.skipReason)
+        assertTrue(AutoConnectDecider.toPersianSummary(noAppsDecision).contains("برنامه‌ای"))
+
         val usageMissingDecision = AutoConnectDecider.evaluate(
             trigger = AutoConnectTrigger.MANUAL_CHECK,
             settings = AutoConnectSettings(onAppLaunchEnabled = true, triggerPackages = listOf("org.telegram.messenger")),
             vpnState = VpnState.DISCONNECTED,
-            wifiStatus = WifiSsidStatus.NotOnWifi,
             userStoppedAtMs = 0L,
             nowMs = 1000L,
             hasVpnPermission = true,

@@ -418,10 +418,10 @@ class GeoRuleCompilationTest {
                 logSink = sink
             )
         }
-        val firstPassWarnings = logs.count { (warn, _, msg) ->
-            warn && msg.contains("geosite:category-ads-all not found in imported geo files; available: none")
+        val firstPassInfos = logs.count { (warn, _, msg) ->
+            !warn && msg.contains("geosite:category-ads-all")
         }
-        assertEquals(1, firstPassWarnings)
+        assertEquals(1, firstPassInfos)
 
         // When imported files change, gate resets and logs once for the new signature
         val file2 = File(tempFolder.root, "other_only.dat").apply {

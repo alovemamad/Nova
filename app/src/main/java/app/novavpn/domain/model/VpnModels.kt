@@ -238,7 +238,8 @@ enum class SuggestedFixAction {
     APPLY_SAFE_FIX,
     SWITCH_TO_HEV_TUN,
     RESET_PORTS,
-    FRESH_SCAN
+    FRESH_SCAN,
+    TRY_SMART_AUTO
 }
 
 @Serializable
@@ -264,7 +265,11 @@ data class LearnedMasqueCombo(
     val unstableComboStats: Map<String, UnstableComboEntry> = emptyMap(),
     val usesPsiphon: Boolean = false,
     val h3BlockedUntilMs: Long = 0L,
-    val handshakeViaBlockedUntilMs: Long = 0L
+    val handshakeViaBlockedUntilMs: Long = 0L,
+    val lastH3SuccessAtMs: Long = 0L,
+    val lastH3SimSubId: Int? = null,
+    val lastH3Transport: String = "",
+    val lastH3NetworkOperatorKey: String = ""
 )
 
 @Serializable
@@ -323,6 +328,7 @@ data class VpnProfile(
         const val BASE_MASQUE_SNI = "base"
         const val LEGACY_DEFAULT_SNI = "www.cloudflare.com"
         const val ALT_MASQUE_SNI = "consumer-masque.cloudflareclient.com"
+        // unverified community reports, Dec 2026
         val DIAGNOSTIC_SNI_CANDIDATES = listOf(
             "chatgpt.com",
             "www.cloudflare.com",
@@ -364,6 +370,8 @@ data class VpnProfile(
 @Serializable
 data class AutoConnectSettings(
     val startOnBoot: Boolean = false,
+    val onCellular: Boolean = false,
+    val onWifi: Boolean = false,
     val onUntrustedWifi: Boolean = false,
     val trustedWifiSsids: List<String> = emptyList(),
     val onAppLaunchEnabled: Boolean = false,
@@ -437,6 +445,8 @@ data class AppSettings(
     val manualOperatorOverride: OperatorId = OperatorId.AUTO,
     val tourCompleted: Boolean = false,
     val xiaomiBatteryConfirmed: Boolean = false,
+    val firstRunPermissionsSheetDone: Boolean = false,
+    val notificationDenialCount: Int = 0,
     val advancedMode: Boolean = false
 ) {
     companion object {
@@ -513,7 +523,9 @@ data class VpnRuntimeStatus(
     val deadTunnelRepairing: Boolean = false,
     val unstableRouteNotice: String? = null,
     val unstableRouteNetworkOpKey: String? = null,
-    val canRetryPreferredRoute: Boolean = false
+    val canRetryPreferredRoute: Boolean = false,
+    val activeMasqueOverH2: Boolean? = null,
+    val autoSwitchedCarrier: Boolean = false
 )
 
 @Serializable
@@ -639,7 +651,9 @@ data class SpeedTestResult(
     val viaTunnel: Boolean = false,
     val errorMessage: String? = null,
     val downloadHost: String = "",
-    val uploadHost: String = ""
+    val uploadHost: String = "",
+    val route: String = "",
+    val timestampMs: Long = 0L
 )
 
 data class DiagnosticReport(
@@ -661,6 +675,8 @@ data class DiagnosticReport(
     val speedTestResult: SpeedTestResult? = null,
     val speedTestRunning: Boolean = false,
     val speedTestProgress: Float = 0f,
+    val activeMtu: Int? = null,
+    val activeMtuReason: String = "",
     val speedTestError: String? = null,
     val hasFailedChecks: Boolean = false,
     val cancelled: Boolean = false,

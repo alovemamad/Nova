@@ -1,0 +1,76 @@
+NOVA VPN - DELTA PROMPT (Google AI Studio). Kotlin/Compose, package app.novavpn, repo root, main @ v2.0.31.
+This is the ONLY prompt to follow. It replaces every earlier Nova prompt (T2-T5, P0-P9). Do not redo anything marked ALREADY DONE.
+
+=== HOW TO WORK ===
+1. Go in order D1..D9, ONE continuous run. For each item: grep -n first, read only the matching lines. If already satisfied print "Dn DONE" and skip.
+2. Output ONLY changed code: path + function + full new body. Max 2 lines of explanation per item. Never print unchanged files.
+3. If output is about to run out print "STOPPED AT Dn - reply 'continue'" at a safe point.
+4. No builds/tests per item. Write unit tests as you go (fake probes, no live network). One final summary table: item | implemented/skipped | files | tests | adapted sources. Real-SIM testing is mine; do not claim device verification.
+
+=== HARD RULES ===
+- NEVER edit: .github/workflows/*, any Gradle file, version.properties, SING_BOX_REF/aether/fxcore versions, update-check/release logic.
+- No new files in repo root, nothing in public/assets/aistudio/. Do not touch glass styling; reuse Glass* components / LocalGlassLook.
+- grep a name before creating any top-level declaration (duplicates broke CI before).
+- New strings in BOTH values/strings.xml and values-fa/strings.xml (Persian, English technical terms). Keep "unofficial / not affiliated with Mozilla" wording.
+- Existing profiles/settings must migrate without loss. Every retry/probe/timeout bounded + cancellable. User cancel = neutral, never a failure or learned negative.
+- Fallbacks only change temporary attempt state; never overwrite saved profiles, manual settings, country or user SNI.
+- Never two TUN owners. Probes must go through the FINAL outbound SOCKS the TUN dials (app itself is excluded from TUN).
+- You MAY port code from clubapp8/8vpn, clubapp8/aether (AGPL-3.0), armanlife/arman-vpn-client, mirarr-app/network-checker (GPL-3.0; Dart->Kotlin). Add above ported code: // Adapted from <owner/repo> (<license>), <path>. Never write license text.
+
+=== ALREADY DONE (verified on main, do NOT redo) ===
+verifyTunnelTraffic (real traffic check); applySafeFix removed; AutoConnectAppPicker is wired into the auto-connect dialog (icon/name list); "AutoConnect settings saved" log; "registered cellular" log; PERIODIC trigger; ACTION_USAGE_ACCESS_SETTINGS exists; SpeedTest log tag; grok.com in catalog; QUIC candidates 162.159.198.x / 2606:4700:103 exist; "حالت پیشرفته" switch exists. For these only fix gaps you actually find.
+
+=== TASKS (all still missing on main) ===
+
+D1 PERMISSIONS FIRST RUN (highest priority)
+POST_NOTIFICATIONS is never requested on fresh install; OnboardingScreen has no caller (reuse pieces, don't rewrite).
+- Pure function decideFirstRunSteps(sdk, notifGranted, vpnGranted, batteryExempt, firstRunDone) -> list of steps + unit tests.
+- One-time Persian glass sheet (DataStore flag), non-blocking, "بعداً" always, check marks: (1) اعلان‌ها (Android 13+, "برای نمایش وضعیت اتصال"); (2) مجوز VPN via VpnService.prepare on tap (still also at first connect); (3) بهینه‌سازی باتری optional via BatteryOptimizationPlanner; on Xiaomi/HyperOS/Samsung/Huawei show the existing autostart guidance line. NEVER ask location. Usage Access NOT here.
+- Settings > "مجوزها": rows notifications/VPN/battery/usage access (only if app-launch rule on), live status + fix button, re-check on ON_RESUME. Xiaomi/HyperOS: "تأیید شده توسط شما" distinct from "تأیید شده توسط سیستم".
+- Notifications denied: app keeps working, small Home hint, nag max once per app start; denied twice -> button to Settings.ACTION_APP_NOTIFICATION_SETTINGS.
+
+D2 AUTO-CONNECT (rules still not working for user)
+- Remove ACCESS_FINE_LOCATION from AndroidManifest.xml and every request/rationale (ConnectivityHelper.kt ~166 reads it). Never read WifiInfo.ssid.
+- Replace onUntrustedWifi/trustedWifiSsids (VpnModels.kt ~367, AutoConnectDecider ~161-224, AutoConnectCoordinator ~181) with 3 switches needing no permission: onCellular "روی داده همراه", onWifi "روی Wi-Fi", onAnyNetwork "روی هر شبکه" via NetworkCapabilities.TRANSPORT_* (separate cellular + wifi callbacks, NOT_VPN, VALIDATED). Migrate onUntrustedWifi=true -> onWifi=true; keep trustedWifiSsids field in store but ignored. Update AutoConnectDecider + tests.
+- App-launch rule: switch cannot turn ON with 0 apps (hint "اول برنامه‌ها را انتخاب کنید"); PACKAGE_USAGE_STATS missing -> card "دسترسی «استفاده از برنامه‌ها» لازم است" + button, re-check ON_RESUME, then start watcher and log "App-Launch watcher started (N apps)".
+- Settings summary shows app NAMES ("A, B و N مورد دیگر"), not packages.
+- Re-register callbacks on app start, BOOT_COMPLETED, MY_PACKAGE_REPLACED. Status line "آخرین بررسی: <time> - <reason in Persian>" (USAGE_ACCESS_MISSING, NO_APPS, COOLDOWN n min, RULE_DISABLED) + "تست قانون" button.
+
+D3 PROTOCOL SWITCHING - SMART_AUTO ONLY (extend existing "Link dropped. Trying" in NovaVpnService, don't duplicate)
+- After a drop of an ESTABLISHED session (tunnel ended, confirmed Zero-RX, recovery stage 2): flip carrier h3->h2; h2->h3 only if NetworkProfile says QUIC viable, else h2 with another gateway port; fresh scan. On operatorKey/transport change drop cached gateway/SNI for that attempt. Log "Link dropped. Trying H2 on the next attempt (auto)".
+- Manual routes/carriers: NEVER switch silently. After 2 failed rounds show Persian message with buttons "امتحان حالت خودکار" and "تلاش دوباره".
+- Auto card shows "خودکار · H2" + small tag "تعویض خودکار" after a switch. Unit-test the decision function.
+
+D4 FIREFOX (FIREFOX, AETHER_FIREFOX) - in TunnelStartOrchestrator
+- Direct first: start fxcore with no -upstream; on non-fatal failure and fxFallback=true (currently only parsed in SettingsDataStore, wire it) log "Mozilla could not be reached directly: trying through Aether", start Aether on its own loopback port, then fxcore with -upstream and -transport h2; next attempt tries direct again.
+- Ready signal = fxcore /status: phase=running && !connect_pending && proxy!=null AND SOCKS port open. Remove the wait for the log line "connection test passed" (FIREFOX_READINESS), keep it as info only. Timeout 150 s. Fatal (no retry, Persian msg): no_accounts, no_usable_account, sign_in, quota, not_entitled, region, location_refused. Targets: direct <=4 s, chained <=9 s.
+- Blip handling (log shows 4 s blip -> full chain restart -> 60 s outage): when SOCKS probe fails wait up to 15 s (poll 1 s) for the CURRENT Aether SOCKS to accept a real SOCKS5 CONNECT to vpn.mozilla.org:443; if it answers keep Aether. fxcore unhealthy (no success in 20 s) -> restart ONLY fxcore with same -upstream, keepTunOpen=true. Full restart only if Aether confirmed dead, max once per 2 min. After "connection attempts ended; the proxy is off again" restart fxcore after 3/6/12 s (max 3) without touching Aether/TUN. 502 x3 within 20 s -> restart only fxcore. Log tags FirefoxNet/FirefoxStart for each decision.
+- Fast-fail ports (sing-box rules, Firefox routes only): TCP dest port not in {80,443,8080,8443} reject; UDP except DNS(53, answered locally) reject. First prove DNS is handled locally without leakage; tests. Profile toggle "رد سریع پورت‌های غیرمجاز Firefox": default ON only if compatibility verified, else OFF and say why.
+- Stats: feed app-level counters/home speed for Firefox routes from SingBoxTraffic stream, not Aether per-port counters.
+
+D5 NETWORK PROFILER precedence (NetworkProfiler.kt, TunnelStartOrchestrator)
+- Probes are hints. H3 not viable = !quicReachable only (udpScore only adds a note). If profile says quic=false but learned store has an h3 success for the same operatorKey+SIM+transport within 24 h, do NOT block H3; log "profile disagrees with history". Current hard failure, manual choice or verifyTunnelTraffic failure wins. Stale history never forces H3.
+- Add probe h2_v6: TCP+TLS to [2606:4700:103::1]:443 SNI www.chess.com when ipv6_working; ipv6_working tests 2606:4700:4700::1111 and 2606:4700:103::1 TCP/443 (2 s). Extra probes: TCP 80/8080/8443, DNS-over-TCP/53, 3-sample RTT median; total cap 5 s; partial results always shown. Ports for QUIC probe: 443,4500,4443,8443,500,1701,8095, parallel, 1.5 s cap, concurrency<=24, log which ip:port answered.
+- Cache validity must also depend on active SIM/subId, mobile network and operatorKey, not only network handle (10 min cache today).
+- Verify the plan honors it: H3 not viable -> no h3/QUIC candidates first; skip WireGuard when udpScore==0 && !quic; order H2 (+Psiphon if country set) first.
+
+D6 OPERATOR PRESETS (OperatorConfigCatalog.kt; community reports Dec 2026, UNVERIFIED: only a start-order hint, never hard-fail, never override manual settings, measured/learned results win)
+- MCI: prefersH2OverH3=false; SNI order grok.com, www.chess.com, chess.com, chatgpt.com, discord.com, www.cloudflare.com, cloudflare.com, one.one.one.one, spotify.com; ladder h3 IPv4 (opener stun + quic-v2) -> h2 IPv6 www.chess.com (only with global IPv6) -> h2 IPv4 -> WireGuard.
+- Irancell: WireGuard as an early rung after first attempt; SNI chatgpt.com. Rightel: h2 (+Psiphon with country), chatgpt.com.
+- Add to default SNI list without duplicates: grok.com, www.chatgpt.com, www.google.com, google.com, www.microsoft.com, www.apple.com, chess.com, www.chess.com, www.speedtest.net, discord.com, www.discord.com, www.amazon.com, www.spotify.com, www.netflix.com (comment "unverified community reports, Dec 2026"). Update tests.
+
+D7 DIAGNOSTICS + SPEED TEST
+- DiagnosisPlanner applies only MEASURED fixes with buttons "اعمال", "اعمال همه", "بازگردانی"; after applying, re-run the failing check and only then show "fixed". "کپی گزارش" includes findings, engine decisions, last 5 connect summaries.
+- Speed test with VPN on (runSpeedTest in NovaVpnViewModel): use the final tunnel SOCKS port (tunnelSocksPort) with auth for the active route (also Psiphon/Firefox routes), log tag SpeedTest with port/route/result, clear Persian error + fallback instead of silent "-". Test with fake socks.
+
+D8 SIMPLE UI
+- Route cards, plain Persian names, one-line description, badge (فعال / پیشنهاد Nova روی این اپراتور): خودکار (پیشنهادی)=SMART_AUTO; پایدار=H2; سریع=H3 (greyed with reason if profile says not viable); شبکه‌های سخت=Aether->Psiphon (needs country); Firefox VPN / Aether->Firefox. Tor only in advanced mode. Technical terms (SNI, MASQUE, MTU) only inside collapsed "جزئیات". Header hint "پیشنهاد برای <operator>: خودکار". Keep all profile data.
+- Move operator label + technical network details OUT of Home (HomeLiveTelemetryBlock: ping column = ping only). New Settings section "شبکه": detected operator (read-only) + manual override, network type, operatorKey, exit IP/country, MTU, NetworkProfile summary, button "عیب‌یابی خودکار شبکه". Home keeps: connect button, status, speed, ping, exit country/IP in one line.
+- "حالت پیشرفته" (default OFF): OFF shows connection mode, SNI auto, exit country, auto-connect, language/theme, about; ON reveals MTU, obfuscation, DNS, ladder, Aether flags, diagnostics export, Tor. Section order: اتصال، شبکه، اتصال خودکار، ظاهر، پیشرفته، درباره. Delete nothing.
+- Audit AlertDialog/ModalBottomSheet/DropdownMenu/Dialog/WebView pages: change only clearly inconsistent in-app surfaces to the existing glass system; keep back behaviour, RTL, day/night, accessibility. List changed files.
+
+D9 LOG NOISE
+(a) "MTU compatibility ... exceed QUIC/MASQUE ceiling" only for h3 attempts. (b) "GeoResources: geosite:category-ads-all not found ... available: none": skip ad-block rule silently when no geo files imported (INFO once) and show "فایل‌های geo وارد نشده‌اند" with link to import screen. (c) "Uncaught coroutine error: IndexOutOfBoundsException" in VpnController right after Psiphon connect: replace .first()/[0]/get(0)/removeAt(0) on possibly empty lists with safe access in the coroutine started after "VPN connected"; log top 8 stack frames in the uncaught handler.
+
+=== END ===
+Final: table + short manual checklist (airplane-mode 10 s recovery, auto-connect on mobile data, Firefox on Irancell, speed test with VPN on, MCI with خودکار profile, fresh-install permission sheet).

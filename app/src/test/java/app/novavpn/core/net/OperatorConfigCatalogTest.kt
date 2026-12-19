@@ -76,4 +76,64 @@ class OperatorConfigCatalogTest {
         assertEquals(merged.distinct().size, merged.size)
         assertTrue(merged.contains("custom.example.org"))
     }
+
+    @Test
+    fun `operator ladders respect MCI, Irancell, Rightel start order and never override manual SNI`() {
+        val autoProfile = VpnProfile(
+            id = "sa",
+            name = "Auto",
+            routeChain = app.novavpn.domain.model.RouteChain.SMART_AUTO,
+            masqueSni = "chatgpt.com",
+            masqueOverH2 = false
+        )
+
+        // MCI with global IPv6: H3 IPv4 (stun/quic-v2) -> H2 IPv6 www.chess.com -> H2 IPv4 -> WG last
+        val mciLadder = app.novavpn.core.tun.MasqueFallbackLadder.buildSequence(
+            profile = autoProfile,
+            fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+            hasGlobalIpv6 = true,
+            operatorId = OperatorId.MCI
+        )
+        assertEquals("grok.com", mciLadder.first().sni)
+        assertFalse(mciLadder.first().masqueOverH2)
+        assertEquals("stun", mciLadder.first().opener)
+        assertEquals("quic-v2", mciLadder[1].opener)
+        val firstV6H2 = mciLadder.first { it.ipVersion == app.novavpn.domain.model.MasqueIpVersion.V6 && it.masqueOverH2 }
+        assertEquals("www.chess.com", firstV6H2.sni)
+        assertEquals(
+            app.novavpn.domain.model.AetherProtocol.WIREGUARD,
+            mciLadder.last().protocolOverride
+        )
+
+        // Irancell: WireGuard immediately after 1st H3 attempt, SNI chatgpt.com
+        val irancellLadder = app.novavpn.core.tun.MasqueFallbackLadder.buildSequence(
+            profile = autoProfile,
+            fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+            hasGlobalIpv6 = false,
+            operatorId = OperatorId.IRANCELL
+        )
+        assertEquals("chatgpt.com", irancellLadder[0].sni)
+        assertFalse(irancellLadder[0].masqueOverH2)
+        assertEquals(app.novavpn.domain.model.AetherProtocol.WIREGUARD, irancellLadder[1].protocolOverride)
+
+        // Rightel with exit country: H2 + Psiphon first with chatgpt.com
+        val rightelLadder = app.novavpn.core.tun.MasqueFallbackLadder.buildSequence(
+            profile = autoProfile.copy(exitCountryH3 = "DE"),
+            fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+            hasGlobalIpv6 = false,
+            operatorId = OperatorId.RIGHTEL
+        )
+        assertTrue(rightelLadder.first().masqueOverH2)
+        assertTrue(rightelLadder.first().usesPsiphon)
+        assertEquals("chatgpt.com", rightelLadder.first().sni)
+
+        // Manual custom SNI is never overridden by MCI preset
+        val manualSniLadder = app.novavpn.core.tun.MasqueFallbackLadder.buildSequence(
+            profile = autoProfile.copy(masqueSni = "custom.manual.sni.org"),
+            fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+            hasGlobalIpv6 = true,
+            operatorId = OperatorId.MCI
+        )
+        assertEquals("custom.manual.sni.org", manualSniLadder.first().sni)
+    }
 }

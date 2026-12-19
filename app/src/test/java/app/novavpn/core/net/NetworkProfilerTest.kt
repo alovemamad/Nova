@@ -247,4 +247,151 @@ class NetworkProfilerTest {
         assertTrue(report.contains("recommended_carrier=H2"))
         assertTrue(report.contains("recommended_psiphon=true"))
     }
+
+    @Test
+    fun `resolveH3Policy honors precedence between history, profile hints, hard failures, and manual choice`() {
+        val now = 10_000_000_000L
+        val opKey = "cell:mci"
+        val profileQuicFalse = NetworkProfile(
+            operatorKey = opKey,
+            atMs = now,
+            udpOpen = false,
+            udpScore = 0,
+            quicReachable = false,
+            h2Port = 443,
+            h2LatencyMs = 95L,
+            dnsPoisoned = false,
+            tcp443 = true,
+            notes = emptyList()
+        )
+        val freshH3Combo = app.novavpn.domain.model.LearnedMasqueCombo(
+            sni = "grok.com",
+            masqueOverH2 = false,
+            lastWorkedAtMs = now - 2 * 60 * 60 * 1000L,
+            lastH3SuccessAtMs = now - 2 * 60 * 60 * 1000L, // 2h ago (< 24h)
+            lastH3SimSubId = 3,
+            lastH3Transport = "cellular",
+            lastH3NetworkOperatorKey = opKey
+        )
+
+        // Fresh (<24h) H3 history on same operatorKey+SIM+transport overrides quic=false hint
+        val dHistoryWins = NetworkProfiler.resolveH3Policy(
+            profile = profileQuicFalse,
+            learnedCombo = freshH3Combo,
+            operatorKey = opKey,
+            simSubId = 3,
+            transport = "cellular",
+            nowMs = now
+        )
+        assertFalse(dHistoryWins.blockH3)
+        assertTrue(dHistoryWins.disagreedWithHistory)
+        assertEquals("profile disagrees with history", dHistoryWins.reason)
+
+        // Different SIM or different transport does NOT override quic=false
+        val dDiffSim = NetworkProfiler.resolveH3Policy(
+            profile = profileQuicFalse,
+            learnedCombo = freshH3Combo,
+            operatorKey = opKey,
+            simSubId = 4,
+            transport = "cellular",
+            nowMs = now
+        )
+        assertTrue(dDiffSim.blockH3)
+        assertFalse(dDiffSim.disagreedWithHistory)
+
+        val dDiffTransport = NetworkProfiler.resolveH3Policy(
+            profile = profileQuicFalse,
+            learnedCombo = freshH3Combo,
+            operatorKey = opKey,
+            simSubId = 3,
+            transport = "wifi",
+            nowMs = now
+        )
+        assertTrue(dDiffTransport.blockH3)
+
+        // Stale (>= 24h) history never forces H3
+        val staleH3Combo = freshH3Combo.copy(
+            lastH3SuccessAtMs = now - app.novavpn.core.tun.LearnedComboPolicy.H3_FRESH_HISTORY_MS - 1_000L
+        )
+        val dStale = NetworkProfiler.resolveH3Policy(
+            profile = profileQuicFalse,
+            learnedCombo = staleH3Combo,
+            operatorKey = opKey,
+            simSubId = 3,
+            transport = "cellular",
+            nowMs = now
+        )
+        assertTrue(dStale.blockH3)
+        assertFalse(dStale.disagreedWithHistory)
+
+        // Current hard failure or verifyTunnelTraffic failure wins over fresh history
+        val dVerifyFail = NetworkProfiler.resolveH3Policy(
+            profile = profileQuicFalse,
+            learnedCombo = freshH3Combo,
+            operatorKey = opKey,
+            simSubId = 3,
+            transport = "cellular",
+            nowMs = now,
+            verifyTrafficFailed = true
+        )
+        assertTrue(dVerifyFail.blockH3)
+
+        // Manual choice wins even if hard failure flagged
+        val dManual = NetworkProfiler.resolveH3Policy(
+            profile = profileQuicFalse,
+            learnedCombo = freshH3Combo,
+            operatorKey = opKey,
+            simSubId = 3,
+            transport = "cellular",
+            nowMs = now,
+            isManualChoice = true,
+            verifyTrafficFailed = true
+        )
+        assertFalse(dManual.blockH3)
+    }
+
+    @Test
+    fun `cache context key includes SIM subId, mobile network, transport, and operatorKey`() {
+        val k1 = NetworkProfiler.buildCacheContextKey("cell:mci", 10L, "cellular", 1, "43211#13")
+        val k2 = NetworkProfiler.buildCacheContextKey("cell:mci", 10L, "cellular", 2, "43211#13")
+        val k3 = NetworkProfiler.buildCacheContextKey("cell:mci", 10L, "cellular", 1, "43211#20")
+        val k4 = NetworkProfiler.buildCacheContextKey("wifi:home", 10L, "wifi", 1, "43211#13")
+        assertTrue(setOf(k1, k2, k3, k4).size == 4)
+    }
+
+    @Test
+    fun `D5 probe constants, TCP DNS framing, RTT median, and SmartAuto H2+Psiphon ordering satisfy spec`() {
+        assertEquals(listOf(443, 4500, 4443, 8443, 500, 1701, 8095), NetworkProfiler.QUIC_CANDIDATE_PORTS)
+        assertTrue(NetworkProfiler.QUIC_PROBE_MAX_CONCURRENCY <= 24)
+        assertEquals(1_500L, NetworkProfiler.QUIC_PROBE_CAP_MS)
+        assertEquals(5_000L, NetworkProfiler.TOTAL_CAP_MS)
+        assertEquals(2_000, NetworkProfiler.IPV6_PROBE_TIMEOUT_MS)
+        assertEquals("2606:4700:103::1", NetworkProfiler.H2_V6_TARGET_IP)
+        assertEquals("www.chess.com", NetworkProfiler.H2_V6_SNI)
+        assertEquals(listOf(80, 8080, 8443), NetworkProfiler.EXTRA_TCP_PORTS)
+
+        val tcpFrame = NetworkProfiler.buildTcpDnsQueryFrame("example.com", 0x1234)
+        val payloadLen = ((tcpFrame[0].toInt() and 0xFF) shl 8) or (tcpFrame[1].toInt() and 0xFF)
+        assertEquals(tcpFrame.size - 2, payloadLen)
+        assertEquals(35L, NetworkProfiler.computeMedianMs(listOf(120L, 20L, 35L)))
+
+        val profWithCountry = app.novavpn.domain.model.VpnProfile(
+            id = "sa",
+            name = "Smart",
+            routeChain = app.novavpn.domain.model.RouteChain.SMART_AUTO,
+            exitCountryH3 = "DE"
+        )
+        val pool = app.novavpn.core.tun.SmartAutoScorer.buildCandidatePool(
+            profile = profWithCountry,
+            hasPsiphon = true,
+            hasTor = true,
+            isH3Blocked = true,
+            skipWireGuard = true,
+            operatorId = app.novavpn.domain.model.OperatorId.IRANCELL
+        )
+        assertFalse(pool.any { !it.masqueOverH2 && it.protocol == app.novavpn.domain.model.AetherProtocol.MASQUE })
+        assertFalse(pool.any { it.protocol == app.novavpn.domain.model.AetherProtocol.WIREGUARD })
+        assertEquals(app.novavpn.domain.model.RouteChain.AETHER_PSIPHON, pool.first().route)
+        assertTrue(pool.first().masqueOverH2)
+    }
 }

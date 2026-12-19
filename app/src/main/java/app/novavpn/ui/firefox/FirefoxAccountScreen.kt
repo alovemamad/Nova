@@ -128,6 +128,13 @@ fun FirefoxAccountScreen(
     var answerInFlight by remember { mutableStateOf(false) }
     var answeredUpdated by remember { mutableStateOf<String?>(null) }
 
+    DisposableEffect(Unit) {
+        Fx.setManagementScreenOpen(true)
+        onDispose {
+            Fx.setManagementScreenOpen(false)
+        }
+    }
+
     DisposableEffect(flow, busy) {
         val active = flow != null || busy
         Fx.markSignIn(active)

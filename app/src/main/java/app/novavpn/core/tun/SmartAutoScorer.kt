@@ -134,7 +134,7 @@ object SmartAutoScorer {
                     )
                 }
             }
-            hasTwoLetterExit && hasPsiphon -> {
+            hasTwoLetterExit && hasPsiphon && operatorId != app.novavpn.domain.model.OperatorId.RIGHTEL -> {
                 if (!isH3Blocked) list += h3Cand
                 list += h2Cand
                 if (!skipWireGuard) list += wgCand
@@ -145,8 +145,22 @@ object SmartAutoScorer {
                     tlsFragment = profile.tlsFragment
                 )
             }
+            operatorId == app.novavpn.domain.model.OperatorId.RIGHTEL -> {
+                // Rightel (quic=false, udp 2/4): H2 first, then H3 if viable, then Aether+Psiphon, WireGuard LATE
+                list += h2Cand
+                if (!isH3Blocked) list += h3Cand
+                if (hasPsiphon) {
+                    list += SmartAutoCandidate(
+                        route = RouteChain.AETHER_PSIPHON,
+                        protocol = AetherProtocol.WARP_IN_MASQUE,
+                        masqueOverH2 = true,
+                        tlsFragment = profile.tlsFragment
+                    )
+                }
+                if (!skipWireGuard) list += wgCand
+            }
             else -> {
-                // Default / Rightel: MASQUE-H2, MASQUE-H3 (if viable), WireGuard, Aether+Psiphon
+                // Default: MASQUE-H2, MASQUE-H3 (if viable), WireGuard, Aether+Psiphon
                 list += h2Cand
                 if (!isH3Blocked) list += h3Cand
                 if (!skipWireGuard) list += wgCand

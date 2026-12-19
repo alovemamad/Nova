@@ -1,9 +1,14 @@
 package app.novavpn.ui.settings
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
+import androidx.core.content.ContextCompat
+import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -185,8 +190,13 @@ fun SettingsScreen(
     onDownloadUpdate: () -> Unit,
     onRetryInstallUpdate: () -> Unit,
     onOpenVpnSettings: () -> Unit,
+    onRequestVpnPermission: () -> Unit = {},
+    onRequestNotifications: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
+    onOpenUsageAccessSettings: () -> Unit = {},
     onOpenBatterySettings: () -> Unit,
     onVerifyBatteryOptimization: () -> Unit = {},
+    onConfirmXiaomiBattery: () -> Unit = {},
     onOpenXiaomiAutoStart: () -> Unit = {},
     onDismissTvBuildHint: () -> Unit = {},
     onClearGeoError: () -> Unit = {},
@@ -213,6 +223,10 @@ fun SettingsScreen(
     onUpdateSniFallbackList: (List<String>) -> Unit = { list ->
         onUpdateSettings { it.copy(sniFallbackList = list) }
     },
+    runtimeStatus: app.novavpn.domain.model.VpnRuntimeStatus = app.novavpn.domain.model.VpnRuntimeStatus(),
+    activeMtu: Int? = null,
+    networkProfile: app.novavpn.core.net.NetworkProfile? = null,
+    onRunAutoNetworkProfile: () -> Unit = {},
     onResetLearnedSettings: () -> Unit = {
         onUpdateSettings {
             it.copy(
@@ -230,6 +244,7 @@ fun SettingsScreen(
         }
     },
     onTestAutoConnect: (suspend (app.novavpn.domain.model.AutoConnectSettings) -> app.novavpn.service.AutoConnectDecision)? = null,
+    userStoppedAtMs: Long = 0L,
     onOpenExtensions: () -> Unit = {},
     onOpenFirefox: () -> Unit = {},
     onPostMessage: (String) -> Unit = {},
@@ -249,9 +264,26 @@ fun SettingsScreen(
         }
     }
 
+    var notifAllowedLive by remember(context) {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var vpnGrantedLive by remember(context) {
+        mutableStateOf(runCatching { VpnService.prepare(context) == null }.getOrDefault(false))
+    }
+    var usageAccessGrantedLive by remember(context) {
+        mutableStateOf(app.novavpn.service.AutoConnectCoordinator.hasUsageAccess(context))
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                notifAllowedLive = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                vpnGrantedLive = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
+                usageAccessGrantedLive = app.novavpn.service.AutoConnectCoordinator.hasUsageAccess(context)
                 onRefreshBatteryOptimizationState()
             }
         }
@@ -626,18 +658,202 @@ fun SettingsScreen(
                 )
                 GlassDivider()
                 val disabledLabel = stringResource(R.string.settings_disabled)
+                val isFaUi = LocalLayoutDirection.current == LayoutDirection.Rtl ||
+                    Locale.getDefault().language.lowercase(Locale.US).startsWith("fa")
+                LaunchedEffect(settings.autoConnect.triggerPackages, installedApps.size) {
+                    if (settings.autoConnect.triggerPackages.isNotEmpty() && installedApps.isEmpty()) {
+                        onLoadApps()
+                    }
+                }
+                val autoConnectSummary = remember(settings.autoConnect, installedApps, disabledLabel, isFaUi) {
+                    val ac = settings.autoConnect
+                    val parts = mutableListOf<String>()
+                    if (ac.startOnBoot) parts += if (isFaUi) "شروع با بوت" else "Boot"
+                    if (ac.onCellular) parts += if (isFaUi) "داده همراه" else "Cellular"
+                    if (ac.onWifi || ac.onUntrustedWifi) parts += "Wi‑Fi"
+                    if (ac.onAnyNetwork) parts += if (isFaUi) "هر شبکه" else "Any Network"
+                    if (ac.onAppLaunchEnabled && ac.triggerPackages.isNotEmpty()) {
+                        parts += AutoConnectAppPicker.formatTriggerAppsSummary(
+                            triggerPackages = ac.triggerPackages,
+                            installedApps = installedApps,
+                            isFa = isFaUi
+                        )
+                    }
+                    if (parts.isEmpty()) disabledLabel else parts.joinToString(" · ")
+                }
                 GlassRow(
                     title = stringResource(R.string.settings_auto_connect),
-                    subtitle = buildString {
-                        if (settings.autoConnect.startOnBoot) append("Boot · ")
-                        if (settings.autoConnect.onAnyNetwork) append("Any Network · ")
-                        if (settings.autoConnect.onUntrustedWifi) append("Untrusted Wi-Fi · ")
-                        if (settings.autoConnect.onAppLaunchEnabled) append("${settings.autoConnect.triggerPackages.size} apps")
-                        if (isEmpty()) append(disabledLabel)
-                    },
+                    subtitle = autoConnectSummary,
                     icon = GlassIcons.Bolt,
                     onClick = { showAutoConnect = true }
                 )
+                GlassDivider()
+                Text(
+                    text = stringResource(R.string.settings_cat_permissions),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = look.accent,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    GlassRow(
+                        title = stringResource(R.string.onb_notif_perm),
+                        subtitle = stringResource(
+                            if (notifAllowedLive) R.string.onb_notif_allowed
+                            else R.string.first_run_notif_reason
+                        ),
+                        icon = GlassIcons.Bell,
+                        iconTint = if (notifAllowedLive) look.success else look.warning,
+                        onClick = {
+                            if (!notifAllowedLive) {
+                                if (settings.notificationDenialCount >= 2) onOpenNotificationSettings()
+                                else onRequestNotifications()
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_perm_notifications_row")
+                    ) {
+                        if (notifAllowedLive) {
+                            Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
+                        } else {
+                            Text(
+                                text = stringResource(
+                                    if (settings.notificationDenialCount >= 2) R.string.home_notif_open_settings
+                                    else R.string.onb_allow
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = look.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    GlassDivider()
+                }
+                GlassRow(
+                    title = stringResource(R.string.onb_vpn_perm),
+                    subtitle = stringResource(
+                        if (vpnGrantedLive) R.string.onb_vpn_granted
+                        else R.string.onb_vpn_required
+                    ),
+                    icon = GlassIcons.Lock,
+                    iconTint = if (vpnGrantedLive) look.success else look.warning,
+                    onClick = { if (!vpnGrantedLive) onRequestVpnPermission() },
+                    modifier = Modifier.testTag("settings_perm_vpn_row")
+                ) {
+                    if (vpnGrantedLive) {
+                        Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
+                    } else {
+                        Text(
+                            text = stringResource(R.string.onb_grant),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = look.accent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                GlassDivider()
+                val isXiaomiDevice = remember { BatteryOptimizationPlanner.isXiaomiOrHyperOs() }
+                val isOemGuidanceDevice = remember { BatteryOptimizationPlanner.needsOemAutostartGuidance() }
+                val batteryOk = BatteryOptimizationPlanner.isEffectivelyOk(
+                    isIgnoringBatteryOptimizations = batteryOptimizationIgnored,
+                    userConfirmedXiaomi = settings.xiaomiBatteryConfirmed
+                )
+                val batteryStatusSubtitle = when {
+                    batteryOptimizationIgnored -> stringResource(R.string.perms_battery_system_ok)
+                    isXiaomiDevice && settings.xiaomiBatteryConfirmed -> stringResource(R.string.perms_battery_user_confirmed)
+                    isXiaomiDevice -> stringResource(R.string.onb_battery_xiaomi_unknown)
+                    else -> stringResource(R.string.settings_battery_not_exempted)
+                }
+                GlassRow(
+                    title = stringResource(R.string.settings_battery_opt),
+                    subtitle = batteryStatusSubtitle,
+                    icon = GlassIcons.Shield,
+                    iconTint = if (batteryOk) look.success else look.warning,
+                    onClick = onOpenBatterySettings,
+                    modifier = Modifier.testTag("settings_battery_opt_row")
+                ) {
+                    Icon(
+                        imageVector = if (batteryOk) GlassIcons.CheckCircle else GlassIcons.Warning,
+                        contentDescription = null,
+                        tint = if (batteryOk) look.success else look.warning,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (!batteryOptimizationIgnored && isOemGuidanceDevice) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("settings_battery_oem_guide"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isXiaomiDevice) R.string.battery_xiaomi_manual_steps
+                                else R.string.battery_oem_generic_steps
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isXiaomiDevice) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.battery_xiaomi_autostart_btn),
+                                    icon = GlassIcons.Shield,
+                                    onClick = onOpenXiaomiAutoStart,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("settings_battery_xiaomi_autostart_btn")
+                                )
+                                if (!settings.xiaomiBatteryConfirmed) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.perms_xiaomi_confirm_btn),
+                                        icon = GlassIcons.Check,
+                                        onClick = onConfirmXiaomiBattery,
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("settings_battery_xiaomi_confirm_btn")
+                                    )
+                                }
+                            }
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.settings_battery_verify_btn),
+                                icon = GlassIcons.CheckCircle,
+                                prominent = true,
+                                onClick = onVerifyBatteryOptimization,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("settings_battery_verify_btn")
+                            )
+                        }
+                    }
+                }
+                if (settings.autoConnect.onAppLaunchEnabled) {
+                    GlassDivider()
+                    GlassRow(
+                        title = stringResource(R.string.perms_usage_access_title),
+                        subtitle = stringResource(
+                            if (usageAccessGrantedLive) R.string.perms_usage_access_granted
+                            else R.string.perms_usage_access_missing
+                        ),
+                        icon = GlassIcons.Apps,
+                        iconTint = if (usageAccessGrantedLive) look.success else look.warning,
+                        onClick = { if (!usageAccessGrantedLive) onOpenUsageAccessSettings() },
+                        modifier = Modifier.testTag("settings_perm_usage_access_row")
+                    ) {
+                        if (usageAccessGrantedLive) {
+                            Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
+                        } else {
+                            Text(
+                                text = stringResource(R.string.onb_allow),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = look.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -651,6 +867,63 @@ fun SettingsScreen(
                 onToggle = { onToggleSection("network") },
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             ) {
+                GlassRow(
+                    title = stringResource(R.string.settings_net_detected_operator),
+                    subtitle = runtimeStatus.activeOperatorName.ifBlank { "—" },
+                    icon = GlassIcons.Antenna
+                )
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.settings_net_operator_key),
+                    subtitle = networkProfile?.operatorKey?.ifBlank { "—" } ?: "—",
+                    icon = GlassIcons.Globe
+                )
+                GlassDivider()
+                val exitInfo = buildString {
+                    val ip = runtimeStatus.exitIp?.takeIf { it.isNotBlank() } ?: "—"
+                    append(ip)
+                    val cc = runtimeStatus.exitCountryCode?.takeIf { it.isNotBlank() }
+                    if (cc != null) append(" ($cc)")
+                }
+                GlassRow(
+                    title = stringResource(R.string.settings_net_exit_info),
+                    subtitle = exitInfo,
+                    icon = GlassIcons.Globe
+                )
+                GlassDivider()
+                GlassRow(
+                    title = stringResource(R.string.settings_net_active_mtu),
+                    subtitle = activeMtu?.toString() ?: "—",
+                    icon = GlassIcons.Layers
+                )
+                GlassDivider()
+                if (networkProfile != null) {
+                    val profSummary = "QUIC=${if (networkProfile.quicReachable) "OK" else "NO"}, DoH=${if (networkProfile.dohReachable) "OK" else "NO"}, UDP=${networkProfile.udpScore}, IPv6=${if (networkProfile.ipv6Working) "OK" else "NO"}"
+                    GlassRow(
+                        title = stringResource(R.string.settings_net_profile_summary),
+                        subtitle = profSummary,
+                        icon = GlassIcons.Shield
+                    )
+                    GlassDivider()
+                }
+                GlassRow(
+                    title = stringResource(R.string.settings_net_run_diagnose),
+                    subtitle = stringResource(R.string.stats_diag_auto_network_operator, networkProfile?.operatorKey ?: "—"),
+                    icon = GlassIcons.Shield,
+                    iconTint = look.accent,
+                    onClick = onRunAutoNetworkProfile,
+                    modifier = Modifier.testTag("settings_net_diagnose_row")
+                )
+                GlassDivider()
+                GlassSwitchRow(
+                    title = stringResource(R.string.settings_advanced_mode),
+                    subtitle = stringResource(R.string.settings_advanced_mode_desc),
+                    icon = GlassIcons.Code,
+                    checked = settings.advancedMode,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(advancedMode = checked) } },
+                    modifier = Modifier.testTag("settings_advanced_mode_switch")
+                )
+                GlassDivider()
                 GlassRow(
                     title = stringResource(R.string.settings_split_tunnel),
                     subtitle = fmtDigits(stringResource(R.string.settings_apps_count, settings.splitTunnelMode.name, settings.splitTunnelPackages.size)),
@@ -667,17 +940,26 @@ fun SettingsScreen(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(shareProxyOnLan = checked) } }
                 )
                 GlassDivider()
-                val hasGeoErrors = geoResources.any { it.status == GeoResourceStatus.ERROR } || unresolvedGeoTags.isNotEmpty()
+                val geoEmpty = geoResources.isEmpty()
+                val hasGeoErrors = geoEmpty || geoResources.any { it.status == GeoResourceStatus.ERROR } || unresolvedGeoTags.isNotEmpty()
                 GlassRow(
                     title = stringResource(R.string.settings_geo_resources),
-                    subtitle = stringResource(R.string.settings_geo_resources_desc),
+                    subtitle = if (geoEmpty) {
+                        stringResource(R.string.geo_not_imported_notice)
+                    } else {
+                        stringResource(R.string.settings_geo_resources_desc)
+                    },
                     icon = GlassIcons.Globe,
                     iconTint = if (hasGeoErrors) look.warning else look.secondaryAccent,
                     onClick = { showGeoResourcesDialog = true },
                     modifier = Modifier.testTag("settings_geo_resources_row")
                 ) {
                     GlassBadge(
-                        text = fmtDigits(stringResource(R.string.settings_geo_count, geoResources.size)),
+                        text = if (geoEmpty) {
+                            stringResource(R.string.geo_not_imported_action)
+                        } else {
+                            fmtDigits(stringResource(R.string.settings_geo_count, geoResources.size))
+                        },
                         color = if (hasGeoErrors) look.warning else look.accent
                     )
                 }
@@ -710,79 +992,6 @@ fun SettingsScreen(
                         tint = look.textMuted,
                         modifier = Modifier.size(16.dp)
                     )
-                }
-                GlassDivider()
-                GlassRow(
-                    title = stringResource(R.string.settings_battery_opt),
-                    subtitle = stringResource(
-                        if (batteryOptimizationIgnored) R.string.settings_battery_exempted
-                        else R.string.settings_battery_not_exempted
-                    ),
-                    icon = GlassIcons.Shield,
-                    iconTint = if (batteryOptimizationIgnored) look.success else look.warning,
-                    onClick = onOpenBatterySettings,
-                    modifier = Modifier.testTag("settings_battery_opt_row")
-                ) {
-                    Icon(
-                        imageVector = if (batteryOptimizationIgnored) GlassIcons.CheckCircle else GlassIcons.Warning,
-                        contentDescription = null,
-                        tint = if (batteryOptimizationIgnored) look.success else look.warning,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                if (!batteryOptimizationIgnored) {
-                    val isXiaomi = remember { BatteryOptimizationPlanner.isXiaomiOrHyperOs() }
-                    GlassDivider()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .testTag("settings_battery_oem_guide"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isXiaomi) {
-                            Text(
-                                text = stringResource(R.string.battery_xiaomi_manual_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = look.warning
-                            )
-                            Text(
-                                text = stringResource(R.string.battery_xiaomi_manual_steps),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = look.textSecondary
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.battery_oem_generic_steps),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = look.textSecondary
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isXiaomi) {
-                                GlassCapsuleButton(
-                                    text = stringResource(R.string.battery_xiaomi_autostart_btn),
-                                    icon = GlassIcons.Shield,
-                                    onClick = onOpenXiaomiAutoStart,
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("settings_battery_xiaomi_autostart_btn")
-                                )
-                            }
-                            GlassCapsuleButton(
-                                text = stringResource(R.string.settings_battery_verify_btn),
-                                icon = GlassIcons.CheckCircle,
-                                prominent = true,
-                                onClick = onVerifyBatteryOptimization,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("settings_battery_verify_btn")
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1758,6 +1967,9 @@ fun SettingsScreen(
         AutoConnectDialog(
             current = settings.autoConnect,
             runtimeStatus = autoConnectStatus,
+            installedApps = installedApps,
+            userStoppedAtMs = userStoppedAtMs,
+            onLoadApps = onLoadApps,
             onTestRule = onTestAutoConnect,
             onSave = { updated ->
                 onUpdateSettings { it.copy(autoConnect = updated) }

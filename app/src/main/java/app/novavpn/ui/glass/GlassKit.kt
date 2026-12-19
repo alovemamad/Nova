@@ -224,11 +224,11 @@ fun glassRowIndication(): Indication {
 }
 
 @Composable
-fun Modifier.glassPress(source: InteractionSource, scale: Float = 0.965f): Modifier {
+fun Modifier.glassPress(source: InteractionSource, scale: Float = 1.06f): Modifier {
     val pressed by source.collectIsPressedAsState()
     val s by animateFloatAsState(
         targetValue = if (pressed) scale else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
         label = "glass_press"
     )
     return graphicsLayer {
@@ -323,18 +323,17 @@ fun Modifier.liquidGlass(
     // rectangular compositing artifacts underneath translucent surfaces.
     val specularAlpha = if (look.isDark) 0.10f else 0.20f
     val bottomAlpha = if (look.isDark) 0.04f else 0.06f
-    val rimWidth = if (elevated) 1.05.dp else 0.85.dp
+    val rimWidth = if (elevated) 1.dp else 0.85.dp
 
     return this
         .clip(shape)
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
-            val rimBrush = Brush.linearGradient(
-                0f to look.rimHi,
-                0.28f to look.rimMid,
-                0.50f to Color.Transparent,
-                0.68f to look.rimMid,
-                1f to look.rimLo
+            val rimBrush = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (look.isDark) 0.34f else 0.55f),
+                0.35f to look.rimMid,
+                0.70f to look.rimLo,
+                1f to Color.White.copy(alpha = if (look.isDark) 0.10f else 0.18f)
             )
             val bevelHeight = (size.height * 0.28f).coerceAtLeast(6.dp.toPx())
             val topBevelBrush = Brush.verticalGradient(
@@ -583,12 +582,12 @@ fun GlassSwitch(
         val topPadPx = with(density) { 2.dp.toPx() }.roundToInt()
         val thumbX by animateFloatAsState(
             targetValue = if (checked) endPx else startPx,
-            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
             label = "glass_switch_knob"
         )
         val squash by animateFloatAsState(
             targetValue = if (pressed && enabled) 1f else 0f,
-            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
             label = "glass_switch_press"
         )
         Box(
@@ -917,7 +916,7 @@ fun <T> GlassSegmented(
                 valueRange = 0f..(options.size - 1).toFloat(),
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
-                pressedScale = 1.05f,
+                pressedScale = 1.06f,
                 onDragStarted = { pos ->
                     downPosition = pos
                     didDrag = false
@@ -1179,7 +1178,7 @@ fun GlassCircleButton(
         val source = remember { MutableInteractionSource() }
         Box(
             modifier = modifier
-                .glassPress(source, scale = 0.92f)
+                .glassPress(source, scale = 1.06f)
                 .size(size)
                 .liquidGlass(shape = capsule, elevated = true, backdrop = backdrop)
                 .tvFocusable(
@@ -1320,7 +1319,7 @@ fun GlassCapsuleButton(
         val source = remember { MutableInteractionSource() }
         Row(
             modifier = modifier
-                .glassPress(source, scale = 0.96f)
+                .glassPress(source, scale = 1.06f)
                 .defaultMinSize(minHeight = 48.dp)
                 .liquidGlass(shape = capsule, elevated = prominent, tintOverride = bgOverride, backdrop = backdrop)
                 .tvFocusable(
@@ -1438,7 +1437,7 @@ fun GlassModalDialog(
                 visible = visible,
                 enter = fadeIn(tween(200)) + scaleIn(
                     initialScale = 0.93f,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f)
                 ),
                 exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.95f)
             ) {
@@ -1583,7 +1582,7 @@ fun GlassSheet(
                     visible = visible,
                     enter = slideInVertically(
                         initialOffsetY = { it / 2 },
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+                        animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f)
                     ) + fadeIn(tween(180)),
                     exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140))
                 ) {

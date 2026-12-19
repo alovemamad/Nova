@@ -407,4 +407,69 @@ class AutoHealWatchdogTest {
         )
         assertEquals(WatchdogTrigger.RECOVER_DEAD, fourth.trigger)
     }
+
+    @Test
+    fun `DropCarrierPolicy decideOnEstablishedDrop flips SMART_AUTO only and never switches manual routes`() {
+        // 1. SMART_AUTO H3 drop -> flip H3 -> H2 + fresh scan
+        val h3Drop = DropCarrierPolicy.decideOnEstablishedDrop(
+            configuredRoute = RouteChain.SMART_AUTO,
+            activeRoute = RouteChain.AETHER,
+            protocol = app.novavpn.domain.model.AetherProtocol.MASQUE,
+            currentMasqueOverH2 = false,
+            quicViable = true,
+            currentEndpoint = "162.159.198.1:443"
+        )
+        assertTrue(h3Drop.shouldSwitch)
+        assertTrue(h3Drop.targetMasqueOverH2)
+        assertTrue(h3Drop.useFreshScan)
+        assertTrue(h3Drop.autoSwitched)
+        assertEquals("h3_to_h2", h3Drop.reason)
+
+        // 2. SMART_AUTO H2 drop when QUIC is viable -> flip H2 -> H3 + fresh scan
+        val h2DropWithQuic = DropCarrierPolicy.decideOnEstablishedDrop(
+            configuredRoute = RouteChain.SMART_AUTO,
+            activeRoute = RouteChain.AETHER_PSIPHON,
+            protocol = app.novavpn.domain.model.AetherProtocol.WARP_IN_MASQUE,
+            currentMasqueOverH2 = true,
+            quicViable = true,
+            currentEndpoint = "162.159.198.1:443"
+        )
+        assertTrue(h2DropWithQuic.shouldSwitch)
+        assertFalse(h2DropWithQuic.targetMasqueOverH2)
+        assertTrue(h2DropWithQuic.useFreshScan)
+        assertTrue(h2DropWithQuic.autoSwitched)
+        assertEquals("h2_to_h3_quic_viable", h2DropWithQuic.reason)
+
+        // 3. SMART_AUTO H2 drop when QUIC is NOT viable -> stay H2 on another gateway port + fresh scan
+        val h2DropNoQuic = DropCarrierPolicy.decideOnEstablishedDrop(
+            configuredRoute = RouteChain.SMART_AUTO,
+            activeRoute = RouteChain.AETHER,
+            protocol = app.novavpn.domain.model.AetherProtocol.MASQUE,
+            currentMasqueOverH2 = true,
+            quicViable = false,
+            currentEndpoint = "162.159.198.1:443",
+            h2PortRotationIndex = 0
+        )
+        assertTrue(h2DropNoQuic.shouldSwitch)
+        assertTrue(h2DropNoQuic.targetMasqueOverH2)
+        assertTrue(h2DropNoQuic.useFreshScan)
+        assertTrue(h2DropNoQuic.autoSwitched)
+        assertNotNull(h2DropNoQuic.alternateGatewayPort)
+        assertTrue(h2DropNoQuic.alternateGatewayPort != 443)
+        assertEquals("162.159.198.1:${h2DropNoQuic.alternateGatewayPort}", h2DropNoQuic.alternateEndpointOverride)
+
+        // 4. Manual route NEVER switches silently
+        val manualDrop = DropCarrierPolicy.decideOnEstablishedDrop(
+            configuredRoute = RouteChain.AETHER,
+            activeRoute = RouteChain.AETHER,
+            protocol = app.novavpn.domain.model.AetherProtocol.MASQUE,
+            currentMasqueOverH2 = false,
+            quicViable = false,
+            currentEndpoint = "162.159.198.1:443"
+        )
+        assertFalse(manualDrop.shouldSwitch)
+        assertFalse(manualDrop.autoSwitched)
+        assertFalse(manualDrop.targetMasqueOverH2)
+        assertEquals("manual_route_locked", manualDrop.reason)
+    }
 }

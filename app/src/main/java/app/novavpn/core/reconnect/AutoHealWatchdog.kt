@@ -299,7 +299,126 @@ class AutoHealPolicy(
     }
 }
 
+data class DropSwitchDecision(
+    val shouldSwitch: Boolean,
+    val targetMasqueOverH2: Boolean,
+    val useFreshScan: Boolean,
+    val alternateGatewayPort: Int? = null,
+    val alternateEndpointOverride: String? = null,
+    val autoSwitched: Boolean = false,
+    val reason: String
+)
+
 object DropCarrierPolicy {
+    val H2_GATEWAY_IPS: List<String> = listOf(
+        "162.159.198.1",
+        "162.159.198.2",
+        "162.159.199.1",
+        "162.159.199.2"
+    )
+    val H2_ALTERNATE_GATEWAY_PORTS: List<Int> = listOf(443, 4500, 8443, 4443)
+
+    fun decideOnEstablishedDrop(
+        configuredRoute: RouteChain,
+        activeRoute: RouteChain,
+        protocol: app.novavpn.domain.model.AetherProtocol,
+        currentMasqueOverH2: Boolean,
+        quicViable: Boolean,
+        currentEndpoint: String? = null,
+        h2PortRotationIndex: Int = 0
+    ): DropSwitchDecision {
+        // Manual routes / carriers MUST NEVER switch silently.
+        if (configuredRoute != RouteChain.SMART_AUTO) {
+            return DropSwitchDecision(
+                shouldSwitch = false,
+                targetMasqueOverH2 = currentMasqueOverH2,
+                useFreshScan = false,
+                autoSwitched = false,
+                reason = "manual_route_locked"
+            )
+        }
+        val nonAlternatingRoute = activeRoute == RouteChain.PSIPHON_REVERSE ||
+            activeRoute == RouteChain.TOR_REVERSE ||
+            activeRoute == RouteChain.PSIPHON_ONLY ||
+            activeRoute == RouteChain.TOR_ONLY ||
+            activeRoute == RouteChain.FIREFOX
+        val isMasqueTransport = protocol == app.novavpn.domain.model.AetherProtocol.MASQUE ||
+            protocol == app.novavpn.domain.model.AetherProtocol.WARP_IN_MASQUE ||
+            protocol == app.novavpn.domain.model.AetherProtocol.MASQUE_IN_MASQUE
+        if (nonAlternatingRoute || !isMasqueTransport) {
+            return DropSwitchDecision(
+                shouldSwitch = false,
+                targetMasqueOverH2 = currentMasqueOverH2,
+                useFreshScan = true,
+                autoSwitched = false,
+                reason = "non_alternating_route_or_protocol"
+            )
+        }
+        if (!currentMasqueOverH2) {
+            // Established H3 session dropped -> flip H3 -> H2 + fresh scan.
+            return DropSwitchDecision(
+                shouldSwitch = true,
+                targetMasqueOverH2 = true,
+                useFreshScan = true,
+                alternateGatewayPort = null,
+                alternateEndpointOverride = null,
+                autoSwitched = true,
+                reason = "h3_to_h2"
+            )
+        }
+        // Established H2 session dropped:
+        // H2 -> H3 only if NetworkProfile says QUIC is viable; otherwise stay on H2 with another gateway port + fresh scan.
+        if (quicViable) {
+            return DropSwitchDecision(
+                shouldSwitch = true,
+                targetMasqueOverH2 = false,
+                useFreshScan = true,
+                alternateGatewayPort = null,
+                alternateEndpointOverride = null,
+                autoSwitched = true,
+                reason = "h2_to_h3_quic_viable"
+            )
+        }
+        val (host, currentPort) = parseHostAndPort(currentEndpoint)
+        val candidatePorts = H2_ALTERNATE_GATEWAY_PORTS.filter { it != currentPort }
+            .ifEmpty { H2_ALTERNATE_GATEWAY_PORTS }
+        val nextPort = candidatePorts[h2PortRotationIndex.coerceAtLeast(0) % candidatePorts.size]
+        val nextHost = host ?: H2_GATEWAY_IPS[h2PortRotationIndex.coerceAtLeast(0) % H2_GATEWAY_IPS.size]
+        val formattedEndpoint = if (nextHost.contains(':') && !nextHost.startsWith("[")) {
+            "[$nextHost]:$nextPort"
+        } else {
+            "$nextHost:$nextPort"
+        }
+        return DropSwitchDecision(
+            shouldSwitch = true,
+            targetMasqueOverH2 = true,
+            useFreshScan = true,
+            alternateGatewayPort = nextPort,
+            alternateEndpointOverride = formattedEndpoint,
+            autoSwitched = true,
+            reason = "h2_alt_gateway_port_$nextPort"
+        )
+    }
+
+    private fun parseHostAndPort(raw: String?): Pair<String?, Int?> {
+        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null to null
+        if (clean.startsWith("[")) {
+            val close = clean.indexOf(']')
+            if (close > 1) {
+                val host = clean.substring(1, close)
+                val port = clean.substring(close + 1).removePrefix(":").toIntOrNull()
+                return host to port
+            }
+        }
+        val colon = clean.lastIndexOf(':')
+        if (colon > 0 && clean.indexOf(':') == colon) {
+            val host = clean.substring(0, colon)
+            val port = clean.substring(colon + 1).toIntOrNull()
+            return host to port
+        }
+        return null to null
+    }
+
     fun nextMasqueOverH2OnDrop(
         currentMasqueOverH2: Boolean,
         protocol: app.novavpn.domain.model.AetherProtocol,

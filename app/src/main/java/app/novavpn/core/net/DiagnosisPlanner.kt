@@ -22,7 +22,8 @@ data class Finding(
     val titleFa: String,
     val causeFa: String,
     val actionFa: String,
-    val fix: ProfileChange?
+    val fix: ProfileChange?,
+    val fixed: Boolean = false
 )
 
 /**
@@ -34,12 +35,14 @@ object DiagnosisPlanner {
         profile: NetworkProfile,
         currentProfile: VpnProfile,
         probedMtu: Int?,
-        recentConnects: List<String>
+        recentConnects: List<String>,
+        h3AlreadyBlocked: Boolean = false
     ): List<Finding> {
         val findings = mutableListOf<Finding>()
 
         // 1. QUIC / H3 blocked
         if (!profile.quicReachable) {
+            val needsH3BlockFix = !currentProfile.masqueOverH2 || !h3AlreadyBlocked
             findings.add(
                 Finding(
                     id = "h3_blocked",
@@ -47,11 +50,13 @@ object DiagnosisPlanner {
                     titleFa = "H3 مسدود است",
                     causeFa = "دروازه‌های کلودفلر به بسته‌های QUIC روی UDP/443 پاسخ ندادند (امتیاز UDP=${profile.udpScore}/4).",
                     actionFa = "مسدودسازی H3 برای ۶ ساعت و استفاده از اتصال پایدار H2.",
-                    fix = ProfileChange(
-                        modify = { p -> if (p.masqueOverH2) p else p.copy(masqueOverH2 = true) },
-                        summaryFa = "H3 برای ۶ ساعت مسدود شد و H2 فعال گردید",
-                        markH3Blocked6h = true
-                    )
+                    fix = if (needsH3BlockFix) {
+                        ProfileChange(
+                            modify = { p -> if (p.masqueOverH2) p else p.copy(masqueOverH2 = true) },
+                            summaryFa = "H3 برای ۶ ساعت مسدود شد و H2 فعال گردید",
+                            markH3Blocked6h = true
+                        )
+                    } else null
                 )
             )
         }
@@ -225,22 +230,68 @@ object DiagnosisPlanner {
         return fail > 0 || (med > 0L && max > med * 4L)
     }
 
+    fun mergeVerifiedFixedFindings(
+        replanned: List<Finding>,
+        newlyApplied: List<Finding>,
+        previouslyFixed: List<Finding>,
+        checkPassedById: Map<String, Boolean>
+    ): List<Finding> {
+        val appliedById = newlyApplied.associateBy { it.id }
+        val prevFixedById = previouslyFixed.associateBy { it.id }
+        val result = replanned.map { f ->
+            val wasApplied = appliedById.containsKey(f.id)
+            val recheckPassed = checkPassedById[f.id] ?: true
+            val stillNeedsFix = f.fix != null
+            if (wasApplied && recheckPassed && !stillNeedsFix) {
+                f.copy(fixed = true, fix = null)
+            } else if (!wasApplied && prevFixedById[f.id]?.fixed == true && !stillNeedsFix) {
+                f.copy(fixed = true, fix = null)
+            } else {
+                f
+            }
+        }.toMutableList()
+
+        // If a resolved condition disappears from replanned completely after check passed, preserve the fixed badge card
+        newlyApplied.forEach { applied ->
+            val recheckPassed = checkPassedById[applied.id] ?: true
+            if (recheckPassed && result.none { it.id == applied.id }) {
+                result.add(applied.copy(fixed = true, fix = null, severity = DiagnosticSeverity.INFO))
+            }
+        }
+        previouslyFixed.forEach { prev ->
+            if (prev.fixed && result.none { it.id == prev.id }) {
+                result.add(prev)
+            }
+        }
+        return result
+    }
+
     fun formatReportAppendix(
         findings: List<Finding>,
-        recentConnects: List<String>
+        recentConnects: List<String>,
+        engineDecisions: List<String> = emptyList()
     ): String {
         val sb = StringBuilder()
         if (findings.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("findings (${findings.size}):")
             findings.forEach { f ->
-                sb.appendLine("- [${f.severity.name}] ${f.id}: ${f.titleFa} | ${f.actionFa}")
+                val tag = if (f.fixed) "FIXED" else f.severity.name
+                sb.appendLine("- [$tag] ${f.id}: ${f.titleFa} | ${f.actionFa}")
             }
         }
-        if (recentConnects.isNotEmpty()) {
+        if (engineDecisions.isNotEmpty()) {
             sb.appendLine()
-            sb.appendLine("recent_connects (last ${recentConnects.size}):")
-            recentConnects.forEach { summary ->
+            sb.appendLine("engine_decisions (${engineDecisions.size}):")
+            engineDecisions.forEach { d ->
+                sb.appendLine("- $d")
+            }
+        }
+        val last5 = recentConnects.take(5)
+        if (last5.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("recent_connects (last ${last5.size}):")
+            last5.forEach { summary ->
                 sb.appendLine("- $summary")
             }
         }

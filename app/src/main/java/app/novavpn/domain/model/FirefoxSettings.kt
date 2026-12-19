@@ -9,7 +9,8 @@ data class FirefoxSettings(
     val country: String = "",
     val transport: String = DEFAULT_TRANSPORT,
     val ipVersion: String = DEFAULT_IP_VERSION,
-    val viaAether: Boolean = true,
+    val viaAether: Boolean = false,
+    val fxFallback: Boolean = true,
     val alertPercent: Int = DEFAULT_ALERT_PERCENT,
     val migratedFromProfile: Boolean = false,
     val firefoxFastRejectPorts: Boolean = true

@@ -2,10 +2,13 @@ package app.novavpn.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,6 +77,8 @@ import androidx.navigation.compose.rememberNavController
 import app.novavpn.core.BatteryExemptResolution
 import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
+import app.novavpn.core.FirstRunPermissionsPlanner
+import app.novavpn.core.FirstRunStep
 import app.novavpn.core.firefox.Fx
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.domain.model.AppSettings
@@ -82,8 +87,10 @@ import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
 import app.novavpn.ui.glass.GlassCapsuleButton
+import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
+import app.novavpn.ui.glass.GlassSheet
 import app.novavpn.ui.glass.GlassNavigationRail
 import app.novavpn.ui.glass.GlassTabBar
 import app.novavpn.ui.glass.GlassTopEdge
@@ -102,6 +109,7 @@ import app.novavpn.ui.extensions.ExtensionsScreen
 import app.novavpn.ui.firefox.FirefoxAccountScreen
 import app.novavpn.ui.firefox.FirefoxScreen
 import app.novavpn.ui.home.HomeScreen
+import app.novavpn.ui.onboarding.OnboardingPermissionRow
 import app.novavpn.ui.profiles.ProfilesScreen
 import app.novavpn.ui.settings.LogsViewerDialog
 import app.novavpn.ui.settings.SettingsScreen
@@ -167,6 +175,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
         val lanAddresses by viewModel.lanAddresses.collectAsStateWithLifecycle()
         val batteryIgnored by viewModel.batteryOptimizationIgnored.collectAsStateWithLifecycle()
+        val notifHintDismissedThisStart by viewModel.notificationHintDismissedThisStart.collectAsStateWithLifecycle()
         val geoResources by viewModel.geoResources.collectAsStateWithLifecycle()
         val isUpdatingGeoResources by viewModel.isUpdatingGeoResources.collectAsStateWithLifecycle()
         val geoBatchProgress by viewModel.geoBatchProgress.collectAsStateWithLifecycle()
@@ -188,12 +197,16 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
+        var notifGranted by remember { mutableStateOf(areNotificationsAllowed(context)) }
+        var vpnGranted by remember { mutableStateOf(viewModel.prepareVpnIntent() == null) }
         var stopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
         val scope = rememberCoroutineScope()
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME, Lifecycle.Event.ON_START -> {
+                        notifGranted = areNotificationsAllowed(context)
+                        vpnGranted = viewModel.prepareVpnIntent() == null
                         viewModel.refreshBatteryOptimizationCheckIfPresent()
                         viewModel.refreshNotificationsCheckIfPresent()
                         stopJob?.cancel()
@@ -259,6 +272,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val vpnPermissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { res ->
+            vpnGranted = res.resultCode == Activity.RESULT_OK || viewModel.prepareVpnIntent() == null
             val region = pendingRegionConnect
             val shouldStart = pendingStartAfterPermission
             val shouldFx = pendingFirefoxConnect
@@ -273,6 +287,25 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                     shouldFx -> viewModel.toggleFirefoxConnect()
                     region != null -> viewModel.selectCountryAndConnect(region)
                     shouldStart -> viewModel.toggleConnect()
+                }
+            }
+        }
+
+        val standaloneVpnPrepareLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { res ->
+            vpnGranted = res.resultCode == Activity.RESULT_OK || viewModel.prepareVpnIntent() == null
+        }
+
+        val handlePrepareVpnOnly: () -> Unit = remember(viewModel, standaloneVpnPrepareLauncher, context) {
+            {
+                val prep = viewModel.prepareVpnIntent()
+                if (prep != null) {
+                    runCatching { standaloneVpnPrepareLauncher.launch(prep) }.onFailure {
+                        viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+                    }
+                } else {
+                    vpnGranted = true
                 }
             }
         }
@@ -375,15 +408,22 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
         val notificationPermissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
-        ) { _ ->
-            viewModel.refreshNotificationsCheckIfPresent()
+        ) { granted ->
+            notifGranted = granted || areNotificationsAllowed(context)
+            viewModel.recordNotificationPermissionResult(notifGranted)
         }
 
-        val handleRequestNotifications: () -> Unit = remember(notificationPermissionLauncher) {
+        val handleRequestNotifications: () -> Unit = remember(notificationPermissionLauncher, viewModel) {
             {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    runCatching {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (settings.notificationDenialCount >= 2 && !areNotificationsAllowed(context)) {
+                        viewModel.openAppNotificationSettings()
+                    } else {
+                        runCatching {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }.onFailure {
+                            viewModel.openAppNotificationSettings()
+                        }
                     }
                 }
             }
@@ -585,6 +625,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                 }
                                             ) {
                                                 composable<NovaDestination.Home> {
+                                                    val showNotifDeniedHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                        !notifGranted &&
+                                                        !notifHintDismissedThisStart &&
+                                                        settings.firstRunPermissionsSheetDone
                                                     HomeScreen(
                                                         status = status,
                                                         speedHistory = speedHistory,
@@ -593,6 +637,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         lanAddresses = lanAddresses,
                                                         testingTelemetry = testingTelemetry,
                                                         telemetryUpdatedAtMs = telemetryUpdatedAtMs,
+                                                        showNotificationDeniedHint = showNotifDeniedHint,
+                                                        onRequestNotifications = handleRequestNotifications,
+                                                        onOpenNotificationSettings = { viewModel.openAppNotificationSettings() },
+                                                        onDismissNotificationHint = { viewModel.dismissNotificationHintForSession() },
                                                         onToggleConnect = handleConnectOrFix,
                                                         onFreshScanReconnect = { viewModel.connectWithFreshScan() },
                                                         onRefreshTelemetry = { viewModel.refreshTelemetry() },
@@ -609,6 +657,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {
                                                                 SuggestedFixAction.GRANT_VPN_PERMISSION -> handleConnectOrFix()
+                                                                SuggestedFixAction.GRANT_NOTIFICATION_PERMISSION -> handleRequestNotifications()
                                                                 SuggestedFixAction.OPEN_BATTERY_SETTINGS -> handleRequestBatteryExemption()
                                                                 SuggestedFixAction.OPEN_VPN_SETTINGS -> viewModel.openVpnSystemSettings()
                                                                 SuggestedFixAction.RUN_DIAGNOSTICS -> {
@@ -620,6 +669,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                                 SuggestedFixAction.SWITCH_TO_HEV_TUN -> viewModel.switchToHevTunFallback()
                                                                 SuggestedFixAction.RESET_PORTS -> viewModel.resetLocalPorts()
                                                                 SuggestedFixAction.FRESH_SCAN -> viewModel.connectWithFreshScan()
+                                                                SuggestedFixAction.TRY_SMART_AUTO -> viewModel.trySmartAutoConnection()
                                                                 else -> Unit
                                                             }
                                                         },
@@ -633,6 +683,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                     ProfilesScreen(
                                                         profiles = profiles,
                                                         activeProfileId = settings.activeProfileId,
+                                                        runtimeStatus = status,
                                                         onSelectProfile = { id -> viewModel.selectProfile(id) },
                                                         onSaveProfile = { prof, setActive -> viewModel.saveProfile(prof, setActive) },
                                                         onDuplicateProfile = { id -> viewModel.duplicateProfile(id) },
@@ -642,7 +693,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onImportQrImage = { uri -> viewModel.importProfileFromQrImage(uri) },
                                                         onGenerateQr = { prof -> viewModel.exportProfileQrBitmap(prof) },
                                                         onNotify = { msg -> viewModel.postMessage(msg) },
-                                                        onTabBarShrinkChanged = { tabBarShrunk = it }
+                                                        onTabBarShrinkChanged = { tabBarShrunk = it },
+                                                        advancedMode = settings.advancedMode,
+                                                        networkProfile = networkProfile,
+                                                        operatorLabel = status.activeOperatorName
                                                     )
                                                 }
                                                 composable<NovaDestination.Firefox> {
@@ -755,8 +809,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onDownloadUpdate = { viewModel.downloadAndInstallUpdate() },
                                                         onRetryInstallUpdate = { viewModel.retryInstallDownloadedApk() },
                                                         onOpenVpnSettings = { viewModel.openVpnSystemSettings() },
+                                                        onRequestVpnPermission = handlePrepareVpnOnly,
+                                                        onRequestNotifications = handleRequestNotifications,
+                                                        onOpenNotificationSettings = { viewModel.openAppNotificationSettings() },
+                                                        onOpenUsageAccessSettings = { viewModel.openUsageAccessSettings() },
                                                         onOpenBatterySettings = handleRequestBatteryExemption,
                                                         onVerifyBatteryOptimization = { viewModel.verifyBatteryOptimizationStatus() },
+                                                        onConfirmXiaomiBattery = { viewModel.confirmXiaomiBatterySteps() },
                                                         onOpenXiaomiAutoStart = { viewModel.openXiaomiAutoStartSettings() },
                                                         onDismissTvBuildHint = { viewModel.dismissTvBuildHint() },
                                                         onClearGeoError = { viewModel.clearGeoActionError() },
@@ -773,8 +832,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSetApplyOnChainedRoutes = { enabled -> viewModel.setApplyGeoDirectOnChainedRoutes(enabled) },
                                                         onSetDebugConnections = { enabled -> viewModel.setDebugConnections(enabled) },
                                                         onUpdateSniFallbackList = { list -> viewModel.updateSniFallbackList(list) },
+                                                        runtimeStatus = status,
+                                                        activeMtu = activeProfile?.mtu,
+                                                        networkProfile = networkProfile,
+                                                        onRunAutoNetworkProfile = { viewModel.runAutoNetworkProfile() },
                                                         onResetLearnedSettings = { viewModel.resetLearnedSettings() },
                                                         onTestAutoConnect = { draft -> viewModel.testAutoConnectRules(draft) },
+                                                        userStoppedAtMs = viewModel.userStoppedAtMs(),
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
                                                         onOpenFirefox = { navigateTo(NovaDestination.Firefox) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
@@ -1015,8 +1079,147 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                 }
                             }
                         }
+
+                        val initialFirstRunSteps = remember(settings.firstRunPermissionsSheetDone) {
+                            FirstRunPermissionsPlanner.decideFirstRunSteps(
+                                sdk = Build.VERSION.SDK_INT,
+                                notifGranted = notifGranted,
+                                vpnGranted = vpnGranted,
+                                batteryExempt = batteryIgnored,
+                                firstRunDone = settings.firstRunPermissionsSheetDone
+                            )
+                        }
+                        var firstRunSheetDismissedLocal by remember { mutableStateOf(false) }
+                        if (!settings.firstRunPermissionsSheetDone &&
+                            initialFirstRunSteps.isNotEmpty() &&
+                            !firstRunSheetDismissedLocal
+                        ) {
+                            val batteryOk = BatteryOptimizationPlanner.isEffectivelyOk(
+                                isIgnoringBatteryOptimizations = batteryIgnored,
+                                userConfirmedXiaomi = settings.xiaomiBatteryConfirmed
+                            )
+                            val showXiaomi = remember { BatteryOptimizationPlanner.isXiaomiOrHyperOs() }
+                            val showOemGuidance = remember { BatteryOptimizationPlanner.needsOemAutostartGuidance() }
+                            val dismissSheet: () -> Unit = {
+                                firstRunSheetDismissedLocal = true
+                                viewModel.markFirstRunPermissionsSheetDone()
+                            }
+                            GlassSheet(
+                                onDismissRequest = dismissSheet,
+                                title = stringResource(R.string.first_run_perms_title),
+                                icon = GlassIcons.Shield
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.first_run_perms_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.textSecondary
+                                    )
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        OnboardingPermissionRow(
+                                            title = stringResource(R.string.onb_notif_perm),
+                                            subtitle = stringResource(
+                                                if (notifGranted) R.string.onb_notif_allowed
+                                                else R.string.first_run_notif_reason
+                                            ),
+                                            icon = GlassIcons.Bell,
+                                            granted = notifGranted,
+                                            grantActionLabel = stringResource(R.string.onb_allow),
+                                            onClick = {
+                                                if (!notifGranted) handleRequestNotifications()
+                                            },
+                                            modifier = Modifier.testTag("first_run_notif_row")
+                                        )
+                                        GlassDivider()
+                                    }
+                                    OnboardingPermissionRow(
+                                        title = stringResource(R.string.onb_vpn_perm),
+                                        subtitle = stringResource(
+                                            if (vpnGranted) R.string.onb_vpn_granted else R.string.onb_vpn_required
+                                        ),
+                                        icon = GlassIcons.Lock,
+                                        granted = vpnGranted,
+                                        grantActionLabel = stringResource(R.string.onb_grant),
+                                        onClick = handlePrepareVpnOnly,
+                                        modifier = Modifier.testTag("first_run_vpn_row")
+                                    )
+                                    GlassDivider()
+                                    val batterySub = when {
+                                        batteryIgnored -> stringResource(R.string.perms_battery_system_ok)
+                                        showXiaomi && settings.xiaomiBatteryConfirmed -> stringResource(R.string.perms_battery_user_confirmed)
+                                        else -> stringResource(R.string.first_run_battery_optional_desc)
+                                    }
+                                    OnboardingPermissionRow(
+                                        title = stringResource(R.string.onb_battery_perm),
+                                        subtitle = batterySub,
+                                        icon = GlassIcons.Shield,
+                                        iconTint = if (batteryOk) look.success else look.warning,
+                                        granted = batteryOk,
+                                        grantActionLabel = stringResource(R.string.onb_allow),
+                                        onClick = handleRequestBatteryExemption,
+                                        modifier = Modifier.testTag("first_run_battery_row")
+                                    )
+                                    if (showOemGuidance && !batteryOk) {
+                                        Text(
+                                            text = if (showXiaomi) {
+                                                stringResource(R.string.battery_xiaomi_manual_steps)
+                                            } else {
+                                                stringResource(R.string.battery_oem_generic_steps)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = look.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+                                        if (showXiaomi) {
+                                            GlassCapsuleButton(
+                                                text = stringResource(R.string.battery_xiaomi_autostart_btn),
+                                                icon = GlassIcons.Shield,
+                                                onClick = { viewModel.openXiaomiAutoStartSettings() },
+                                                modifier = Modifier.testTag("first_run_xiaomi_autostart_btn")
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                                    ) {
+                                        GlassCapsuleButton(
+                                            text = stringResource(R.string.first_run_perms_later),
+                                            onClick = dismissSheet,
+                                            modifier = Modifier.testTag("first_run_perms_later_button")
+                                        )
+                                        val allChecklistReady = (!initialFirstRunSteps.contains(FirstRunStep.NOTIFICATIONS) || notifGranted) &&
+                                            vpnGranted && batteryOk
+                                        if (allChecklistReady) {
+                                            GlassCapsuleButton(
+                                                text = stringResource(R.string.onb_finish),
+                                                prominent = true,
+                                                onClick = dismissSheet,
+                                                modifier = Modifier.testTag("first_run_perms_done_button")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+}
+
+private fun areNotificationsAllowed(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return runCatching {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
 }

@@ -21,7 +21,7 @@ data class OperatorPreset(
 object OperatorConfigCatalog {
     // TCI/Mokhaberat uses the same preset as MCI.
     private val presets: Map<OperatorId, OperatorPreset> = mapOf(
-        // community reports, Dec 2026
+        // unverified community reports, Dec 2026
         OperatorId.AUTO to OperatorPreset(
             id = OperatorId.AUTO,
             displayNameEn = "Auto",
@@ -30,7 +30,7 @@ object OperatorConfigCatalog {
             recommendedMtu = VpnProfile.DEFAULT_MTU,
             prefersH2OverH3 = true
         ),
-        // community reports, Dec 2026 (MCI / Hamrah-e Aval & TCI/Mokhaberat)
+        // unverified community reports, Dec 2026 (MCI / Hamrah-e Aval & TCI/Mokhaberat)
         OperatorId.MCI to OperatorPreset(
             id = OperatorId.MCI,
             displayNameEn = "MCI (Hamrah-e Aval)",
@@ -55,7 +55,7 @@ object OperatorConfigCatalog {
             hintFa = "روی همراه اول H3 پایدارتر از H2 است؛ SNI پیشنهادی grok.com",
             hintEn = "On MCI, H3 is more stable than H2; suggested SNI: grok.com"
         ),
-        // community reports, Dec 2026
+        // unverified community reports, Dec 2026
         OperatorId.IRANCELL to OperatorPreset(
             id = OperatorId.IRANCELL,
             displayNameEn = "Irancell (MTN)",
@@ -72,7 +72,7 @@ object OperatorConfigCatalog {
             prefersH2OverH3 = false,
             earlyWireGuard = true
         ),
-        // community reports, Dec 2026
+        // unverified community reports, Dec 2026
         OperatorId.RIGHTEL to OperatorPreset(
             id = OperatorId.RIGHTEL,
             displayNameEn = "Rightel",
@@ -87,7 +87,7 @@ object OperatorConfigCatalog {
             recommendedMtu = 1380,
             prefersH2OverH3 = true
         ),
-        // community reports, Dec 2026
+        // unverified community reports, Dec 2026
         OperatorId.OTHER to OperatorPreset(
             id = OperatorId.OTHER,
             displayNameEn = "Other Carrier",

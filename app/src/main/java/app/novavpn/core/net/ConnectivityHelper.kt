@@ -1,25 +1,20 @@
 package app.novavpn.core.net
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.wifi.WifiInfo
-import android.net.wifi.WifiManager
 import android.os.Build
-import android.telephony.TelephonyManager
-import androidx.core.content.ContextCompat
-import androidx.core.location.LocationManagerCompat
-import app.novavpn.domain.model.AppSettings
-import app.novavpn.service.AutoConnectDecider
-import app.novavpn.service.WifiSsidStatus
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
+
+data class NetworkTransportState(
+    val hasValidatedWifi: Boolean = false,
+    val hasValidatedCellular: Boolean = false,
+    val hasValidatedAnyNonVpn: Boolean = false
+)
 
 /**
  * Resolves underlying physical network keys while explicitly ignoring any active VPN transport
@@ -37,6 +32,45 @@ object ConnectivityHelper {
         }
     }
 
+    private fun isValidatedNonVpn(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        return !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            isNotSuspended(caps)
+    }
+
+    fun resolveTransportState(
+        cm: ConnectivityManager?,
+        capsOverride: NetworkCapabilities? = null
+    ): NetworkTransportState {
+        var wifi = false
+        var cellular = false
+        var anyNonVpn = false
+
+        fun record(caps: NetworkCapabilities?) {
+            if (!isValidatedNonVpn(caps)) return
+            anyNonVpn = true
+            if (caps!!.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifi = true
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) cellular = true
+        }
+
+        record(capsOverride)
+        if (cm != null) {
+            record(underlyingNetworkCapabilities(cm))
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { net ->
+                record(cm.getNetworkCapabilities(net))
+            }
+        }
+        return NetworkTransportState(
+            hasValidatedWifi = wifi,
+            hasValidatedCellular = cellular,
+            hasValidatedAnyNonVpn = anyNonVpn
+        )
+    }
+
     fun isPhysicalValidatedAndNotSuspended(cm: ConnectivityManager?): Boolean {
         val caps = underlyingNetworkCapabilities(cm) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
@@ -47,26 +81,7 @@ object ConnectivityHelper {
     fun hasValidatedNonVpnNetwork(
         cm: ConnectivityManager?,
         capsOverride: NetworkCapabilities? = null
-    ): Boolean {
-        if (capsOverride != null) {
-            return !capsOverride.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                capsOverride.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                capsOverride.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                capsOverride.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-                isNotSuspended(capsOverride)
-        }
-        if (cm == null) return false
-        if (isPhysicalValidatedAndNotSuspended(cm)) return true
-        @Suppress("DEPRECATION")
-        return cm.allNetworks.any { net ->
-            val caps = cm.getNetworkCapabilities(net) ?: return@any false
-            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-                isNotSuspended(caps)
-        }
-    }
+    ): Boolean = resolveTransportState(cm, capsOverride).hasValidatedAnyNonVpn
 
     fun isVpnNetwork(cm: ConnectivityManager?, network: Network?): Boolean {
         if (cm == null || network == null) return false
@@ -150,66 +165,14 @@ object ConnectivityHelper {
         return keyForCapabilities(context, caps)
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun keyForCapabilities(context: Context, caps: NetworkCapabilities): String {
         return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
-                val ssid = (resolveWifiSsid(context, caps) as? WifiSsidStatus.Known)?.ssid
-                if (!ssid.isNullOrBlank()) "wifi:$ssid" else "wifi"
-            }
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
             else -> "other"
         }
-    }
-
-    fun hasLocationPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    }
-
-    fun isLocationEnabled(context: Context): Boolean {
-        val lm = context.getSystemService(LocationManager::class.java) ?: return false
-        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
-    }
-
-    fun normalizeSsid(raw: String?): String? {
-        val cleaned = raw?.trim()?.trim('"')?.trim() ?: return null
-        if (cleaned.isBlank()) return null
-        if (cleaned.equals("<unknown ssid>", ignoreCase = true)) return null
-        if (cleaned.equals("0x", ignoreCase = true)) return null
-        return cleaned
-    }
-
-    fun resolveWifiSsid(context: Context, capsOverride: NetworkCapabilities? = null): WifiSsidStatus {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return WifiSsidStatus.NotOnWifi
-        val caps = if (capsOverride != null) {
-            if (capsOverride.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return WifiSsidStatus.NotOnWifi
-            capsOverride
-        } else {
-            underlyingNetworkCapabilities(cm)
-        } ?: return WifiSsidStatus.NotOnWifi
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-            return WifiSsidStatus.NotOnWifi
-        }
-        val transportSsid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            (caps.transportInfo as? WifiInfo)?.ssid?.let { normalizeSsid(it) }
-        } else {
-            null
-        }
-        val ssid = transportSsid ?: run {
-            val wm = context.applicationContext.getSystemService(WifiManager::class.java)
-            @Suppress("DEPRECATION")
-            normalizeSsid(wm?.connectionInfo?.ssid)
-        }
-        if (ssid != null) {
-            return WifiSsidStatus.Known(ssid)
-        }
-        val reason = when {
-            !hasLocationPermission(context) -> "missing_location_permission"
-            !isLocationEnabled(context) -> "location_disabled"
-            else -> "unknown_ssid"
-        }
-        return WifiSsidStatus.Unknown(reason)
     }
 
     fun currentNetworkOperatorKey(
@@ -245,11 +208,6 @@ object ConnectivityHelper {
         val firstByte = bytes[0].toInt() and 0xFF
         if ((firstByte and 0xFE) == 0xFC) return false
         return true
-    }
-
-    fun isUntrustedWifi(context: Context, settings: AppSettings): Boolean {
-        val status = resolveWifiSsid(context)
-        return AutoConnectDecider.isSsidUntrusted(status, settings.autoConnect.trustedWifiSsids).first
     }
 }
 

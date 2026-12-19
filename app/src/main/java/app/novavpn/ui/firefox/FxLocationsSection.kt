@@ -95,7 +95,11 @@ fun FxLocationsSection(
         }
     }
 
-    LaunchedEffect(fxSettings.viaAether, reloadNonce) {
+    LaunchedEffect(fxSettings.viaAether, reloadNonce, isFirefoxActive) {
+        if (!isFirefoxActive && !Fx.isManagementScreenOpen.value && reloadNonce == 0) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         errorText = null
         val (fresh, err) = Fx.withApi(ctx, fxSettings) { it.locations() }

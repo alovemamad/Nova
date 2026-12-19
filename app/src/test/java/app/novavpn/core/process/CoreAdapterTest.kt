@@ -393,4 +393,107 @@ class CoreAdapterTest {
         assertEquals("DE", args[args.indexOf("--psiphon-region") + 1])
         assertFalse("--handshake-via must not be passed on H2+Psiphon", args.contains("--handshake-via"))
     }
+
+    @Test
+    fun `D11 golden buildExitArgs emits single-core flags for each route from SharedConnectionSettings`() {
+        val shared = app.novavpn.domain.model.SharedConnectionSettings(
+            sniList = listOf("chatgpt.com", "www.chess.com"),
+            selectedSni = "chatgpt.com",
+            exitCountry = "DE",
+            mtu = 1400
+        )
+
+        val h2Args = AetherCoreAdapter.buildExitArgs(
+            route = RouteChain.AETHER,
+            shared = shared,
+            overrides = app.novavpn.domain.model.RouteOverrides(
+                aetherProtocol = AetherProtocol.MASQUE,
+                masqueOverH2 = true
+            ),
+            nativeDir = tempFolder.root
+        )
+        assertEquals(listOf("--h2", "--masque-sni", "chatgpt.com"), h2Args)
+
+        val h3Args = AetherCoreAdapter.buildExitArgs(
+            route = RouteChain.AETHER,
+            shared = shared,
+            overrides = app.novavpn.domain.model.RouteOverrides(
+                aetherProtocol = AetherProtocol.MASQUE,
+                masqueOverH2 = false,
+                opener = "stun"
+            ),
+            nativeDir = tempFolder.root
+        )
+        assertEquals(
+            listOf("--h3", "--masque-sni", "chatgpt.com", "--handshake-via", "DE", "--native-lib-dir", tempFolder.root.absolutePath, "--opener", "stun"),
+            h3Args
+        )
+
+        val psiphonArgs = AetherCoreAdapter.buildExitArgs(
+            route = RouteChain.AETHER_PSIPHON,
+            shared = shared,
+            nativeDir = tempFolder.root
+        )
+        assertEquals(listOf("--psiphon", "--psiphon-region", "DE"), psiphonArgs)
+
+        val firefoxDirectArgs = AetherCoreAdapter.buildExitArgs(
+            route = RouteChain.FIREFOX,
+            shared = shared,
+            overrides = app.novavpn.domain.model.RouteOverrides(firefoxChained = false),
+            nativeDir = tempFolder.root
+        )
+        assertEquals(listOf("--firefox-only", "--exit-country", "DE"), firefoxDirectArgs)
+
+        val firefoxChainedArgs = AetherCoreAdapter.buildExitArgs(
+            route = RouteChain.AETHER_FIREFOX,
+            shared = shared,
+            overrides = app.novavpn.domain.model.RouteOverrides(firefoxChained = true),
+            nativeDir = tempFolder.root
+        )
+        assertEquals(listOf("--h2", "--firefox-chain", "--exit-country", "DE"), firefoxChainedArgs)
+
+        val torArgs = AetherCoreAdapter.buildExitArgs(
+            route = RouteChain.TOR_ONLY,
+            shared = shared,
+            overrides = app.novavpn.domain.model.RouteOverrides(
+                torUseBridges = true,
+                torBridges = listOf("obfs4 1.2.3.4:443")
+            ),
+            nativeDir = tempFolder.root
+        )
+        assertEquals(listOf("--tor-only", "--tor-bridges"), torArgs)
+    }
+
+    @Test
+    fun `D11 RouteConfig exposes only supported options per core and migration preserves legacy profiles`() {
+        val psiphonRows = app.novavpn.domain.model.RouteConfig(RouteChain.AETHER_PSIPHON, advancedMode = false).map { it.key }
+        assertEquals(listOf(app.novavpn.domain.model.RouteOptionKey.EXIT_COUNTRY), psiphonRows)
+
+        val firefoxRows = app.novavpn.domain.model.RouteConfig(RouteChain.FIREFOX, advancedMode = false).map { it.key }
+        assertEquals(
+            listOf(
+                app.novavpn.domain.model.RouteOptionKey.EXIT_COUNTRY,
+                app.novavpn.domain.model.RouteOptionKey.FIREFOX_MODE,
+                app.novavpn.domain.model.RouteOptionKey.FIREFOX_FAST_REJECT_PORTS
+            ),
+            firefoxRows
+        )
+
+        val torRows = app.novavpn.domain.model.RouteConfig(RouteChain.TOR_ONLY, advancedMode = false).map { it.key }
+        assertTrue(torRows.contains(app.novavpn.domain.model.RouteOptionKey.TOR_BRIDGES))
+        assertFalse(torRows.contains(app.novavpn.domain.model.RouteOptionKey.SNI))
+
+        val legacyProfiles = listOf(
+            VpnProfile(id = "p1", name = "Auto", routeChain = RouteChain.SMART_AUTO, masqueSni = "grok.com", exitCountryH3 = "NL"),
+            VpnProfile(id = "p2", name = "Firefox", routeChain = RouteChain.FIREFOX, firefoxFastRejectPorts = false)
+        )
+        val (shared, overrides) = app.novavpn.domain.model.migrateProfilesToRouteOverrides(
+            profiles = legacyProfiles,
+            activeProfileId = "p1"
+        )
+        assertEquals("grok.com", shared.selectedSni)
+        assertEquals("NL", shared.exitCountry)
+        assertEquals(false, overrides[RouteChain.FIREFOX]?.firefoxFastRejectPorts)
+        assertEquals(2, legacyProfiles.size)
+    }
 }

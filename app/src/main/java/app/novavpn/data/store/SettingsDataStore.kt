@@ -159,6 +159,14 @@ object SettingsMigrator {
             } else {
                 decoded.glass
             }
+            val migratedAutoConnect = if (decoded.autoConnect.onUntrustedWifi) {
+                decoded.autoConnect.copy(
+                    onWifi = decoded.autoConnect.onWifi || true,
+                    onUntrustedWifi = false
+                )
+            } else {
+                decoded.autoConnect
+            }
             if (version < AppSettings.CURRENT_SCHEMA_VERSION) {
                 val safeSocks = if (decoded.localSocksPort in 1024..65535) decoded.localSocksPort else 10808
                 val safeHttp = if (decoded.localHttpPort in 1024..65535 && decoded.localHttpPort != safeSocks) {
@@ -173,6 +181,7 @@ object SettingsMigrator {
                     portsInitialized = true,
                     freshAfterDrop = if (version < 13) true else decoded.freshAfterDrop,
                     sniFallbackList = migratedSniFallback,
+                    autoConnect = migratedAutoConnect,
                     useFullIranDatDirectList = if (version < 7) true else decoded.useFullIranDatDirectList,
                     applyGeoDirectOnChainedRoutes = if (version < 7) true else decoded.applyGeoDirectOnChainedRoutes,
                     autoHealEnabled = if (version < 9) true else decoded.autoHealEnabled,
@@ -185,6 +194,7 @@ object SettingsMigrator {
             } else {
                 decoded.copy(
                     sniFallbackList = migratedSniFallback,
+                    autoConnect = migratedAutoConnect,
                     glass = sanitizedGlass
                 )
             }
@@ -199,15 +209,16 @@ object SettingsMigrator {
         val fxCountry = obj["fxCountry"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val fxTransport = obj["fxTransport"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val fxIpVersion = obj["fxIpVersion"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val fxFallback = obj["fxFallback"]?.jsonPrimitive?.booleanOrNull
+        val fxFallback = obj["fxFallback"]?.jsonPrimitive?.booleanOrNull ?: true
         val fxAlertPercent = obj["fxAlertPercent"]?.jsonPrimitive?.intOrNull ?: FirefoxSettings.DEFAULT_ALERT_PERCENT
-        val viaAether = routeRaw == "AETHER_FIREFOX" || (fxFallback ?: true)
+        val viaAether = routeRaw == "AETHER_FIREFOX"
         return FirefoxSettings(
             mode = FirefoxSettings.normalizeMode(fxMode),
             country = fxCountry,
             transport = fxTransport.ifBlank { FirefoxSettings.DEFAULT_TRANSPORT },
             ipVersion = fxIpVersion.ifBlank { FirefoxSettings.DEFAULT_IP_VERSION },
             viaAether = viaAether,
+            fxFallback = fxFallback,
             alertPercent = fxAlertPercent,
             migratedFromProfile = true
         ).normalized().copy(migratedFromProfile = true)
@@ -326,12 +337,19 @@ object SettingsMigrator {
         }.getOrDefault("")
         val wallpaperImageReset = rawWallpaperImage != settings.glass.wallpaperImage
 
+        val rawUntrustedWifi = runCatching {
+            val obj = if (rawSettingsJson.isNullOrBlank()) null else json.parseToJsonElement(rawSettingsJson) as? JsonObject
+            val acObj = obj?.get("autoConnect") as? JsonObject
+            acObj?.get("onUntrustedWifi")?.jsonPrimitive?.booleanOrNull == true
+        }.getOrDefault(false)
+
         val changed = rawSettingsJson.isNullOrBlank() ||
             hints.schemaVersion < AppSettings.CURRENT_SCHEMA_VERSION ||
             hints.hasScanArtifacts ||
             profileOutcome.removedFirefoxProfiles ||
             !activeStillPresent ||
-            wallpaperImageReset
+            wallpaperImageReset ||
+            rawUntrustedWifi
 
         return CombinedMigrationResult(
             settings = settings.copy(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION),

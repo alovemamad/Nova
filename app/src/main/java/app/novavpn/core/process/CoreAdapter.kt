@@ -177,6 +177,125 @@ object AetherCoreAdapter : CoreAdapter {
         return listOf("--masque-sni", cleanSni)
     }
 
+    /**
+     * D11 single-core exit argument builder driven by shared base settings plus optional per-route overrides.
+     * Emits arguments for strictly one core (never two TUN owners).
+     */
+    fun buildExitArgs(
+        route: RouteChain,
+        shared: app.novavpn.domain.model.SharedConnectionSettings,
+        overrides: app.novavpn.domain.model.RouteOverrides = app.novavpn.domain.model.RouteOverrides(),
+        nativeDir: File,
+        extraArgs: List<String> = emptyList(),
+        onExitCountryIgnored: ((String) -> Unit)? = null
+    ): List<String> {
+        val projected = app.novavpn.domain.model.applySharedAndOverrides(
+            route = route,
+            shared = shared,
+            overrides = overrides
+        )
+        val effectiveRoute = projected.routeChain
+        val effectiveProtocol = projected.aetherProtocol
+        val useH2 = projected.masqueOverH2
+        val ipMode = when {
+            projected.ipv4Enabled && projected.ipv6Enabled -> MasqueIpVersion.DUAL
+            !projected.ipv4Enabled && projected.ipv6Enabled -> MasqueIpVersion.V6
+            else -> MasqueIpVersion.V4
+        }
+        val args = mutableListOf<String>()
+        when (effectiveRoute) {
+            RouteChain.SMART_AUTO, RouteChain.AETHER -> {
+                when (effectiveProtocol) {
+                    AetherProtocol.MASQUE -> args.add(if (useH2) "--h2" else "--h3")
+                    AetherProtocol.WIREGUARD -> args.add("--wg")
+                    AetherProtocol.WARP_IN_MASQUE -> {
+                        args.add("--gool")
+                        args.add(if (useH2) "--h2" else "--h3")
+                    }
+                    AetherProtocol.WARP_IN_WARP -> {
+                        args.add("--gool")
+                        args.add("--gool-classic")
+                    }
+                    AetherProtocol.MASQUE_IN_MASQUE -> {
+                        args.add("--mim")
+                        args.add(if (useH2) "--h2" else "--h3")
+                    }
+                }
+                if (supportsMasqueSni(effectiveRoute, effectiveProtocol)) {
+                    args.addAll(
+                        buildMasqueSniArgs(
+                            profileSni = projected.masqueSni,
+                            profileList = projected.masqueSniList,
+                            extraArgs = extraArgs
+                        )
+                    )
+                }
+            }
+            RouteChain.AETHER_PSIPHON -> {
+                args.add("--psiphon")
+                val region = resolvePsiphonRegion(projected)
+                if (!region.isNullOrBlank()) {
+                    args.addAll(listOf("--psiphon-region", region))
+                }
+            }
+            RouteChain.PSIPHON_ONLY -> {
+                args.add("--psiphon-only")
+                val region = resolvePsiphonRegion(projected)
+                if (!region.isNullOrBlank()) {
+                    args.addAll(listOf("--psiphon-region", region))
+                }
+            }
+            RouteChain.PSIPHON_REVERSE -> {
+                args.add("--h2")
+                args.add("--psiphon")
+            }
+            RouteChain.TOR_ONLY -> {
+                args.add("--tor-only")
+                if (projected.torUseBridges && projected.torBridges.isNotEmpty()) {
+                    args.add("--tor-bridges")
+                }
+            }
+            RouteChain.AETHER_TOR -> {
+                args.add("--tor")
+                if (projected.torUseBridges && projected.torBridges.isNotEmpty()) {
+                    args.add("--tor-bridges")
+                }
+            }
+            RouteChain.TOR_REVERSE -> {
+                args.add("--h2")
+                args.add("--tor")
+            }
+            RouteChain.FIREFOX -> {
+                args.add("--firefox-only")
+                val cc = InputValidators.normalizeExitCountry(projected.exitCountryH3)
+                if (cc.matches(Regex("^[A-Za-z]{2}$"))) {
+                    args.addAll(listOf("--exit-country", cc))
+                }
+            }
+            RouteChain.AETHER_FIREFOX -> {
+                args.add("--h2")
+                args.add("--firefox-chain")
+                val cc = InputValidators.normalizeExitCountry(projected.exitCountryH3)
+                if (cc.matches(Regex("^[A-Za-z]{2}$"))) {
+                    args.addAll(listOf("--exit-country", cc))
+                }
+            }
+        }
+        args.addAll(
+            buildExitArgs(
+                profile = projected,
+                routeChain = effectiveRoute,
+                effectiveProtocol = effectiveProtocol,
+                useH2 = useH2,
+                ipMode = ipMode,
+                nativeDir = nativeDir,
+                extraArgs = extraArgs,
+                onExitCountryIgnored = onExitCountryIgnored
+            )
+        )
+        return args
+    }
+
     fun buildExitArgs(
         profile: VpnProfile,
         routeChain: RouteChain,

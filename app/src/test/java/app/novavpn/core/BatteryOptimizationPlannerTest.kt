@@ -130,5 +130,10 @@ class BatteryOptimizationPlannerTest {
 
         val powerKeeper = BatteryOptimizationPlanner.xiaomiPowerKeeperIntents("app.novavpn")
         assertTrue(powerKeeper.any { it.component?.packageName == "com.miui.powerkeeper" })
+
+        assertTrue(BatteryOptimizationPlanner.needsOemAutostartGuidance("Samsung", "samsung"))
+        assertTrue(BatteryOptimizationPlanner.needsOemAutostartGuidance("HUAWEI", "HONOR"))
+        assertTrue(BatteryOptimizationPlanner.needsOemAutostartGuidance("Xiaomi", "Redmi"))
+        assertFalse(BatteryOptimizationPlanner.needsOemAutostartGuidance("Google", "Pixel"))
     }
 }

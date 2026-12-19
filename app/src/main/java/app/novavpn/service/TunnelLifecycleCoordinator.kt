@@ -142,7 +142,8 @@ class TunnelLifecycleCoordinator(
     private var hasActiveCoreSession: Boolean = false
 
     @Volatile
-    private var activeRoute: RouteChain = RouteChain.SMART_AUTO
+    var activeRoute: RouteChain = RouteChain.SMART_AUTO
+        private set
 
     @Volatile
     private var activeHttpPort: Int? = null

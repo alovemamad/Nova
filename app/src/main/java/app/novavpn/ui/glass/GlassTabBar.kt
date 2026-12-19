@@ -311,7 +311,7 @@ private fun GlassBottomTabPill(
         }
         val pressProgress by animateFloatAsState(
             targetValue = if (holding) 1f else 0f,
-            animationSpec = spring(1f, 1000f, 0.001f),
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f, visibilityThreshold = 0.001f),
             label = "tab_press_progress"
         )
         val currentCenterX = snapTabCenterXForIndex(currentIndex, padPx, tabPx, tabs.size, rtl)
@@ -324,14 +324,14 @@ private fun GlassBottomTabPill(
         val targetBubbleX = if (holding) holdX else currentCenterX
         val dampedBubbleX by animateFloatAsState(
             targetValue = targetBubbleX,
-            animationSpec = spring(1f, 1000f),
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
             label = "tab_damped_bubble_x"
         )
         val velocity = ((targetBubbleX - dampedBubbleX) / tabPx).coerceIn(-2f, 2f)
 
         val platterSlot by animateFloatAsState(
             targetValue = currentIndex.toFloat(),
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
             label = "glass_bar_platter_slot"
         )
         val platterAlpha by animateFloatAsState(
@@ -342,7 +342,12 @@ private fun GlassBottomTabPill(
 
         val shape = CircleShape
         val canRenderLive = backdrop != null && !look.reduced && isGlassRenderEffectSupported()
-        val surface = if (canRenderLive) look.chrome else look.chromeSolid.copy(alpha = 0.94f)
+        val surface = if (canRenderLive) {
+            if (look.isDark) Color(0xFF0E1016).copy(alpha = 0.60f)
+            else Color(0xFFF6F7FB).copy(alpha = 0.40f)
+        } else {
+            look.chromeSolid.copy(alpha = 0.94f)
+        }
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
 
         Box(
@@ -362,7 +367,7 @@ private fun GlassBottomTabPill(
                                 shape = { shape },
                                 effects = {
                                     vibrancy()
-                                    blur(12.dp.toPx())
+                                    blur(14.dp.toPx())
                                     if (isGlassLensSupported()) {
                                         lens(14.dp.toPx(), 26.dp.toPx())
                                     }
@@ -375,9 +380,18 @@ private fun GlassBottomTabPill(
                                     }
                                     glassHighlightOf(angle)
                                 },
-                                shadow = { Shadow(radius = 20.dp, color = look.shadow) },
+                                shadow = { Shadow(radius = 22.dp, color = look.shadow) },
                                 exportedBackdrop = exported,
                                 onDrawSurface = { drawRect(surface) }
+                            )
+                            .border(
+                                width = 1.dp,
+                                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = if (look.isDark) 0.35f else 0.55f),
+                                    0.5f to Color.White.copy(alpha = if (look.isDark) 0.16f else 0.25f),
+                                    1f to Color.White.copy(alpha = if (look.isDark) 0.24f else 0.32f)
+                                ),
+                                shape = shape
                             )
                     } else {
                         Modifier.liquidGlass(
@@ -468,12 +482,12 @@ private fun GlassBottomTabPill(
                         .clip(shape)
                         .background(
                             lerp(
-                                look.platter,
-                                look.accent.copy(alpha = if (look.isDark) 0.24f else 0.14f),
-                                0.45f
+                                if (look.isDark) Color.Black.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.14f),
+                                look.accent.copy(alpha = if (look.isDark) 0.18f else 0.12f),
+                                0.35f
                             )
                         )
-                        .glassHighlight(shape, look.highlight.copy(alpha = 0.65f), 0.75.dp)
+                        .glassHighlight(shape, look.highlight.copy(alpha = 0.48f), 0.75.dp)
                 )
             }
 
@@ -533,9 +547,9 @@ private fun GlassBottomTabPill(
         }
 
         if (holding || pressProgress > 0.01f) {
-            val bubbleWidth = tabWidth + 14.dp
+            val bubbleWidth = tabWidth + 16.dp
             val bubblePx = with(density) { bubbleWidth.toPx() }
-            val liftPx = with(density) { 5.dp.toPx() }
+            val liftPx = with(density) { 6.dp.toPx() }
             val overshootPx = with(density) { 8.dp.toPx() }
             val left = clampedBubbleLeftPx(dampedBubbleX, bubblePx, widthPx, overshootPx)
             val bubbleShape = CircleShape
@@ -547,7 +561,7 @@ private fun GlassBottomTabPill(
             val bubbleMod = Modifier
                 .align(AbsoluteAlignment.TopLeft)
                 .absoluteOffset { IntOffset((left + panelOffsetPx).roundToInt(), (-liftPx * pressProgress).roundToInt()) }
-                .size(bubbleWidth, pillHeight + 10.dp)
+                .size(bubbleWidth, pillHeight + 12.dp)
                 .graphicsLayer {
                     alpha = pressProgress
                 }
@@ -562,22 +576,22 @@ private fun GlassBottomTabPill(
                                 shape = { bubbleShape },
                                 effects = {
                                     lens(
-                                        10.dp.toPx() * pressProgress,
-                                        14.dp.toPx() * pressProgress,
+                                        18.dp.toPx() * pressProgress,
+                                        32.dp.toPx() * pressProgress,
                                         chromaticAberration = true
                                     )
                                 },
                                 highlight = { Highlight.Default.copy(alpha = pressProgress) },
                                 shadow = {
                                     Shadow(
-                                        radius = 22.dp,
-                                        offset = DpOffset(0.dp, 8.dp),
-                                        color = Color.Black.copy(alpha = 0.22f * pressProgress)
+                                        radius = 24.dp,
+                                        offset = DpOffset(0.dp, 9.dp),
+                                        color = Color.Black.copy(alpha = 0.28f * pressProgress)
                                     )
                                 },
                                 innerShadow = {
                                     InnerShadow(
-                                        radius = 8.dp * pressProgress,
+                                        radius = 9.dp * pressProgress,
                                         alpha = pressProgress
                                     )
                                 },
@@ -586,14 +600,14 @@ private fun GlassBottomTabPill(
                                     scaleX = 1f / (1f - (vel * 0.75f).coerceIn(-0.2f, 0.2f))
                                     scaleY = 1f * (1f - (vel * 0.25f).coerceIn(-0.2f, 0.2f))
                                 },
-                                onDrawBackdrop = { drawIt -> scale(1.18f, 1.18f, center) { drawIt() } },
+                                onDrawBackdrop = { drawIt -> scale(1.20f, 1.20f, center) { drawIt() } },
                                 onDrawSurface = {
                                     drawRect(
                                         Color.White.copy(
-                                            alpha = (if (look.isDark) 0.05f else 0.14f) * (1f - pressProgress * 0.5f)
+                                            alpha = (if (look.isDark) 0.06f else 0.16f) * (1f - pressProgress * 0.4f)
                                         )
                                     )
-                                    drawRect(Color.Black.copy(alpha = 0.03f * pressProgress))
+                                    drawRect(Color.Black.copy(alpha = 0.04f * pressProgress))
                                 }
                             )
                     } else {
@@ -614,8 +628,8 @@ private fun GlassBottomTabPill(
                         .absoluteOffset { IntOffset((-left - panelOffsetPx).roundToInt(), (liftPx * pressProgress).roundToInt()) }
                         .size(pillWidth, pillHeight)
                         .graphicsLayer {
-                            scaleX = 1.18f
-                            scaleY = 1.18f
+                            scaleX = 1.20f
+                            scaleY = 1.20f
                             transformOrigin = TransformOrigin((dampedBubbleX / widthPx).coerceIn(0f, 1f), 0.5f)
                         }
                         .padding(pad)

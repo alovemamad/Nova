@@ -186,4 +186,35 @@ class FxCoordinatorAndStuckTest {
         val softErr = detector.evaluatePoll("", isNetworkValidated = true, rxGrew = false)
         assertTrue(softErr is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE)
     }
+
+    @Test
+    fun `D0_1 AETHER_PSIPHON with stuck signal returns OK and never triggers restart`() {
+        var now = 1_000L
+        val detector = FirefoxStuckDetector(nowMs = { now })
+        detector.onSessionReady()
+
+        val poll = detector.evaluatePoll(
+            exitCountry = "",
+            isNetworkValidated = true,
+            rxGrew = false,
+            activeRoute = app.novavpn.domain.model.RouteChain.AETHER_PSIPHON,
+            hasFxcoreUpstream = false
+        )
+        assertTrue(poll is FirefoxStuckAction.OK)
+        assertEquals(0, detector.autoRestartCount)
+
+        val multi = detector.onMultiProbeResult(
+            allProbesFailed = true,
+            rxGrew = false,
+            isNetworkValidated = true,
+            activeRoute = app.novavpn.domain.model.RouteChain.AETHER_PSIPHON,
+            hasFxcoreUpstream = true
+        )
+        assertTrue(multi is FirefoxStuckAction.OK)
+        assertEquals(0, detector.autoRestartCount)
+        assertTrue(!FirefoxStuckDetector.shouldMonitor(app.novavpn.domain.model.RouteChain.AETHER_PSIPHON, true))
+        assertTrue(!FirefoxStuckDetector.shouldMonitor(app.novavpn.domain.model.RouteChain.FIREFOX, false))
+        assertTrue(FirefoxStuckDetector.shouldMonitor(app.novavpn.domain.model.RouteChain.FIREFOX, true))
+        assertTrue(FirefoxStuckDetector.shouldMonitor(app.novavpn.domain.model.RouteChain.AETHER_FIREFOX, true))
+    }
 }

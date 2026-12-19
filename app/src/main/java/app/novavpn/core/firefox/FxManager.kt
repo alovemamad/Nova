@@ -236,6 +236,7 @@ private class ManagementAetherProcess(
 
     override fun stop(graceMs: Long) {
         intentionalStop.set(true)
+        LogRepository.i("FirefoxMgmt", "Stopping lightweight management Aether on 127.0.0.1:$socksPort")
         runCatching { proc.destroy() }
         try {
             if (!proc.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
@@ -251,16 +252,23 @@ private class ManagementAetherProcess(
     }
 
     companion object {
-        fun start(ctx: Context, fxSettings: FirefoxSettings): ManagementAetherProcess? {
+        fun start(
+            ctx: Context,
+            fxSettings: FirefoxSettings,
+            excludedPorts: Set<Int> = emptySet()
+        ): ManagementAetherProcess? {
             val nativeDir = File(ctx.applicationInfo.nativeLibraryDir)
             val aetherBin = File(nativeDir, "libaether.so")
             if (!aetherBin.exists() || !aetherBin.canExecute()) {
                 LogRepository.w("FirefoxMgmt", "libaether.so unavailable for Firefox management upstream")
                 return null
             }
-            val mgmtWorkDir = File(ctx.filesDir, "nova_core").apply { mkdirs() }
-            val port = Fx.findFreeLoopbackPort() ?: return null
-            val transientProfile = fxSettings.toTransientProfile().copy(
+            val mgmtWorkDir = File(ctx.filesDir, "nova_core_fx_mgmt").apply { mkdirs() }
+            val port = (0 until 12).firstNotNullOfOrNull {
+                Fx.findFreeLoopbackPort()?.takeIf { candidate -> candidate !in excludedPorts }
+            } ?: return null
+            // Strip exit country so lightweight management never alters or reuses user's tunnel country.
+            val transientProfile = fxSettings.copy(country = "").toTransientProfile().copy(
                 routeChain = RouteChain.AETHER,
                 scanLevel = 2,
                 masqueOverH2 = true
@@ -282,7 +290,7 @@ private class ManagementAetherProcess(
             val args = planResult.getOrThrow().stages.firstOrNull()?.args ?: return null
             LogRepository.i(
                 "FirefoxMgmt",
-                "Starting lightweight management Aether on 127.0.0.1:$port"
+                "Starting lightweight management Aether on 127.0.0.1:$port (isolated workDir=nova_core_fx_mgmt)"
             )
             Fx.managementStage.value = "در حال آماده‌سازی اتصال امن (Aether)…"
             val pb = ProcessBuilder(args).directory(mgmtWorkDir).redirectErrorStream(true)
@@ -342,12 +350,26 @@ object Fx {
     val hasAccount = MutableStateFlow(false)
     val lastManagementDirectFallback = MutableStateFlow(false)
     val managementStage = MutableStateFlow("")
+    val isManagementScreenOpen = MutableStateFlow(false)
 
     @Volatile
     var signInActive = false
 
     @Volatile
     var lastApiUseMs = 0L
+
+    fun setManagementScreenOpen(open: Boolean) {
+        val prev = isManagementScreenOpen.value
+        isManagementScreenOpen.value = open
+        if (prev != open) {
+            LogRepository.i("FirefoxMgmt", "Management screen open=$open")
+        }
+        if (!open && !signInActive) {
+            thread(isDaemon = true, name = "fx-mgmt-close-release") {
+                releaseManagement()
+            }
+        }
+    }
 
     fun markSignIn(active: Boolean) {
         signInActive = active
@@ -463,14 +485,31 @@ object Fx {
             ServiceLocator.firefoxSettingsRepository.getSettings()
         }.getOrElse { FirefoxSettings() }
 
+        val allowMgmtStart = isManagementScreenOpen.value || signInActive || sessionRunning
+        if (!allowMgmtStart) {
+            LogRepository.i("FirefoxMgmt", "Skipped management Aether auto-start (UI closed and no Firefox tunnel running)")
+            lastApiFailure = "management UI closed"
+            return@withContext null
+        }
+
         val res = try {
             coordinator.withApi(
                 viaAether = fxSettings.viaAether,
                 startManagement = { useAether ->
                     var mgmtAether: ManagementAetherProcess? = null
                     var upstreamUri: String? = null
-                    if (useAether) {
-                        mgmtAether = ManagementAetherProcess.start(ctx.applicationContext, fxSettings)
+                    if (useAether && (isManagementScreenOpen.value || signInActive)) {
+                        val tunnelStatus = runCatching { ServiceLocator.vpnController.status.value }.getOrNull()
+                        val excluded = buildSet {
+                            tunnelStatus?.socksPort?.takeIf { it > 0 }?.let(::add)
+                            tunnelStatus?.tunnelSocksPort?.takeIf { it > 0 }?.let(::add)
+                            tunnelStatus?.httpPort?.takeIf { it > 0 }?.let(::add)
+                        }
+                        mgmtAether = ManagementAetherProcess.start(
+                            ctx = ctx.applicationContext,
+                            fxSettings = fxSettings,
+                            excludedPorts = excluded
+                        )
                         if (mgmtAether != null) {
                             upstreamUri = "127.0.0.1:${mgmtAether.socksPort}"
                             lastManagementDirectFallback.value = false

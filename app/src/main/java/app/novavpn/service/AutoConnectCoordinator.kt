@@ -178,8 +178,8 @@ object AutoConnectCoordinator {
     fun sync(context: Context, settings: AutoConnectSettings) {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)
-        syncWifiCallback(appCtx, settings.onUntrustedWifi || settings.onAnyNetwork)
-        syncCellularCallback(appCtx, settings.onAnyNetwork)
+        syncWifiCallback(appCtx, settings.onWifi || settings.onUntrustedWifi || settings.onAnyNetwork)
+        syncCellularCallback(appCtx, settings.onCellular || settings.onAnyNetwork)
         syncAppLaunchWatcher(appCtx, settings)
     }
 
@@ -190,6 +190,7 @@ object AutoConnectCoordinator {
             val req = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             runCatching { cm.unregisterNetworkCallback(pi) }
@@ -247,7 +248,7 @@ object AutoConnectCoordinator {
             settings.triggerPackages.isNotEmpty() &&
             hasAccess
         if (shouldRun) {
-            LogRepository.i("AutoConnect", "Starting App-Launch watcher (${settings.triggerPackages.size} apps)")
+            LogRepository.i("AutoConnect", "App-Launch watcher started (${settings.triggerPackages.size} apps)")
             AutoConnectWatcherService.start(appCtx)
         } else {
             if (settings.onAppLaunchEnabled && settings.triggerPackages.isEmpty()) {

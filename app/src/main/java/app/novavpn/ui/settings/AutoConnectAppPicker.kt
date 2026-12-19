@@ -7,18 +7,18 @@ object AutoConnectAppPicker {
     fun filterAndSortApps(
         installedApps: List<InstalledAppInfo>,
         selectedPackages: List<String>,
-        query: String
+        query: String,
+        showSystemApps: Boolean = true
     ): List<InstalledAppInfo> {
         val trimmed = query.trim().lowercase(Locale.US)
         val selectedSet = selectedPackages.toSet()
-        
-        val filtered = if (trimmed.isEmpty()) {
-            installedApps
-        } else {
-            installedApps.filter { app ->
+
+        val filtered = installedApps.filter { app ->
+            val matchesSystemFilter = showSystemApps || !app.isSystem || app.packageName in selectedSet
+            val matchesQuery = trimmed.isEmpty() ||
                 app.label.lowercase(Locale.US).contains(trimmed) ||
-                    app.packageName.lowercase(Locale.US).contains(trimmed)
-            }
+                app.packageName.lowercase(Locale.US).contains(trimmed)
+            matchesSystemFilter && matchesQuery
         }
 
         // Sort: selected apps pinned at top, then alphabetically by label

@@ -1639,14 +1639,23 @@ class GeoResourceRepository(private val context: Context) {
                             }
                         }
                     } else {
-                        val shouldLogMissing = missingTagLogGate?.shouldLog(token, filesSignature, connectInProgress)
-                            ?: !connectInProgress
-                        if (shouldLogMissing) {
-                            logSink(
-                                true,
-                                "GeoResources",
-                                "$token not found in imported geo files; available: $availStr"
-                            )
+                        val isOptionalAds = token.equals("geosite:category-ads-all", ignoreCase = true)
+                        val noGeoFiles = readyItems.isEmpty()
+                        if (isOptionalAds && noGeoFiles) {
+                            val shouldLogInfo = missingTagLogGate?.shouldLog("ads-silence", filesSignature, connectInProgress) ?: true
+                            if (shouldLogInfo) {
+                                logSink(false, "GeoResources", "geosite:category-ads-all not found, available: none (skipped silently)")
+                            }
+                        } else {
+                            val shouldLogMissing = missingTagLogGate?.shouldLog(token, filesSignature, connectInProgress)
+                                ?: !connectInProgress
+                            if (shouldLogMissing) {
+                                logSink(
+                                    true,
+                                    "GeoResources",
+                                    "$token not found in imported geo files; available: $availStr"
+                                )
+                            }
                         }
                     }
                 }

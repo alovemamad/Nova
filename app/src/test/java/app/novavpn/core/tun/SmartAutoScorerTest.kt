@@ -186,4 +186,22 @@ class SmartAutoScorerTest {
         val ranked = SmartAutoScorer.rankCandidates(mciPool, learnedScores, nowMs)
         assertEquals(h2Cand, ranked.first())
     }
+
+    @Test
+    fun `D0_7 Rightel keeps WireGuard late after H2 and Aether+Psiphon`() {
+        val profile = VpnProfile(id = "rightel-smart", name = "Rightel", aetherProtocol = AetherProtocol.MASQUE)
+        val pool = SmartAutoScorer.buildCandidatePool(
+            profile = profile,
+            hasPsiphon = true,
+            hasTor = false,
+            operatorId = app.novavpn.domain.model.OperatorId.RIGHTEL
+        )
+        val h2Idx = pool.indexOfFirst { it.route == RouteChain.AETHER && it.protocol == AetherProtocol.MASQUE && it.masqueOverH2 }
+        val psiphonIdx = pool.indexOfFirst { it.route == RouteChain.AETHER_PSIPHON }
+        val wgIdx = pool.indexOfFirst { it.protocol == AetherProtocol.WIREGUARD }
+
+        assertEquals("H2 must be first for Rightel", 0, h2Idx)
+        assertTrue("Aether+Psiphon must appear before WireGuard on Rightel", psiphonIdx in 1 until wgIdx)
+        assertTrue("WireGuard must stay late on Rightel", wgIdx > psiphonIdx)
+    }
 }

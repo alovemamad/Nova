@@ -163,6 +163,8 @@ class AetherFastConnectTest {
             onProbeProgress = {}
         )
         assertTrue(failedOutcome is CoreProbeOutcome.Failure)
+        val fail = failedOutcome as CoreProbeOutcome.Failure
+        assertEquals(app.novavpn.domain.model.SuggestedFixAction.TRY_SMART_AUTO, fail.suggestedFix)
         assertEquals(6, initialAttempts)
 
         // With hadBeenConnectedOnce = true: pauses 20s after 2nd cycle and waits offline before 7th attempt.

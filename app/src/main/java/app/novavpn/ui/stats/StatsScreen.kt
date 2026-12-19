@@ -1798,10 +1798,11 @@ private fun DiagnosisFindingsSection(
             }
         }
         findings.forEach { finding ->
-            val tint = when (finding.severity) {
-                DiagnosticSeverity.FAIL -> look.danger
-                DiagnosticSeverity.WARNING -> look.warning
-                DiagnosticSeverity.INFO -> look.accent
+            val tint = when {
+                finding.fixed -> look.success
+                finding.severity == DiagnosticSeverity.FAIL -> look.danger
+                finding.severity == DiagnosticSeverity.WARNING -> look.warning
+                else -> look.accent
             }
             GlassCard(modifier = Modifier.fillMaxWidth().testTag("diag_finding_card_${finding.id}")) {
                 Column(
@@ -1820,7 +1821,10 @@ private fun DiagnosisFindingsSection(
                             color = tint,
                             modifier = Modifier.weight(1f)
                         )
-                        GlassBadge(text = finding.severity.name, color = tint)
+                        GlassBadge(
+                            text = if (finding.fixed) stringResource(R.string.diag_fixed_badge) else finding.severity.name,
+                            color = tint
+                        )
                     }
                     Text(
                         text = finding.causeFa,
@@ -1833,7 +1837,7 @@ private fun DiagnosisFindingsSection(
                         fontWeight = FontWeight.Medium,
                         color = look.textPrimary
                     )
-                    if (finding.fix != null) {
+                    if (finding.fix != null && !finding.fixed) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End

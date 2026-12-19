@@ -458,6 +458,9 @@ class DiagnosticsEngineTest {
             probeUrl = "http://127.0.0.1:$deadPort/generate_204",
             downloadUrl = "http://127.0.0.1:$deadPort/__down",
             uploadUrl = "http://127.0.0.1:$deadPort/__up",
+            probeUrls = listOf("http://127.0.0.1:$deadPort/generate_204"),
+            downloadUrls = listOf("http://127.0.0.1:$deadPort/__down"),
+            uploadUrls = listOf("http://127.0.0.1:$deadPort/__up"),
             onProgress = {}
         )
         assertTrue(failRes.isFailure)

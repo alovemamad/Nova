@@ -540,7 +540,35 @@ private fun WalkthroughExtensionsStatsPage() {
 }
 
 @Composable
-private fun WalkthroughPermissionsPage(
+internal fun OnboardingPermissionRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    granted: Boolean,
+    grantActionLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconTint: Color? = null
+) {
+    val look = LocalGlassLook.current
+    GlassRow(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        iconTint = iconTint ?: if (granted) look.success else look.accent,
+        onClick = onClick,
+        modifier = modifier
+    ) {
+        if (granted) {
+            Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
+        } else {
+            Text(grantActionLabel, color = look.accent, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+internal fun WalkthroughPermissionsPage(
     vpnGranted: Boolean,
     notifGranted: Boolean,
     batteryOptimizationIgnored: Boolean,
@@ -575,32 +603,24 @@ private fun WalkthroughPermissionsPage(
         textAlign = TextAlign.Center
     )
     Spacer(modifier = Modifier.height(12.dp))
-    GlassRow(
+    OnboardingPermissionRow(
         title = stringResource(R.string.onb_vpn_perm),
         subtitle = stringResource(if (vpnGranted) R.string.onb_vpn_granted else R.string.onb_vpn_required),
         icon = GlassIcons.Lock,
+        granted = vpnGranted,
+        grantActionLabel = stringResource(R.string.onb_grant),
         onClick = onRequestVpn
-    ) {
-        if (vpnGranted) {
-            Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
-        } else {
-            Text(stringResource(R.string.onb_grant), color = look.accent, fontWeight = FontWeight.Bold)
-        }
-    }
+    )
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         GlassDivider()
-        GlassRow(
+        OnboardingPermissionRow(
             title = stringResource(R.string.onb_notif_perm),
             subtitle = stringResource(if (notifGranted) R.string.onb_notif_allowed else R.string.onb_notif_desc),
             icon = GlassIcons.Bell,
+            granted = notifGranted,
+            grantActionLabel = stringResource(R.string.onb_allow),
             onClick = onRequestNotif
-        ) {
-            if (notifGranted) {
-                Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
-            } else {
-                Text(stringResource(R.string.onb_allow), color = look.accent, fontWeight = FontWeight.Bold)
-            }
-        }
+        )
     }
     GlassDivider()
     val isXiaomiDevice = remember { app.novavpn.core.BatteryOptimizationPlanner.isXiaomiOrHyperOs() }
@@ -611,20 +631,16 @@ private fun WalkthroughPermissionsPage(
         isXiaomiDevice -> stringResource(R.string.onb_battery_xiaomi_unknown)
         else -> stringResource(R.string.onb_battery_required)
     }
-    GlassRow(
+    OnboardingPermissionRow(
         title = stringResource(R.string.onb_battery_perm),
         subtitle = batterySubtitle,
         icon = GlassIcons.Shield,
         iconTint = if (batteryOk) look.success else look.warning,
+        granted = batteryOk,
+        grantActionLabel = stringResource(R.string.onb_allow),
         onClick = onOpenBatterySettings,
         modifier = Modifier.testTag("onboarding_battery_row")
-    ) {
-        if (batteryOk) {
-            Icon(GlassIcons.CheckCircle, contentDescription = null, tint = look.success)
-        } else {
-            Text(stringResource(R.string.onb_allow), color = look.accent, fontWeight = FontWeight.Bold)
-        }
-    }
+    )
     Spacer(modifier = Modifier.height(12.dp))
     GlassCapsuleButton(
         text = stringResource(R.string.onb_always_on),

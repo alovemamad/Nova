@@ -77,7 +77,7 @@ class SpeedTestFallbackTest {
 
         assertTrue(res.isSuccess)
         val data = res.getOrThrow()
-        assertEquals("fsn1-speed.hetzner.com", data.downloadHost)
+        assertEquals("cachefly.cachefly.net", data.downloadHost)
         assertEquals("postman-echo.com", data.uploadHost)
         assertTrue(seenAgents.all { it == DiagnosticsEngine.SPEED_MOBILE_USER_AGENT })
         assertTrue(seenNovaHeaders.all { it == DiagnosticsEngine.NOVA_CLIENT_VALUE })
@@ -114,8 +114,11 @@ class SpeedTestFallbackTest {
             httpClientOverride = client,
             onProgress = {}
         )
-        assertTrue(enRes.isFailure)
-        val enMsg = enRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(enRes.isSuccess)
+        val enPartial = enRes.getOrThrow()
+        assertEquals(0.0, enPartial.downloadMbps, 0.001)
+        org.junit.Assert.assertNotNull(enPartial.baselineLatencyMs)
+        val enMsg = enPartial.errorMessage.orEmpty()
         assertFalse(enMsg == "Download failed")
         assertTrue(enMsg.contains("Tested via tunnel"))
         assertTrue(enMsg.contains("HTTP 403"))
@@ -136,7 +139,8 @@ class SpeedTestFallbackTest {
             httpClientOverride = client,
             onProgress = {}
         )
-        val faMsg = faRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(faRes.isSuccess)
+        val faMsg = faRes.getOrThrow().errorMessage.orEmpty()
         assertTrue(faMsg.contains("تست از طریق تونل"))
         assertTrue(faMsg.contains("سرور تست این آی‌پی خروجی را رد کرد"))
     }
@@ -194,6 +198,6 @@ class SpeedTestFallbackTest {
         )
         assertTrue(second.isSuccess)
         assertFalse("speed.cloudflare.com" in secondRunHosts)
-        assertEquals("fsn1-speed.hetzner.com", second.getOrThrow().downloadHost)
+        assertEquals("cachefly.cachefly.net", second.getOrThrow().downloadHost)
     }
 }

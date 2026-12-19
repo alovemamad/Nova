@@ -449,4 +449,31 @@ class SettingsMigrationTest {
         assertEquals("user:user_1734090000000.webp", preservedGallery.settings.glass.wallpaperImage)
         assertTrue(preservedGallery.settings.glass.wallpaperSyncTheme)
     }
+
+    @Test
+    fun `migrates legacy onUntrustedWifi to onWifi and keeps trustedWifiSsids ignored without loss`() {
+        val legacyAutoConnectJson = """
+            {
+              "schemaVersion": ${AppSettings.CURRENT_SCHEMA_VERSION},
+              "autoConnect": {
+                "startOnBoot": true,
+                "onUntrustedWifi": true,
+                "trustedWifiSsids": ["HomeWifi", "OfficeWifi"],
+                "onAppLaunchEnabled": false,
+                "onAnyNetwork": false
+              }
+            }
+        """.trimIndent()
+        val combined = SettingsMigrator.migrateSettingsAndProfiles(
+            rawSettingsJson = legacyAutoConnectJson,
+            rawProfilesJson = "[]",
+            legacyVpnMode = null,
+            legacyWasOn = false
+        )
+        assertTrue(combined.changed)
+        assertTrue(combined.settings.autoConnect.startOnBoot)
+        assertTrue(combined.settings.autoConnect.onWifi)
+        assertFalse(combined.settings.autoConnect.onUntrustedWifi)
+        assertEquals(listOf("HomeWifi", "OfficeWifi"), combined.settings.autoConnect.trustedWifiSsids)
+    }
 }

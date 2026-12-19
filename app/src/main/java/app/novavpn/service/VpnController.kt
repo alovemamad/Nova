@@ -121,20 +121,20 @@ class VpnController(
                     val st = _status.value.state
                     if (st == VpnState.DISCONNECTED || st == VpnState.ERROR) {
                         val ac = settings.autoConnect
-                        if (ac.onUntrustedWifi || ac.onAnyNetwork || ac.onAppLaunchEnabled || ac.startOnBoot) {
+                        if (ac.onCellular || ac.onWifi || ac.onUntrustedWifi || ac.onAnyNetwork || ac.onAppLaunchEnabled || ac.startOnBoot) {
                             val cm = context.getSystemService(ConnectivityManager::class.java)
-                            val wifiStatus = ConnectivityHelper.resolveWifiSsid(context, null)
-                            val hasValidated = ConnectivityHelper.hasValidatedNonVpnNetwork(cm, null)
+                            val transport = ConnectivityHelper.resolveTransportState(cm, null)
                             val decision = AutoConnectDecider.evaluate(
                                 trigger = AutoConnectTrigger.PERIODIC,
                                 settings = ac,
                                 vpnState = st,
-                                wifiStatus = wifiStatus,
+                                hasValidatedWifi = transport.hasValidatedWifi,
+                                hasValidatedCellular = transport.hasValidatedCellular,
                                 userStoppedAtMs = userStoppedAtMs,
                                 nowMs = System.currentTimeMillis(),
                                 hasVpnPermission = !needsVpnPermission(settings),
                                 isProxyOnly = settings.vpnMode == VpnMode.PROXY_ONLY,
-                                hasValidatedNonVpnNetwork = hasValidated
+                                hasValidatedNonVpnNetwork = transport.hasValidatedAnyNonVpn
                             )
                             if (decision.shouldConnect) {
                                 LogRepository.i("AutoConnect", "trigger=PERIODIC matchedRule=${decision.matchedRule ?: "periodic"} | ${decision.logMessage}")
@@ -1201,7 +1201,14 @@ class VpnController(
                     }
                 }
 
-                if (fxSettings != null && tick % 5 == 0) {
+                val fxMonitorActive = FirefoxStuckDetector.shouldMonitor(
+                    activeRoute = profile.routeChain,
+                    hasFxcoreUpstream = fxSettings != null && Fx.sessionRunning
+                )
+                if (!fxMonitorActive && fxSettings != null) {
+                    firefoxStuckDetector.resetAll()
+                }
+                if (fxMonitorActive && tick % 5 == 0) {
                     val snap = Fx.session?.statusSnapshot()
                     val coreErr = listOfNotNull(snap?.connectFailure, snap?.stateReason).firstOrNull { it.isNotBlank() }
                     val rxGrew = downBps > 0L
@@ -1211,29 +1218,31 @@ class VpnController(
                         exitCountry = snap?.exitCountry.orEmpty(),
                         isNetworkValidated = isValidated,
                         rxGrew = rxGrew,
-                        coreErrorReason = coreErr
+                        coreErrorReason = coreErr,
+                        activeRoute = profile.routeChain,
+                        hasFxcoreUpstream = fxSettings != null && Fx.sessionRunning
                     )
                     when (stuckAction) {
                         is FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
                             val softRetryOk = runCatching { Fx.session?.retryProxy()?.ok == true }.getOrDefault(false)
                             if (softRetryOk) {
-                                LogRepository.i("FirefoxStuck", "Proxy fxcore soft /retry succeeded; keeping session")
+                                LogRepository.i("FirefoxNet", "Proxy fxcore soft /retry succeeded; keeping session")
                             } else {
-                                launch { restartFirefoxProxySession(fxSettings) }
+                                fxSettings?.let { fs -> launch { handleProxyFirefoxStuckRecovery("fx_stuck_once", fs) } }
                                 return@launch
                             }
                         }
                         is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
                             val softRestartOk = runCatching { Fx.session?.restartProxy()?.ok == true }.getOrDefault(false)
                             if (softRestartOk) {
-                                LogRepository.i("FirefoxStuck", "Proxy fxcore soft /proxy/restart succeeded; keeping session")
+                                LogRepository.i("FirefoxNet", "Proxy fxcore soft /proxy/restart succeeded; keeping session")
                             } else {
-                                launch { restartFirefoxProxySession(fxSettings) }
+                                fxSettings?.let { fs -> launch { handleProxyFirefoxStuckRecovery("fx_stuck_fresh", fs) } }
                                 return@launch
                             }
                         }
                         is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
-                            launch { restartFirefoxProxySession(fxSettings) }
+                            fxSettings?.let { fs -> launch { handleProxyFirefoxStuckRecovery("fx_stuck_rotate", fs) } }
                             return@launch
                         }
                         is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
@@ -1270,7 +1279,7 @@ class VpnController(
                     pingProbeInFlight = true
                     launch {
                         try {
-                            val ping = if (fxSettings != null) {
+                            val ping = if (fxMonitorActive) {
                                 val cmProbe = context.getSystemService(ConnectivityManager::class.java)
                                 val isValidatedProbe = cmProbe != null && ConnectivityHelper.isPhysicalValidatedAndNotSuspended(cmProbe)
                                 val multiOk = if (isValidatedProbe) FirefoxStuckDetector.probeMultiSource(diagnostics, socksPort) else true
@@ -1279,19 +1288,21 @@ class VpnController(
                                     allProbesFailed = !multiOk,
                                     rxGrew = rxGrew,
                                     isNetworkValidated = isValidatedProbe,
-                                    coreErrorReason = null
+                                    coreErrorReason = null,
+                                    activeRoute = profile.routeChain,
+                                    hasFxcoreUpstream = fxSettings != null && Fx.sessionRunning
                                 )
                                 when (stuckRes) {
                                     is FirefoxStuckAction.RESTART_CHAIN_ONCE -> {
                                         val softOk = runCatching { Fx.session?.retryProxy()?.ok == true }.getOrDefault(false)
-                                        if (!softOk) restartFirefoxProxySession(fxSettings)
+                                        if (!softOk) fxSettings?.let { fs -> handleProxyFirefoxStuckRecovery("fx_stuck_once", fs) }
                                     }
                                     is FirefoxStuckAction.RESTART_CHAIN_FRESH -> {
                                         val softOk = runCatching { Fx.session?.restartProxy()?.ok == true }.getOrDefault(false)
-                                        if (!softOk) restartFirefoxProxySession(fxSettings)
+                                        if (!softOk) fxSettings?.let { fs -> handleProxyFirefoxStuckRecovery("fx_stuck_fresh", fs) }
                                     }
                                     is FirefoxStuckAction.RESTART_CHAIN_ROTATE -> {
-                                        restartFirefoxProxySession(fxSettings)
+                                        fxSettings?.let { fs -> handleProxyFirefoxStuckRecovery("fx_stuck_rotate", fs) }
                                     }
                                     is FirefoxStuckAction.SOFT_ERROR_AFTER_LONG_FAILURE -> {
                                         LogRepository.w("FirefoxStuck", "Proxy Firefox multi-probe failed >= 10m; showing soft notice without disconnecting")
@@ -1469,18 +1480,18 @@ class VpnController(
     suspend fun evaluateAndMaybeAutoConnectWifi(capsOverride: NetworkCapabilities? = null): AutoConnectDecision {
         val settings = settingsRepo.getSettings()
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        val wifiStatus = ConnectivityHelper.resolveWifiSsid(context, capsOverride)
-        val hasValidated = ConnectivityHelper.hasValidatedNonVpnNetwork(cm, capsOverride)
+        val transport = ConnectivityHelper.resolveTransportState(cm, capsOverride)
         val decision = AutoConnectDecider.evaluate(
             trigger = AutoConnectTrigger.NETWORK_CHANGE,
             settings = settings.autoConnect,
             vpnState = _status.value.state,
-            wifiStatus = wifiStatus,
+            hasValidatedWifi = transport.hasValidatedWifi,
+            hasValidatedCellular = transport.hasValidatedCellular,
             userStoppedAtMs = userStoppedAtMs,
             nowMs = System.currentTimeMillis(),
             hasVpnPermission = !needsVpnPermission(settings),
             isProxyOnly = settings.vpnMode == VpnMode.PROXY_ONLY,
-            hasValidatedNonVpnNetwork = hasValidated
+            hasValidatedNonVpnNetwork = transport.hasValidatedAnyNonVpn
         )
         LogRepository.i(
             "AutoConnect",
@@ -1492,7 +1503,7 @@ class VpnController(
                 connectInternal(false)
                 AutoConnectCoordinator.recordAutoConnect(
                     context = context,
-                    rule = decision.matchedRule ?: "untrusted_wifi",
+                    rule = decision.matchedRule ?: "network",
                     detail = decision.reasonDetail
                 )
             } catch (t: Throwable) {
@@ -1512,7 +1523,6 @@ class VpnController(
             trigger = AutoConnectTrigger.APP_LAUNCH,
             settings = settings.autoConnect,
             vpnState = _status.value.state,
-            wifiStatus = WifiSsidStatus.NotOnWifi,
             userStoppedAtMs = userStoppedAtMs,
             nowMs = System.currentTimeMillis(),
             hasVpnPermission = !needsVpnPermission(settings),
@@ -1545,21 +1555,21 @@ class VpnController(
     suspend fun evaluateAutoConnectPreview(draftSettings: app.novavpn.domain.model.AutoConnectSettings): AutoConnectDecision {
         val appSettings = settingsRepo.getSettings()
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        val wifiStatus = ConnectivityHelper.resolveWifiSsid(context)
-        val hasValidated = ConnectivityHelper.hasValidatedNonVpnNetwork(cm)
+        val transport = ConnectivityHelper.resolveTransportState(cm)
         val hasUsageAccess = AutoConnectCoordinator.hasUsageAccess(context)
         val decision = AutoConnectDecider.evaluate(
             trigger = AutoConnectTrigger.MANUAL_CHECK,
             settings = draftSettings,
             vpnState = _status.value.state,
-            wifiStatus = wifiStatus,
+            hasValidatedWifi = transport.hasValidatedWifi,
+            hasValidatedCellular = transport.hasValidatedCellular,
             userStoppedAtMs = userStoppedAtMs,
             nowMs = System.currentTimeMillis(),
             hasVpnPermission = !needsVpnPermission(appSettings),
             isProxyOnly = appSettings.vpnMode == VpnMode.PROXY_ONLY,
             hasUsageAccess = hasUsageAccess,
             foregroundPackage = null,
-            hasValidatedNonVpnNetwork = hasValidated
+            hasValidatedNonVpnNetwork = transport.hasValidatedAnyNonVpn
         )
         LogRepository.i(
             "AutoConnect",
@@ -1690,30 +1700,25 @@ class VpnController(
 
                 if (newFx.awaitApi(15_000L)) {
                     val waitStart = SystemClock.elapsedRealtime()
-                    var testPassedOrReady = false
-                    while (SystemClock.elapsedRealtime() - waitStart < 25_000L) {
+                    var readyToServe = false
+                    while (SystemClock.elapsedRealtime() - waitStart < 20_000L) {
                         if (proxyUserCancelled) return
                         if (!newFx.alive || newFx.proxyOffAgainDetected) break
-                        if (newFx.hasConnectionTestPassed) {
-                            testPassedOrReady = true
+                        val snap = runCatching { newFx.statusSnapshot() }.getOrNull()
+                        if (snap != null && FirefoxCore.fatalStatusMessage(context, snap) != null) break
+                        if (snap?.isReadyForConnect == true && CoreProcessManager.isTcpPortAccepting(probeHost, listenPort)) {
+                            readyToServe = true
                             break
                         }
-                        delay(500L)
+                        delay(250L)
                     }
-                    val snap = runCatching { newFx.statusSnapshot() }.getOrNull()
-                    val portOk = CoreProcessManager.isTcpPortAccepting(probeHost, listenPort)
-                    val waitedFull25s = !newFx.proxyOffAgainDetected &&
-                        newFx.alive &&
-                        (SystemClock.elapsedRealtime() - waitStart >= 25_000L) &&
-                        snap?.isReadyForConnect == true &&
-                        portOk
-                    if ((testPassedOrReady && newFx.alive && portOk) || waitedFull25s) {
+                    if (readyToServe && newFx.alive && !newFx.proxyOffAgainDetected) {
                         firefoxStuckDetector.onSessionReady()
                         attachProxyFirefoxSessionListeners(fxSettings)
                         _status.update { it.copy(state = VpnState.CONNECTED, tunnelValidationNote = null) }
                         LogRepository.i(
                             "FirefoxNet",
-                            "Proxy restartFxcoreOnly[$trigger] connected (testLine=${newFx.hasConnectionTestPassed}, keepAether=true)"
+                            "Proxy restartFxcoreOnly[$trigger] connected via /status+SOCKS (keepAether=true)"
                         )
                         return
                     }
@@ -1728,20 +1733,75 @@ class VpnController(
                 }
             }
 
+            val aetherAlive = if (upstreamPort != null) {
+                FirefoxCore.pollSocks5UpstreamReady(
+                    socksHost = "127.0.0.1",
+                    socksPort = upstreamPort,
+                    targetHost = "vpn.mozilla.org",
+                    targetPort = 443,
+                    maxWaitMs = 15_000L,
+                    intervalMs = 1_000L
+                )
+            } else {
+                false
+            }
             val secsSince = secondsSinceLastProxyFirefoxChainRestart()
             val action = FirefoxRecoveryDecision.decide(
-                aetherAlive = false,
+                aetherAlive = aetherAlive,
                 fxcoreOk = false,
                 secondsSinceLastRestart = secsSince
             )
             LogRepository.w(
                 "FirefoxNet",
-                "Proxy restartFxcoreOnly[$trigger] exhausted retries; fallback decision=$action (secsSinceChainRestart=$secsSince)"
+                "Proxy restartFxcoreOnly[$trigger] exhausted retries (aetherAlive=$aetherAlive, secsSinceChainRestart=$secsSince) -> decision=$action"
             )
             if (action == FirefoxRecoveryAction.FULL_CHAIN_RESTART) {
                 lastProxyFirefoxChainRestartElapsedMs = SystemClock.elapsedRealtime()
                 restartFirefoxProxySession(fxSettings)
             }
+        }
+    }
+
+    private suspend fun handleProxyFirefoxStuckRecovery(
+        trigger: String,
+        fxSettings: FirefoxSettings
+    ) {
+        val aetherPort = proxyAetherUpstreamPort
+            ?: FirefoxCore.parseUpstreamPort(Fx.session?.upstreamAddress)
+        if (aetherPort != null) {
+            LogRepository.i(
+                "FirefoxNet",
+                "Proxy handleFirefoxStuckRecovery[$trigger]: polling Aether SOCKS port=$aetherPort up to 15s (vpn.mozilla.org:443)"
+            )
+            val aetherAlive = FirefoxCore.pollSocks5UpstreamReady(
+                socksHost = "127.0.0.1",
+                socksPort = aetherPort,
+                targetHost = "vpn.mozilla.org",
+                targetPort = 443,
+                maxWaitMs = 15_000L,
+                intervalMs = 1_000L
+            )
+            if (aetherAlive) {
+                LogRepository.i("FirefoxNet", "Proxy handleFirefoxStuckRecovery[$trigger]: Aether alive -> restarting ONLY fxcore")
+                restartFxcoreOnlyProxy(trigger = trigger, fxSettings = fxSettings)
+                return
+            }
+        }
+        val secsSince = secondsSinceLastProxyFirefoxChainRestart()
+        val action = FirefoxRecoveryDecision.decide(
+            aetherAlive = false,
+            fxcoreOk = false,
+            secondsSinceLastRestart = secsSince
+        )
+        LogRepository.w(
+            "FirefoxNet",
+            "Proxy handleFirefoxStuckRecovery[$trigger]: full chain check (secsSince=$secsSince) -> decision=$action"
+        )
+        if (action == FirefoxRecoveryAction.FULL_CHAIN_RESTART) {
+            lastProxyFirefoxChainRestartElapsedMs = SystemClock.elapsedRealtime()
+            restartFirefoxProxySession(fxSettings)
+        } else if (aetherPort == null && trigger != "fx_stuck_rotate") {
+            restartFxcoreOnlyProxy(trigger = trigger, fxSettings = fxSettings)
         }
     }
 

@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,8 +56,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.novavpn.domain.model.AetherProtocol
+import app.novavpn.domain.model.DnsMode
+import app.novavpn.domain.model.ObfuscationProfile
 import app.novavpn.domain.model.RouteChain
+import app.novavpn.domain.model.RouteConfig
+import app.novavpn.domain.model.RouteOptionKey
 import app.novavpn.domain.model.VpnProfile
+import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -63,11 +70,15 @@ import app.novavpn.ui.glass.GlassCircleButton
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
+import app.novavpn.ui.glass.GlassSegmented
+import app.novavpn.ui.glass.GlassSheet
+import app.novavpn.ui.glass.GlassSwitchRow
 import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
 import app.novavpn.ui.glass.glassHighlight
+import app.novavpn.ui.glass.glassPress
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.glass.tvFocusVisual
 import app.novavpn.ui.theme.countryCodeToFlag
@@ -80,6 +91,7 @@ import kotlinx.coroutines.launch
 fun ProfilesScreen(
     profiles: List<VpnProfile>,
     activeProfileId: String,
+    runtimeStatus: VpnRuntimeStatus = VpnRuntimeStatus(),
     onSelectProfile: (String) -> Unit,
     onSaveProfile: (VpnProfile, Boolean) -> Unit,
     onDuplicateProfile: (String) -> Unit,
@@ -89,7 +101,10 @@ fun ProfilesScreen(
     onImportQrImage: (Uri) -> Unit,
     onGenerateQr: suspend (VpnProfile) -> Pair<String, android.graphics.Bitmap?>,
     onNotify: (String) -> Unit,
-    onTabBarShrinkChanged: (Boolean) -> Unit = {}
+    onTabBarShrinkChanged: (Boolean) -> Unit = {},
+    advancedMode: Boolean = false,
+    networkProfile: app.novavpn.core.net.NetworkProfile? = null,
+    operatorLabel: String = ""
 ) {
     val context = LocalContext.current
     val look = LocalGlassLook.current
@@ -107,6 +122,7 @@ fun ProfilesScreen(
     }
 
     var editingProfile by remember { mutableStateOf<VpnProfile?>(null) }
+    var routeOptionsProfile by remember { mutableStateOf<VpnProfile?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showImportTextDialog by remember { mutableStateOf(false) }
     var importInputText by remember { mutableStateOf("") }
@@ -195,14 +211,74 @@ fun ProfilesScreen(
             }
         }
 
-        items(profiles, key = { it.id }) { profile ->
+        item {
+            val hintOp = operatorLabel.ifBlank { runtimeStatus.activeOperatorName }.ifBlank { "این شبکه" }
+            Row(
+                modifier = Modifier
+                    .widthIn(max = contentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.profiles_operator_hint, hintOp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = look.accent,
+                    modifier = Modifier.testTag("profiles_operator_hint")
+                )
+            }
+        }
+
+        val visibleProfiles = profiles.filter { prof ->
+            if (advancedMode) true
+            else {
+                val isTor = prof.routeChain == RouteChain.AETHER_TOR ||
+                    prof.routeChain == RouteChain.TOR_ONLY ||
+                    prof.routeChain == RouteChain.TOR_REVERSE
+                val isAdvancedProto = prof.aetherProtocol == AetherProtocol.WARP_IN_WARP ||
+                    prof.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+                (!isTor && !isAdvancedProto) || prof.id == activeProfileId
+            }
+        }
+
+        items(visibleProfiles, key = { it.id }) { profile ->
             val isActive = profile.id == activeProfileId
-            val routeTint = when (profile.routeChain) {
-                RouteChain.SMART_AUTO -> look.accent
-                RouteChain.AETHER -> look.secondaryAccent
-                RouteChain.AETHER_PSIPHON, RouteChain.PSIPHON_ONLY, RouteChain.PSIPHON_REVERSE -> Color(0xFF0A84FF)
-                RouteChain.AETHER_TOR, RouteChain.TOR_ONLY, RouteChain.TOR_REVERSE -> Color(0xFFBF5AF2)
+            val isH3Route = profile.routeChain == RouteChain.AETHER &&
+                (profile.aetherProtocol == AetherProtocol.MASQUE || profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE) &&
+                !profile.masqueOverH2
+            val h3Unavailable = isH3Route && networkProfile?.quicReachable == false
+            var detailsExpanded by remember(profile.id) { mutableStateOf(false) }
+
+            val routeTint = when {
+                h3Unavailable -> look.textMuted
+                profile.routeChain == RouteChain.SMART_AUTO -> look.accent
+                profile.routeChain == RouteChain.AETHER -> look.secondaryAccent
+                profile.routeChain == RouteChain.AETHER_PSIPHON || profile.routeChain == RouteChain.PSIPHON_ONLY || profile.routeChain == RouteChain.PSIPHON_REVERSE -> Color(0xFF0A84FF)
+                profile.routeChain == RouteChain.AETHER_TOR || profile.routeChain == RouteChain.TOR_ONLY || profile.routeChain == RouteChain.TOR_REVERSE -> Color(0xFFBF5AF2)
                 else -> look.accent
+            }
+            val plainTitle = when {
+                profile.routeChain == RouteChain.SMART_AUTO -> stringResource(R.string.route_plain_auto)
+                isH3Route -> stringResource(R.string.route_plain_h3)
+                profile.routeChain == RouteChain.AETHER && profile.masqueOverH2 -> stringResource(R.string.route_plain_h2)
+                profile.routeChain == RouteChain.AETHER_PSIPHON -> stringResource(R.string.route_plain_hard_net)
+                profile.routeChain == RouteChain.FIREFOX -> stringResource(R.string.route_plain_firefox)
+                profile.routeChain == RouteChain.AETHER_FIREFOX -> stringResource(R.string.route_plain_aether_firefox)
+                profile.routeChain == RouteChain.TOR_ONLY || profile.routeChain == RouteChain.AETHER_TOR || profile.routeChain == RouteChain.TOR_REVERSE ->
+                    stringResource(R.string.route_plain_tor)
+                else -> profile.name
+            }
+            val plainDesc = when {
+                h3Unavailable -> stringResource(R.string.profiles_h3_unavailable_reason)
+                profile.routeChain == RouteChain.SMART_AUTO -> stringResource(R.string.route_plain_auto_desc)
+                isH3Route -> stringResource(R.string.route_plain_h3_desc)
+                profile.routeChain == RouteChain.AETHER && profile.masqueOverH2 -> stringResource(R.string.route_plain_h2_desc)
+                profile.routeChain == RouteChain.AETHER_PSIPHON -> stringResource(R.string.route_plain_hard_net_desc)
+                profile.routeChain == RouteChain.FIREFOX -> stringResource(R.string.route_plain_firefox_desc)
+                profile.routeChain == RouteChain.AETHER_FIREFOX -> stringResource(R.string.route_plain_aether_firefox_desc)
+                profile.routeChain == RouteChain.TOR_ONLY || profile.routeChain == RouteChain.AETHER_TOR || profile.routeChain == RouteChain.TOR_REVERSE ->
+                    stringResource(R.string.route_plain_tor_desc)
+                else -> profile.name
             }
             val iconShape = RoundedCornerShape(13.dp)
             val iconBrush = remember(routeTint) {
@@ -213,11 +289,18 @@ fun ProfilesScreen(
                 )
             }
 
+            val cardSource = remember(profile.id) { androidx.compose.foundation.interaction.MutableInteractionSource() }
             GlassCard(
                 modifier = Modifier
                     .animateItem()
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
+                    .glassPress(cardSource, scale = 1.03f)
+                    .clickable(
+                        interactionSource = cardSource,
+                        indication = null,
+                        onClick = { routeOptionsProfile = profile }
+                    )
                     .testTag("profile_card_${profile.id}"),
                 elevated = isActive,
                 tintOverride = if (isActive) look.accent.copy(alpha = 0.16f) else null
@@ -251,10 +334,10 @@ fun ProfilesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = profile.name,
+                                    text = plainTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = look.textPrimary,
+                                    color = if (h3Unavailable) look.textMuted else look.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
@@ -268,34 +351,45 @@ fun ProfilesScreen(
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = plainDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (h3Unavailable) look.warning else look.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                ProfileMetaChip(
-                                    text = profile.routeChain.name.replace("_", " "),
-                                    tint = routeTint
-                                )
-                                ProfileMetaChip(
-                                    text = profile.aetherProtocol.name.replace("_", "-"),
-                                    tint = look.textSecondary
-                                )
-                                val usesMasque = profile.aetherProtocol == AetherProtocol.MASQUE ||
-                                    profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
-                                    profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
-                                if (usesMasque) {
+                                val smartCarrier = if (isActive && profile.routeChain == RouteChain.SMART_AUTO) {
+                                    when (runtimeStatus.activeMasqueOverH2) {
+                                        true -> "H2"
+                                        false -> "H3"
+                                        null -> if (profile.masqueOverH2) "H2" else "H3"
+                                    }
+                                } else null
+                                if (smartCarrier != null) {
                                     ProfileMetaChip(
-                                        text = if (profile.masqueOverH2) "HTTP/2" else "HTTP/3",
+                                        text = "${stringResource(R.string.route_smart_auto_short)} · $smartCarrier",
+                                        tint = routeTint
+                                    )
+                                }
+                                if (profile.routeChain == RouteChain.SMART_AUTO) {
+                                    ProfileMetaChip(
+                                        text = stringResource(R.string.profiles_nova_recommended_badge),
                                         tint = look.accent
                                     )
                                 }
-                                if (profile.isCountryIndependent) {
+                                if (isActive && profile.routeChain == RouteChain.SMART_AUTO && runtimeStatus.autoSwitchedCarrier) {
                                     ProfileMetaChip(
-                                        text = stringResource(R.string.profile_independent_badge),
-                                        tint = look.success
+                                        text = stringResource(R.string.auto_switched_carrier_badge),
+                                        tint = look.secondaryAccent
                                     )
-                                } else if (
+                                }
+                                if (
                                     profile.routeChain == RouteChain.AETHER_PSIPHON ||
                                     profile.routeChain == RouteChain.PSIPHON_ONLY ||
                                     profile.routeChain == RouteChain.PSIPHON_REVERSE
@@ -306,9 +400,38 @@ fun ProfilesScreen(
                                     )
                                 }
                                 ProfileMetaChip(
-                                    text = fmtDigits("MTU ${profile.mtu}"),
-                                    tint = look.textMuted
+                                    text = stringResource(R.string.profiles_details_toggle),
+                                    tint = look.textMuted,
+                                    modifier = Modifier
+                                        .testTag("profile_details_toggle_${profile.id}"),
+                                    onClick = { detailsExpanded = !detailsExpanded }
                                 )
+                            }
+                            if (detailsExpanded || advancedMode) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ProfileMetaChip(
+                                        text = profile.routeChain.name.replace("_", " "),
+                                        tint = routeTint
+                                    )
+                                    ProfileMetaChip(
+                                        text = profile.aetherProtocol.name.replace("_", "-"),
+                                        tint = look.textSecondary
+                                    )
+                                    ProfileMetaChip(
+                                        text = fmtDigits("MTU ${profile.mtu}"),
+                                        tint = look.textMuted
+                                    )
+                                    if (profile.masqueSni.isNotBlank()) {
+                                        ProfileMetaChip(
+                                            text = "SNI ${profile.masqueSni}",
+                                            tint = look.textMuted
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -354,6 +477,14 @@ fun ProfilesScreen(
                                 size = 40.dp,
                                 tint = look.textSecondary,
                                 onClick = { onDuplicateProfile(profile.id) }
+                            )
+                            GlassCircleButton(
+                                icon = GlassIcons.Gear,
+                                contentDescription = stringResource(R.string.route_options_title),
+                                size = 40.dp,
+                                tint = look.secondaryAccent,
+                                onClick = { routeOptionsProfile = profile },
+                                modifier = Modifier.testTag("profile_route_options_${profile.id}")
                             )
                             GlassCircleButton(
                                 icon = GlassIcons.Pencil,
@@ -502,16 +633,245 @@ fun ProfilesScreen(
             onDismiss = { qrPreview = null }
         )
     }
+
+    routeOptionsProfile?.let { target ->
+        RouteOptionsSheet(
+            profile = target,
+            advancedMode = advancedMode,
+            onSave = { updated ->
+                onSaveProfile(updated, updated.id == activeProfileId)
+                routeOptionsProfile = null
+            },
+            onDismiss = { routeOptionsProfile = null }
+        )
+    }
 }
 
 @Composable
-private fun ProfileMetaChip(text: String, tint: Color) {
+private fun RouteOptionsSheet(
+    profile: VpnProfile,
+    advancedMode: Boolean,
+    onSave: (VpnProfile) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val look = LocalGlassLook.current
+    val rows = remember(profile.routeChain, advancedMode) {
+        RouteConfig(profile.routeChain, advancedMode = advancedMode)
+    }
+    var proto by remember(profile.id) { mutableStateOf(profile.aetherProtocol) }
+    var useH2 by remember(profile.id) { mutableStateOf(profile.masqueOverH2) }
+    var sni by remember(profile.id) { mutableStateOf(profile.masqueSni) }
+    var scanLevel by remember(profile.id) { mutableStateOf(profile.scanLevel) }
+    var exitCountry by remember(profile.id) { mutableStateOf(profile.exitCountryH3.ifBlank { profile.psiphonRegion.takeUnless { it == "AUTO" }.orEmpty() }) }
+    var firefoxChained by remember(profile.id) { mutableStateOf(profile.routeChain == RouteChain.AETHER_FIREFOX) }
+    var firefoxFastReject by remember(profile.id) { mutableStateOf(profile.firefoxFastRejectPorts) }
+    var torUseBridges by remember(profile.id) { mutableStateOf(profile.torUseBridges) }
+    var mtuText by remember(profile.id) { mutableStateOf(profile.mtu.toString()) }
+    var dnsMode by remember(profile.id) { mutableStateOf(profile.dnsMode) }
+    var obfuscation by remember(profile.id) { mutableStateOf(profile.obfuscation) }
+
+    GlassSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.route_options_title),
+        icon = GlassIcons.Gear
+    ) {
+        Text(
+            text = stringResource(R.string.route_options_supported_only),
+            style = MaterialTheme.typography.bodySmall,
+            color = look.textSecondary
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            rows.forEach { row ->
+                when (row.key) {
+                    RouteOptionKey.PROTOCOL -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.route_opt_protocol), style = MaterialTheme.typography.labelLarge, color = look.textPrimary)
+                            GlassSegmented(
+                                options = listOf(
+                                    true to "MASQUE H2",
+                                    false to "MASQUE H3"
+                                ),
+                                selected = useH2,
+                                onSelect = {
+                                    proto = AetherProtocol.MASQUE
+                                    useH2 = it
+                                }
+                            )
+                        }
+                    }
+                    RouteOptionKey.SNI -> {
+                        OutlinedTextField(
+                            value = sni,
+                            onValueChange = { sni = it },
+                            label = { Text(stringResource(R.string.route_opt_sni)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = novaOutlinedTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("route_opt_sni_input")
+                        )
+                    }
+                    RouteOptionKey.SCAN_LEVEL -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.route_opt_scan_level), style = MaterialTheme.typography.labelLarge, color = look.textPrimary)
+                            GlassSegmented(
+                                options = listOf(1 to "1", 2 to "2", 3 to "3"),
+                                selected = scanLevel.coerceIn(1, 3),
+                                onSelect = { scanLevel = it }
+                            )
+                        }
+                    }
+                    RouteOptionKey.EXIT_COUNTRY -> {
+                        OutlinedTextField(
+                            value = exitCountry,
+                            onValueChange = { exitCountry = it.uppercase().take(2) },
+                            label = { Text(stringResource(R.string.route_opt_exit_country)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = novaOutlinedTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("route_opt_country_input")
+                        )
+                    }
+                    RouteOptionKey.FIREFOX_MODE -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.route_opt_firefox_mode), style = MaterialTheme.typography.labelLarge, color = look.textPrimary)
+                            GlassSegmented(
+                                options = listOf(
+                                    false to stringResource(R.string.route_opt_firefox_direct),
+                                    true to stringResource(R.string.route_opt_firefox_chained)
+                                ),
+                                selected = firefoxChained,
+                                onSelect = { firefoxChained = it }
+                            )
+                        }
+                    }
+                    RouteOptionKey.FIREFOX_FAST_REJECT_PORTS -> {
+                        GlassSwitchRow(
+                            title = stringResource(R.string.route_opt_firefox_fast_fail),
+                            checked = firefoxFastReject,
+                            onCheckedChange = { firefoxFastReject = it }
+                        )
+                    }
+                    RouteOptionKey.TOR_BRIDGES -> {
+                        GlassSwitchRow(
+                            title = stringResource(R.string.route_opt_tor_bridges),
+                            checked = torUseBridges,
+                            onCheckedChange = { torUseBridges = it }
+                        )
+                    }
+                    RouteOptionKey.MTU -> {
+                        OutlinedTextField(
+                            value = mtuText,
+                            onValueChange = { v -> mtuText = v.filter { it.isDigit() }.take(4) },
+                            label = { Text(stringResource(R.string.route_opt_mtu)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = novaOutlinedTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    RouteOptionKey.DNS -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.route_opt_dns), style = MaterialTheme.typography.labelLarge, color = look.textPrimary)
+                            GlassSegmented(
+                                options = listOf(DnsMode.DOH to "DoH", DnsMode.DOT to "DoT", DnsMode.PLAIN to "DNS"),
+                                selected = dnsMode,
+                                onSelect = { dnsMode = it }
+                            )
+                        }
+                    }
+                    RouteOptionKey.OBFUSCATION -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.route_opt_obfuscation), style = MaterialTheme.typography.labelLarge, color = look.textPrimary)
+                            GlassSegmented(
+                                options = listOf(
+                                    ObfuscationProfile.AUTO to "Auto",
+                                    ObfuscationProfile.NONE to "Off",
+                                    ObfuscationProfile.AGGRESSIVE_DPI to "DPI"
+                                ),
+                                selected = if (obfuscation in listOf(ObfuscationProfile.AUTO, ObfuscationProfile.NONE, ObfuscationProfile.AGGRESSIVE_DPI)) obfuscation else ObfuscationProfile.AUTO,
+                                onSelect = { obfuscation = it }
+                            )
+                        }
+                    }
+                    RouteOptionKey.AUTO_CONNECT -> {
+                        Text(
+                            text = stringResource(R.string.route_opt_auto_connect_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textMuted
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            GlassCapsuleButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = onDismiss
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            GlassCapsuleButton(
+                text = stringResource(R.string.common_save),
+                prominent = true,
+                onClick = {
+                    val cleanCc = exitCountry.trim().uppercase().take(2)
+                    val updatedRoute = when {
+                        profile.routeChain == RouteChain.FIREFOX && firefoxChained -> RouteChain.AETHER_FIREFOX
+                        profile.routeChain == RouteChain.AETHER_FIREFOX && !firefoxChained -> RouteChain.FIREFOX
+                        else -> profile.routeChain
+                    }
+                    val parsedMtu = mtuText.toIntOrNull()?.coerceIn(1200, 1500) ?: profile.mtu
+                    onSave(
+                        profile.copy(
+                            routeChain = updatedRoute,
+                            aetherProtocol = proto,
+                            masqueOverH2 = useH2,
+                            masqueSni = sni.trim().ifBlank { profile.masqueSni },
+                            scanLevel = scanLevel.coerceIn(1, 3),
+                            exitCountryH3 = cleanCc,
+                            psiphonRegion = if (cleanCc.length == 2) cleanCc else profile.psiphonRegion,
+                            firefoxFastRejectPorts = firefoxFastReject,
+                            torUseBridges = torUseBridges,
+                            mtu = parsedMtu,
+                            dnsMode = dnsMode,
+                            obfuscation = obfuscation,
+                            updatedAtEpochMs = System.currentTimeMillis()
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("route_opt_save_button")
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileMetaChip(
+    text: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
     val shape = RoundedCornerShape(50)
     Box(
-        modifier = Modifier
-            .clip(shape)
+        modifier = modifier
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(shape)
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier.clip(shape)
+                }
+            )
             .background(tint.copy(alpha = 0.14f))
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,

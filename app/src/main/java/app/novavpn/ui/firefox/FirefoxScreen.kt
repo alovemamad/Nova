@@ -208,7 +208,11 @@ fun FirefoxScreen(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = if (fxSettings.viaAether) "Aether → Firefox" else "Firefox Direct",
+                    text = when {
+                        fxSettings.viaAether -> "Aether → Firefox"
+                        fxSettings.fxFallback -> stringResource(R.string.fx_subtitle_direct_auto)
+                        else -> "Firefox Direct"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = look.textSecondary,
                     textAlign = TextAlign.Center
@@ -351,6 +355,17 @@ fun FirefoxScreen(
                     )
                 }
             }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.fx_web_ports_only_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = look.textMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .testTag("fx_web_ports_hint")
+            )
         }
     }
 

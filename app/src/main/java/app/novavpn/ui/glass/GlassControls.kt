@@ -215,7 +215,7 @@ private fun NovaOrbControl(
 
     val btnScale by animateFloatAsState(
         targetValue = if (isConnected) 1.03f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
         label = "scale"
     )
 
@@ -267,7 +267,7 @@ private fun NovaOrbControl(
         Box(
             modifier = Modifier
                 .size(154.dp)
-                .glassPress(source, scale = 0.93f)
+                .glassPress(source, scale = 1.06f)
                 .graphicsLayer {
                     scaleX = btnScale
                     scaleY = btnScale

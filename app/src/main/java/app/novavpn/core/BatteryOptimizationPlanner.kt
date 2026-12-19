@@ -34,6 +34,26 @@ object BatteryOptimizationPlanner {
             combined.contains("poco")
     }
 
+    fun isSamsung(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean = "$manufacturer $brand".lowercase().contains("samsung")
+
+    fun isHuaweiOrHonor(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean {
+        val combined = "$manufacturer $brand".lowercase()
+        return combined.contains("huawei") || combined.contains("honor")
+    }
+
+    fun needsOemAutostartGuidance(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean = isXiaomiOrHyperOs(manufacturer, brand) ||
+        isSamsung(manufacturer, brand) ||
+        isHuaweiOrHonor(manufacturer, brand)
+
     fun evaluateStatus(
         isIgnoringBatteryOptimizations: Boolean,
         isXiaomiOrHyperOs: Boolean = isXiaomiOrHyperOs()

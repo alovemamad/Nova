@@ -112,8 +112,13 @@ class FirefoxStuckDetector(
         exitCountry: String,
         isNetworkValidated: Boolean,
         rxGrew: Boolean,
-        coreErrorReason: String? = null
+        coreErrorReason: String? = null,
+        activeRoute: app.novavpn.domain.model.RouteChain = app.novavpn.domain.model.RouteChain.FIREFOX,
+        hasFxcoreUpstream: Boolean = true
     ): FirefoxStuckAction {
+        if (!shouldMonitor(activeRoute, hasFxcoreUpstream)) {
+            return FirefoxStuckAction.OK
+        }
         val now = nowMs()
         if (readyAtMs <= 0L) readyAtMs = now
 
@@ -179,8 +184,13 @@ class FirefoxStuckDetector(
         allProbesFailed: Boolean,
         rxGrew: Boolean,
         isNetworkValidated: Boolean,
-        coreErrorReason: String? = null
+        coreErrorReason: String? = null,
+        activeRoute: app.novavpn.domain.model.RouteChain = app.novavpn.domain.model.RouteChain.FIREFOX,
+        hasFxcoreUpstream: Boolean = true
     ): FirefoxStuckAction {
+        if (!shouldMonitor(activeRoute, hasFxcoreUpstream)) {
+            return FirefoxStuckAction.OK
+        }
         val now = nowMs()
         if (!coreErrorReason.isNullOrBlank() && isPermanentError(coreErrorReason)) {
             return FirefoxStuckAction.STOP_PERMANENT(coreErrorReason)
@@ -258,6 +268,16 @@ class FirefoxStuckDetector(
 
     companion object {
         val DEFAULT_BACKOFF_SCHEDULE_MS = listOf(10_000L, 30_000L, 60_000L)
+
+        /**
+         * Strictly limits Firefox stuck-watchdog recovery to active FIREFOX / AETHER_FIREFOX
+         * tunnel sessions backed by fxcore upstream.
+         */
+        fun shouldMonitor(
+            activeRoute: app.novavpn.domain.model.RouteChain,
+            hasFxcoreUpstream: Boolean
+        ): Boolean =
+            app.novavpn.domain.model.RouteChain.isFirefoxRoute(activeRoute) && hasFxcoreUpstream
 
         val PROBE_URLS = listOf(
             "https://cp.cloudflare.com/generate_204",

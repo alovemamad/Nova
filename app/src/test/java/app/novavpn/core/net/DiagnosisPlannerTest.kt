@@ -126,8 +126,53 @@ class DiagnosisPlannerTest {
         val historyFinding = findings.first { it.id == "recent_connect_drops" }
         assertNull(historyFinding.fix)
 
-        val appendix = DiagnosisPlanner.formatReportAppendix(findings, listOf("fail: timeout"))
+        val appendix = DiagnosisPlanner.formatReportAppendix(
+            findings = findings,
+            recentConnects = listOf("fail: timeout"),
+            engineDecisions = listOf("[fallback] h3 failed -> switched to H2")
+        )
         assertTrue(appendix.contains("findings ("))
+        assertTrue(appendix.contains("engine_decisions (1):"))
         assertTrue(appendix.contains("recent_connects (last 1):"))
+    }
+
+    @Test
+    fun `mergeVerifiedFixedFindings marks fixed only when recheck passed and no actionable fix remains`() {
+        val current = VpnProfile(id = "5", name = "FixTest", masqueOverH2 = false, ipv6Enabled = true)
+        val initialFindings = DiagnosisPlanner.plan(
+            profile = baseNetProfile(quicReachable = false, ipv6Working = false),
+            currentProfile = current,
+            probedMtu = null,
+            recentConnects = emptyList(),
+            h3AlreadyBlocked = false
+        )
+        val applied = initialFindings.filter { it.fix != null }
+        val updated = current.copy(masqueOverH2 = true, ipv6Enabled = false)
+        val replanned = DiagnosisPlanner.plan(
+            profile = baseNetProfile(quicReachable = false, ipv6Working = false),
+            currentProfile = updated,
+            probedMtu = null,
+            recentConnects = emptyList(),
+            h3AlreadyBlocked = true
+        )
+
+        val verified = DiagnosisPlanner.mergeVerifiedFixedFindings(
+            replanned = replanned,
+            newlyApplied = applied,
+            previouslyFixed = emptyList(),
+            checkPassedById = mapOf("h3_blocked" to true, "ipv6_broken" to true)
+        )
+        assertTrue(verified.first { it.id == "h3_blocked" }.fixed)
+        assertNull(verified.first { it.id == "h3_blocked" }.fix)
+        assertTrue(verified.first { it.id == "ipv6_broken" }.fixed)
+
+        val failedRecheck = DiagnosisPlanner.mergeVerifiedFixedFindings(
+            replanned = replanned,
+            newlyApplied = applied,
+            previouslyFixed = emptyList(),
+            checkPassedById = mapOf("h3_blocked" to false, "ipv6_broken" to true)
+        )
+        assertFalse(failedRecheck.first { it.id == "h3_blocked" }.fixed)
+        assertTrue(failedRecheck.first { it.id == "ipv6_broken" }.fixed)
     }
 }

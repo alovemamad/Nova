@@ -19,7 +19,7 @@ object FirefoxRouteRuleBuilder {
         route: RouteChain,
         enabled: Boolean
     ): List<JsonObject> {
-        if (route != RouteChain.AETHER_FIREFOX || !enabled) return emptyList()
+        if (!RouteChain.isFirefoxRoute(route) || !enabled) return emptyList()
         return listOf(
             // Reject any TCP destination port outside {80, 443, 8080, 8443}
             buildJsonObject {

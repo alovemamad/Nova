@@ -261,6 +261,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _batteryOptimizationIgnored = MutableStateFlow(false)
     val batteryOptimizationIgnored: StateFlow<Boolean> = _batteryOptimizationIgnored.asStateFlow()
 
+    private val _notificationHintDismissedThisStart = MutableStateFlow(false)
+    val notificationHintDismissedThisStart: StateFlow<Boolean> = _notificationHintDismissedThisStart.asStateFlow()
+
     private val _undoDiagnosticProfile = MutableStateFlow<VpnProfile?>(null)
     val undoDiagnosticProfile: StateFlow<VpnProfile?> = _undoDiagnosticProfile.asStateFlow()
 
@@ -382,6 +385,53 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     fun completeOnboarding() {
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(onboardingCompleted = true) }
+        }
+    }
+
+    fun markFirstRunPermissionsSheetDone() {
+        viewModelScope.launch {
+            settingsRepo.updateSettings {
+                if (it.firstRunPermissionsSheetDone) it else it.copy(firstRunPermissionsSheetDone = true)
+            }
+        }
+    }
+
+    fun dismissNotificationHintForSession() {
+        _notificationHintDismissedThisStart.value = true
+    }
+
+    fun recordNotificationPermissionResult(granted: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { s ->
+                if (granted) {
+                    if (s.notificationDenialCount == 0) s else s.copy(notificationDenialCount = 0)
+                } else {
+                    s.copy(notificationDenialCount = (s.notificationDenialCount + 1).coerceAtMost(10))
+                }
+            }
+        }
+        refreshNotificationsCheckIfPresent()
+    }
+
+    fun openAppNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, appCtx.packageName)
+        }
+        if (!DevicePlatform.safeStartActivity(appCtx, intent)) {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${appCtx.packageName}"))
+            if (!DevicePlatform.safeStartActivity(appCtx, fallback)) {
+                _uiMessage.value = appCtx.getString(R.string.msg_system_settings_unavailable)
+            }
+        }
+    }
+
+    fun openUsageAccessSettings() {
+        val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+        if (!DevicePlatform.safeStartActivity(appCtx, intent)) {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${appCtx.packageName}"))
+            if (!DevicePlatform.safeStartActivity(appCtx, fallback)) {
+                _uiMessage.value = appCtx.getString(R.string.msg_system_settings_unavailable)
+            }
         }
     }
 
@@ -576,6 +626,37 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             if (changed) {
                 reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = true)
             }
+        }
+    }
+
+    fun trySmartAutoConnection() {
+        viewModelScope.launch {
+            val wasConnecting = runtimeStatus.value.state == VpnState.CONNECTING ||
+                runtimeStatus.value.state == VpnState.VALIDATING ||
+                runtimeStatus.value.state == VpnState.RECONNECTING
+            if (wasConnecting) {
+                vpnController.cancelInFlightConnectAndWait()
+            }
+            val current = settingsRepo.getActiveProfile()
+            if (current.routeChain != RouteChain.SMART_AUTO) {
+                val existingSmart = settingsRepo.getProfiles()
+                    .firstOrNull { it.routeChain == RouteChain.SMART_AUTO }
+                if (existingSmart != null) {
+                    settingsRepo.updateSettings { it.copy(activeProfileId = existingSmart.id) }
+                } else {
+                    val created = VpnProfile(
+                        id = "preset-smart-auto",
+                        name = appCtx.getString(R.string.route_smart_auto_short),
+                        routeChain = RouteChain.SMART_AUTO,
+                        aetherProtocol = AetherProtocol.MASQUE,
+                        masqueOverH2 = false,
+                        mtu = current.mtu
+                    )
+                    settingsRepo.saveProfile(created, setActive = true)
+                }
+            }
+            vpnController.clearError()
+            vpnController.connect(useFreshScan = true)
         }
     }
 
@@ -1326,12 +1407,23 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             _diagnosticReport.value = prev.copy(
                 speedTestRunning = true,
                 speedTestProgress = 0f,
+                speedTestResult = null,
                 speedTestError = null
             )
             val status = runtimeStatus.value
             val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
-            val port = if (isConnected) status.tunnelSocksPort.takeIf { it in 1..65535 } else null
-            val auth = if (isConnected && status.tunnelSocksUsesAuth) vpnController.currentProxyAuth() else null
+            val fxPort = if (status.isFirefoxSession || RouteChain.isFirefoxRoute(status.activeRoute)) {
+                app.novavpn.core.firefox.Fx.session?.let { sess ->
+                    app.novavpn.core.firefox.FirefoxCore.parseUpstreamPort(sess.listenAddress)
+                }
+            } else {
+                null
+            }
+            val (port, auth) = resolveSpeedTestTunnelProxy(status, vpnController.currentProxyAuth(), firefoxProxyPort = fxPort)
+            LogRepository.i(
+                "SpeedTest",
+                "start route=${status.activeRoute.name} connected=$isConnected port=${port ?: 0} usesAuth=${auth != null}"
+            )
             val result = diagnosticsEngine.runSpeedAndBufferbloatTest(
                 socksPort = port,
                 auth = auth,
@@ -1348,12 +1440,18 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     speedTestRunning = false,
                     speedTestProgress = 1f,
                     speedTestResult = speed,
-                    speedTestError = speed.errorMessage
+                    speedTestError = speed.errorMessage?.takeIf { it.isNotBlank() }
                 )
             }.onFailure { err ->
+                val fallbackMsg = appCtx.getString(R.string.speed_test_error_fallback)
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: fallbackMsg
+                LogRepository.w(
+                    "SpeedTest",
+                    "result route=${status.activeRoute.name} port=${port ?: 0} result=failed error=$msg"
+                )
                 _diagnosticReport.value = _diagnosticReport.value.copy(
                     speedTestRunning = false,
-                    speedTestError = err.message ?: "Speed test failed"
+                    speedTestError = msg
                 )
             }
         }
@@ -1369,15 +1467,49 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    private fun currentEngineDecisionLines(): List<String> = buildList {
+        val statusDecisions = runtimeStatus.value.autoHealDecisions
+        val reportDecisions = _diagnosticReport.value.autoHealDecisions
+        val merged = (if (reportDecisions.isNotEmpty()) reportDecisions else statusDecisions)
+        merged.forEach { d ->
+            add("[${d.outcome}] ${d.reason}: ${d.stepTaken}")
+        }
+        val why = _diagnosticReport.value.smartAutoWhy
+            ?: runtimeStatus.value.smartAutoDecisionReason
+            ?: loadedSettings.value?.lastSmartAutoDecisionReason
+        if (!why.isNullOrBlank()) {
+            add("SmartAuto: $why")
+        }
+    }
+
     fun buildDiagnosticsReportText(): String {
+        val currentStatus = runtimeStatus.value
+        val lastSummary = app.novavpn.core.tun.TunnelStartOrchestrator.lastConnectSummary()
+        val activeProf = activeProfile.value
+        val activeMtuDesc = when {
+            activeProf == null -> ""
+            activeProf.mtu == VpnProfile.DEFAULT_MTU -> "default"
+            else -> "profile"
+        }
         val mergedReport = _diagnosticReport.value.let { current ->
-            val withDecisions = if (current.autoHealDecisions.isEmpty()) {
-                current.copy(autoHealDecisions = runtimeStatus.value.autoHealDecisions)
+            val freshSpeed = current.speedTestResult?.takeIf { sp ->
+                sp.route.isBlank() ||
+                    currentStatus.state == VpnState.DISCONNECTED ||
+                    sp.route.equals(currentStatus.activeRoute.name, ignoreCase = true)
+            }
+            val withMeta = current.copy(
+                smartAutoWhy = lastSummary ?: current.smartAutoWhy,
+                activeMtu = current.activeMtu ?: activeProf?.mtu,
+                activeMtuReason = current.activeMtuReason.ifBlank { activeMtuDesc },
+                speedTestResult = freshSpeed
+            )
+            val withDecisions = if (withMeta.autoHealDecisions.isEmpty()) {
+                withMeta.copy(autoHealDecisions = currentStatus.autoHealDecisions)
             } else {
-                current
+                withMeta
             }
             if (withDecisions.lastClassifiedExitReason.isNullOrBlank()) {
-                withDecisions.copy(lastClassifiedExitReason = runtimeStatus.value.lastClassifiedExitReason)
+                withDecisions.copy(lastClassifiedExitReason = currentStatus.lastClassifiedExitReason)
             } else {
                 withDecisions
             }
@@ -1387,14 +1519,18 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             logLines = LogRepository.lastLines(200),
             languageCode = activeLanguageCode()
         )
+        val findings = _networkFindings.value.ifEmpty { recomputeNetworkFindings() }
         val appendix = DiagnosisPlanner.formatReportAppendix(
-            findings = _networkFindings.value,
-            recentConnects = recentConnectSummaries()
+            findings = findings,
+            recentConnects = recentConnectSummaries(),
+            engineDecisions = currentEngineDecisionLines()
         )
         return if (appendix.isBlank()) baseReport else "$baseReport\n\n$appendix"
     }
 
     private fun recentConnectSummaries(): List<String> {
+        val recorded = app.novavpn.core.tun.TunnelStartOrchestrator.recentConnectSummaries()
+        if (recorded.isNotEmpty()) return recorded.take(5)
         val currentSettings = loadedSettings.value
         val scoreItems = currentSettings?.smartAutoScores
             ?.values
@@ -1422,17 +1558,33 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             ?.fixValue
             ?.toIntOrNull()
 
+    private fun mappedDiagnosticCheckForFinding(findingId: String): DiagnosticCheckId? = when (findingId) {
+        "dns_poisoned", "doh_blocked" -> DiagnosticCheckId.DNS_LEAK
+        "mtu_tuning" -> DiagnosticCheckId.MTU_PROBE
+        "ipv6_broken" -> DiagnosticCheckId.IPV6_LEAK
+        else -> null
+    }
+
     private fun recomputeNetworkFindings(
         profile: NetworkProfile? = networkProfile.value,
-        vpnProfile: VpnProfile? = activeProfile.value
+        vpnProfile: VpnProfile? = activeProfile.value,
+        h3AlreadyBlocked: Boolean = false
     ): List<Finding> {
         val p = profile ?: return emptyList()
         val vp = vpnProfile ?: return emptyList()
-        return DiagnosisPlanner.plan(
+        val prevFixed = _networkFindings.value.filter { it.fixed }
+        val fresh = DiagnosisPlanner.plan(
             profile = p,
             currentProfile = vp,
             probedMtu = currentProbedMtu(),
-            recentConnects = recentConnectSummaries()
+            recentConnects = recentConnectSummaries(),
+            h3AlreadyBlocked = h3AlreadyBlocked
+        )
+        return DiagnosisPlanner.mergeVerifiedFixedFindings(
+            replanned = fresh,
+            newlyApplied = emptyList(),
+            previouslyFixed = prevFixed,
+            checkPassedById = emptyMap()
         ).also { _networkFindings.value = it }
     }
 
@@ -1441,6 +1593,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         networkProfileJob = viewModelScope.launch {
             _networkProfileRunning.value = true
             try {
+                // Fresh scan clears previously fixed finding badges so checks are re-measured
+                _networkFindings.value = _networkFindings.value.filterNot { it.fixed }
                 val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
                 val prof = activeProfile.value ?: settingsRepo.getActiveProfile()
                 val opKey = withContext(Dispatchers.IO) {
@@ -1453,7 +1607,12 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     masqueSni = sni,
                     includeExtendedDiagnostics = true
                 )
-                val findings = recomputeNetworkFindings(profile = result, vpnProfile = prof)
+                val h3Blocked = LearnedComboPolicy.isH3Blocked(
+                    currentSettings.learnedMasqueCombos,
+                    opKey,
+                    System.currentTimeMillis()
+                )
+                val findings = recomputeNetworkFindings(profile = result, vpnProfile = prof, h3AlreadyBlocked = h3Blocked)
                 findings.forEach { f ->
                     LogRepository.i(NetworkProfiler.LOG_TAG, "finding[${f.id}]: ${f.titleFa} | ${f.actionFa}")
                 }
@@ -1464,6 +1623,59 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 _networkProfileRunning.value = false
             }
         }
+    }
+
+    private suspend fun verifyAppliedFindings(
+        appliedFindings: List<Finding>,
+        updatedProfile: VpnProfile,
+        h3BlockedInStore: Boolean
+    ): Pair<List<Finding>, Boolean> {
+        val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+        val opKey = withContext(Dispatchers.IO) {
+            ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+        }
+        val checkPassedById = mutableMapOf<String, Boolean>()
+        for (f in appliedFindings) {
+            val mappedCheck = mappedDiagnosticCheckForFinding(f.id)
+            if (mappedCheck != null) {
+                val rerunRow = rerunSingleDiagnosticCheckLocked(
+                    checkId = mappedCheck,
+                    markFixedIfOk = true,
+                    beforeSummary = f.causeFa,
+                    fixEvidence = f.fix?.summaryFa
+                )
+                checkPassedById[f.id] = rerunRow == null || rerunRow.status == DiagnosticCheckStatus.OK
+            }
+        }
+        val reprobedProfile = runCatching {
+            networkProfiler.profile(
+                operatorKey = opKey,
+                force = true,
+                masqueSni = MasqueFallbackLadder.normalizeSniToken(updatedProfile.masqueSni),
+                includeExtendedDiagnostics = true
+            )
+        }.getOrNull() ?: networkProfile.value
+        val replanned = if (reprobedProfile != null) {
+            DiagnosisPlanner.plan(
+                profile = reprobedProfile,
+                currentProfile = updatedProfile,
+                probedMtu = currentProbedMtu(),
+                recentConnects = recentConnectSummaries(),
+                h3AlreadyBlocked = h3BlockedInStore ||
+                    LearnedComboPolicy.isH3Blocked(currentSettings.learnedMasqueCombos, opKey, System.currentTimeMillis())
+            )
+        } else {
+            emptyList()
+        }
+        val merged = DiagnosisPlanner.mergeVerifiedFixedFindings(
+            replanned = replanned,
+            newlyApplied = appliedFindings,
+            previouslyFixed = _networkFindings.value.filter { it.fixed },
+            checkPassedById = checkPassedById
+        )
+        _networkFindings.value = merged
+        val allVerified = appliedFindings.all { f -> merged.any { it.id == f.id && it.fixed } }
+        return merged to allVerified
     }
 
     fun applyDiagnosticFinding(finding: Finding) {
@@ -1498,8 +1710,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             LogRepository.i(NetworkProfiler.LOG_TAG, "applied[${finding.id}]: ${change.summaryFa}")
-            _uiMessage.value = appCtx.getString(R.string.diagnostic_applied_summary, change.summaryFa)
-            recomputeNetworkFindings(vpnProfile = updated)
+            val (_, verifiedFixed) = verifyAppliedFindings(
+                appliedFindings = listOf(finding),
+                updatedProfile = updated,
+                h3BlockedInStore = change.markH3Blocked6h
+            )
+            _uiMessage.value = if (verifiedFixed) {
+                appCtx.getString(R.string.diagnostic_applied_summary, change.summaryFa)
+            } else {
+                appCtx.getString(R.string.diagnostic_fix_reprobe_failed, change.summaryFa)
+            }
         }
     }
 
@@ -1544,12 +1764,19 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             }
-            val combinedSummary = summaries.joinToString(" · ")
-            _diagnosticReport.value = _diagnosticReport.value.copy(
-                safeFixAppliedNote = appCtx.getString(R.string.diagnostic_applied_summary, combinedSummary)
+            val (_, allVerified) = verifyAppliedFindings(
+                appliedFindings = actionable,
+                updatedProfile = nextProf,
+                h3BlockedInStore = shouldBlockH3
             )
-            _uiMessage.value = appCtx.getString(R.string.diagnostic_applied_summary, combinedSummary)
-            recomputeNetworkFindings(vpnProfile = nextProf)
+            val combinedSummary = summaries.joinToString(" · ")
+            val note = if (allVerified) {
+                appCtx.getString(R.string.diagnostic_applied_summary, combinedSummary)
+            } else {
+                appCtx.getString(R.string.diagnostic_fix_reprobe_failed, combinedSummary)
+            }
+            _diagnosticReport.value = _diagnosticReport.value.copy(safeFixAppliedNote = note)
+            _uiMessage.value = note
         }
     }
 
@@ -1567,7 +1794,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
         val appendix = DiagnosisPlanner.formatReportAppendix(
             findings = findings,
-            recentConnects = recentConnectSummaries()
+            recentConnects = recentConnectSummaries(),
+            engineDecisions = currentEngineDecisionLines()
         )
         return if (appendix.isBlank()) base else "$base\n$appendix"
     }
@@ -1785,6 +2013,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             val isFa = activeLanguageCode().startsWith("fa")
             settingsRepo.saveProfile(snapshot, setActive = true)
             _undoDiagnosticProfile.value = null
+            _networkFindings.value = _networkFindings.value.filterNot { it.fixed }
             val note = if (isFa) "تغییرات پروفایل به حالت قبل بازگردانده شد." else "Reverted diagnostic profile changes."
             LogRepository.i("DiagnosticsFix", note)
             LogRepository.i(NetworkProfiler.LOG_TAG, note)
@@ -2226,7 +2455,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             settingsRepo.updateSettings { it.copy(autoConnect = updated) }
             LogRepository.i(
                 "AutoConnect",
-                "AutoConnect settings saved: untrustedWifi=${updated.onUntrustedWifi} anyNetwork=${updated.onAnyNetwork} appLaunch=${updated.onAppLaunchEnabled} boot=${updated.startOnBoot}"
+                "AutoConnect settings saved: cellular=${updated.onCellular} wifi=${updated.onWifi} anyNetwork=${updated.onAnyNetwork} appLaunch=${updated.onAppLaunchEnabled} boot=${updated.startOnBoot}"
             )
             app.novavpn.service.AutoConnectCoordinator.sync(appCtx, updated)
             val readBack = settingsRepo.getSettings().autoConnect
@@ -2236,6 +2465,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             vpnController.checkAutoConnectRules()
         }
     }
+
+    fun userStoppedAtMs(): Long = vpnController.userStoppedAtMs
 
     suspend fun testAutoConnectRules(draft: AutoConnectSettings): app.novavpn.service.AutoConnectDecision {
         return vpnController.evaluateAutoConnectPreview(draft)
@@ -2331,5 +2562,33 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 "$fixedCount fixed, $manualCount need manual action"
             }
+
+        internal fun resolveSpeedTestTunnelProxy(
+            status: VpnRuntimeStatus,
+            controllerAuth: SessionProxyAuth?,
+            firefoxProxyPort: Int? = null
+        ): Pair<Int?, SessionProxyAuth?> {
+            val isConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED
+            if (!isConnected) return null to null
+            val isFx = status.isFirefoxSession || RouteChain.isFirefoxRoute(status.activeRoute)
+            val port = if (isFx) {
+                firefoxProxyPort?.takeIf { it in 1..65535 }
+                    ?: status.tunnelSocksPort.takeIf { it in 1..65535 }
+                    ?: status.socksPort.takeIf { it in 1..65535 }
+            } else {
+                status.tunnelSocksPort.takeIf { it in 1..65535 }
+                    ?: status.socksPort.takeIf { it in 1..65535 }
+            }
+            val auth = if (port != null && !isFx && status.tunnelSocksUsesAuth) {
+                controllerAuth ?: run {
+                    val user = status.sessionProxyUser?.takeIf { it.isNotBlank() }
+                    val pass = status.sessionProxyPass?.takeIf { it.isNotBlank() }
+                    if (user != null && pass != null) SessionProxyAuth(user, pass) else null
+                }
+            } else {
+                null
+            }
+            return port to auth
+        }
     }
 }

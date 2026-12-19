@@ -19,7 +19,8 @@ data class MasqueAttemptSpec(
     val suppressExitCountryH3: Boolean = false,
     val usesPsiphon: Boolean = false,
     val protocolOverride: AetherProtocol? = null,
-    val opener: String = ""
+    val opener: String = "",
+    val endpointOverride: String? = null
 ) {
     fun carrierTag(protocol: AetherProtocol, routeChain: RouteChain): String {
         if (routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE) {
@@ -72,7 +73,8 @@ data class MasqueAttemptSpec(
             suppressExitCountryH3 == other.suppressExitCountryH3 &&
             usesPsiphon == other.usesPsiphon &&
             protocolOverride == other.protocolOverride &&
-            opener == other.opener
+            opener == other.opener &&
+            endpointOverride == other.endpointOverride
 }
 
 object MasqueFallbackLadder {
@@ -149,11 +151,13 @@ object MasqueFallbackLadder {
         initialFreshScan: Boolean = false,
         networkOperatorKey: String = "",
         nowMs: Long = System.currentTimeMillis(),
-        operatorId: OperatorId = OperatorId.AUTO
+        operatorId: OperatorId = OperatorId.AUTO,
+        allowCarrierAlternation: Boolean = true
     ): List<MasqueAttemptSpec> {
         val isReverse = profile.routeChain == RouteChain.PSIPHON_REVERSE ||
             profile.routeChain == RouteChain.TOR_REVERSE
-        val supportsAlternation = supportsCarrierAlternation(profile.routeChain, profile.aetherProtocol)
+        val supportsAlternation = allowCarrierAlternation &&
+            supportsCarrierAlternation(profile.routeChain, profile.aetherProtocol)
         val operatorPreset = if (operatorId != OperatorId.AUTO && operatorId != OperatorId.OTHER) {
             OperatorConfigCatalog.presetFor(operatorId)
         } else {
@@ -161,6 +165,7 @@ object MasqueFallbackLadder {
         }
         val primaryH2 = when {
             isReverse -> true
+            !allowCarrierAlternation -> profile.masqueOverH2
             operatorPreset != null && supportsAlternation -> operatorPreset.prefersH2OverH3
             else -> profile.masqueOverH2
         }
@@ -218,6 +223,7 @@ object MasqueFallbackLadder {
 
         val usableLearned = learnedCombo?.takeIf { lc ->
             val h2 = lc.masqueOverH2 || isReverse
+            val carrierLockedMismatch = !allowCarrierAlternation && h2 != primaryH2
             val blockedByH3Flag = h3Blocked && !h2
             val invalidPlainH2WithCountry = hasCountryExit && h2 && !lc.usesPsiphon
             val lcCarrier = when {
@@ -227,7 +233,8 @@ object MasqueFallbackLadder {
                 else -> "h3"
             }
             val lcExit = if (h2 && !lc.usesPsiphon) "" else cleanExitCountry
-            lc.consecutiveFailures < LearnedComboPolicy.CLEAR_AFTER_CONSECUTIVE_FAILURES &&
+            !carrierLockedMismatch &&
+                lc.consecutiveFailures < LearnedComboPolicy.CLEAR_AFTER_CONSECUTIVE_FAILURES &&
                 !blockedByH3Flag &&
                 !invalidPlainH2WithCountry &&
                 !LearnedComboPolicy.isComboUnstable(
@@ -452,33 +459,62 @@ object MasqueFallbackLadder {
                 }
             }
 
-            // 2. H3 (only if not flagged H3-blocked on this network+operator)
-            if (!h3Blocked) {
+            if (primaryH2) {
+                // Operator prefers H2 (e.g. Rightel): try H2 + Psiphon first, then H3 if not blocked
                 for (sni in sniOrder) {
                     addUnique(
                         MasqueAttemptSpec(
                             sni = sni,
-                            masqueOverH2 = false,
+                            masqueOverH2 = true,
                             ipVersion = MasqueIpVersion.V4,
                             useFreshScan = initialFreshScan,
-                            suppressExitCountryH3 = primaryExitH3Unstable,
-                            usesPsiphon = false
+                            usesPsiphon = true
                         )
                     )
                 }
-            }
+                if (!h3Blocked) {
+                    for (sni in sniOrder) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = sni,
+                                masqueOverH2 = false,
+                                ipVersion = MasqueIpVersion.V4,
+                                useFreshScan = initialFreshScan,
+                                suppressExitCountryH3 = primaryExitH3Unstable,
+                                usesPsiphon = false
+                            )
+                        )
+                    }
+                }
+            } else {
+                // 2. H3 (only if not flagged H3-blocked on this network+operator)
+                if (!h3Blocked) {
+                    for (sni in sniOrder) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = sni,
+                                masqueOverH2 = false,
+                                ipVersion = MasqueIpVersion.V4,
+                                useFreshScan = initialFreshScan,
+                                suppressExitCountryH3 = primaryExitH3Unstable,
+                                usesPsiphon = false
+                            )
+                        )
+                    }
+                }
 
-            // 3. H2 + Psiphon (never plain H2 without Psiphon when exit country is set)
-            for (sni in sniOrder) {
-                addUnique(
-                    MasqueAttemptSpec(
-                        sni = sni,
-                        masqueOverH2 = true,
-                        ipVersion = MasqueIpVersion.V4,
-                        useFreshScan = initialFreshScan,
-                        usesPsiphon = true
+                // 3. H2 + Psiphon (never plain H2 without Psiphon when exit country is set)
+                for (sni in sniOrder) {
+                    addUnique(
+                        MasqueAttemptSpec(
+                            sni = sni,
+                            masqueOverH2 = true,
+                            ipVersion = MasqueIpVersion.V4,
+                            useFreshScan = initialFreshScan,
+                            usesPsiphon = true
+                        )
                     )
-                )
+                }
             }
 
             // 4. IPv6 fallback when global IPv6 is present
@@ -546,29 +582,31 @@ object MasqueFallbackLadder {
                         )
                     }
                 }
-                for (sni in sniOrder) {
-                    addUnique(
-                        MasqueAttemptSpec(
-                            sni = sni,
-                            masqueOverH2 = true,
-                            ipVersion = MasqueIpVersion.V4,
-                            useFreshScan = initialFreshScan
-                        )
-                    )
-                }
-                if (usableLearned != null && usableLearned.masqueOverH2) {
-                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
-                    val learnedSni = usableLearned.sni.trim()
-                    if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
+                if (supportsAlternation) {
+                    for (sni in sniOrder) {
                         addUnique(
                             MasqueAttemptSpec(
-                                sni = learnedSni,
+                                sni = sni,
                                 masqueOverH2 = true,
-                                ipVersion = usableLearned.ipVersion,
-                                useFreshScan = initialFreshScan,
-                                usesPsiphon = usableLearned.usesPsiphon
+                                ipVersion = MasqueIpVersion.V4,
+                                useFreshScan = initialFreshScan
                             )
                         )
+                    }
+                    if (usableLearned != null && usableLearned.masqueOverH2) {
+                        val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                        val learnedSni = usableLearned.sni.trim()
+                        if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
+                            addUnique(
+                                MasqueAttemptSpec(
+                                    sni = learnedSni,
+                                    masqueOverH2 = true,
+                                    ipVersion = usableLearned.ipVersion,
+                                    useFreshScan = initialFreshScan,
+                                    usesPsiphon = usableLearned.usesPsiphon
+                                )
+                            )
+                        }
                     }
                 }
             } else {
@@ -703,6 +741,7 @@ object LearnedComboPolicy {
     const val UNSTABLE_WINDOW_MS = 10L * 60L * 1000L // 10 minutes
     const val UNSTABLE_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
     const val H3_BLOCKED_COOLDOWN_MS = 6L * 60L * 60L * 1000L // 6 hours
+    const val H3_FRESH_HISTORY_MS = 24L * 60L * 60L * 1000L // 24 hours
     const val HANDSHAKE_VIA_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
     private const val MAX_STORED_KEYS = 24
     private val inMemoryHandshakeViaBlocks = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -751,6 +790,23 @@ object LearnedComboPolicy {
     ): Boolean {
         if (networkOperatorKey.isBlank()) return false
         return isH3Blocked(existing[networkOperatorKey], nowMs)
+    }
+
+    fun hasFreshH3Success(
+        combo: LearnedMasqueCombo?,
+        networkOperatorKey: String,
+        simSubId: Int?,
+        transport: String,
+        nowMs: Long
+    ): Boolean {
+        if (combo == null || networkOperatorKey.isBlank() || transport.isBlank()) return false
+        val h3Ts = combo.lastH3SuccessAtMs
+        if (h3Ts <= 0L) return false
+        val age = nowMs - h3Ts
+        if (age < 0L || age >= H3_FRESH_HISTORY_MS) return false
+        if (combo.lastH3NetworkOperatorKey != networkOperatorKey) return false
+        if (combo.lastH3SimSubId != simSubId) return false
+        return combo.lastH3Transport.equals(transport, ignoreCase = true)
     }
 
     fun markH3Blocked(
@@ -915,7 +971,9 @@ object LearnedComboPolicy {
         existing: Map<String, LearnedMasqueCombo>,
         networkOperatorKey: String,
         spec: MasqueAttemptSpec,
-        nowMs: Long
+        nowMs: Long,
+        simSubId: Int? = null,
+        transport: String = ""
     ): Map<String, LearnedMasqueCombo> {
         if (networkOperatorKey.isBlank()) return existing
         val updated = LinkedHashMap<String, LearnedMasqueCombo>()
@@ -929,6 +987,11 @@ object LearnedComboPolicy {
         } else {
             0L
         }
+        val cleanTransport = transport.trim()
+        val nextH3At = if (!spec.masqueOverH2) nowMs else (prev?.lastH3SuccessAtMs ?: 0L)
+        val nextH3Sub = if (!spec.masqueOverH2) simSubId else prev?.lastH3SimSubId
+        val nextH3Transport = if (!spec.masqueOverH2) cleanTransport else (prev?.lastH3Transport.orEmpty())
+        val nextH3OpKey = if (!spec.masqueOverH2) networkOperatorKey else (prev?.lastH3NetworkOperatorKey.orEmpty())
         updated[networkOperatorKey] = LearnedMasqueCombo(
             sni = spec.sni,
             masqueOverH2 = spec.masqueOverH2,
@@ -937,7 +1000,12 @@ object LearnedComboPolicy {
             lastWorkedAtMs = nowMs,
             unstableComboStats = preservedUnstable,
             usesPsiphon = spec.usesPsiphon,
-            h3BlockedUntilMs = preservedH3Blocked
+            h3BlockedUntilMs = preservedH3Blocked,
+            handshakeViaBlockedUntilMs = prev?.handshakeViaBlockedUntilMs ?: 0L,
+            lastH3SuccessAtMs = nextH3At,
+            lastH3SimSubId = nextH3Sub,
+            lastH3Transport = nextH3Transport,
+            lastH3NetworkOperatorKey = nextH3OpKey
         )
         while (updated.size > MAX_STORED_KEYS) {
             val oldestKey = updated.entries.minByOrNull { it.value.lastWorkedAtMs }?.key ?: break

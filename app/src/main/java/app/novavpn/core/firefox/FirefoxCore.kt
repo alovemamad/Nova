@@ -331,6 +331,7 @@ class FirefoxCore(
             if (connectedAtMs == 0L) {
                 connectedAtMs = System.currentTimeMillis()
             }
+            LogRepository.i("FirefoxStart", "fxcore info: connection test passed")
             runCatching { onConnectionTestPassed?.invoke() }
         }
         if (low.contains("connection attempts ended; the proxy is off again")) {
@@ -1236,17 +1237,41 @@ class FirefoxCore(
         }
 
         /** Maps fatal `/status` states (`state.code` or `connect_failure`) to user-facing localized messages. */
-        fun fatalStatusMessage(ctx: Context, status: FxStatusSnapshot): String? = when {
-            status.phase.equals("error", ignoreCase = true) && status.stateCode.isNotBlank() ->
-                status.stateReason.ifBlank { "Error: ${status.stateCode}" }
-            status.stateCode == "no_accounts" -> ctx.getString(R.string.fx_err_no_account)
-            status.stateCode == "no_usable_account" -> ctx.getString(R.string.fx_err_no_usable, status.stateReason.ifBlank { "" }).trim()
-            else -> when (status.connectFailure) {
-                "sign_in" -> ctx.getString(R.string.fx_err_sign_in)
-                "quota" -> ctx.getString(R.string.fx_err_quota)
-                "not_entitled" -> ctx.getString(R.string.fx_err_not_entitled)
-                "region" -> ctx.getString(R.string.fx_err_region)
-                "location_refused" -> ctx.getString(R.string.fx_err_location)
+        fun isFatalErrorCode(code: String?): Boolean {
+            val norm = code?.trim()?.lowercase(Locale.US).orEmpty()
+            return norm in FATAL_ERROR_CODES
+        }
+
+        private val FATAL_ERROR_CODES = setOf(
+            "no_accounts",
+            "no_usable_account",
+            "sign_in",
+            "quota",
+            "not_entitled",
+            "region",
+            "location_refused"
+        )
+
+        fun fatalStatusMessage(ctx: Context, status: FxStatusSnapshot): String? {
+            val stateCodeNorm = status.stateCode.trim().lowercase(Locale.US)
+            val failureNorm = status.connectFailure.trim().lowercase(Locale.US)
+            return when {
+                stateCodeNorm == "no_accounts" || failureNorm == "no_accounts" ->
+                    ctx.getString(R.string.fx_err_no_account)
+                stateCodeNorm == "no_usable_account" || failureNorm == "no_usable_account" ->
+                    ctx.getString(R.string.fx_err_no_usable, status.stateReason.ifBlank { "" }).trim()
+                stateCodeNorm == "sign_in" || failureNorm == "sign_in" ->
+                    ctx.getString(R.string.fx_err_sign_in)
+                stateCodeNorm == "quota" || failureNorm == "quota" ->
+                    ctx.getString(R.string.fx_err_quota)
+                stateCodeNorm == "not_entitled" || failureNorm == "not_entitled" ->
+                    ctx.getString(R.string.fx_err_not_entitled)
+                stateCodeNorm == "region" || failureNorm == "region" ->
+                    ctx.getString(R.string.fx_err_region)
+                stateCodeNorm == "location_refused" || failureNorm == "location_refused" ->
+                    ctx.getString(R.string.fx_err_location)
+                status.phase.equals("error", ignoreCase = true) && status.stateCode.isNotBlank() ->
+                    status.stateReason.ifBlank { "Error: ${status.stateCode}" }
                 else -> status.connectFailure.takeIf { it.isNotBlank() }
             }
         }

@@ -219,6 +219,8 @@ class TunPathProbe(
 
     @Volatile
     private var vpnCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastLoggedDebugVerdict: String? = null
     private val activeVpnValidatedByHandle = LinkedHashMap<Long, Boolean>()
     private val vpnValidatedFlow = MutableStateFlow(false)
 
@@ -449,8 +451,10 @@ class TunPathProbe(
                 )
             )
             if (verdict.isDeadTunnel) {
+                lastLoggedDebugVerdict = verdict.reason
                 LogRepository.w("TunPath", "Probe result: ${verdict.reason}")
-            } else {
+            } else if (verdict.reason != lastLoggedDebugVerdict) {
+                lastLoggedDebugVerdict = verdict.reason
                 LogRepository.d("TunPath", "Probe result: ${verdict.reason}")
             }
             verdict

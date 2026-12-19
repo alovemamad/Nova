@@ -196,9 +196,12 @@ object AetherCommandBuilder {
         val usesMasqueProtocol = profile.aetherProtocol == AetherProtocol.MASQUE ||
             profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
             profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+        val isH3Attempt = usesMasqueProtocol && !profile.masqueOverH2
         val aetherMtuOverride = extraEnvVars["AETHER_MASQUE_MTU"]?.toIntOrNull()
-        checkTunMtuCompatibility(mtuValue, aetherMtuOverride, usesMasqueProtocol)?.let { mtuWarn ->
-            LogRepository.w("CoreProcess", "MTU compatibility: $mtuWarn")
+        if (isH3Attempt) {
+            checkTunMtuCompatibility(mtuValue, aetherMtuOverride, usesMasqueProtocol)?.let { mtuWarn ->
+                LogRepository.w("CoreProcess", "MTU compatibility: $mtuWarn")
+            }
         }
 
         val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)

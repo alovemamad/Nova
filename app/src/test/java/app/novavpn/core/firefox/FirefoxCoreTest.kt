@@ -189,4 +189,202 @@ class FirefoxCoreTest {
         assertEquals("Unauthorized", opFail.body)
         assertEquals("expired", opFail.error)
     }
+
+    @Test
+    fun `fatalStatusMessage returns localized error for all 7 fatal codes`() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val fatalCodes = listOf(
+            "no_accounts",
+            "no_usable_account",
+            "sign_in",
+            "quota",
+            "not_entitled",
+            "region",
+            "location_refused"
+        )
+        fatalCodes.forEach { code ->
+            val snap = FxStatusSnapshot(
+                phase = "error",
+                connectPending = false,
+                hasProxy = false,
+                stateCode = code,
+                stateReason = "",
+                connectFailure = "",
+                exitCountry = ""
+            )
+            val msg = FirefoxCore.fatalStatusMessage(ctx, snap)
+            org.junit.Assert.assertNotNull("Expected fatal message for $code", msg)
+            assertTrue("Expected non-blank message for $code", msg!!.isNotBlank())
+            assertFalse("Expected localized message instead of raw 'Error: $code'", msg == "Error: $code")
+        }
+    }
+
+    @Test
+    fun `runFirefoxWithFallback tries Direct first, falls back to Aether H2 on non-fatal failure, stops on fatal, and next cycle starts Direct`() =
+        kotlinx.coroutines.test.runTest {
+            val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            val orchestrator = app.novavpn.core.tun.TunnelStartOrchestrator(
+                settingsRepo = app.novavpn.data.store.SettingsRepository(ctx),
+                diagnostics = app.novavpn.core.net.DiagnosticsEngine(),
+                delayFn = { }
+            )
+            val dummyPlan = app.novavpn.core.process.BuiltLaunchPlan(
+                effectiveRoute = app.novavpn.domain.model.RouteChain.FIREFOX,
+                stages = emptyList(),
+                finalSocksPort = 20817,
+                finalHttpPort = null,
+                internalChainPort = null,
+                sessionAuth = null,
+                generatedConfigFiles = emptyList(),
+                workDir = File("/tmp")
+            )
+
+            // 1. Direct failure + fxFallback=true -> Aether Firefox (H2) fallback
+            val triedRoutes1 = mutableListOf<app.novavpn.domain.model.RouteChain>()
+            val backendFallback = object : app.novavpn.core.tun.TunnelStartOrchestrator.SingleRouteBackend {
+                override suspend fun stopAll(killOrphans: Boolean) = Unit
+                override suspend fun runAttempt(useFreshScan: Boolean) = error("unused")
+                override suspend fun runAttemptWithSpec(
+                    useFreshScan: Boolean,
+                    attemptProfile: app.novavpn.domain.model.VpnProfile
+                ): app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult {
+                    triedRoutes1 += attemptProfile.routeChain
+                    return if (attemptProfile.routeChain == app.novavpn.domain.model.RouteChain.FIREFOX) {
+                        app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                            app.novavpn.core.tun.SmartAutoCandidate(app.novavpn.domain.model.RouteChain.FIREFOX, app.novavpn.domain.model.AetherProtocol.MASQUE),
+                            "direct timeout",
+                            app.novavpn.domain.model.DropReason.CONNECT_TIMEOUT
+                        )
+                    } else {
+                        assertTrue(attemptProfile.masqueOverH2)
+                        app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult.Success(
+                            candidate = app.novavpn.core.tun.SmartAutoCandidate(app.novavpn.domain.model.RouteChain.AETHER_FIREFOX, app.novavpn.domain.model.AetherProtocol.MASQUE, masqueOverH2 = true),
+                            route = app.novavpn.domain.model.RouteChain.AETHER_FIREFOX,
+                            plan = dummyPlan.copy(effectiveRoute = app.novavpn.domain.model.RouteChain.AETHER_FIREFOX),
+                            socksPort = 20817,
+                            httpPort = null,
+                            auth = null,
+                            detectedEndpoint = "162.159.192.1:443",
+                            connectElapsedMs = 3200L,
+                            pingMs = null,
+                            usedSavedEndpoint = false,
+                            usedQuickCache = false,
+                            effectiveProfile = attemptProfile
+                        )
+                    }
+                }
+            }
+            val out1 = orchestrator.runFirefoxWithFallback(
+                backend = backendFallback,
+                profile = app.novavpn.domain.model.VpnProfile(id = "fx", name = "FX", routeChain = app.novavpn.domain.model.RouteChain.FIREFOX),
+                fxSettings = FirefoxSettings(viaAether = false, fxFallback = true),
+                networkKey = "cell:mci",
+                useFreshScan = false,
+                hadBeenConnectedOnce = false,
+                compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+                isNetworkOnline = { true },
+                waitForOnline = {},
+                isCancelled = { false },
+                onProbeProgress = {},
+                verifyHttpsAfterCoreStart = false
+            )
+            assertEquals(listOf(app.novavpn.domain.model.RouteChain.FIREFOX, app.novavpn.domain.model.RouteChain.AETHER_FIREFOX), triedRoutes1)
+            assertTrue(out1 is app.novavpn.core.tun.CoreProbeOutcome.Ready)
+            assertEquals(app.novavpn.domain.model.RouteChain.AETHER_FIREFOX, (out1 as app.novavpn.core.tun.CoreProbeOutcome.Ready).route)
+
+            // 2. Fatal error on Direct (INVALID_CONFIG) -> must NOT fall back to Aether
+            val triedRoutes2 = mutableListOf<app.novavpn.domain.model.RouteChain>()
+            val backendFatal = object : app.novavpn.core.tun.TunnelStartOrchestrator.SingleRouteBackend {
+                override suspend fun stopAll(killOrphans: Boolean) = Unit
+                override suspend fun runAttempt(useFreshScan: Boolean) = error("unused")
+                override suspend fun runAttemptWithSpec(
+                    useFreshScan: Boolean,
+                    attemptProfile: app.novavpn.domain.model.VpnProfile
+                ): app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult {
+                    triedRoutes2 += attemptProfile.routeChain
+                    return app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                        app.novavpn.core.tun.SmartAutoCandidate(app.novavpn.domain.model.RouteChain.FIREFOX, app.novavpn.domain.model.AetherProtocol.MASQUE),
+                        "sign_in required",
+                        app.novavpn.domain.model.DropReason.INVALID_CONFIG
+                    )
+                }
+            }
+            val out2 = orchestrator.runFirefoxWithFallback(
+                backend = backendFatal,
+                profile = app.novavpn.domain.model.VpnProfile(id = "fx", name = "FX", routeChain = app.novavpn.domain.model.RouteChain.FIREFOX),
+                fxSettings = FirefoxSettings(viaAether = false, fxFallback = true),
+                networkKey = "cell:mci",
+                useFreshScan = false,
+                hadBeenConnectedOnce = false,
+                compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+                isNetworkOnline = { true },
+                waitForOnline = {},
+                isCancelled = { false },
+                onProbeProgress = {},
+                verifyHttpsAfterCoreStart = false
+            )
+            assertEquals(listOf(app.novavpn.domain.model.RouteChain.FIREFOX), triedRoutes2)
+            assertTrue(out2 is app.novavpn.core.tun.CoreProbeOutcome.Failure)
+
+            // 3. Cycle 2 after both fail -> starts Direct again before trying Aether again
+            val triedRoutes3 = mutableListOf<app.novavpn.domain.model.RouteChain>()
+            var callCount = 0
+            val backendRetryCycle = object : app.novavpn.core.tun.TunnelStartOrchestrator.SingleRouteBackend {
+                override suspend fun stopAll(killOrphans: Boolean) = Unit
+                override suspend fun runAttempt(useFreshScan: Boolean) = error("unused")
+                override suspend fun runAttemptWithSpec(
+                    useFreshScan: Boolean,
+                    attemptProfile: app.novavpn.domain.model.VpnProfile
+                ): app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult {
+                    callCount++
+                    triedRoutes3 += attemptProfile.routeChain
+                    return if (callCount < 3) {
+                        app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult.Failed(
+                            app.novavpn.core.tun.SmartAutoCandidate(attemptProfile.routeChain, app.novavpn.domain.model.AetherProtocol.MASQUE),
+                            "transient",
+                            app.novavpn.domain.model.DropReason.CONNECT_TIMEOUT
+                        )
+                    } else {
+                        app.novavpn.core.tun.TunnelStartOrchestrator.SmartCandidateResult.Success(
+                            candidate = app.novavpn.core.tun.SmartAutoCandidate(attemptProfile.routeChain, app.novavpn.domain.model.AetherProtocol.MASQUE),
+                            route = attemptProfile.routeChain,
+                            plan = dummyPlan,
+                            socksPort = 20817,
+                            httpPort = null,
+                            auth = null,
+                            detectedEndpoint = null,
+                            connectElapsedMs = 900L,
+                            pingMs = null,
+                            usedSavedEndpoint = false,
+                            usedQuickCache = false,
+                            effectiveProfile = attemptProfile
+                        )
+                    }
+                }
+            }
+            val out3 = orchestrator.runFirefoxWithFallback(
+                backend = backendRetryCycle,
+                profile = app.novavpn.domain.model.VpnProfile(id = "fx", name = "FX", routeChain = app.novavpn.domain.model.RouteChain.FIREFOX),
+                fxSettings = FirefoxSettings(viaAether = false, fxFallback = true),
+                networkKey = "cell:mci",
+                useFreshScan = false,
+                hadBeenConnectedOnce = true,
+                compiledGeo = app.novavpn.domain.routing.GeoDatParser.CompiledProfileGeoRules(),
+                isNetworkOnline = { true },
+                waitForOnline = {},
+                isCancelled = { false },
+                onProbeProgress = {},
+                verifyHttpsAfterCoreStart = false
+            )
+            assertEquals(
+                listOf(
+                    app.novavpn.domain.model.RouteChain.FIREFOX,
+                    app.novavpn.domain.model.RouteChain.AETHER_FIREFOX,
+                    app.novavpn.domain.model.RouteChain.FIREFOX
+                ),
+                triedRoutes3
+            )
+            assertTrue(out3 is app.novavpn.core.tun.CoreProbeOutcome.Ready)
+            assertEquals(app.novavpn.domain.model.RouteChain.FIREFOX, (out3 as app.novavpn.core.tun.CoreProbeOutcome.Ready).route)
+        }
 }

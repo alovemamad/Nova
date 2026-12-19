@@ -507,8 +507,6 @@ class TunnelStartOrchestratorTest {
             listOf(
                 "chatgpt.com|h2|4",
                 "www.cloudflare.com|h2|4",
-                "chatgpt.com|h3|4",
-                "www.cloudflare.com|h3|4",
                 "chatgpt.com|h2|dual",
                 "chatgpt.com|h2|6"
             ),

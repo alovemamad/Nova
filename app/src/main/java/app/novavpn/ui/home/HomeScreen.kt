@@ -19,6 +19,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -116,6 +118,7 @@ import app.novavpn.ui.theme.isPersianUi
 import com.example.R
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     status: VpnRuntimeStatus,
@@ -125,6 +128,10 @@ fun HomeScreen(
     lanAddresses: List<LanShareHelper.Addr> = emptyList(),
     testingTelemetry: Boolean = false,
     telemetryUpdatedAtMs: Long = 0L,
+    showNotificationDeniedHint: Boolean = false,
+    onRequestNotifications: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
+    onDismissNotificationHint: () -> Unit = {},
     onToggleConnect: () -> Unit,
     onFreshScanReconnect: () -> Unit,
     onRefreshTelemetry: () -> Unit = {},
@@ -601,6 +608,62 @@ fun HomeScreen(
             }
         }
 
+        // Small Home hint if notifications denied (at most once per app start)
+        if (showNotificationDeniedHint) {
+            item(key = "home_notification_hint") {
+                val deniedTwice = settings.notificationDenialCount >= 2
+                GlassCard(
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                        .testTag("home_notification_denied_hint"),
+                    tintOverride = look.warning.copy(alpha = 0.12f)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = GlassIcons.Bell,
+                                contentDescription = null,
+                                tint = look.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.home_notif_denied_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        ) {
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.home_dismiss),
+                                onClick = onDismissNotificationHint,
+                                modifier = Modifier.testTag("home_notif_hint_dismiss")
+                            )
+                            GlassCapsuleButton(
+                                text = stringResource(
+                                    if (deniedTwice) R.string.home_notif_open_settings
+                                    else R.string.fix_allow_alerts
+                                ),
+                                icon = GlassIcons.Bell,
+                                prominent = true,
+                                onClick = {
+                                    if (deniedTwice) onOpenNotificationSettings()
+                                    else onRequestNotifications()
+                                },
+                                modifier = Modifier.testTag("home_notif_hint_action")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Error & actionable suggestion banner
         if (!status.errorMessage.isNullOrBlank()) {
             item {
@@ -627,22 +690,30 @@ fun HomeScreen(
                             color = look.textPrimary
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             GlassCapsuleButton(
                                 text = stringResource(R.string.home_dismiss),
                                 onClick = onDismissError
                             )
+                            if (status.suggestedFix == SuggestedFixAction.TRY_SMART_AUTO) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.fix_retry_again),
+                                    icon = GlassIcons.Refresh,
+                                    onClick = onToggleConnect,
+                                    modifier = Modifier.testTag("home_retry_manual_button")
+                                )
+                            }
                             if (status.suggestedFix != SuggestedFixAction.NONE) {
-                                Spacer(modifier = Modifier.width(8.dp))
                                 GlassCapsuleButton(
                                     text = suggestedFixLabel(status.suggestedFix),
                                     icon = GlassIcons.Wand,
                                     prominent = true,
-                                    onClick = { onSuggestedFixClick(status.suggestedFix) }
+                                    onClick = { onSuggestedFixClick(status.suggestedFix) },
+                                    modifier = Modifier.testTag("home_suggested_fix_button")
                                 )
                             }
                         }
@@ -703,21 +774,43 @@ fun HomeScreen(
                 ) {
                     Column {
                         if (settings.glass.homeCard) {
+                            val isSmartAuto = activeProfile?.routeChain == RouteChain.SMART_AUTO || status.activeRoute == RouteChain.SMART_AUTO
+                            val activeCarrierText = when {
+                                status.activeMasqueOverH2 == true -> "H2"
+                                status.activeMasqueOverH2 == false -> "H3"
+                                activeProfile?.masqueOverH2 == true -> "H2"
+                                activeProfile?.masqueOverH2 == false -> "H3"
+                                else -> status.activeProtocol.name.replace("_", "-")
+                            }
+                            val profileSubtitle = if (isSmartAuto) {
+                                "${stringResource(R.string.route_smart_auto_short)} · $activeCarrierText"
+                            } else {
+                                "${status.activeRoute.name.replace("_", " ")} · ${status.activeProtocol.name.replace("_", "-")}"
+                            }
                             GlassRow(
                                 title = activeProfile?.name ?: status.activeProfileName,
-                                subtitle = "${status.activeRoute.name.replace("_", " ")} · ${status.activeProtocol.name.replace("_", "-")}",
+                                subtitle = profileSubtitle,
                                 icon = GlassIcons.Routing,
                                 iconTint = look.accent,
                                 onClick = onSelectProfileClick,
                                 modifier = Modifier.testTag("home_profile_row")
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isSmartAuto && status.autoSwitchedCarrier) {
+                                        GlassBadge(
+                                            text = stringResource(R.string.auto_switched_carrier_badge),
+                                            color = look.secondaryAccent,
+                                            modifier = Modifier.testTag("home_auto_switched_badge")
+                                        )
+                                    }
                                     Text(
                                         text = stringResource(R.string.home_switch),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = look.accent
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
                                         imageVector = GlassIcons.ChevronRight,
                                         contentDescription = null,
@@ -1334,6 +1427,7 @@ private fun suggestedFixLabel(action: SuggestedFixAction): String = when (action
     SuggestedFixAction.SWITCH_TO_HEV_TUN -> stringResource(R.string.fix_hev_tun)
     SuggestedFixAction.RESET_PORTS -> stringResource(R.string.fix_reset_ports)
     SuggestedFixAction.FRESH_SCAN -> stringResource(R.string.fix_fresh_scan)
+    SuggestedFixAction.TRY_SMART_AUTO -> stringResource(R.string.fix_try_smart_auto)
     SuggestedFixAction.NONE -> ""
 }
 
@@ -1401,7 +1495,7 @@ private fun HomeLiveTelemetryBlock(
                 iconTint = look.textSecondary,
                 label = stringResource(R.string.home_ping),
                 primaryValue = pingMs?.let { fmtDigits("$it ms") } ?: "—",
-                secondaryValue = operatorLabel
+                secondaryValue = ""
             )
             TelemetryStatColumn(
                 modifier = Modifier.weight(1f),

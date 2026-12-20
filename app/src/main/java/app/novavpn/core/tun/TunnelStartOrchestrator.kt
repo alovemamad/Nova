@@ -73,7 +73,10 @@ sealed class CoreProbeOutcome {
         val sessionAttemptSpec: MasqueAttemptSpec? = null,
         val h3BlockedAppliedViaPsiphon: Boolean = false,
         val activeMasqueOverH2: Boolean? = null,
-        val detectedEndpoint: String? = null
+        val detectedEndpoint: String? = null,
+        val externalHevConfigPath: String? = null,
+        val externalHevMtu: Int = 1500,
+        val firefoxDirectApps: List<String> = emptyList()
     ) : CoreProbeOutcome()
 
     data class Failure(
@@ -2401,13 +2404,16 @@ class TunnelStartOrchestrator(
             coreManager.notifyExternalUnexpectedExit(code, "libfxcore.so")
         }
         val dataDir = Fx.dataDir(ctx).apply { mkdirs() }
+        val useCoreTun = settings.vpnMode != VpnMode.PROXY_ONLY
         val fxArgs = FirefoxCore.buildArgs(
             nativeLibDir = nativeDir.absolutePath,
             dataDir = dataDir,
             listenAddress = "$bindHost:$effectivePort",
             settings = fxSettings,
             off = false,
-            upstream = upstream
+            upstream = upstream,
+            useTun = useCoreTun,
+            tunMtu = profile.mtu
         )
         val pollTrace = mutableListOf<String>()
 
@@ -2416,11 +2422,18 @@ class TunnelStartOrchestrator(
             val aetherVer = if (upstream != null) app.novavpn.core.process.AetherCoreAdapter.displayVersion() else "direct"
             val traceStr = if (pollTrace.isEmpty()) "none" else pollTrace.takeLast(12).joinToString(" -> ")
             LogRepository.w(
-                "FirefoxConnect",
+                "FirefoxStart",
                 "Connect failed: reason=$finalReason | mode=${fxSettings.mode}, country=${fxSettings.country.ifBlank { "auto" }}, " +
                     "transport=${fxSettings.transport}, ipVersion=${fxSettings.ipVersion}, viaAether=${fxSettings.viaAether}, " +
-                    "aether=$aetherVer, args=[$redactedArgs], pollTrace=[$traceStr]"
+                    "useTun=$useCoreTun, aether=$aetherVer, args=[$redactedArgs], pollTrace=[$traceStr]"
             )
+        }
+
+        // Direct attempt with Aether fallback uses a 25s cap so chained fallback happens promptly.
+        val readinessTimeoutMs = if (upstream == null && fxSettings.fxFallback) {
+            app.novavpn.core.firefox.FirefoxVpnConfig.DIRECT_ATTEMPT_CAP_MS
+        } else {
+            AetherCommandBuilder.FIREFOX_READINESS_TIMEOUT_MS
         }
 
         try {
@@ -2428,7 +2441,9 @@ class TunnelStartOrchestrator(
                 fxSettings = fxSettings,
                 off = false,
                 upstream = upstream,
-                listenAddress = "$bindHost:$effectivePort"
+                listenAddress = "$bindHost:$effectivePort",
+                useTun = useCoreTun,
+                tunMtu = profile.mtu
             )
             Fx.registerSession(fx)
             coreManager.attachExternalHandle(fx)
@@ -2442,7 +2457,7 @@ class TunnelStartOrchestrator(
             var currentFx = fx
             var retryIdx = 0
             while (true) {
-                if (!currentFx.awaitApi(20_000L)) {
+                if (!currentFx.awaitApi(minOf(20_000L, readinessTimeoutMs))) {
                     logFailureDiagnostics("awaitApi timed out or exited")
                     Fx.clearSessionAndRelease()
                     coreManager.stopAll(killOrphans = true)
@@ -2451,7 +2466,7 @@ class TunnelStartOrchestrator(
 
                 onProbeProgress(FirefoxCore.stageProgressMessage(ctx, null, upstream != null))
                 val apiReadyAtMs = elapsedMsProvider()
-                val deadline = apiReadyAtMs + AetherCommandBuilder.FIREFOX_READINESS_TIMEOUT_MS
+                val deadline = apiReadyAtMs + readinessTimeoutMs
                 var lastStageLabel = ""
                 var needsBackoffRestart = false
                 while (elapsedMsProvider() < deadline) {
@@ -2500,15 +2515,42 @@ class TunnelStartOrchestrator(
                                 suggestedFix = SuggestedFixAction.NONE
                             )
                         }
-                        // D4 Ready signal = /status (phase=running && !connect_pending && proxy!=null) AND SOCKS port open.
-                        // Never block on "connection test passed" log line.
+                        // Ready signal = /status (phase=running && !connect_pending && proxy!=null) AND SOCKS port open.
+                        // In VPN mode, also await FXCORE_TUN (core-owned tun2socks.yml) and request DIRECT_APPS.
                         if (snap.isReadyForConnect &&
                             CoreProcessManager.isTcpPortAccepting(probeHost, effectivePort)
                         ) {
+                            var extTunPath: String? = null
+                            var extTunMtu = profile.mtu
+                            var fxDirectApps: List<String> = emptyList()
+                            if (useCoreTun) {
+                                val tunAwaitStart = elapsedMsProvider()
+                                val tunCfg = currentFx.awaitTunConfig(10_000L)
+                                if (tunCfg == null) {
+                                    LogRepository.w(
+                                        "FirefoxTun",
+                                        "FXCORE_TUN not received within 10s (elapsed=${elapsedMsProvider() - tunAwaitStart}ms)"
+                                    )
+                                    Fx.clearSessionAndRelease()
+                                    coreManager.stopAll(killOrphans = true)
+                                    return SmartCandidateResult.Failed(
+                                        candidate,
+                                        ctx.getString(R.string.fx_core_failed),
+                                        DropReason.TUN_START_FAILED
+                                    )
+                                }
+                                extTunPath = tunCfg.configPath
+                                extTunMtu = tunCfg.mtu
+                                fxDirectApps = currentFx.requestDirectApps(1_500L)
+                                LogRepository.i(
+                                    "FirefoxTun",
+                                    "Core TUN config ready mtu=$extTunMtu directApps=${fxDirectApps.size} elapsed=${elapsedMsProvider() - tunAwaitStart}ms"
+                                )
+                            }
                             val elapsed = (elapsedMsProvider() - attemptStartMs).coerceAtLeast(1L)
                             LogRepository.i(
                                 "FirefoxStart",
-                                "Firefox ready (${route.name}, upstream=${upstream ?: "direct"}) in ${elapsed}ms"
+                                "Firefox ready (${route.name}, upstream=${upstream ?: "direct"}, useTun=$useCoreTun) in ${elapsed}ms"
                             )
                             fxWarmupJob?.cancel()
                             fxWarmupJob = warmupScope.launch {
@@ -2532,7 +2574,7 @@ class TunnelStartOrchestrator(
                                         adapter = app.novavpn.core.process.AetherCoreAdapter,
                                         args = fxArgs,
                                         preflightBinaries = listOf(File(nativeDir, "libfxcore.so")),
-                                        readinessTimeoutMs = AetherCommandBuilder.FIREFOX_READINESS_TIMEOUT_MS,
+                                        readinessTimeoutMs = readinessTimeoutMs,
                                         readinessStrategy = app.novavpn.core.process.ReadinessStrategy.FIREFOX
                                     )
                                 ),
@@ -2541,7 +2583,10 @@ class TunnelStartOrchestrator(
                                 internalChainPort = FirefoxCore.parseUpstreamPort(upstream),
                                 sessionAuth = null,
                                 generatedConfigFiles = emptyList(),
-                                workDir = workDir
+                                workDir = workDir,
+                                externalHevConfigPath = extTunPath,
+                                externalHevMtu = extTunMtu,
+                                firefoxDirectApps = fxDirectApps
                             )
                             return SmartCandidateResult.Success(
                                 candidate = candidate,
@@ -2582,7 +2627,9 @@ class TunnelStartOrchestrator(
                         fxSettings = fxSettings,
                         off = false,
                         upstream = upstream,
-                        listenAddress = "$bindHost:$effectivePort"
+                        listenAddress = "$bindHost:$effectivePort",
+                        useTun = useCoreTun,
+                        tunMtu = profile.mtu
                     )
                     Fx.registerSession(currentFx)
                     coreManager.attachExternalHandle(currentFx)
@@ -2590,7 +2637,7 @@ class TunnelStartOrchestrator(
                 }
 
                 val timeoutMsg = ctx.getString(R.string.fx_err_timeout)
-                logFailureDiagnostics("readiness timeout (${AetherCommandBuilder.FIREFOX_READINESS_TIMEOUT_MS}ms)")
+                logFailureDiagnostics("readiness timeout (${readinessTimeoutMs}ms)")
                 Fx.clearSessionAndRelease()
                 coreManager.stopAll(killOrphans = true)
                 return SmartCandidateResult.Failed(candidate, timeoutMsg, DropReason.CONNECT_TIMEOUT)
@@ -2699,7 +2746,10 @@ class TunnelStartOrchestrator(
                     sessionProfile = res.effectiveProfile ?: profile.copy(routeChain = routeUsed),
                     sessionAttemptSpec = null,
                     activeMasqueOverH2 = if (routeUsed == RouteChain.AETHER_FIREFOX) true else null,
-                    detectedEndpoint = res.detectedEndpoint
+                    detectedEndpoint = res.detectedEndpoint,
+                    externalHevConfigPath = res.plan.externalHevConfigPath,
+                    externalHevMtu = res.plan.externalHevMtu,
+                    firefoxDirectApps = res.plan.firefoxDirectApps
                 )
             }
 

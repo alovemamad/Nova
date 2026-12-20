@@ -210,6 +210,14 @@ class FirefoxCore(
     @Volatile private var stdinStream: OutputStream? = null
     @Volatile private var addr: String? = null
     @Volatile private var token: String? = null
+    @Volatile var tunConfigPath: String? = null
+        private set
+    @Volatile var tunMtu: Int = FirefoxVpnConfig.DEFAULT_MTU
+        private set
+    @Volatile var directApps: List<String> = emptyList()
+        private set
+    @Volatile private var directAppsReceivedAtMs: Long = 0L
+    private val failureLogLimiter = FirefoxFailureLogLimiter()
     @Volatile var upstreamAddress: String? = null
         private set
     @Volatile var listenAddress: String? = null
@@ -231,6 +239,8 @@ class FirefoxCore(
 
     override val alive: Boolean get() = proc?.isAlive == true
     val apiReady: Boolean get() = addr != null && token != null
+    val dashboardAddress: String? get() = addr
+    val dashboardToken: String? get() = token
 
     fun resetConnectionTestSignal() {
         hasConnectionTestPassed = false
@@ -262,7 +272,9 @@ class FirefoxCore(
         fxSettings: FirefoxSettings,
         off: Boolean,
         upstream: String? = null,
-        listenAddress: String
+        listenAddress: String,
+        useTun: Boolean = false,
+        tunMtu: Int = FirefoxVpnConfig.DEFAULT_MTU
     ) {
         val nl = ctx.applicationInfo.nativeLibraryDir
         val dir = Fx.dataDir(ctx).apply { mkdirs() }
@@ -271,6 +283,11 @@ class FirefoxCore(
         this.hasConnectionTestPassed = false
         this.proxyOffAgainDetected = false
         this.connectedAtMs = 0L
+        this.tunConfigPath = null
+        this.tunMtu = if (tunMtu > 0) tunMtu else FirefoxVpnConfig.DEFAULT_MTU
+        this.directApps = emptyList()
+        this.directAppsReceivedAtMs = 0L
+        failureLogLimiter.clear()
         synchronized(logEventLock) { badGatewayTimestampsMs.clear() }
 
         val args = buildArgs(
@@ -279,7 +296,9 @@ class FirefoxCore(
             listenAddress = listenAddress,
             settings = fxSettings,
             off = off,
-            upstream = upstream
+            upstream = upstream,
+            useTun = useTun,
+            tunMtu = this.tunMtu
         )
         val pb = ProcessBuilder(args).directory(dir).redirectErrorStream(true)
         pb.environment().apply {
@@ -288,24 +307,48 @@ class FirefoxCore(
         }
         intentionalStop.set(false)
         runCatching { File(dir, "local-api.token").delete() }
+        runCatching { File(dir, "tun2socks.yml").delete() }
         val sanitizedArgs = args.drop(1).joinToString(" ") { InputValidators.redactSensitiveForLog(it) }
-        LogRepository.i("FirefoxCore", "exec: firefox core $sanitizedArgs")
+        LogRepository.i("FirefoxStart", "exec: firefox core $sanitizedArgs")
         val p = pb.start()
         proc = p
         synchronized(stdinLock) {
             stdinStream = p.outputStream
         }
+        val startedAtMs = SystemClock.elapsedRealtime()
         thread(isDaemon = true, name = "firefox-log") {
             try {
                 p.inputStream.bufferedReader().forEachLine { line ->
-                    if (line.startsWith("FXCORE_READY ")) {
-                        val a = line.removePrefix("FXCORE_READY ").trim()
-                        token = readToken(dir)
-                        addr = a
-                    } else if (isWarnCoreLogLine(line)) {
-                        LogRepository.w("FxCore", line)
-                    } else {
-                        LogRepository.i("fxcore", line)
+                    val tunCfg = FirefoxVpnConfig.parseTunReadyLine(line)
+                    val parsedDirect = FirefoxVpnConfig.parseDirectAppsLine(line)
+                    when {
+                        line.startsWith(FirefoxVpnConfig.READY_PREFIX) -> {
+                            val a = line.removePrefix(FirefoxVpnConfig.READY_PREFIX).trim()
+                            token = readToken(dir)
+                            addr = a
+                            LogRepository.i("FirefoxStart", "FXCORE_READY $a elapsed=${SystemClock.elapsedRealtime() - startedAtMs}ms")
+                        }
+                        tunCfg != null -> {
+                            this.tunMtu = tunCfg.mtu
+                            this.tunConfigPath = tunCfg.configPath
+                            LogRepository.i("FirefoxTun", "FXCORE_TUN mtu=${tunCfg.mtu} path=${tunCfg.configPath} elapsed=${SystemClock.elapsedRealtime() - startedAtMs}ms")
+                        }
+                        parsedDirect != null -> {
+                            this.directApps = parsedDirect
+                            this.directAppsReceivedAtMs = SystemClock.elapsedRealtime()
+                            LogRepository.i("FirefoxTun", "FXCORE_DIRECT_APPS count=${parsedDirect.size}")
+                        }
+                        isWarnCoreLogLine(line) -> {
+                            LogRepository.w("FxCore", line)
+                        }
+                        else -> {
+                            LogRepository.i("fxcore", line)
+                        }
+                    }
+                    FirefoxVpnConfig.extractDestinationFailure(line)?.let { fail ->
+                        if (failureLogLimiter.shouldLog(fail.key)) {
+                            LogRepository.i("FirefoxTun", "dest_fail name=${fail.destination} port=${fail.port} reason=${fail.reason}")
+                        }
                     }
                     processLogEventSignals(line)
                 }
@@ -397,12 +440,59 @@ class FirefoxCore(
         return apiReady
     }
 
+    /** Waits until fxcore emits `FXCORE_TUN <path> <mtu>`. */
+    fun awaitTunConfig(timeoutMs: Long = 10_000L): FxTunConfig? {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < end) {
+            val path = tunConfigPath
+            if (!path.isNullOrBlank()) {
+                return FxTunConfig(configPath = path, mtu = tunMtu)
+            }
+            if (!alive) return null
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                return null
+            }
+        }
+        val path = tunConfigPath
+        return if (!path.isNullOrBlank()) FxTunConfig(configPath = path, mtu = tunMtu) else null
+    }
+
+    /** Sends `DIRECT_APPS` over stdin and waits briefly for `FXCORE_DIRECT_APPS`. */
+    fun requestDirectApps(timeoutMs: Long = 2_000L): List<String> {
+        val before = directAppsReceivedAtMs
+        if (!sendControl("DIRECT_APPS")) return directApps
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < end) {
+            if (directAppsReceivedAtMs > before) return directApps
+            if (!alive) return directApps
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                return directApps
+            }
+        }
+        return directApps
+    }
+
+    /** Asks fxcore to close its TUN listener and delete `tun2socks.yml`. */
+    fun closeTun() {
+        if (alive) {
+            sendControl("TUN_CLOSE")
+        }
+        tunConfigPath = null
+    }
+
     override fun stop(graceMs: Long) {
         intentionalStop.set(true)
         val p = proc ?: return
+        runCatching { closeTun() }
         proc = null
         addr = null
         token = null
+        tunConfigPath = null
+        directApps = emptyList()
         runCatching { p.destroy() }
         try {
             if (!p.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
@@ -848,7 +938,9 @@ class FirefoxCore(
             listenAddress: String,
             settings: FirefoxSettings,
             off: Boolean,
-            upstream: String? = null
+            upstream: String? = null,
+            useTun: Boolean = false,
+            tunMtu: Int = FirefoxVpnConfig.DEFAULT_MTU
         ): List<String> {
             val norm = settings.normalized()
             val cleanUpstream = upstream?.trim()?.takeIf { it.isNotEmpty() }
@@ -862,6 +954,11 @@ class FirefoxCore(
                 add("-transport"); add(effectiveTransport)
                 add("-ip-version"); add(norm.ipVersion)
                 if (off) add("-off")
+                if (useTun && !off) {
+                    add("-tun")
+                    add("-tun-mtu")
+                    add((if (tunMtu > 0) tunMtu else FirefoxVpnConfig.DEFAULT_MTU).toString())
+                }
                 if (cleanUpstream != null) {
                     add("-upstream")
                     add(cleanUpstream)

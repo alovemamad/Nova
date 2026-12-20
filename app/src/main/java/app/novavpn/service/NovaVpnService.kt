@@ -227,6 +227,15 @@ class NovaVpnService : VpnService() {
     @Volatile
     private var activeSessionFirefoxSettings: FirefoxSettings? = null
 
+    @Volatile
+    private var activeExternalHevConfigPath: String? = null
+
+    @Volatile
+    private var activeExternalHevMtu: Int = app.novavpn.core.firefox.FirefoxVpnConfig.DEFAULT_MTU
+
+    @Volatile
+    private var activeFirefoxDirectApps: List<String> = emptyList()
+
     private val firefoxStuckDetector = FirefoxStuckDetector()
     private val fxJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var firefoxNetObserver: FirefoxPhysicalNetworkObserver? = null
@@ -1387,6 +1396,9 @@ class NovaVpnService : VpnService() {
                     is CoreProbeOutcome.Ready -> {
                         latestCompiledGeo = outcome.compiledGeoRules
                         latestProbeReady = outcome
+                        activeExternalHevConfigPath = outcome.externalHevConfigPath
+                        activeExternalHevMtu = outcome.externalHevMtu
+                        activeFirefoxDirectApps = outcome.firefoxDirectApps
                         activeSessionAttemptSpec = outcome.sessionAttemptSpec
                         activeSessionProfile = outcome.sessionProfile
                         activeSessionDetectedEndpoint = outcome.detectedEndpoint
@@ -1475,25 +1487,46 @@ class NovaVpnService : VpnService() {
                 val tunStartMs = SystemClock.elapsedRealtime()
                 val geo = latestCompiledGeo
                 val effectiveRoute = latestProbeReady?.route ?: profile.routeChain
-                val effectivePref = preferenceOverride ?: tunFailoverTracker.effectivePreferenceForSession(
-                    userPreference = settings.tunEnginePreference,
-                    singBoxAvailable = SingBoxTunEngine.isAvailable()
-                )
-                val tunRes = tunManager.startTun(
-                    tunInterface = pfd,
-                    socksPort = socksPort,
-                    auth = auth,
-                    profile = profile,
-                    preference = effectivePref,
-                    extraDirectCidrs = geo.directCidrs,
-                    extraDirectDomains = geo.directDomains,
-                    extraBlockCidrs = geo.blockCidrs,
-                    extraBlockDomains = geo.blockDomains,
-                    settings = settings,
-                    effectiveRoute = effectiveRoute,
-                    debugConnections = settings.debugConnections,
-                    protectFd = ::protect
-                )
+                val externalHevPath = if (activeSessionIsFirefox && RouteChain.isFirefoxRoute(effectiveRoute)) {
+                    activeExternalHevConfigPath
+                } else {
+                    null
+                }
+                val tunRes = if (externalHevPath != null) {
+                    val dupFd = runCatching { ParcelFileDescriptor.dup(pfd.fileDescriptor) }.getOrNull()
+                    if (dupFd == null) {
+                        Result.failure(IllegalStateException("Failed to duplicate TUN fd for external hev-socks5-tunnel"))
+                    } else {
+                        LogRepository.i(
+                            "FirefoxTun",
+                            "Starting external hev-socks5-tunnel mtu=$activeExternalHevMtu directApps=${activeFirefoxDirectApps.size}"
+                        )
+                        tunManager.startExternalHev(
+                            configPath = externalHevPath,
+                            tunInterface = dupFd
+                        )
+                    }
+                } else {
+                    val effectivePref = preferenceOverride ?: tunFailoverTracker.effectivePreferenceForSession(
+                        userPreference = settings.tunEnginePreference,
+                        singBoxAvailable = SingBoxTunEngine.isAvailable()
+                    )
+                    tunManager.startTun(
+                        tunInterface = pfd,
+                        socksPort = socksPort,
+                        auth = auth,
+                        profile = profile,
+                        preference = effectivePref,
+                        extraDirectCidrs = geo.directCidrs,
+                        extraDirectDomains = geo.directDomains,
+                        extraBlockCidrs = geo.blockCidrs,
+                        extraBlockDomains = geo.blockDomains,
+                        settings = settings,
+                        effectiveRoute = effectiveRoute,
+                        debugConnections = settings.debugConnections,
+                        protectFd = ::protect
+                    )
+                }
                 if (tunRes.isFailure) {
                     if (createdHere) {
                         closeTunInterfaceAndReap("openAndStartTun_failed")
@@ -1926,6 +1959,9 @@ class NovaVpnService : VpnService() {
                 }
                 activeSessionIsFirefox = false
                 activeSessionFirefoxSettings = null
+                activeExternalHevConfigPath = null
+                activeExternalHevMtu = app.novavpn.core.firefox.FirefoxVpnConfig.DEFAULT_MTU
+                activeFirefoxDirectApps = emptyList()
                 settingsRepo.updateSettings {
                     it.copy(wasVpnActiveBeforeKill = false, wasFirefoxActiveBeforeKill = false)
                 }
@@ -2067,6 +2103,12 @@ class NovaVpnService : VpnService() {
                 NovaTrace.section("Nova:TelemetryTick") {
                     tick++
                     val now = SystemClock.elapsedRealtime()
+
+                    if (tunEngine == TunEngineType.HEV_SOCKS5_TUNNEL && activeSessionIsFirefox && tunManager.isHevEnded()) {
+                        LogRepository.e("FirefoxTun", "hev-socks5-tunnel ended unexpectedly; triggering recovery")
+                        handleFirefoxStuckRecovery(trigger = "fx_hev_ended")
+                        return@launch
+                    }
 
                     val hevStats = if (tunEngine == TunEngineType.HEV_SOCKS5_TUNNEL) {
                         tunManager.getHevStats()?.takeIf { it.size >= 4 }
@@ -2602,6 +2644,13 @@ class NovaVpnService : VpnService() {
                                             currentMtu = profile.mtu
                                         )
                                     )
+                                    val summaryTag = remedies.firstOrNull()?.cause?.name ?: "clean"
+                                    app.novavpn.core.net.diag.UnifiedDiagnosticsStore.recordRun(
+                                        context = applicationContext,
+                                        timestampMs = System.currentTimeMillis(),
+                                        summaryText = summaryTag,
+                                        source = "smart_auto"
+                                    )
                                     LogRepository.i(
                                         "AntiFilter",
                                         "auto_trigger cause=${remedies.firstOrNull()?.cause ?: "none"} remedies=${remedies.size}"
@@ -2869,6 +2918,62 @@ class NovaVpnService : VpnService() {
     }
 
     private fun buildVpnInterface(settings: AppSettings, profile: VpnProfile): Result<ParcelFileDescriptor> {
+        val useFirefoxArmanTun = activeSessionIsFirefox &&
+            RouteChain.isFirefoxRoute(latestProbeReady?.route ?: profile.routeChain) &&
+            !activeExternalHevConfigPath.isNullOrBlank()
+        if (useFirefoxArmanTun) {
+            val installedPkgs = runCatching {
+                @Suppress("DEPRECATION")
+                packageManager.getInstalledApplications(0).map { it.packageName }.toSet()
+            }.getOrNull()
+            val fxParams = app.novavpn.core.firefox.FirefoxVpnConfig.buildBuilderParams(
+                selfPackage = packageName,
+                tunMtu = activeExternalHevMtu,
+                directApps = activeFirefoxDirectApps,
+                splitTunnelMode = settings.splitTunnelMode,
+                selectedPackages = settings.splitTunnelPackages,
+                installedPackages = installedPkgs
+            )
+            return runCatching {
+                val builder = Builder()
+                    .setSession("Nova · ${profile.name}")
+                    .setMtu(fxParams.mtu)
+                    .addAddress(fxParams.ipv4Address, fxParams.ipv4Prefix)
+                    .addRoute(fxParams.ipv4Route, fxParams.ipv4RoutePrefix)
+                    .addDnsServer(fxParams.dnsServer)
+                    .addAddress(fxParams.ipv6Address, fxParams.ipv6Prefix)
+                    .addRoute(fxParams.ipv6Route, fxParams.ipv6RoutePrefix)
+                if (fxParams.allowedApps.isNotEmpty()) {
+                    for (pkg in fxParams.allowedApps) {
+                        try {
+                            builder.addAllowedApplication(pkg)
+                        } catch (e: PackageManager.NameNotFoundException) {
+                            LogRepository.w("FirefoxTun", "Allowed app uninstalled ($pkg): ${e.message}")
+                        }
+                    }
+                } else {
+                    for (pkg in fxParams.disallowedApps) {
+                        try {
+                            builder.addDisallowedApplication(pkg)
+                        } catch (e: PackageManager.NameNotFoundException) {
+                            LogRepository.w("FirefoxTun", "Excluded app uninstalled ($pkg): ${e.message}")
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.setMetered(fxParams.metered)
+                }
+                LogRepository.i(
+                    "FirefoxTun",
+                    "Built Arman VPN interface mtu=${fxParams.mtu} dns=${fxParams.dnsServer} allowed=${fxParams.allowedApps.size} disallowed=${fxParams.disallowedApps.size}"
+                )
+                builder.establish()
+                    ?: error("Android VpnService.Builder.establish() returned null. Check VPN permission or Always-on VPN.")
+            }.onFailure { err ->
+                LogRepository.e("FirefoxTun", "Failed to establish Firefox VPN interface: ${err.message}")
+            }
+        }
+
         val planResult = SplitTunnelPlanner.plan(
             selfPackage = packageName,
             mode = settings.splitTunnelMode,
@@ -3757,11 +3862,14 @@ class NovaVpnService : VpnService() {
                 val newFx = FirefoxCore(applicationContext) { code ->
                     coreManager.notifyExternalUnexpectedExit(code, "libfxcore.so")
                 }
+                val useExtTun = activeExternalHevConfigPath != null && tunInterface != null
                 newFx.start(
                     fxSettings = fx,
                     off = false,
                     upstream = upstreamStr,
-                    listenAddress = "$bindHost:$listenPort"
+                    listenAddress = "$bindHost:$listenPort",
+                    useTun = useExtTun,
+                    tunMtu = activeExternalHevMtu
                 )
                 Fx.registerSession(newFx)
                 coreManager.attachExternalHandle(newFx)
@@ -3787,6 +3895,23 @@ class NovaVpnService : VpnService() {
                         delay(250L)
                     }
                     if (readyToServe && newFx.alive && !newFx.proxyOffAgainDetected) {
+                        if (useExtTun) {
+                            val tunCfg = newFx.awaitTunConfig(10_000L)
+                            val existingPfd = tunInterface
+                            if (tunCfg != null && existingPfd != null) {
+                                activeExternalHevConfigPath = tunCfg.configPath
+                                activeExternalHevMtu = tunCfg.mtu
+                                val dupFd = runCatching { ParcelFileDescriptor.dup(existingPfd.fileDescriptor) }.getOrNull()
+                                if (dupFd != null) {
+                                    tunManager.startExternalHev(tunCfg.configPath, dupFd)
+                                }
+                            } else {
+                                LogRepository.w("FirefoxTun", "restartFxcoreOnly[$trigger]: missing FXCORE_TUN after restart")
+                                readyToServe = false
+                            }
+                        }
+                    }
+                    if (readyToServe && newFx.alive && !newFx.proxyOffAgainDetected) {
                         firefoxStuckDetector.onSessionReady()
                         attachFirefoxSessionListeners(fx)
                         coordinator.restoreConnectedAfterRecovery(
@@ -3795,7 +3920,7 @@ class NovaVpnService : VpnService() {
                         )
                         LogRepository.i(
                             "FirefoxNet",
-                            "restartFxcoreOnly[$trigger] connected via /status+SOCKS (keepAether=true, keepTunOpen=true)"
+                            "restartFxcoreOnly[$trigger] connected via /status+SOCKS (keepAether=true, keepTunOpen=true, extTun=$useExtTun)"
                         )
                         return
                     }
@@ -4051,28 +4176,50 @@ class NovaVpnService : VpnService() {
                     }
                 }
             } else {
-                val reconnected = runCatching {
-                    Fx.session?.reconnect()?.ok == true || Fx.session?.retryProxy()?.ok == true
-                }.getOrDefault(false)
-                if (reconnected) {
-                    LogRepository.i("FirefoxNet", "Firefox Direct reconnected cleanly after network change (reconnect ok)")
+                val netChangeStart = SystemClock.elapsedRealtime()
+                val fxDeadline = netChangeStart + 20_000L
+                var readyOk = false
+                while (SystemClock.elapsedRealtime() < fxDeadline && isActive) {
+                    if (coordinator.isUserStopping || coordinator.isPaused) return@launch
+                    val curFx = Fx.session
+                    if (curFx == null || !curFx.alive) break
+                    val snap = runCatching { curFx.statusSnapshot() }.getOrNull()
+                    if (snap?.isReadyForConnect == true) {
+                        readyOk = true
+                        break
+                    }
+                    delay(1_000L)
+                }
+                val procAlive = Fx.session?.alive == true
+                val elapsed = SystemClock.elapsedRealtime() - netChangeStart
+                if (readyOk) {
+                    LogRepository.i("FirefoxNet", "Firefox Direct recovered after network change in ${elapsed}ms (no restart)")
                     return@launch
                 }
                 val secsSince = secondsSinceLastFirefoxChainRestart()
                 val decision = FirefoxRecoveryDecision.decide(
-                    aetherAlive = false,
+                    aetherAlive = procAlive,
                     fxcoreOk = false,
                     secondsSinceLastRestart = secsSince
                 )
-                LogRepository.i("FirefoxNet", "Firefox Direct reconnect failed -> decision=$decision (secsSinceChainRestart=$secsSince)")
-                if (decision == FirefoxRecoveryAction.FULL_CHAIN_RESTART) {
-                    lastFirefoxChainRestartElapsedMs = SystemClock.elapsedRealtime()
-                    requestSerializedAutoRestart(
-                        trigger = "firefox_direct_net_change",
-                        useFreshScan = false,
-                        keepTunOpen = settings.keepTunOnReconnect,
-                        forceFreshStart = false
-                    )
+                LogRepository.i(
+                    "FirefoxNet",
+                    "Firefox Direct /status not ready after ${elapsed}ms (alive=$procAlive, secsSince=$secsSince) -> decision=$decision"
+                )
+                when (decision) {
+                    FirefoxRecoveryAction.NONE -> Unit
+                    FirefoxRecoveryAction.RESTART_FXCORE_ONLY -> {
+                        restartFxcoreOnly(trigger = "firefox_direct_net_change", fxSettingsOverride = fx)
+                    }
+                    FirefoxRecoveryAction.FULL_CHAIN_RESTART -> {
+                        lastFirefoxChainRestartElapsedMs = SystemClock.elapsedRealtime()
+                        requestSerializedAutoRestart(
+                            trigger = "firefox_direct_net_change",
+                            useFreshScan = false,
+                            keepTunOpen = settings.keepTunOnReconnect,
+                            forceFreshStart = false
+                        )
+                    }
                 }
             }
         }

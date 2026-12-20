@@ -37,7 +37,10 @@ data class BuiltLaunchPlan(
     val internalChainPort: Int? = null,
     val sessionAuth: SessionProxyAuth?,
     val generatedConfigFiles: List<File>,
-    val workDir: File? = null
+    val workDir: File? = null,
+    val externalHevConfigPath: String? = null,
+    val externalHevMtu: Int = 1500,
+    val firefoxDirectApps: List<String> = emptyList()
 ) {
     val aetherArgs: List<String>? get() = stages.firstOrNull { it.adapter == AetherCoreAdapter }?.args
 }

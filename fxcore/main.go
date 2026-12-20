@@ -1,3 +1,5 @@
+// Adapted from armanlife/arman-vpn-client (GPL-3.0), core/mobile/mobile.go
+//
 // Command fxcore runs the Firefox VPN core headless, as a child process of the Nova VPN app.
 //
 // It is built inside the upstream core's module (the workflow copies this folder to
@@ -7,6 +9,9 @@
 //   - applies the few settings Nova VPN controls (listen address, location, transport, IP version),
 //   - runs the service with a private, token-protected API on a free loopback port,
 //   - prints "FXCORE_READY <host:port>" on standard output once that API answers,
+//   - when -tun is set and -off is false, opens the core's TUN listener, writes tun2socks.yml
+//     (mode 0600), and prints "FXCORE_TUN <absolute path> <mtu>",
+//   - handles stdin commands: NET 1, NET 0, RESTART, TUN_CLOSE, DIRECT_APPS,
 //   - stops on SIGTERM, or when its standard input ends (the app died), so no orphan stays behind.
 //
 // The log goes to standard error, which the app reads.
@@ -17,16 +22,20 @@ import (
 	_ "embed"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/armanlife/arman-vpn-client/core/internal/config"
 	"github.com/armanlife/arman-vpn-client/core/internal/logx"
+	"github.com/armanlife/arman-vpn-client/core/internal/securefile"
 	"github.com/armanlife/arman-vpn-client/core/internal/service"
+	"github.com/armanlife/arman-vpn-client/core/internal/tun"
 )
 
 // Root CAs the upstream servers chain to that older Android system stores lack.
@@ -39,6 +48,18 @@ const (
 	apexCerts   = "/apex/com.android.conscrypt/cacerts"
 	systemCerts = "/system/etc/security/cacerts"
 	userCerts   = "/data/misc/keychain/certs-added"
+
+	// What hev-socks5-tunnel waits for (tun2socksConfig), in milliseconds.
+	// tunConnectTimeout bounds a connection through the proxy, which may first wake and connect to Mozilla.
+	tunConnectTimeout = 30_000
+	// tunIdleTimeout closes a TCP connection that carried nothing for a day.
+	tunIdleTimeout = 24 * 60 * 60 * 1000
+	// tunUDPIdleTimeout closes a UDP flow without packets for 2 minutes.
+	tunUDPIdleTimeout = 2 * 60 * 1000
+	// tunMaxSessions caps concurrent TCP/UDP sessions before the core's TUN listener limit.
+	tunMaxSessions = 3000
+
+	defaultTunMTU = 1500
 )
 
 // useAndroidRoots points Go's certificate checks at the roots Android trusts, plus extraRoots.
@@ -60,6 +81,38 @@ func useAndroidRoots(dataDir string) {
 	_ = os.Setenv("SSL_CERT_FILE", file)
 }
 
+// tun2socksConfig is hev-socks5-tunnel's configuration. DNS sent to the VPN's server (172.19.0.2)
+// is answered by the library with fake addresses from tun.FakeNet(), so connections reach the
+// proxy with the domain name. pipeline:true sends the SOCKS5 handshake in one go.
+func tun2socksConfig(mtu int, listener, user, password string) (string, error) {
+	host, port, err := net.SplitHostPort(listener)
+	if err != nil {
+		return "", err
+	}
+	network, netmask := tun.FakeNet()
+	return fmt.Sprintf(`tunnel:
+  mtu: %d
+socks5:
+  address: '%s'
+  port: %s
+  udp: udp
+  pipeline: true
+  username: '%s'
+  password: '%s'
+mapdns:
+  address: 172.19.0.2
+  port: 53
+  network: %s
+  netmask: %s
+  cache-size: 10000
+misc:
+  connect-timeout: %d
+  tcp-read-write-timeout: %d
+  udp-read-write-timeout: %d
+  max-session-count: %d
+`, mtu, host, port, user, password, network, netmask, tunConnectTimeout, tunIdleTimeout, tunUDPIdleTimeout, tunMaxSessions), nil
+}
+
 func main() {
 	dataDir := flag.String("data-dir", "", "data folder (required)")
 	listen := flag.String("listen", "127.0.0.1:1819", "local SOCKS5 / HTTP proxy address")
@@ -68,6 +121,8 @@ func main() {
 	ipVersion := flag.String("ip-version", "auto", "auto, dual, ipv6_first, ipv4 or ipv6")
 	upstream := flag.String("upstream", "", "host:port of a local SOCKS5 proxy (Aether) that carries every connection to Mozilla")
 	off := flag.Bool("off", false, "account and location management only: the proxy stays off")
+	enableTun := flag.Bool("tun", false, "open core TUN listener and emit hev-socks5-tunnel YAML config")
+	tunMTU := flag.Int("tun-mtu", defaultTunMTU, "default VPN TUN MTU when core tun.mtu is unset")
 	verbose := flag.Bool("verbose", false, "log more")
 	flag.Parse()
 
@@ -75,19 +130,22 @@ func main() {
 		fmt.Fprintln(os.Stderr, "fxcore: -data-dir is required")
 		os.Exit(2)
 	}
-	if err := run(*dataDir, *listen, *country, *transport, *ipVersion, *upstream, *off, *verbose); err != nil {
+	if err := run(*dataDir, *listen, *country, *transport, *ipVersion, *upstream, *off, *enableTun, *tunMTU, *verbose); err != nil {
 		fmt.Fprintf(os.Stderr, "fxcore: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(dataDir, listen, country, transport, ipVersion, upstream string, off, verbose bool) error {
+func run(dataDir, listen, country, transport, ipVersion, upstream string, off, enableTun bool, tunMTU int, verbose bool) error {
 	paths, err := service.ResolveDataPaths(dataDir)
 	if err != nil {
 		return err
 	}
 	useAndroidRoots(paths.Dir)
 	logx.SetOutput(os.Stderr)
+
+	tunConfigFile := filepath.Join(paths.Dir, "tun2socks.yml")
+	_ = os.Remove(tunConfigFile)
 
 	// The settings the app owns are written before the service reads the file.
 	cfg, _, err := config.Load(paths.Config)
@@ -129,6 +187,27 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, v
 		d.Off()
 	}
 
+	var (
+		stdoutMu sync.Mutex
+		tunMu    sync.Mutex
+		tunOpen  bool
+	)
+	printLine := func(format string, args ...interface{}) {
+		stdoutMu.Lock()
+		defer stdoutMu.Unlock()
+		fmt.Printf(format+"\n", args...)
+	}
+	closeTun := func() {
+		tunMu.Lock()
+		wasOpen := tunOpen
+		tunOpen = false
+		tunMu.Unlock()
+		if wasOpen {
+			d.CloseTunListener()
+		}
+		_ = os.Remove(tunConfigFile)
+	}
+
 	// Stop on SIGTERM / Ctrl+C, and when the app closes our standard input (it died).
 	stop := make(chan struct{}, 1)
 	signals := make(chan os.Signal, 1)
@@ -159,6 +238,12 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, v
 					logx.Info("fxcore: RESTART -> Daemon.Restart()")
 					rs.Restart()
 				}
+			case "TUN_CLOSE":
+				logx.Info("fxcore: TUN_CLOSE -> CloseTunListener()")
+				closeTun()
+			case "DIRECT_APPS":
+				apps := d.DirectApps()
+				printLine("FXCORE_DIRECT_APPS %s", strings.Join(apps, ","))
 			default:
 				// Ignore unknown stdin commands so malformed lines do not kill the core.
 			}
@@ -168,17 +253,51 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, v
 	go func() {
 		<-stop
 		logx.Info("stopping")
+		closeTun()
 		d.Shutdown()
 	}()
 
-	// Tell the app where the API is, and start connecting.
+	// Tell the app where the API is, start connecting, and optionally open the TUN listener.
 	go func() {
 		for i := 0; i < 200; i++ { // up to 20 s
 			if addr := d.PrivateDashboardAddress(); addr != "" {
 				if !off {
 					d.Connect()
 				}
-				fmt.Printf("FXCORE_READY %s\n", addr)
+				printLine("FXCORE_READY %s", addr)
+				if enableTun && !off {
+					listenerAddr, user, password, err := d.OpenTunListener()
+					if err != nil {
+						logx.Error("fxcore: OpenTunListener failed err=%s", logx.Err(err))
+						return
+					}
+					mtu := d.TunMTU()
+					if mtu <= 0 {
+						mtu = tunMTU
+					}
+					if mtu <= 0 {
+						mtu = defaultTunMTU
+					}
+					yml, err := tun2socksConfig(mtu, listenerAddr, user, password)
+					if err != nil {
+						d.CloseTunListener()
+						logx.Error("fxcore: tun2socksConfig failed err=%s", logx.Err(err))
+						return
+					}
+					if err := securefile.WritePrivate(tunConfigFile, []byte(yml)); err != nil {
+						d.CloseTunListener()
+						logx.Error("fxcore: write tun2socks.yml failed err=%s", logx.Err(err))
+						return
+					}
+					tunMu.Lock()
+					tunOpen = true
+					tunMu.Unlock()
+					absPath, err := filepath.Abs(tunConfigFile)
+					if err != nil {
+						absPath = tunConfigFile
+					}
+					printLine("FXCORE_TUN %s %d", absPath, mtu)
+				}
 				return
 			}
 			time.Sleep(100 * time.Millisecond)

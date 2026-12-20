@@ -126,6 +126,7 @@ private fun destinationIndex(route: String?): Int = when {
     route.contains("FirefoxAccount") -> 3
     route.contains("Firefox") -> 2
     route.contains("Stats") -> 4
+    route.contains("Diagnostics") -> 7
     route.contains("Settings") -> 5
     route.contains("Extensions") -> 6
     else -> 0
@@ -171,6 +172,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val networkProfile by viewModel.networkProfile.collectAsStateWithLifecycle()
         val networkProfileRunning by viewModel.networkProfileRunning.collectAsStateWithLifecycle()
         val antiFilterUiState by viewModel.antiFilterUiState.collectAsStateWithLifecycle()
+        val unifiedDiagState by viewModel.unifiedDiagState.collectAsStateWithLifecycle()
         val networkFindings by viewModel.networkFindings.collectAsStateWithLifecycle()
         val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
         val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
@@ -496,12 +498,14 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                             backStack?.destination?.hasRoute<NovaDestination.FirefoxAccount>() == true -> NovaDestination.FirefoxAccount
                             backStack?.destination?.hasRoute<NovaDestination.Firefox>() == true -> NovaDestination.Firefox
                             backStack?.destination?.hasRoute<NovaDestination.Stats>() == true -> NovaDestination.Stats
+                            backStack?.destination?.hasRoute<NovaDestination.Diagnostics>() == true -> NovaDestination.Diagnostics
                             backStack?.destination?.hasRoute<NovaDestination.Extensions>() == true -> NovaDestination.Extensions
                             backStack?.destination?.hasRoute<NovaDestination.Settings>() == true -> NovaDestination.Settings
                             else -> NovaDestination.Home
                         }
                         val barDest: NovaDestination = when (currentDest) {
                             NovaDestination.Extensions -> NovaDestination.Settings
+                            NovaDestination.Diagnostics -> NovaDestination.Settings
                             NovaDestination.FirefoxAccount -> NovaDestination.Firefox
                             else -> currentDest
                         }
@@ -535,7 +539,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                     }
                                     else -> {
                                         val leavingSubScreen = currentDest == NovaDestination.Extensions ||
-                                            currentDest == NovaDestination.FirefoxAccount
+                                            currentDest == NovaDestination.FirefoxAccount ||
+                                            currentDest == NovaDestination.Diagnostics
                                         navController.navigate(target) {
                                             popUpTo<NovaDestination.Home> {
                                                 saveState = !leavingSubScreen
@@ -662,9 +667,8 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                                 SuggestedFixAction.OPEN_BATTERY_SETTINGS -> handleRequestBatteryExemption()
                                                                 SuggestedFixAction.OPEN_VPN_SETTINGS -> viewModel.openVpnSystemSettings()
                                                                 SuggestedFixAction.RUN_DIAGNOSTICS -> {
-                                                                    openDiagnosticsTabNonce++
-                                                                    viewModel.runDiagnostics()
-                                                                    navigateTo(NovaDestination.Stats)
+                                                                    viewModel.runUnifiedDiagnostics()
+                                                                    navController.navigate(NovaDestination.Diagnostics)
                                                                 }
                                                                 SuggestedFixAction.APPLY_SAFE_FIX -> viewModel.applySafeConnectionFix()
                                                                 SuggestedFixAction.SWITCH_TO_HEV_TUN -> viewModel.switchToHevTunFallback()
@@ -752,6 +756,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         undoAvailable = undoDiagnosticProfile != null,
                                                         onRunDiagnostics = { viewModel.runDiagnostics() },
                                                         onRunAutoNetworkProfile = { viewModel.runAutoNetworkProfile() },
+                                                        onOpenUnifiedDiagnostics = { navController.navigate(NovaDestination.Diagnostics) },
                                                         onBuildNetworkProfileReport = { p -> viewModel.buildNetworkProfileReportText(p) },
                                                         onRetryH3AfterProfile = { viewModel.retryH3AfterProfile() },
                                                         onApplyFinding = { finding -> viewModel.applyDiagnosticFinding(finding) },
@@ -837,6 +842,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         activeMtu = activeProfile?.mtu,
                                                         networkProfile = networkProfile,
                                                         onRunAutoNetworkProfile = { viewModel.runAutoNetworkProfile() },
+                                                        onOpenUnifiedDiagnostics = { navController.navigate(NovaDestination.Diagnostics) },
                                                         antiFilterUiState = antiFilterUiState,
                                                         onRunAntiFilterScanAndFix = { viewModel.runAntiFilterScanAndFix() },
                                                         onCancelAntiFilterScan = { viewModel.cancelAntiFilterScan() },
@@ -850,6 +856,19 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onOpenFirefox = { navigateTo(NovaDestination.Firefox) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
+                                                    )
+                                                }
+                                                composable<NovaDestination.Diagnostics> {
+                                                    app.novavpn.ui.diagnostics.UnifiedDiagnosticsScreen(
+                                                        state = unifiedDiagState,
+                                                        onStart = { viewModel.runUnifiedDiagnostics() },
+                                                        onCancel = { viewModel.cancelUnifiedDiagnostics() },
+                                                        onAutoFix = { viewModel.autoFixUnifiedDiagnostics() },
+                                                        onApplyFinding = { finding -> viewModel.applyUnifiedFinding(finding) },
+                                                        onRevert = { viewModel.revertUnifiedDiagnostics() },
+                                                        onSaveForNetwork = { viewModel.saveUnifiedDiagnosticsForNetwork() },
+                                                        onCopyReportToast = { viewModel.postMessage(context.getString(R.string.udiag_report_copied)) },
+                                                        onBack = { navController.popBackStack() }
                                                     )
                                                 }
                                                 composable<NovaDestination.Extensions> {

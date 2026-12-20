@@ -118,6 +118,7 @@ fun FirefoxAccountScreen(
     var err by remember { mutableStateOf<String?>(null) }
     var browserOffered by remember { mutableStateOf(false) }
     var browserOpen by remember { mutableStateOf(false) }
+    var dashboardOpen by remember { mutableStateOf(false) }
     var addMore by remember { mutableStateOf(false) }
     var askRemove by remember { mutableStateOf<FxAccountInfo?>(null) }
     var thresholdPct by remember { mutableFloatStateOf(95f) }
@@ -435,6 +436,17 @@ fun FirefoxAccountScreen(
         }
     }
 
+    if (dashboardOpen) {
+        FxDashboardWebViewPage(
+            fxSettings = fxSettings,
+            onBack = {
+                dashboardOpen = false
+                load(syncBackupAfter = true)
+            }
+        )
+        return
+    }
+
     if (browserOpen) {
         FxBrowserPage(
             email = email.trim(),
@@ -526,6 +538,34 @@ fun FirefoxAccountScreen(
                     tint = look.accent,
                     modifier = Modifier.testTag("fx_account_refresh_button")
                 )
+            }
+        }
+
+        // One-line web-ports hint & local dashboard WebView entry (Y1.2 / Y1.4)
+        item(key = "fx_web_ports_hint_card") {
+            GlassCard(
+                modifier = Modifier
+                    .widthIn(max = contentMaxWidth)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.fx_web_ports_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textSecondary
+                    )
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.fx_dashboard_open_button),
+                        icon = GlassIcons.Globe,
+                        onClick = { dashboardOpen = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("fx_open_dashboard_button")
+                    )
+                }
             }
         }
 

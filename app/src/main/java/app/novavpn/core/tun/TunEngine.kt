@@ -697,13 +697,6 @@ class SingBoxTunEngine(
                         put("method", "default")
                     })
                 }
-                // Firefox behind Aether only forwards TCP {80,443,8080,8443}; fail other ports & UDP immediately
-                app.novavpn.core.firefox.FirefoxRouteRuleBuilder.buildFastRejectRules(
-                    route = effectiveRoute,
-                    enabled = profile.firefoxFastRejectPorts
-                ).forEach { ruleObj ->
-                    add(ruleObj)
-                }
                 // Capture & reject ::/0 only when ipv6Enabled == false AND opt-in blockIpv6Leak is enabled
                 if (TunIpv6Policy.shouldDropIpv6InEngine(profile.ipv6Enabled, settings.blockIpv6Leak)) {
                     add(buildJsonObject {
@@ -845,45 +838,7 @@ class SingBoxTunEngine(
             return json.encodeToString(root)
         }
 
-        private val FIREFOX_ALLOWED_DOH_IPS = setOf(
-            "1.1.1.1",
-            "1.0.0.1",
-            "8.8.8.8",
-            "8.8.4.4",
-            "9.9.9.9",
-            "149.112.112.112"
-        )
-
-        internal fun resolveFirefoxDohServer(profile: VpnProfile): String {
-            val candidates = listOf(
-                profile.customDnsSecondary.trim().substringBefore(':'),
-                profile.customDnsPrimary.trim()
-                    .removePrefix("https://")
-                    .removePrefix("http://")
-                    .removePrefix("tls://")
-                    .substringBefore('/')
-                    .substringBefore(':')
-            )
-            for (c in candidates) {
-                if (c in FIREFOX_ALLOWED_DOH_IPS) return c
-                when (c.lowercase()) {
-                    "cloudflare-dns.com", "one.one.one.one" -> return "1.1.1.1"
-                    "dns.google", "dns.google.com" -> return "8.8.8.8"
-                    "dns.quad9.net" -> return "9.9.9.9"
-                }
-            }
-            return "1.1.1.1"
-        }
-
-        private fun buildRemoteDnsServer(profile: VpnProfile, effectiveRoute: RouteChain): JsonObject {
-            if (effectiveRoute == RouteChain.FIREFOX || effectiveRoute == RouteChain.AETHER_FIREFOX) {
-                return buildJsonObject {
-                    put("tag", "remote")
-                    put("type", "https")
-                    put("server", resolveFirefoxDohServer(profile))
-                    put("detour", "proxy")
-                }
-            }
+        private fun buildRemoteDnsServer(profile: VpnProfile, @Suppress("UNUSED_PARAMETER") effectiveRoute: RouteChain): JsonObject {
             val (host, port) = resolveTunnelTcpDnsTarget(profile)
             return buildJsonObject {
                 put("tag", "remote")
@@ -977,15 +932,20 @@ class SingBoxTunEngine(
     }
 }
 
+// Adapted from armanlife/arman-vpn-client (GPL-3.0), app/android/app/src/main/kotlin/com/arman/firefoxvpn/Tun2Socks.kt
 /**
  * TUN engine backed by hev-socks5-tunnel JNI (`hev.htproxy.TProxyService`).
- * Includes `mapdns` so virtual DNS at `198.18.0.2:53` resolves over SOCKS5 without leaking.
+ * Supports both Nova's generated YAML mode (for non-Firefox routes) and external core-owned YAML
+ * mode (`startExternal`, matching Arman's `Tun2Socks.kt` lifecycle where the library borrows [tunFd]
+ * and this class closes [ownedTun] on stop or start failure).
  */
 class HevSocks5TunEngine(
     private val context: Context,
     private val enableUdp: Boolean = true
 ) : TunEngine {
     override val type: TunEngineType = TunEngineType.HEV_SOCKS5_TUNNEL
+
+    private val lock = Any()
 
     @Volatile
     private var usingJni = false
@@ -994,7 +954,13 @@ class HevSocks5TunEngine(
     private var lastConfPath: String? = null
 
     @Volatile
+    private var ownedTun: ParcelFileDescriptor? = null
+
+    @Volatile
     private var cachedClass: Class<*>? = null
+
+    private fun resolveClass(): Class<*> =
+        cachedClass ?: Class.forName(HevCoreAdapter.JNI_CLASS_NAME).also { cachedClass = it }
 
     override suspend fun start(
         tunFd: Int,
@@ -1015,45 +981,97 @@ class HevSocks5TunEngine(
             parentFile?.mkdirs()
             writeText(buildHevYaml(socksHost, socksPort, auth, profile, debugConnections, enableUdp))
         }
-        lastConfPath = confFile.absolutePath
+        startWithConfigPath(confFile.absolutePath, tunFd, tunOwner = null)
+    }
 
-        val clazz = try {
-            Class.forName(HevCoreAdapter.JNI_CLASS_NAME).also { cachedClass = it }
-        } catch (e: ClassNotFoundException) {
-            throw TunEngineException("hev-socks5-tunnel JNI wrapper (${HevCoreAdapter.JNI_CLASS_NAME}) is not bundled", e)
+    /**
+     * Starts hev-socks5-tunnel using an external YAML written by `fxcore` (`tun2socks.yml`),
+     * taking ownership of [tun] so it is closed on [stop] or if start fails (matching `Tun2Socks.kt`).
+     */
+    suspend fun startExternal(configPath: String, tun: ParcelFileDescriptor) = withContext(Dispatchers.IO) {
+        if (configPath.isBlank()) {
+            runCatching { tun.close() }
+            throw TunEngineException("External hev-socks5-tunnel config path is blank")
         }
+        startWithConfigPath(configPath, tun.fd, tunOwner = tun)
+    }
 
-        try {
-            val startMethod = clazz.getMethod("TProxyStartService", String::class.java, Int::class.javaPrimitiveType)
-            val result = startMethod.invoke(null, confFile.absolutePath, tunFd)
-            if (result is Boolean && !result) {
-                throw TunEngineException("hev-socks5-tunnel TProxyStartService returned false")
+    private fun startWithConfigPath(
+        configPath: String,
+        tunFd: Int,
+        tunOwner: ParcelFileDescriptor?
+    ) {
+        synchronized(lock) {
+            // Stop any prior run before starting a new one (never two TUN owners).
+            stopLocked()
+            val clazz = try {
+                resolveClass()
+            } catch (e: ClassNotFoundException) {
+                runCatching { tunOwner?.close() }
+                throw TunEngineException("hev-socks5-tunnel JNI wrapper (${HevCoreAdapter.JNI_CLASS_NAME}) is not bundled", e)
             }
-            usingJni = true
-            LogRepository.i("HevTun", "hev-socks5-tunnel started via JNI (fd=$tunFd, udp=$enableUdp)")
-        } catch (e: TunEngineException) {
-            usingJni = false
-            throw e
-        } catch (e: Throwable) {
-            usingJni = false
-            throw TunEngineException("hev-socks5-tunnel JNI start failed: ${e.cause?.message ?: e.message}", e)
+            lastConfPath = configPath
+            ownedTun = tunOwner
+            try {
+                val startMethod = clazz.getMethod("TProxyStartService", String::class.java, Int::class.javaPrimitiveType)
+                val result = startMethod.invoke(null, configPath, tunFd)
+                if (result is Boolean && !result) {
+                    stopLocked()
+                    throw TunEngineException("hev-socks5-tunnel TProxyStartService returned false")
+                }
+                usingJni = true
+                LogRepository.i(
+                    if (tunOwner != null) "FirefoxTun" else "HevTun",
+                    "hev-socks5-tunnel started via JNI (fd=$tunFd, external=${tunOwner != null}, udp=$enableUdp)"
+                )
+            } catch (e: TunEngineException) {
+                stopLocked()
+                throw e
+            } catch (e: Throwable) {
+                stopLocked()
+                throw TunEngineException("hev-socks5-tunnel JNI start failed: ${e.cause?.message ?: e.message}", e)
+            }
         }
     }
 
-    override suspend fun stop() = withContext(Dispatchers.IO) {
-        if (!usingJni) return@withContext
+    private fun stopLocked() {
+        val hadJni = usingJni
+        val tun = ownedTun
         usingJni = false
-        runCatching {
-            val clazz = cachedClass ?: Class.forName(HevCoreAdapter.JNI_CLASS_NAME)
-            clazz.getMethod("TProxyStopService").invoke(null)
+        ownedTun = null
+        if (hadJni || tun != null) {
+            runCatching {
+                val clazz = resolveClass()
+                clazz.getMethod("TProxyStopService").invoke(null)
+            }
+        }
+        runCatching { tun?.close() }
+    }
+
+    override suspend fun stop() = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            if (!usingJni && ownedTun == null) return@withContext
+            stopLocked()
         }
         LogRepository.i("HevTun", "hev-socks5-tunnel stopped")
     }
 
+    /** True when the tunnel was started and `TProxyIsRunning()` reports false without [stop]. */
+    fun ended(): Boolean = synchronized(lock) {
+        if (!usingJni) return@synchronized false
+        val running = runCatching {
+            val clazz = resolveClass()
+            clazz.getMethod("TProxyIsRunning").invoke(null) as? Boolean
+        }.getOrNull() ?: return@synchronized false
+        !running
+    }
+
+    fun ownsTunFd(): Boolean = synchronized(lock) { ownedTun != null }
+
     fun getStats(): LongArray? {
         if (!usingJni) return null
         return runCatching {
-            val clazz = cachedClass ?: Class.forName(HevCoreAdapter.JNI_CLASS_NAME).also { cachedClass = it }
+            val clazz = resolveClass()
             clazz.getMethod("TProxyGetStats").invoke(null) as? LongArray
         }.getOrNull()
     }
@@ -1061,8 +1079,7 @@ class HevSocks5TunEngine(
     suspend fun recycle(tunFd: Int): Boolean = withContext(Dispatchers.IO) {
         val confPath = lastConfPath ?: return@withContext false
         if (!usingJni || tunFd < 0) return@withContext false
-        val clazz = runCatching { cachedClass ?: Class.forName(HevCoreAdapter.JNI_CLASS_NAME) }.getOrNull()
-            ?: return@withContext false
+        val clazz = runCatching { resolveClass() }.getOrNull() ?: return@withContext false
 
         runCatching { clazz.getMethod("TProxyStopService").invoke(null) }
         kotlinx.coroutines.delay(300L)
@@ -1242,6 +1259,48 @@ class TunEngineManager(
         (activeEngine as? SingBoxTunEngine)?.getClashApiConfig()
 
     fun getHevStats(): LongArray? = (activeEngine as? HevSocks5TunEngine)?.getStats()
+
+    fun isHevEnded(): Boolean = (activeEngine as? HevSocks5TunEngine)?.ended() == true
+
+    fun doesActiveHevOwnTunFd(): Boolean = (activeEngine as? HevSocks5TunEngine)?.ownsTunFd() == true
+
+    /**
+     * Starts `hev-socks5-tunnel` directly from an external core-generated YAML (`fxcore`'s `tun2socks.yml`),
+     * bypassing sing-box and Nova's generated YAML. [hev] takes ownership of [tunInterface].
+     */
+    suspend fun startExternalHev(
+        configPath: String,
+        tunInterface: ParcelFileDescriptor
+    ): Result<TunEngineType> {
+        stopTun()
+        val startElapsed = SystemClock.elapsedRealtime()
+        val hevEngine = hev as? HevSocks5TunEngine
+            ?: run {
+                runCatching { tunInterface.close() }
+                return Result.failure(TunEngineException("HevSocks5TunEngine unavailable"))
+            }
+        return try {
+            hevEngine.startExternal(configPath = configPath, tun = tunInterface)
+            activeEngine = hevEngine
+            val elapsedMs = (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(0L)
+            lastStartDetails = TunStartDetails(
+                engineType = TunEngineType.HEV_SOCKS5_TUNNEL,
+                startDurationMs = elapsedMs,
+                fellBackFromSingBox = false,
+                fallbackReason = null
+            )
+            recordEngineError(null)
+            LogRepository.i("FirefoxTun", "External hev-socks5-tunnel started in ${elapsedMs}ms")
+            Result.success(TunEngineType.HEV_SOCKS5_TUNNEL)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            val clean = InputValidators.redactSensitiveForLog(e.message ?: "External hev start failed")
+            recordEngineError(clean)
+            LogRepository.w("FirefoxTun", "External hev start failed: $clean")
+            Result.failure(e)
+        }
+    }
 
     suspend fun recycleHevIfActive(tunFd: Int): Boolean {
         return (activeEngine as? HevSocks5TunEngine)?.recycle(tunFd) ?: false

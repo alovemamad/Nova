@@ -152,6 +152,7 @@ fun StatsScreen(
     undoAvailable: Boolean = false,
     onRunDiagnostics: () -> Unit,
     onRunAutoNetworkProfile: () -> Unit = {},
+    onOpenUnifiedDiagnostics: () -> Unit = onRunDiagnostics,
     onBuildNetworkProfileReport: (NetworkProfile) -> String = { p -> NetworkProfiler.formatPlainTextReport(p) },
     onRetryH3AfterProfile: () -> Unit = {},
     onApplyFinding: (Finding) -> Unit = {},
@@ -421,18 +422,13 @@ fun StatsScreen(
                                             text = stringResource(R.string.stats_run_test),
                                             icon = GlassIcons.Play,
                                             prominent = true,
-                                            onClick = onRunDiagnostics,
+                                            onClick = onOpenUnifiedDiagnostics,
                                             modifier = Modifier.testTag("run_diagnostics_button")
                                         )
                                         GlassCapsuleButton(
-                                            text = if (networkProfileRunning) {
-                                                stringResource(R.string.stats_diag_auto_network_running)
-                                            } else {
-                                                stringResource(R.string.stats_diag_auto_network_btn)
-                                            },
+                                            text = stringResource(R.string.udiag_title),
                                             icon = GlassIcons.Bolt,
-                                            enabled = !networkProfileRunning,
-                                            onClick = onRunAutoNetworkProfile,
+                                            onClick = onOpenUnifiedDiagnostics,
                                             modifier = Modifier.testTag("run_auto_network_profile_button")
                                         )
                                         if (diagnosticReport.hasFailedChecks && diagnosticReport.checks.isNotEmpty()) {

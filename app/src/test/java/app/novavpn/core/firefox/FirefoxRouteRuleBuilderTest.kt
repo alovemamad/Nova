@@ -61,7 +61,7 @@ class FirefoxRouteRuleBuilderTest {
     }
 
     @Test
-    fun `sing-box config on Firefox routes handles DNS locally without leak and includes fast-reject rules`() {
+    fun `sing-box config omits Firefox DoH override and fast-reject rules under Arman TUN path`() {
         listOf(RouteChain.FIREFOX, RouteChain.AETHER_FIREFOX).forEach { fxRoute ->
             val profile = VpnProfile(
                 id = "fx-$fxRoute",
@@ -78,34 +78,17 @@ class FirefoxRouteRuleBuilderTest {
             )
             val root = Json.parseToJsonElement(json).jsonObject
 
-            // DNS is answered locally via hijack-dns -> single remote HTTPS DoH via proxy outbound; NO local ISP DNS server
             val dnsServers = root["dns"]!!.jsonObject["servers"]!!.jsonArray.map { it.jsonObject }
-            assertEquals(1, dnsServers.size)
             assertEquals("remote", dnsServers.first()["tag"]!!.jsonPrimitive.content)
-            assertEquals("https", dnsServers.first()["type"]!!.jsonPrimitive.content)
-            assertEquals("proxy", dnsServers.first()["detour"]!!.jsonPrimitive.content)
-            assertFalse(dnsServers.any { it["type"]?.jsonPrimitive?.content == "local" })
+            assertEquals("tcp", dnsServers.first()["type"]!!.jsonPrimitive.content)
+            assertFalse(dnsServers.any { it["type"]?.jsonPrimitive?.content == "https" })
 
             val rules = root["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
-            val hijackIdx = rules.indexOfFirst {
-                it["protocol"]?.jsonPrimitive?.content == "dns" &&
-                    it["action"]?.jsonPrimitive?.content == "hijack-dns"
-            }
-            assertTrue("Expected hijack-dns rule before fast-reject", hijackIdx >= 0)
-
-            val nonWebTcpIdx = rules.indexOfFirst {
+            assertFalse(rules.any {
                 it["network"]?.jsonPrimitive?.content == "tcp" &&
                     it["invert"]?.jsonPrimitive?.booleanOrNull == true &&
                     it["action"]?.jsonPrimitive?.content == "reject"
-            }
-            val nonDnsUdpIdx = rules.indexOfFirst {
-                it["network"]?.jsonPrimitive?.content == "udp" &&
-                    it["invert"]?.jsonPrimitive?.booleanOrNull == true &&
-                    it["port"]?.jsonArray?.map { p -> p.jsonPrimitive.content } == listOf("53") &&
-                    it["action"]?.jsonPrimitive?.content == "reject"
-            }
-            assertTrue("Expected TCP fast-reject rule after hijack-dns", nonWebTcpIdx > hijackIdx)
-            assertTrue("Expected UDP!=53 fast-reject rule after hijack-dns", nonDnsUdpIdx > hijackIdx)
+            })
         }
     }
 }

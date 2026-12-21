@@ -12,7 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -106,7 +106,7 @@ class AntiFilterScanner(
         h3StunOpenerOk: Boolean? = null,
         tunnelSocksHost: String? = null,
         tunnelSocksPort: Int? = null
-    ): Flow<AntiFilterProgress> = flow {
+    ): Flow<AntiFilterProgress> = channelFlow {
         val startedAt = nowMs()
         val deadlineMs = startedAt + config.totalTimeoutMs
         val viaTunnel = tunnelSocksPort != null && tunnelSocksPort in 1..65535
@@ -117,111 +117,20 @@ class AntiFilterScanner(
         var reachability: List<ReachabilityEntry> = emptyList()
         var probedMtu: Int? = existingProfile?.probedMtu
         var inTunnelDnsOk: Boolean? = null
+        val directUdpDnsOk = (existingProfile?.udpScore ?: 0) >= 1
+        var dnsSummary = DnsScanSummary(
+            poisoned = existingProfile?.dnsPoisoned ?: false,
+            dohReachable = existingProfile?.dohReachable ?: false,
+            dotReachable = existingProfile?.dotReachable ?: false,
+            directUdpDnsOk = directUdpDnsOk,
+            inTunnelDnsWorks = null
+        )
         val notes = mutableListOf<String>()
-        var cancelled = false
 
-        try {
-            // (a) Gateway race (concurrency <= 24, per-probe 2s)
-            emit(AntiFilterProgress(AntiFilterStage.GATEWAY_RACE, 0, 1, "gateway_race"))
-            val gwRemaining = (deadlineMs - nowMs()).coerceAtMost(6_000L)
-            if (gwRemaining > 200L) {
-                val gwCandidates = MasquePresets.buildGatewayCandidates(ipv6Working)
-                val probeSni = userSnis.firstNotNullOfOrNull { MasquePresets.normalizeDomain(it) }
-                    ?: "www.cloudflare.com"
-                gateways = raceGateways(gwCandidates, probeSni, gwRemaining)
-                emit(
-                    AntiFilterProgress(
-                        stage = AntiFilterStage.GATEWAY_RACE,
-                        completed = 1,
-                        total = 1,
-                        detail = "gateways=${gateways.size}"
-                    )
-                )
-            }
-
-            // (b) SNI scan on best gateway (max 12 candidates, maxWorkers 3, 256 KB upload)
-            val bestGw = gateways.firstOrNull()
-            val sniCandidates = MasquePresets.buildSniCandidates(userSnis, config.sniMaxCandidates)
-            emit(AntiFilterProgress(AntiFilterStage.SNI_SCAN, 0, sniCandidates.size, "sni_scan"))
-            val sniRemaining = (deadlineMs - nowMs()).coerceAtMost(10_000L)
-            if (bestGw != null && sniCandidates.isNotEmpty() && sniRemaining > 300L) {
-                sniEntries = scanSnis(bestGw, sniCandidates, sniRemaining)
-                emit(
-                    AntiFilterProgress(
-                        stage = AntiFilterStage.SNI_SCAN,
-                        completed = sniEntries.size,
-                        total = sniCandidates.size,
-                        detail = "sni_ok=${sniEntries.count { it.ok }}"
-                    )
-                )
-            } else if (bestGw == null) {
-                notes.add("no_reachable_gateway")
-            }
-
-            // (c) H3 check: reuse existing NetworkProfiler result, never re-implement QUIC VN probes here
-            val effectiveStunOk = h3StunOpenerOk ?: existingProfile?.h3StunOpenerOk
-            emit(AntiFilterProgress(AntiFilterStage.H3_CHECK, 1, 1, "quic=${existingProfile?.quicReachable},stun=$effectiveStunOk"))
-
-            // (d) DNS check: reuse NetworkProfiler poisoned/DoH/DoT + optional in-tunnel DNS verification
-            emit(AntiFilterProgress(AntiFilterStage.DNS_CHECK, 0, 1, "dns_check"))
-            if (viaTunnel && (deadlineMs - nowMs()) > 300L) {
-                inTunnelDnsOk = withTimeoutOrNull(minOf(2_500L, deadlineMs - nowMs())) {
-                    backend.probeInTunnelDns(
-                        socksHost = tunnelSocksHost ?: "127.0.0.1",
-                        socksPort = tunnelSocksPort!!,
-                        timeoutMs = 2_000
-                    )
-                }
-            }
-            val dnsSummary = DnsScanSummary(
-                poisoned = existingProfile?.dnsPoisoned ?: false,
-                dohReachable = existingProfile?.dohReachable ?: false,
-                dotReachable = existingProfile?.dotReachable ?: false,
-                inTunnelDnsWorks = inTunnelDnsOk
-            )
-            emit(AntiFilterProgress(AntiFilterStage.DNS_CHECK, 1, 1, "poisoned=${dnsSummary.poisoned}"))
-
-            // (e) Reachability matrix (via tunnel when connected, direct when down)
-            val targets = MasquePresets.reachabilityTargets
-            emit(AntiFilterProgress(AntiFilterStage.REACHABILITY, 0, targets.size, "reachability"))
-            val reachRemaining = (deadlineMs - nowMs()).coerceAtMost(5_000L)
-            if (reachRemaining > 300L) {
-                reachability = checkReachability(
-                    targets = targets,
-                    socksHost = if (viaTunnel) (tunnelSocksHost ?: "127.0.0.1") else null,
-                    socksPort = if (viaTunnel) tunnelSocksPort else null,
-                    budgetMs = reachRemaining
-                )
-            }
-            emit(
-                AntiFilterProgress(
-                    stage = AntiFilterStage.REACHABILITY,
-                    completed = reachability.size,
-                    total = targets.size,
-                    detail = "blocked=${reachability.count { !it.reachable }}"
-                )
-            )
-
-            // (f) MTU black-hole probe (1500/1400/1280 steps; store measured MTU only)
-            emit(AntiFilterProgress(AntiFilterStage.MTU_PROBE, 0, config.mtuSteps.size, "mtu_probe"))
-            val mtuHost = bestGw?.host ?: "1.1.1.1"
-            val mtuRemaining = (deadlineMs - nowMs()).coerceAtMost(3_000L)
-            if (mtuRemaining > 200L) {
-                probedMtu = probeLargestMtu(mtuHost, mtuRemaining) ?: probedMtu
-            }
-            emit(
-                AntiFilterProgress(
-                    stage = AntiFilterStage.MTU_PROBE,
-                    completed = config.mtuSteps.size,
-                    total = config.mtuSteps.size,
-                    detail = "mtu=${probedMtu ?: "unknown"}"
-                )
-            )
-
+        fun snapshotResult(isCancelled: Boolean = false): AntiFilterScanResult {
             val tcp443CfBlocked = gateways.none { it.port == 443 && !it.isIpv6 } &&
-                (existingProfile?.tcp443 == false || gateways.isEmpty())
-
-            val result = AntiFilterScanResult(
+                (existingProfile?.tcp443 == false || (gateways.isEmpty() && !isCancelled))
+            return AntiFilterScanResult(
                 scope = scope,
                 scannedAtMs = nowMs(),
                 durationMs = (nowMs() - startedAt).coerceAtLeast(1L),
@@ -241,10 +150,132 @@ class AntiFilterScanner(
                 ipv6Working = ipv6Working,
                 h2V6Works = existingProfile?.h2V6Reachable == true || gateways.any { it.isIpv6 },
                 tcp443CfBlocked = tcp443CfBlocked,
-                cancelled = false,
-                notes = notes
+                cancelled = isCancelled,
+                notes = notes.toList()
             )
-            emit(
+        }
+
+        try {
+            // (a) Gateway race (concurrency <= 24, per-probe 2s)
+            trySend(AntiFilterProgress(AntiFilterStage.GATEWAY_RACE, 0, 1, "gateway_race", partialResult = snapshotResult()))
+            val gwRemaining = (deadlineMs - nowMs()).coerceAtMost(6_000L)
+            if (gwRemaining > 200L) {
+                val gwCandidates = MasquePresets.buildGatewayCandidates(ipv6Working)
+                val probeSni = userSnis.firstNotNullOfOrNull { MasquePresets.normalizeDomain(it) }
+                    ?: "www.cloudflare.com"
+                gateways = raceGateways(gwCandidates, probeSni, gwRemaining)
+                trySend(
+                    AntiFilterProgress(
+                        stage = AntiFilterStage.GATEWAY_RACE,
+                        completed = 1,
+                        total = 1,
+                        detail = "gateways=${gateways.size}",
+                        partialResult = snapshotResult()
+                    )
+                )
+            }
+
+            // (b) SNI scan on best gateway (max 12 candidates, maxWorkers 3, 256 KB upload)
+            val bestGw = gateways.firstOrNull()
+            val sniCandidates = MasquePresets.buildSniCandidates(userSnis, config.sniMaxCandidates)
+            trySend(AntiFilterProgress(AntiFilterStage.SNI_SCAN, 0, sniCandidates.size, "sni_scan"))
+            val sniRemaining = (deadlineMs - nowMs()).coerceAtMost(10_000L)
+            if (bestGw != null && sniCandidates.isNotEmpty() && sniRemaining > 300L) {
+                sniEntries = scanSnis(bestGw, sniCandidates, sniRemaining)
+                trySend(
+                    AntiFilterProgress(
+                        stage = AntiFilterStage.SNI_SCAN,
+                        completed = sniEntries.size,
+                        total = sniCandidates.size,
+                        detail = "sni_ok=${sniEntries.count { it.ok }}",
+                        partialResult = snapshotResult()
+                    )
+                )
+            } else if (bestGw == null) {
+                notes.add("no_reachable_gateway")
+            }
+
+            // (c) H3 check: reuse existing NetworkProfiler result, never re-implement QUIC VN probes here
+            val effectiveStunOk = h3StunOpenerOk ?: existingProfile?.h3StunOpenerOk
+            trySend(
+                AntiFilterProgress(
+                    stage = AntiFilterStage.H3_CHECK,
+                    completed = 1,
+                    total = 1,
+                    detail = "quic=${existingProfile?.quicReachable},stun=$effectiveStunOk",
+                    partialResult = snapshotResult()
+                )
+            )
+
+            // (d) DNS check: reuse NetworkProfiler poisoned/DoH/DoT + optional in-tunnel DNS verification
+            trySend(AntiFilterProgress(AntiFilterStage.DNS_CHECK, 0, 1, "dns_check"))
+            if (viaTunnel && (deadlineMs - nowMs()) > 300L) {
+                inTunnelDnsOk = withTimeoutOrNull(minOf(2_500L, deadlineMs - nowMs())) {
+                    backend.probeInTunnelDns(
+                        socksHost = tunnelSocksHost ?: "127.0.0.1",
+                        socksPort = tunnelSocksPort!!,
+                        timeoutMs = 2_000
+                    )
+                }
+            }
+            dnsSummary = DnsScanSummary(
+                poisoned = existingProfile?.dnsPoisoned ?: false,
+                dohReachable = existingProfile?.dohReachable ?: false,
+                dotReachable = existingProfile?.dotReachable ?: false,
+                directUdpDnsOk = directUdpDnsOk,
+                inTunnelDnsWorks = inTunnelDnsOk
+            )
+            trySend(
+                AntiFilterProgress(
+                    stage = AntiFilterStage.DNS_CHECK,
+                    completed = 1,
+                    total = 1,
+                    detail = "poisoned=${dnsSummary.poisoned}",
+                    partialResult = snapshotResult()
+                )
+            )
+
+            // (e) Reachability matrix (via tunnel when connected, direct when down)
+            val targets = MasquePresets.reachabilityTargets
+            trySend(AntiFilterProgress(AntiFilterStage.REACHABILITY, 0, targets.size, "reachability"))
+            val reachRemaining = (deadlineMs - nowMs()).coerceAtMost(5_000L)
+            if (reachRemaining > 300L) {
+                reachability = checkReachability(
+                    targets = targets,
+                    socksHost = if (viaTunnel) (tunnelSocksHost ?: "127.0.0.1") else null,
+                    socksPort = if (viaTunnel) tunnelSocksPort else null,
+                    budgetMs = reachRemaining
+                )
+            }
+            trySend(
+                AntiFilterProgress(
+                    stage = AntiFilterStage.REACHABILITY,
+                    completed = reachability.size,
+                    total = targets.size,
+                    detail = "blocked=${reachability.count { !it.reachable }}",
+                    partialResult = snapshotResult()
+                )
+            )
+
+            // (f) MTU black-hole probe (1500/1400/1280 steps; store measured MTU only)
+            trySend(AntiFilterProgress(AntiFilterStage.MTU_PROBE, 0, config.mtuSteps.size, "mtu_probe"))
+            val mtuHost = bestGw?.host ?: "1.1.1.1"
+            val mtuRemaining = (deadlineMs - nowMs()).coerceAtMost(3_000L)
+            if (mtuRemaining > 200L) {
+                probedMtu = probeLargestMtu(mtuHost, mtuRemaining) ?: probedMtu
+            }
+            trySend(
+                AntiFilterProgress(
+                    stage = AntiFilterStage.MTU_PROBE,
+                    completed = config.mtuSteps.size,
+                    total = config.mtuSteps.size,
+                    detail = "mtu=${probedMtu ?: "unknown"}",
+                    partialResult = snapshotResult()
+                )
+            )
+
+            val result = snapshotResult(isCancelled = false)
+            send(
                 AntiFilterProgress(
                     stage = AntiFilterStage.COMPLETE,
                     completed = 1,
@@ -254,15 +285,15 @@ class AntiFilterScanner(
                 )
             )
         } catch (ce: CancellationException) {
-            cancelled = true
+            // Neutral cancellation via trySend only (never emit in finally or violate Flow transparency)
+            trySend(
+                AntiFilterProgress(
+                    stage = AntiFilterStage.CANCELLED,
+                    detail = "cancelled",
+                    partialResult = snapshotResult(isCancelled = true)
+                )
+            )
             throw ce
-        } finally {
-            if (cancelled) {
-                // Cancellation is neutral: never record failure or negative cache
-                withContext(NonCancellable) {
-                    emit(AntiFilterProgress(AntiFilterStage.CANCELLED, detail = "cancelled"))
-                }
-            }
         }
     }.flowOn(Dispatchers.IO)
 

@@ -1103,6 +1103,8 @@
     <string name="udiag_suggested_fix">راه‌حل پیشنهادی: %1$s</string>
     <string name="udiag_steps_header">مراحل بررسی</string>
     <string name="udiag_apply_btn">اعمال</string>
+    <string name="udiag_no_remedy">چیزی برای اعمال پیدا نشد</string>
+    <string name="udiag_retry_scan_btn">تلاش مجدد اسکن</string>
     <string name="udiag_details_toggle">جزئیات</string>
     <string name="udiag_status_pending">در انتظار</string>
     <string name="udiag_status_running">در حال اجرا</string>

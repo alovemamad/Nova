@@ -78,6 +78,9 @@ import app.novavpn.domain.model.ReconnectRequirement
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -1733,9 +1736,92 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             val sni = MasqueFallbackLadder.normalizeSniToken(prof.masqueSni)
             val scanRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.core.antifilter.AntiFilterScanResult?>(null)
+            val partialScanRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.core.antifilter.AntiFilterScanResult?>(null)
+            val diagScanTimeoutMs = 10_000L
+
+            fun synthesizeScanFromProfile(): app.novavpn.core.antifilter.AntiFilterScanResult? {
+                val p = networkProfile.value ?: return null
+                return app.novavpn.core.antifilter.AntiFilterScanResult(
+                    scope = scope,
+                    scannedAtMs = p.atMs,
+                    durationMs = 0L,
+                    viaTunnel = isConnected,
+                    quicReachable = p.quicReachable,
+                    h3StunOpenerOk = p.h3StunOpenerOk,
+                    dns = app.novavpn.core.antifilter.DnsScanSummary(
+                        poisoned = p.dnsPoisoned,
+                        dohReachable = p.dohReachable,
+                        dotReachable = p.dotReachable,
+                        directUdpDnsOk = p.udpScore >= 1
+                    ),
+                    probedMtu = p.probedMtu,
+                    ipv4Works = p.tcp443,
+                    ipv6Working = p.ipv6Working,
+                    h2V6Works = p.h2V6Reachable == true,
+                    tcp443CfBlocked = !p.tcp443,
+                    notes = listOf("synthesized_from_network_profile")
+                )
+            }
+
+            fun buildScanOutcome(
+                rawScan: app.novavpn.core.antifilter.AntiFilterScanResult?,
+                isPartial: Boolean
+            ): app.novavpn.core.net.diag.UnifiedDiagStepOutcome {
+                val scan = rawScan ?: synthesizeScanFromProfile()
+                if (scan != null) {
+                    scanRef.set(scan)
+                    if (!isPartial) {
+                        ServiceLocator.antiFilterStore.setLatestScanResult(scan)
+                    }
+                }
+                val remedies = if (scan != null) {
+                    app.novavpn.core.antifilter.AntiFilterDiagnosis.diagnoseRemedies(
+                        scan = scan,
+                        ctx = app.novavpn.core.antifilter.RemedyContext(
+                            hasCountry = hasSelectedExitCountry(),
+                            currentGateway = prof.customEndpoint,
+                            currentSni = prof.masqueSni,
+                            currentMtu = prof.mtu,
+                            torBridgesConfigured = prof.torUseBridges && prof.torBridges.isNotEmpty()
+                        )
+                    )
+                } else emptyList()
+                latestUnifiedRemedies = remedies
+                if (remedies.isNotEmpty() && antiFilterSavedBackupProfile == null && prof.id != FirefoxSettings.TRANSIENT_PROFILE_ID) {
+                    antiFilterSavedBackupProfile = prof
+                }
+                val findings = remedies.mapIndexed { idx, r ->
+                    unifiedFindingFromRemedy(idx, r)
+                }
+                val stepStatus = when {
+                    isPartial || scan == null -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
+                    remedies.any {
+                        it.cause == app.novavpn.core.antifilter.AntiFilterCause.TCP443_CF_BLOCKED ||
+                            it.cause == app.novavpn.core.antifilter.AntiFilterCause.GATEWAY_FILTERED
+                    } -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.FAIL
+                    remedies.isNotEmpty() -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
+                    else -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS
+                }
+                val bestGw = scan?.bestGateway?.let { "${it.endpoint} (${it.rttMs}ms)" } ?: "یافت نشد"
+                val bestSniStr = scan?.bestSni?.let { "${it.sni} (${it.uploadKbps.toInt()}KB/s)" } ?: "یافت نشد"
+                val detail = if (isPartial) {
+                    "اسکن ناقص (داده جزئی) · دروازه: $bestGw · SNI: $bestSniStr"
+                } else {
+                    "دروازه: $bestGw · SNI: $bestSniStr"
+                }
+                return app.novavpn.core.net.diag.UnifiedDiagStepOutcome(
+                    status = stepStatus,
+                    detail = detail,
+                    findings = findings,
+                    reportSection = "partial=$isPartial best_gw=${scan?.bestGateway?.endpoint ?: "none"} best_sni=${scan?.bestSni?.sni ?: "none"} remedies=${remedies.size}"
+                )
+            }
 
             val runner = app.novavpn.core.net.diag.UnifiedDiagnosticsRunner(
-                totalBudgetMs = app.novavpn.core.net.diag.UnifiedDiagnosticsRunner.DEFAULT_TOTAL_BUDGET_MS
+                totalBudgetMs = app.novavpn.core.net.diag.UnifiedDiagnosticsRunner.DEFAULT_TOTAL_BUDGET_MS,
+                stepTimeoutMsById = mapOf(
+                    app.novavpn.core.net.diag.UnifiedDiagStepId.GATEWAY_SNI_SCAN to (diagScanTimeoutMs + 2_000L)
+                )
             )
 
             val headerLines = buildList {
@@ -1917,8 +2003,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         }
                         addAll(currentSettings.sniFallbackList)
                     }.distinct()
+                    val diagScanner = app.novavpn.core.antifilter.AntiFilterScanner(
+                        config = app.novavpn.core.antifilter.AntiFilterScanConfig(totalTimeoutMs = diagScanTimeoutMs)
+                    )
                     var finalScan: app.novavpn.core.antifilter.AntiFilterScanResult? = null
-                    ServiceLocator.antiFilterScanner.scanStream(
+                    diagScanner.scanStream(
                         scope = scope,
                         userSnis = userSnis,
                         existingProfile = networkProfile.value,
@@ -1926,58 +2015,50 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         tunnelSocksPort = tunnelPort
                     ).collect { progress ->
                         if (progress.partialResult != null) {
-                            finalScan = progress.partialResult
+                            partialScanRef.set(progress.partialResult)
+                            if (progress.stage == app.novavpn.core.antifilter.AntiFilterStage.COMPLETE) {
+                                finalScan = progress.partialResult
+                            }
                         }
                     }
-                    val scan = finalScan
-                    if (scan != null) {
-                        scanRef.set(scan)
-                        ServiceLocator.antiFilterStore.setLatestScanResult(scan)
-                    }
-                    val remedies = if (scan != null) {
-                        app.novavpn.core.antifilter.AntiFilterDiagnosis.diagnoseRemedies(
-                            scan = scan,
-                            ctx = app.novavpn.core.antifilter.RemedyContext(
-                                hasCountry = hasSelectedExitCountry(),
-                                currentGateway = prof.customEndpoint,
-                                currentSni = prof.masqueSni,
-                                currentMtu = prof.mtu,
-                                torBridgesConfigured = prof.torUseBridges && prof.torBridges.isNotEmpty()
-                            )
-                        )
-                    } else emptyList()
-                    latestUnifiedRemedies = remedies
-                    if (remedies.isNotEmpty() && antiFilterSavedBackupProfile == null && prof.id != FirefoxSettings.TRANSIENT_PROFILE_ID) {
-                        antiFilterSavedBackupProfile = prof
-                    }
-                    val findings = remedies.mapIndexed { idx, r ->
-                        unifiedFindingFromRemedy(idx, r)
-                    }
-                    val stepStatus = when {
-                        scan == null -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
-                        remedies.any {
-                            it.cause == app.novavpn.core.antifilter.AntiFilterCause.TCP443_CF_BLOCKED ||
-                                it.cause == app.novavpn.core.antifilter.AntiFilterCause.GATEWAY_FILTERED
-                        } -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.FAIL
-                        remedies.isNotEmpty() -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
-                        else -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS
-                    }
-                    val bestGw = scan?.bestGateway?.let { "${it.endpoint} (${it.rttMs}ms)" } ?: "یافت نشد"
-                    val bestSniStr = scan?.bestSni?.let { "${it.sni} (${it.uploadKbps.toInt()}KB/s)" } ?: "یافت نشد"
-                    app.novavpn.core.net.diag.UnifiedDiagStepOutcome(
-                        status = stepStatus,
-                        detail = "دروازه: $bestGw · SNI: $bestSniStr",
-                        findings = findings,
-                        reportSection = "best_gw=${scan?.bestGateway?.endpoint ?: "none"} best_sni=${scan?.bestSni?.sni ?: "none"} remedies=${remedies.size}"
-                    )
+                    buildScanOutcome(finalScan ?: partialScanRef.get(), isPartial = finalScan == null)
                 },
                 app.novavpn.core.net.diag.UnifiedDiagStepId.SERVICE_REACHABILITY to { _ ->
                     val scan = scanRef.get() ?: ServiceLocator.antiFilterStore.latestScan()
                     val summary = app.novavpn.core.net.diag.ServiceReachabilityReport.fromScanResult(scan)
                     if (summary == null) {
+                        val quickTargets = app.novavpn.core.antifilter.MasquePresets.reachabilityTargets.take(4)
+                        val quickResults = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                quickTargets.map { target ->
+                                    async {
+                                        val t0 = System.currentTimeMillis()
+                                        val ok = runCatching {
+                                            java.net.Socket().use { sock ->
+                                                sock.connect(java.net.InetSocketAddress(target.host, 443), 2_000)
+                                            }
+                                            true
+                                        }.getOrDefault(false)
+                                        val rtt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                        Triple(target.id, ok, rtt)
+                                    }
+                                }.awaitAll()
+                            }
+                        }
+                        val okCount = quickResults.count { it.second }
+                        val blocked = quickResults.filter { !it.second }.joinToString("، ") { it.first }
+                        val viaLabel = if (isConnected) "از داخل تونل" else "بدون VPN"
+                        val st = when {
+                            okCount == 0 -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.FAIL
+                            blocked.isNotEmpty() -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
+                            else -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS
+                        }
                         app.novavpn.core.net.diag.UnifiedDiagStepOutcome(
-                            status = app.novavpn.core.net.diag.UnifiedDiagStepStatus.SKIPPED,
-                            detail = "داده اسکن سرویس‌ها موجود نیست"
+                            status = st,
+                            detail = "تست سبک TCP/443: $okCount باز · ${quickResults.size - okCount} مسدود ($viaLabel)",
+                            reportSection = quickResults.joinToString("\n") { (id, ok, ms) ->
+                                "reach_$id=${if (ok) "OK ${ms}ms" else "FAIL"}"
+                            }
                         )
                     } else {
                         val viaLabel = if (summary.viaTunnel) "از داخل تونل" else "بدون VPN"
@@ -2040,6 +2121,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         )
                         if (compact.isNotBlank()) add(compact)
                     },
+                    timeoutFallbackExecutors = mapOf(
+                        app.novavpn.core.net.diag.UnifiedDiagStepId.GATEWAY_SNI_SCAN to {
+                            buildScanOutcome(partialScanRef.get(), isPartial = true)
+                        }
+                    ),
                     onProgress = { progressState ->
                         val prevUi = _unifiedDiagState.value
                         _unifiedDiagState.value = progressState.copy(
@@ -2344,7 +2430,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         app.novavpn.core.antifilter.RemedyKind.SWITCH_GATEWAY -> "تغییر دروازه به ${remedy.params["endpoint"] ?: "دروازه سالم"}"
         app.novavpn.core.antifilter.RemedyKind.SWITCH_SNI -> "جایگزینی SNI با ${remedy.params["sni"] ?: "گزینه سالم"}"
         app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE -> "تغییر مسیر به ${remedy.params["route"] ?: "مسیر جایگزین"}"
-        app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS -> "استفاده از DNS درون تونل"
+        app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS -> when (remedy.params["dnsMode"]) {
+            "DOT" -> "استفاده از DoT (1.1.1.1)"
+            "UDP_DIRECT" -> "استفاده از DNS مستقیم UDP (1.1.1.1)"
+            else -> "استفاده از DNS درون تونل"
+        }
         app.novavpn.core.antifilter.RemedyKind.SET_MTU -> "تنظیم MTU روی ${remedy.params["mtu"] ?: "مقدار ایمن"}"
         app.novavpn.core.antifilter.RemedyKind.DISABLE_IPV6 -> "غیرفعال‌سازی IPv6 معیوب"
         app.novavpn.core.antifilter.RemedyKind.PREFER_H2_V6 -> "ترجیح H2 روی IPv6"

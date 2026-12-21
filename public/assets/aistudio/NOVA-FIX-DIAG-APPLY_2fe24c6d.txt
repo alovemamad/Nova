@@ -1,0 +1,42 @@
+NOVA — FIX عیب‌یابی: دکمه «اعمال» + اسکن (AI Studio) — کوتاه
+============================================================
+قوانین: workflow/Gradle/version.properties/updater دست نخورد. نام top-level تکراری نساز. رشته جدید در values و values-fa. فقط یک بررسی نهایی. اول CI-fix قبلی (F0 openShellSession) باید اعمال شده باشد.
+
+مشکل (گزارش واقعی ایرانسل): دکمه «اعمال» ظاهر نمی‌شود چون step 4 (اسکن دروازه/SNI) FAIL شد:
+  "Flow exception transparency is violated: Previous 'emit' call has thrown exception kh3: Timed out..."
+step 5 هم به‌خاطر نبود داده اسکن SKIPPED شد. آنتی‌فیلتر هیچ remedy تولید نکرد.
+
+G1 — باگ Flow در AntiFilterScanner.kt (scanStream)
+علت: در بلوک finally وقتی cancelled=true، داخل withContext(NonCancellable) دوباره emit می‌شود. وقتی collector (UnifiedDiagnosticsRunner با withTimeout) خودش exception داده، این emit قانون transparency را می‌شکند و کل جریان با خطا تمام می‌شود.
+کار:
+- scanStream را به channelFlow تبدیل کن (send به‌جای emit) یا emit داخل finally را حذف کن. emit/send را هیچ‌وقت داخل try که exception collector را می‌گیرد نگذار و exception ناشی از downstream را catch نکن.
+- cancel/timeout باید «خنثی» بماند: نتیجه شکست یا negative-cache ثبت نشود.
+- مرحله CANCELLED را فقط با trySend بفرست (بدون exception).
+
+G2 — Timeout مرحله اسکن در UnifiedDiagnosticsRunner.kt (~خط 313، GATEWAY_SNI_SCAN)
+- اسکن 12.6 s وقت گرفت و با timeout کشته شد، یعنی totalTimeoutMs اسکن بزرگ‌تر از timeout مرحله است. این دو را هم‌تراز کن: timeout مرحله = totalTimeoutMs اسکن + 2 s، یا totalTimeoutMs اسکن را برای حالت عیب‌یابی ≤ 10 s بگذار.
+- اگر timeout شد ولی نتیجه جزئی (partialResult از آخرین progress) وجود دارد، آن را نگه دار: وضعیت مرحله WARN («اسکن ناقص») نه FAIL، و remedy ها از همان داده جزئی ساخته شود.
+- step 5 (service reachability) نباید فقط چون اسکن ناقص بود SKIP شود؛ اگر هیچ داده‌ای نیست، خودش یک تست سبک TCP/443 به چند سرویس بزند.
+
+G3 — دکمه «اعمال»
+- دکمه اعمال باید بر اساس «آیا remedy قابل‌اعمال وجود دارد» نشان داده شود، نه بر اساس موفقیت همه مراحل. حتی با WARN/FAIL در بعضی مراحل، اگر remedy هست دکمه بیاید.
+- از داده‌های همین گزارش، remedy ها این‌ها هستند (باید تولید شوند):
+  a) carrier=H2 (quic_reachable=false، quic_stun_opener=false، UDP به Cloudflare بسته): H3 غیرفعال، MASQUE روی H2، psiphon لازم نیست.
+  b) DNS سیستم آلوده (dns.google→10.10.x.x) و DoH بسته ولی DoT (853) باز و UDP DNS مستقیم به 1.1.1.1/8.8.8.8 OK: DNS هسته را روی DoT یا UDP مستقیم 1.1.1.1 بگذار (نه DoH و نه DNS سیستم).
+  c) IPv6 کار نمی‌کند: IPv6 خاموش.
+  d) MTU: یک مقدار واحد پیشنهاد بده (بند G4).
+- اگر هیچ remedy قابل‌اعمالی نیست، به‌جای دکمه غایب، یک خط فارسی «چیزی برای اعمال پیدا نشد» نشان بده تا کاربر گیج نشود.
+- اگر اسکن شکست خورد، یک دکمه «تلاش مجدد اسکن» هم بیاید.
+
+G4 — تناقض MTU در گزارش
+- دو پیام همزمان: «Recommended MTU: 1400 (current 1500)» و «TUN MTU (1500) may exceed QUIC/MASQUE overhead ceiling (recommended <= 1280)». (DiagnosticsEngine.kt ~2978 و AetherCommandBuilder.kt ~104).
+- یکی کن: وقتی VPN خاموش است MTU تونل معنی ندارد؛ در این حالت فقط MTU مسیر probe شده را بنویس و پیام TUN MTU را نشان نده. وقتی H3 غیرفعال است (carrier=H2) سقف 1280 QUIC نامربوط است؛ فقط برای H3 نشان بده.
+
+G5 — نویز گزارش
+- هشدار «مسدودسازی تبلیغات غیرفعال است (geosite دانلود نشده)» و «direct=0, block=0» را از وضعیت WARN عیب‌یابی شبکه حذف کن (مربوط به شبکه نیست). فقط در لاگ بماند.
+- کلید quic_stun_opener دو بار در خروجی هست؛ یکی را حذف کن.
+- tcp_80/8080/8443 همه دقیقاً ~1505ms هستند (نشانه timeout یکسان، نه RTT واقعی). اگر timeout هست، «timeout» بنویس نه OK.
+- در گزارش خط via=direct و VPN off را واضح بنویس («بدون VPN اندازه‌گیری شد»).
+
+COMPLETION GATE
+برای G1–G5: فایل + تابع + DONE/NOT DONE. تأیید کن که emit داخل finally دیگر وجود ندارد، و در یک تست واحد (UnifiedDiagnosticsRunnerTest) سناریوی «اسکن timeout می‌شود ولی remedy از داده جزئی ساخته می‌شود» پوشش داده شده. تست روی سیم‌کارت کار کاربر است.

@@ -120,6 +120,7 @@ data class DnsScanSummary(
     val poisonedDetail: String? = null,
     val dohReachable: Boolean = false,
     val dotReachable: Boolean = false,
+    val directUdpDnsOk: Boolean = false,
     val inTunnelDnsWorks: Boolean? = null
 )
 

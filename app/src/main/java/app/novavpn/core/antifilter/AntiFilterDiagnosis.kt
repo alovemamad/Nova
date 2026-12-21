@@ -125,14 +125,19 @@ object AntiFilterDiagnosis {
             }
         }
 
-        // Rule 5: DNS poisoned / DoH blocked -> use in-tunnel DNS, never direct system/DoH
+        // Rule 5: DNS poisoned / DoH blocked -> prefer DoT or direct UDP 1.1.1.1 (never system DNS or blocked DoH)
         if (scan.dns.poisoned || !scan.dns.dohReachable) {
+            val chosenMode = when {
+                scan.dns.dotReachable -> "DOT"
+                scan.dns.directUdpDnsOk -> "UDP_DIRECT"
+                else -> "IN_TUNNEL"
+            }
             remedies.add(
                 Remedy(
                     kind = RemedyKind.USE_IN_TUNNEL_DNS,
                     cause = if (scan.dns.poisoned) AntiFilterCause.DNS_POISONED else AntiFilterCause.DOH_BLOCKED,
-                    params = mapOf("dnsMode" to "IN_TUNNEL", "primary" to "1.1.1.1"),
-                    evidence = "poisoned=${scan.dns.poisoned}, doh=${scan.dns.dohReachable}, inTunnel=${scan.dns.inTunnelDnsWorks}",
+                    params = mapOf("dnsMode" to chosenMode, "primary" to "1.1.1.1"),
+                    evidence = "poisoned=${scan.dns.poisoned}, doh=${scan.dns.dohReachable}, dot=${scan.dns.dotReachable}, directUdp=${scan.dns.directUdpDnsOk}, inTunnel=${scan.dns.inTunnelDnsWorks}",
                     confidence = if (scan.dns.poisoned) 0.9 else 0.78
                 )
             )

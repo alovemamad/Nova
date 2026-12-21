@@ -150,6 +150,7 @@ object UnifiedDiagnosticsSummaryBuilder {
 class UnifiedDiagnosticsRunner(
     private val totalBudgetMs: Long = DEFAULT_TOTAL_BUDGET_MS,
     private val stepTimeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS,
+    private val stepTimeoutMsById: Map<UnifiedDiagStepId, Long> = emptyMap(),
     private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
     suspend fun run(
@@ -158,6 +159,7 @@ class UnifiedDiagnosticsRunner(
         previousLastRunMs: Long? = null,
         headerLines: List<String> = emptyList(),
         footerLines: List<String> = emptyList(),
+        timeoutFallbackExecutors: Map<UnifiedDiagStepId, () -> UnifiedDiagStepOutcome?> = emptyMap(),
         onProgress: (UnifiedDiagState) -> Unit
     ): UnifiedDiagState {
         val startedAt = nowMs()
@@ -178,7 +180,8 @@ class UnifiedDiagnosticsRunner(
                         appendLine()
                     }
                     appendLine("[unified_diagnostics]")
-                    appendLine("via=${if (viaTunnel) "tunnel" else "direct"}")
+                    appendLine("via=${if (viaTunnel) "tunnel" else "direct"} (${if (viaTunnel) "با VPN اندازه‌گیری شد" else "بدون VPN اندازه‌گیری شد"})")
+                    appendLine("vpn=${if (viaTunnel) "on" else "off"}")
                     appendLine("elapsed_ms=$elapsed")
                     appendLine("cancelled=$cancelled")
                     steps.forEach { s ->
@@ -230,7 +233,8 @@ class UnifiedDiagnosticsRunner(
                 return
             }
 
-            val capMs = minOf(remaining, stepTimeoutMs).coerceAtLeast(1L)
+            val stepCap = stepTimeoutMsById[id] ?: stepTimeoutMs
+            val capMs = minOf(remaining, stepCap).coerceAtLeast(1L)
             val stepStart = nowMs()
             synchronized(lock) {
                 steps[idx] = steps[idx].copy(status = UnifiedDiagStepStatus.RUNNING, detail = "در حال بررسی…")
@@ -244,11 +248,24 @@ class UnifiedDiagnosticsRunner(
                 val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
                 synchronized(lock) {
                     if (outcome == null) {
-                        steps[idx] = steps[idx].copy(
-                            status = UnifiedDiagStepStatus.WARN,
-                            detail = "زمان این مرحله تمام شد",
-                            elapsedMs = stepElapsed
-                        )
+                        val partial = runCatching { timeoutFallbackExecutors[id]?.invoke() }.getOrNull()
+                        if (partial != null) {
+                            steps[idx] = steps[idx].copy(
+                                status = UnifiedDiagStepStatus.WARN,
+                                detail = partial.detail.ifBlank { "اسکن ناقص (داده جزئی)" },
+                                elapsedMs = stepElapsed
+                            )
+                            allFindings += partial.findings
+                            if (partial.reportSection.isNotBlank()) {
+                                reportSections[id] = partial.reportSection
+                            }
+                        } else {
+                            steps[idx] = steps[idx].copy(
+                                status = UnifiedDiagStepStatus.WARN,
+                                detail = "زمان این مرحله تمام شد",
+                                elapsedMs = stepElapsed
+                            )
+                        }
                     } else {
                         steps[idx] = steps[idx].copy(
                             status = outcome.status,

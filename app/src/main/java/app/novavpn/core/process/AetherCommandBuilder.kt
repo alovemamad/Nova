@@ -207,7 +207,7 @@ object AetherCommandBuilder {
             profile
         }
         val aetherMtuOverride = extraEnvVars["AETHER_MASQUE_MTU"]?.toIntOrNull()
-        if (isH3Attempt) {
+        if (isH3Attempt && settings.vpnMode == VpnMode.VPN) {
             checkTunMtuCompatibility(mtuValue, aetherMtuOverride, usesMasqueProtocol)?.let { mtuWarn ->
                 LogRepository.w("CoreProcess", "MTU compatibility: $mtuWarn")
             }

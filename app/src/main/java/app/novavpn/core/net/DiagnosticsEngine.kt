@@ -985,11 +985,15 @@ class DiagnosticsEngine {
                             val usesMasque = profile.aetherProtocol == AetherProtocol.MASQUE ||
                                 profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
                                 profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
-                            val compatWarn = AetherCommandBuilder.checkTunMtuCompatibility(
-                                tunMtu = profile.mtu,
-                                aetherMtuOverride = null,
-                                usesMasque = usesMasque
-                            )
+                            val compatWarn = if (vpnConnected && !profile.masqueOverH2) {
+                                AetherCommandBuilder.checkTunMtuCompatibility(
+                                    tunMtu = profile.mtu,
+                                    aetherMtuOverride = null,
+                                    usesMasque = usesMasque
+                                )
+                            } else {
+                                null
+                            }
                             val targetMtu = if (compatWarn != null) minOf(recMtu, 1280) else recMtu
                             recMtuRef.set(targetMtu)
                             mtuSummaryRef.set(
@@ -1164,11 +1168,15 @@ class DiagnosticsEngine {
                 val usesMasque = profile.aetherProtocol == AetherProtocol.MASQUE ||
                     profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
                     profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
-                val compatWarn = AetherCommandBuilder.checkTunMtuCompatibility(
-                    tunMtu = profile.mtu,
-                    aetherMtuOverride = null,
-                    usesMasque = usesMasque
-                )
+                val compatWarn = if (vpnConnected && !profile.masqueOverH2) {
+                    AetherCommandBuilder.checkTunMtuCompatibility(
+                        tunMtu = profile.mtu,
+                        aetherMtuOverride = null,
+                        usesMasque = usesMasque
+                    )
+                } else {
+                    null
+                }
                 val targetMtu = if (compatWarn != null) minOf(mtu, 1280) else mtu
                 recMtu = targetMtu
                 mtuSummary = if (compatWarn != null) "$sum · $compatWarn" else sum
@@ -1826,24 +1834,19 @@ class DiagnosticsEngine {
             else -> ""
         }
 
-        val blockInactiveNote = if (blockCount == 0) {
-            when {
-                optionalAdsOnlyMissing -> if (isFa) {
-                    "\nمسدودسازی تبلیغات غیرفعال است (دیتابیس اختیاری geosite:category-ads-all دانلود نشده)"
-                } else {
-                    "\nAd-blocking INACTIVE (optional geosite:category-ads-all database not downloaded)"
-                }
-                else -> if (isFa) "\nمسدودسازی تبلیغات غیرفعال است (block=0)" else "\nAd-blocking inactive (block=0)"
-            }
-        } else ""
+        if (blockCount == 0) {
+            LogRepository.i(
+                "Diagnostics",
+                "geo_rules_info: direct=$directCount block=$blockCount optionalAdsOnlyMissing=$optionalAdsOnlyMissing"
+            )
+        }
 
         val summary = buildString {
             append(
-                if (isFa) "قوانین کامپایل‌شده: direct=$directCount، block=$blockCount"
-                else "Compiled geo rules: direct=$directCount, block=$blockCount"
+                if (isFa) "بررسی قوانین مسیر انجام شد"
+                else "Routing rule check completed"
             )
             append(chainNotice)
-            append(blockInactiveNote)
             append(zeroWarning)
             append("\n$irStatusStr")
             append("\n$foreignStatusStr")
@@ -1851,7 +1854,7 @@ class DiagnosticsEngine {
 
         val status = when {
             vpnConnected && !foreignOk -> DiagnosticCheckStatus.FAIL
-            suggestPreset || zeroTokens.isNotEmpty() || blockCount == 0 || irMs == null -> DiagnosticCheckStatus.WARNING
+            suggestPreset || nonOptionalZeroTokens.isNotEmpty() || irMs == null -> DiagnosticCheckStatus.WARNING
             else -> DiagnosticCheckStatus.OK
         }
         val explanation = when {
@@ -1860,23 +1863,13 @@ class DiagnosticsEngine {
             }
             suggestPreset -> {
                 if (isFa) {
-                    "فایل iran.dat با برچسب‌های ads و ir در دسترس است اما قوانین پروفایل هنوز از آن استفاده نمی‌کنند (مسدودسازی تبلیغات غیرفعال است)."
+                    "فایل iran.dat در دسترس است اما قوانین پروفایل هنوز از آن استفاده نمی‌کنند."
                 } else {
-                    "iran.dat tags (ads, ir, other) are imported, but profile rules aren't using them yet (ad-blocking inactive)."
-                }
-            }
-            optionalAdsOnlyMissing -> {
-                if (isFa) {
-                    "مسدودسازی تبلیغات فعال نیست زیرا دیتابیس اختیاری geosite:category-ads-all دانلود نشده است."
-                } else {
-                    "Ad-blocking is NOT active because optional geosite:category-ads-all is not downloaded yet."
+                    "iran.dat tags (ads, ir, other) are imported, but profile rules aren't using them yet."
                 }
             }
             nonOptionalZeroTokens.isNotEmpty() -> {
                 if (isFa) "برخی قوانین Geo با ۰ مدخل نادیده گرفته شدند." else "Some geo tokens matched 0 rules in .dat files."
-            }
-            blockCount == 0 -> {
-                if (isFa) "هیچ قانون block فعالی وجود ندارد؛ تبلیغات مسدود نمی‌شوند." else "No block rules compiled; ad-blocking is inactive."
             }
             irMs == null -> {
                 if (isFa) "تست مستقیم سایت ایرانی با خطا مواجه شد." else "Direct Iranian host probe did not respond."
@@ -2974,10 +2967,10 @@ class DiagnosticsEngine {
                 executeTracked(activeDiagnosticCalls, client, req) { it.isSuccessful }
             }.getOrDefault(false)
             if (ok) {
-                return candidate to if (currentMtu > candidate) {
-                    "Recommended MTU: $candidate (current $currentMtu may fragment)"
-                } else {
-                    "Current MTU $currentMtu is optimal (max probed $candidate)"
+                return candidate to when {
+                    socksPort == null -> "Path MTU probed: $candidate (VPN off — TUN MTU not applicable)"
+                    currentMtu > candidate -> "Recommended MTU: $candidate (current $currentMtu may fragment)"
+                    else -> "Current MTU $currentMtu is optimal (max probed $candidate)"
                 }
             }
         }

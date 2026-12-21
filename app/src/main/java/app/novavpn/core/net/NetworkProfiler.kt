@@ -392,10 +392,12 @@ class NetworkProfiler(
                         val start = System.nanoTime()
                         val ok = probeTcpPort(UDP_DNS_TARGETS, 443, PROBE_TIMEOUT_MS, underlyingNetwork, openSockets)
                         val ms = elapsedMsSinceNano(start)
-                        if (ok) {
+                        if (ok && ms < PROBE_TIMEOUT_MS - 20L) {
                             tcp443Ok.set(1)
                             openPortsMap[443] = ms
                             tcp443Line.set("tcp_443=OK ${ms}ms")
+                        } else if (ok) {
+                            tcp443Line.set("tcp_443=timeout")
                         } else {
                             tcp443Line.set("tcp_443=FAIL")
                         }
@@ -405,8 +407,11 @@ class NetworkProfiler(
                         async {
                             val start = System.nanoTime()
                             val ok = probeTcpPort(UDP_DNS_TARGETS, port, PROBE_TIMEOUT_MS, underlyingNetwork, openSockets)
-                            if (ok) {
-                                openPortsMap[port] = elapsedMsSinceNano(start)
+                            val ms = elapsedMsSinceNano(start)
+                            if (ok && ms < PROBE_TIMEOUT_MS - 20L) {
+                                openPortsMap[port] = ms
+                            } else if (ok) {
+                                openPortsMap[port] = -1L // sentinel for timeout
                             }
                         }
                     }
@@ -489,7 +494,7 @@ class NetworkProfiler(
         val finalDot = dotOkRef.get()
         val finalIpv6Working = ipv6OkRef.get() ?: false
         val finalH2V6 = h2V6ResultRef.get()
-        val finalOpenPorts = openPortsMap.keys.sorted()
+        val finalOpenPorts = openPortsMap.filterValues { it > 0L }.keys.sorted()
         val finalDnsTcp = dnsTcpResultRef.get()
         val finalRttMedian = rttMedianRef.get()
         val finalTcpJitter = tcpJitterRef.get()
@@ -521,7 +526,11 @@ class NetworkProfiler(
         }
         val extraTcpLines = EXTRA_TCP_PORTS.map { port ->
             val lat = openPortsMap[port]
-            if (lat != null) "tcp_${port}=OK ${lat}ms" else "tcp_${port}=FAIL"
+            when {
+                lat == null -> "tcp_${port}=FAIL"
+                lat < 0L -> "tcp_${port}=timeout"
+                else -> "tcp_${port}=OK ${lat}ms"
+            }
         }
         val dnsHijackLine = buildString {
             append("dns_poisoned=").append(finalDnsPoisoned)
@@ -1515,10 +1524,10 @@ class NetworkProfiler(
                 add("udp_score=${p.udpScore}/4")
                 add("udp_open=${p.udpOpen}")
                 add("quic_reachable=${p.quicReachable}")
-                if (p.h3StunOpenerOk != null) add("quic_stun_opener=${p.h3StunOpenerOk}")
                 if (p.probeLines.isNotEmpty()) {
                     addAll(p.probeLines)
                 } else {
+                    if (p.h3StunOpenerOk != null) add("quic_stun_opener=${p.h3StunOpenerOk}")
                     add("h2_best=${if (p.h2Port != null) "${p.h2Port} ${p.h2LatencyMs ?: 0}ms" else "FAIL"}")
                     add("dns_poisoned=${p.dnsPoisoned}")
                     add("tcp_443=${if (p.tcp443) "OK" else "FAIL"}")

@@ -205,7 +205,8 @@ fun UnifiedDiagnosticsScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("udiag_start_button")
                                 )
-                                if (state.findings.any { it.remedy != null } || state.autoFixRunning) {
+                                val hasActionable = state.findings.any { it.remedy != null || it.legacyFinding != null }
+                                if (hasActionable || state.autoFixRunning) {
                                     GlassCapsuleButton(
                                         text = if (state.autoFixRunning) {
                                             stringResource(R.string.udiag_autofix_running)
@@ -218,6 +219,24 @@ fun UnifiedDiagnosticsScreen(
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("udiag_autofix_button")
+                                    )
+                                }
+                                val scanStep = state.steps.firstOrNull {
+                                    it.id == app.novavpn.core.net.diag.UnifiedDiagStepId.GATEWAY_SNI_SCAN
+                                }
+                                val scanFailedOrIncomplete = scanStep != null && (
+                                    scanStep.status == UnifiedDiagStepStatus.FAIL ||
+                                        (scanStep.status == UnifiedDiagStepStatus.WARN &&
+                                            (scanStep.detail.contains("ناقص") || scanStep.detail.contains("زمان")))
+                                    )
+                                if (scanFailedOrIncomplete) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_retry_scan_btn),
+                                        icon = GlassIcons.Refresh,
+                                        onClick = onStart,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_retry_scan_button")
                                     )
                                 }
                                 if (state.canRevert) {
@@ -253,6 +272,16 @@ fun UnifiedDiagnosticsScreen(
                                             .testTag("udiag_copy_report_button")
                                     )
                                 }
+                            }
+                            if (state.lastRunTimestampMs != null &&
+                                state.findings.none { it.remedy != null || it.legacyFinding != null }
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.udiag_no_remedy),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textSecondary,
+                                    modifier = Modifier.testTag("udiag_no_remedy_text")
+                                )
                             }
                         }
 

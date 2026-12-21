@@ -184,4 +184,76 @@ class UnifiedDiagnosticsRunnerTest {
         val healthy = UnifiedDiagnosticsSummaryBuilder.build(steps, emptyList())
         assertEquals(UnifiedDiagStepStatus.PASS, healthy.severity)
     }
+
+    @Test
+    fun `scan timeout keeps WARN status and emits remedies from partial data`() = runTest {
+        val partialScan = app.novavpn.core.antifilter.AntiFilterScanResult(
+            scope = app.novavpn.core.antifilter.AntiFilterScopeKey("43235", "sim1", "cellular"),
+            scannedAtMs = 1_000L,
+            durationMs = 8_000L,
+            viaTunnel = false,
+            quicReachable = false,
+            h3StunOpenerOk = false,
+            dns = app.novavpn.core.antifilter.DnsScanSummary(
+                poisoned = true,
+                dohReachable = false,
+                dotReachable = true,
+                directUdpDnsOk = true
+            ),
+            ipv4Works = true,
+            ipv6Working = false,
+            probedMtu = 1400
+        )
+        val runner = UnifiedDiagnosticsRunner(
+            totalBudgetMs = 30_000L,
+            stepTimeoutMs = 200L,
+            stepTimeoutMsById = mapOf(UnifiedDiagStepId.GATEWAY_SNI_SCAN to 150L)
+        )
+        val result = runner.run(
+            stepExecutors = mapOf(
+                UnifiedDiagStepId.CONNECTION_PERMS to { UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "ok") },
+                UnifiedDiagStepId.GATEWAY_SNI_SCAN to {
+                    delay(500L) // exceeds 150ms cap
+                    UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "too late")
+                },
+                UnifiedDiagStepId.SERVICE_REACHABILITY to { UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "light ok") }
+            ),
+            viaTunnel = false,
+            timeoutFallbackExecutors = mapOf(
+                UnifiedDiagStepId.GATEWAY_SNI_SCAN to {
+                    val remedies = app.novavpn.core.antifilter.AntiFilterDiagnosis.diagnoseRemedies(
+                        scan = partialScan,
+                        ctx = app.novavpn.core.antifilter.RemedyContext(currentMtu = 1500)
+                    )
+                    UnifiedDiagStepOutcome(
+                        status = UnifiedDiagStepStatus.WARN,
+                        detail = "اسکن ناقص (داده جزئی)",
+                        findings = remedies.mapIndexed { idx, r ->
+                            UnifiedDiagFinding(
+                                id = "rem_${idx}_${r.kind.name.lowercase()}",
+                                stepId = UnifiedDiagStepId.GATEWAY_SNI_SCAN,
+                                titleFa = r.kind.name,
+                                causeFa = r.cause.name,
+                                evidence = r.evidence,
+                                measuredValue = r.params.toString(),
+                                severity = UnifiedDiagStepStatus.WARN,
+                                suggestedFixFa = "اعمال",
+                                remedy = r
+                            )
+                        }
+                    )
+                }
+            ),
+            onProgress = {}
+        )
+        val scanStep = result.steps.first { it.id == UnifiedDiagStepId.GATEWAY_SNI_SCAN }
+        assertEquals(UnifiedDiagStepStatus.WARN, scanStep.status)
+        assertTrue(scanStep.detail.contains("ناقص"))
+        assertTrue(result.findings.any { it.remedy?.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON })
+        assertTrue(result.findings.any { it.remedy?.kind == app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS && it.remedy?.params?.get("dnsMode") == "DOT" })
+        assertTrue(result.findings.any { it.remedy?.kind == app.novavpn.core.antifilter.RemedyKind.DISABLE_IPV6 })
+        assertTrue(result.findings.any { it.remedy?.kind == app.novavpn.core.antifilter.RemedyKind.SET_MTU && it.remedy?.params?.get("mtu") == "1400" })
+        assertTrue(result.technicalReport.contains("بدون VPN اندازه‌گیری شد"))
+        assertTrue(result.technicalReport.contains("vpn=off"))
+    }
 }

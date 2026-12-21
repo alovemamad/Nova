@@ -1103,6 +1103,8 @@
     <string name="udiag_suggested_fix">Suggested fix: %1$s</string>
     <string name="udiag_steps_header">Diagnostic steps</string>
     <string name="udiag_apply_btn">Apply</string>
+    <string name="udiag_no_remedy">Nothing to apply was found</string>
+    <string name="udiag_retry_scan_btn">Retry scan</string>
     <string name="udiag_details_toggle">Technical details</string>
     <string name="udiag_status_pending">Pending</string>
     <string name="udiag_status_running">Running</string>

@@ -1,0 +1,73 @@
+NOVA — NEXT PROMPT (AI Studio) — یک فایل، به ترتیب
+===================================================
+اگر وسط کار قطع شد، کاربر می‌نویسد "continue" و از آیتم بعدی ادامه بده.
+
+قوانین ثابت: UI فارسی، اصطلاح فنی انگلیسی. رشته جدید در values و values-fa. نام top-level تکراری نساز (قبل از ساخت جستجو کن). دست نزن به: .github/workflows/*، Gradle، version.properties، نسخه aether/fxcore/libbox، کد updater (GitHubUpdater.kt). فایلی در public/assets/aistudio یا ریشه ریپو اضافه نکن. بعد از هر آیتم build نگیر؛ فقط یک بررسی نهایی. Neutral/cancel هرگز failure نیست. امضای libbox را فقط از سورس v1.14.10 بگیر، نه از stub (اگر F0 مربوط به openShellSession هنوز اعمال نشده، اول همان را درست کن: امضای 6 پارامتری user, command, environ, term, rows, cols در TypedLibboxBridge.kt و libbox-stub/PlatformInterface.java).
+
+------------------------------------------------------------
+N1 — Liquid Glass در کل برنامه
+------------------------------------------------------------
+وضع: فقط تب‌بار و دکمه‌های بالا شیشه‌ای‌اند؛ کارت‌ها و بخش‌های دیگر (مثلاً کارت‌های پروفایل پایدار/خودکار، Settings، Stats، Firefox، Extensions، دیالوگ‌ها) سبک قدیمی یا نیمه‌شفاف ساده‌اند.
+کار: همه صفحه‌ها و کامپوننت‌ها از کیت موجود ui/glass (GlassKit, GlassControls, GlassChrome, GlassBackdrop, GlassTheme) استفاده کنند؛ کیت یا کامپوننت موازی جدید نساز. بررسی کن و تبدیل کن:
+- HomeScreen, ProfilesScreen (کارت‌ها، دکمه‌های اکشن)، ProfileEditorDialog, ProfileQrDialog, SettingsScreen + SettingsModals + AntiFilterSettingsCard + AutoConnectAppPicker + GeoResourcesDialog, StatsScreen + NetworkScanCard, FirefoxScreen/FirefoxAccountScreen/Fx*Section/FxComponents, ExtensionsScreen, UnifiedDiagnosticsScreen, OnboardingScreen, TourOverlay, دیالوگ‌ها/BottomSheet ها/منوها/سوییچ‌ها/دکمه‌ها/چیپ‌ها/TextField ها.
+- یک سبک یکسان: سطح شیشه‌ای با blur + refraction ملایم + highlight لبه؛ متن همیشه خوانا (کنتراست کافی در روشن و تیره).
+- کارایی/باتری: blur/lens پویا فقط در صفحه قابل‌مشاهده؛ در Power Save، دستگاه ضعیف (isLowRamDevice یا SDK<31) نسخه ساده (رنگ نیمه‌شفاف بدون blur) استفاده شود. تعداد سطوح blur هم‌زمان را محدود کن (لیست‌های بلند: فقط آیتم‌های مرئی).
+- رفتار و چیدمان فعلی را عوض نکن؛ فقط ظاهر.
+
+------------------------------------------------------------
+N2 — حذف کامل داشبورد محلی Firefox
+------------------------------------------------------------
+- حذف: FxDashboardWebViewPage.kt و FxNativeDashboard.kt و استفاده‌شان (FirefoxAccountScreen.kt ~خط 440)، دکمه/آیتم‌های «داشبورد»، مسیرهای /app/#overview و رشته‌های مرتبط (values و values-fa) و تست‌های وابسته.
+- هر ارجاع/import باقی‌مانده را پاک کن تا کامپایل بشکند. هسته fxcore (-listen/پورت) و جریان ورود به اکانت و TUN/پورت‌ها مثل Arman VPN بماند و دست نخورد.
+- هیچ متن توضیحی «برای تلگرام هست/نیست» در صفحه Firefox نباشد.
+
+------------------------------------------------------------
+N3 — رفع «اتصال به موزیلا برقرار نشد» در ورود به اکانت (با VPN روشن و خاموش)
+------------------------------------------------------------
+علت از لاگ واقعی (ایرانسل): هسته fxcore سرور DNS پیش‌فرض را DoH می‌گذارد (https://1.1.1.1/dns-query و 8.8.8.8 و 9.9.9.9) و در ایران "connection reset by peer" می‌گیرد؛ نتیجه: "resolving api.accounts.firefox.com failed" و "sign-in proxy could not connect target=accounts.firefox.com:443". حتی با VPN روشن (Aether) هم همین است چون ترافیک خود fxcore مستقیم می‌رود (اپ از VPN مستثنی است).
+fxcore همین الان این گزینه‌ها را در config.json داخل data-dir پشتیبانی می‌کند (فرمت از سورس Arman):
+  dns.servers: لیست رشته‌ها؛ "https://…" یا "tls://host" یا "IP[:port]" (UDP ساده) ؛ dns.fallback_to_system: bool
+  network.upstream_proxy_enabled (bool)، network.upstream_proxy ("host:port")، network.upstream_proxy_type ("socks5"|"http"|"")
+کار (قبل از هر شروع fxcore، همان‌جا که config نوشته می‌شود — FirefoxCore.kt/FxManager.kt):
+1) اگر VPN/Aether در حال اتصال است و SOCKS محلی Aether (127.0.0.1:<port>) موجود است: upstream_proxy_enabled=true, upstream_proxy="127.0.0.1:<port>", upstream_proxy_type="socks5" → ورود به اکانت و resolve از داخل تونل انجام می‌شود. (اگر در ساختار فعلی Nova کشف پورت SOCKS Aether سخت است، از همان منبعی که بقیه کد استفاده می‌کند بخوان.)
+2) اگر VPN خاموش است: upstream خاموش و dns.servers به‌جای DoH این ترتیب: ["1.1.1.1","8.8.8.8","tls://9.9.9.9","tls://1.1.1.1"] (UDP ساده اول، چون در گزارش‌ها udp_dns OK است ولی DoH بسته)، fallback_to_system=true. اگر NetworkProfile.dohReachable==true می‌توان https را هم آخر لیست گذاشت.
+3) بعد از هر تغییر وضعیت VPN (وصل/قطع) و قبل از ورود، config را به‌روز کن و اگر هسته در حال اجراست آن را یک بار restart کن (یا reload اگر پشتیبانی می‌کند) تا تنظیم اعمال شود. restart وسط یک ورود در حال انجام نباشد.
+4) خطا: اگر باز هم DNS شکست خورد، پیام فارسی روشن نشان بده («DNS شبکه مسدود است؛ VPN را روشن کنید یا دوباره تلاش کنید») به‌جای «اتصال به موزیلا برقرار نشد»، و علت خام (err) را در لاگ بنویس. یک تلاش خودکار دوم با حالت جایگزین (اگر VPN روشن بود upstream، وگرنه DoT) انجام شود.
+
+------------------------------------------------------------
+N4 — قوانین اتصال خودکار کار نمی‌کند
+------------------------------------------------------------
+از لاگ: (الف) همه قوانین شبکه غیرفعال‌اند (onWifi=false, onCellular=false, onAnyNetwork=false → RULE_DISABLED) و کاربر متوجه نمی‌شود؛ (ب) بعد از هر توقف، cooldown ۱۰ دقیقه‌ای حتی APP_LAUNCH و BOOT را هم می‌بندد (USER_STOPPED_COOLDOWN)؛ (ج) پیام «User intentionally stopped VPN» پشت‌سرهم و تکراری ثبت می‌شود، حتی در توقف‌های داخلی (مثلاً سوئیچ مسیر، شروع/توقف Firefox)؛ (د) App-Launch watcher مدام شروع/توقف می‌شود (فلپ).
+فایل‌ها: service/AutoConnectDecider.kt (~خط 55-120)، AutoConnectCoordinator.kt, AutoConnectNetworkReceiver.kt, AutoConnectWatcherService.kt.
+کار:
+1) cooldown فقط برای NETWORK_CHANGE/PERIODIC/MANUAL_CHECK اعمال شود. APP_LAUNCH (کاربر عمداً برنامه انتخابی را باز کرده) و BOOT هرگز با cooldown رد نشوند.
+2) userStoppedAt فقط وقتی ثبت شود که کاربر واقعاً دکمه قطع را بزند (USER_DISCONNECTED از UI). توقف‌های داخلی (تغییر مسیر، restart سرویس، Firefox mgmt، خطا) cooldown نسازند. لاگ تکراری حذف شود (یکبار).
+3) پیش‌فرض و راهنمایی: در تنظیمات اتصال خودکار، وقتی هیچ قانونی روشن نیست، یک نوار فارسی «هیچ قانونی فعال نیست» با دکمه روشن‌کردن پیشنهادی نشان بده. در همان صفحه یک خط «آخرین تصمیم» (دلیل آخرین skip به فارسی: قانون خاموش / cooldown / مجوز VPN ندارد / دسترسی Usage ندارد …) و دکمه «اجرای بررسی همین الان» (MANUAL_CHECK) نشان بده تا کاربر بداند چرا وصل نشد.
+4) مجوزها: قبل از روشن شدن هر قانون، فقط مجوز همان قانون را درخواست کن (VPN prepare، Usage access برای App-Launch، اعلان). بدون مجوز، سوییچ روشن نشود و دلیل با دکمه «اعطا» نشان داده شود. location دوباره نخواه.
+5) watcher: فقط وقتی قانون App-Launch روشن است و Usage access هست بالا بیاید؛ شروع/توقف بی‌دلیل (فلپ) حذف شود (debounce). مصرف باتری را رعایت کن (poll فقط وقتی screen on).
+6) تست واحد: AutoConnectDeciderTest — APP_LAUNCH در زمان cooldown باید اجرا شود؛ NETWORK_CHANGE در cooldown باید رد شود؛ توقف داخلی cooldown نسازد.
+
+------------------------------------------------------------
+N5 — عیب‌یابی لول‌آپ + جایگزینی «تست اضافه» با «تأیید و ذخیره پروفایل شبکه»
+------------------------------------------------------------
+وضع: عیب‌یابی خودکار (UnifiedDiagnosticsRunner) خوب کار می‌کند؛ بخش «تست» دستی اضافی و کم‌کاربرد است.
+کار:
+1) (اگر هنوز اعمال نشده) تست سرعت از جریان عیب‌یابی حذف شود (SPEED_TEST/speedLabel در Runner، Screen، ViewModel، گزارش، تست). موتور SpeedTest و تست سرعت مستقل بماند.
+2) بخش «تست» اضافی (دکمه/کارت تست‌های دستی داخل عیب‌یابی و StatsScreen/NetworkScanCard در صورت تکراری بودن) را حذف کن و جایش بخش جدید «تأیید پروفایل این شبکه» بگذار:
+   - ورودی: اپراتور/شبکه فعلی (OperatorDetector + NetworkProfiler scope مثل mobile|irancell|cellular).
+   - کاندیدها: ترکیب‌های واقعی (زنجیره مسیر × پروتکل/ترنسپورت × تنظیمات اختصاصی)، مثلاً AETHER/H2، AETHER/WIREGUARD، AETHER_PSIPHON، AETHER MASQUE H3 (فقط اگر QUIC باز است)، FIREFOX، AETHER_FIREFOX و تنظیمات مثل SNI/gateway یافته در اسکن، DNS mode، IPv6 on/off، MTU. فهرست از OperatorConfigCatalog و remedy های X1 ساخته شود؛ کاندیدهایی که پروفایل شبکه از قبل می‌گوید غیرممکن‌اند (مثلاً H3 وقتی quic_reachable=false) رد شوند.
+   - اجرا: هر کاندید به‌صورت واقعی (اتصال کوتاه یا probe از طریق همان هسته) تست شود، با زمان اتصال (ms)، موفقیت پایدار (حداقل یک دریافت واقعی HTTPS از چند هدف)، و ترتیب از سریع به کند؛ حداکثر 2 کاندید هم‌زمان، timeout هر کاندید ≤ 15 s، قابل لغو (لغو = خنثی)، و ملاحظه باتری/داده (حجم دانلود کوچک؛ سرعت‌سنج سنگین نه).
+   - خروجی: رتبه‌بندی + دکمه «ذخیره به‌عنوان پروفایل این اپراتور». ذخیره در ProfileStore/DataStore موجود با کلید اپراتور+نوع شبکه (cellular/wifi) + TTL (مثلاً 14 روز) و زمان اعتبارسنجی. فیلدها: best chain, protocol/transport, تنظیمات اختصاصی، امتیاز، زمان.
+   - استفاده: در SmartAuto/ترتیب تلاش، پروفایل ذخیره‌شده برای همان اپراتور اولویت اول بگیرد (قبل از نتیجه پریست). اگر در اتصال واقعی شکست خورد، یک بار fallback به ترتیب عادی و علامت «نیاز به تأیید مجدد». انتخاب دستی کاربر همیشه اولویت دارد.
+   - نمایش: کارت «پروفایل مناسب برای {همراه اول | ایرانسل | رایتل | …}» با تاریخ آخرین تأیید، دکمه «تأیید دوباره» و «حذف». اگر اپراتور تشخیص داده نشد، بخش را «نامشخص» بگذار و ذخیره با کلید شبکه (SSID بدون ذخیره رمز) انجام شود، نه حدس.
+   - این یک سیستم learning سبک است: داده فقط محلی؛ چیزی به سرور فرستاده نشود.
+3) لول‌آپ گزارش و مراحل (کوچک و امن):
+   - نتیجه پروفایل (مرحله 3) و اسکن (مرحله 4) را ادغام کن: اگر اسکن دروازه سالم یافت ولی probe پروفایل h2_best=FAIL یا tcp_throttle داد، «احتمال throttle لحظه‌ای» ثبت شود و اسکن اولویت داشته باشد.
+   - کلیدهای x1 (quic، mtu، dns) را از پروفایل پر کن تا «null/unknown» در گزارش نباشد.
+   - DNS remedy ها: DoT، UDP مستقیم 1.1.1.1، TCP/53 را جدا بسنج و بهترین را پیشنهاد بده؛ اگر dot_reachable بین دو اجرا فرق کرد، «ناپایدار» بنویس.
+   - در پایان گزارش یک جمع‌بندی فارسی 3 خطی: مشکل اصلی شبکه، بهترین مسیر پیشنهادی، و دکمه «اعمال» + «تأیید پروفایل».
+
+------------------------------------------------------------
+COMPLETION GATE (آخر کار، یک بار)
+------------------------------------------------------------
+برای N1–N5 هر آیتم: فایل + تابع/کلاس + DONE/PARTIAL/NOT DONE (بدون evidence = NOT DONE). تأیید کن: (۱) هیچ ارجاع به Dashboard/FxNativeDashboard/FxDashboardWebViewPage و SPEED_TEST در عیب‌یابی نمانده، (۲) نام top-level تکراری نیست، (۳) workflow/Gradle/version.properties/updater دست‌نخورده، (۴) رشته‌ها در values و values-fa، (۵) تست‌های واحد جدید (AutoConnectDeciderTest و تست ذخیره/اولویت پروفایل) هستند. تست روی سیم‌کارت کار کاربر است.

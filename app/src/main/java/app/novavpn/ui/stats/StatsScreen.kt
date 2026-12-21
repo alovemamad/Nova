@@ -419,17 +419,11 @@ fun StatsScreen(
                                         }
                                     } else {
                                         GlassCapsuleButton(
-                                            text = stringResource(R.string.stats_run_test),
-                                            icon = GlassIcons.Play,
+                                            text = stringResource(R.string.udiag_title),
+                                            icon = GlassIcons.Bolt,
                                             prominent = true,
                                             onClick = onOpenUnifiedDiagnostics,
                                             modifier = Modifier.testTag("run_diagnostics_button")
-                                        )
-                                        GlassCapsuleButton(
-                                            text = stringResource(R.string.udiag_title),
-                                            icon = GlassIcons.Bolt,
-                                            onClick = onOpenUnifiedDiagnostics,
-                                            modifier = Modifier.testTag("run_auto_network_profile_button")
                                         )
                                         if (diagnosticReport.hasFailedChecks && diagnosticReport.checks.isNotEmpty()) {
                                             GlassCapsuleButton(

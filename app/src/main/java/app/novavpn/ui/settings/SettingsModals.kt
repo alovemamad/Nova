@@ -1,11 +1,16 @@
 package app.novavpn.ui.settings
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
+import android.os.Build
 import android.provider.Settings
 import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -297,8 +302,29 @@ fun AutoConnectDialog(
     var showSystemApps by remember { mutableStateOf(false) }
     var showSelectAppsHint by remember { mutableStateOf(false) }
     var hasUsageAccess by remember { mutableStateOf(AutoConnectCoordinator.hasUsageAccess(context)) }
+    var hasVpnPerm by remember { mutableStateOf(AutoConnectCoordinator.hasVpnPermission(context)) }
+    var hasNotifPerm by remember { mutableStateOf(AutoConnectCoordinator.hasNotificationPermission(context)) }
+    var showVpnPermHint by remember { mutableStateOf(false) }
+    var pendingRuleAfterVpn by remember { mutableStateOf<(() -> Unit)?>(null) }
     var manualDecision by remember { mutableStateOf<AutoConnectDecision?>(null) }
     var testingRule by remember { mutableStateOf(false) }
+
+    val vpnPrepareLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        hasVpnPerm = AutoConnectCoordinator.hasVpnPermission(context)
+        if (hasVpnPerm) {
+            showVpnPermHint = false
+            pendingRuleAfterVpn?.invoke()
+        }
+        pendingRuleAfterVpn = null
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted || AutoConnectCoordinator.hasNotificationPermission(context)
+    }
 
     LaunchedEffect(Unit) {
         onLoadApps()
@@ -308,10 +334,31 @@ fun AutoConnectDialog(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME || event == Lifecycle.Event.ON_START) {
                 hasUsageAccess = AutoConnectCoordinator.hasUsageAccess(context)
+                hasVpnPerm = AutoConnectCoordinator.hasVpnPermission(context)
+                hasNotifPerm = AutoConnectCoordinator.hasNotificationPermission(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val requestVpnOrRun: (() -> Unit) -> Unit = { action ->
+        if (AutoConnectCoordinator.hasVpnPermission(context)) {
+            hasVpnPerm = true
+            showVpnPermHint = false
+            action()
+        } else {
+            val prep = runCatching { VpnService.prepare(context) }.getOrNull()
+            if (prep != null) {
+                pendingRuleAfterVpn = action
+                showVpnPermHint = true
+                vpnPrepareLauncher.launch(prep)
+            } else {
+                hasVpnPerm = true
+                showVpnPermHint = false
+                action()
+            }
+        }
     }
 
     val draftSettings = remember(
@@ -334,13 +381,31 @@ fun AutoConnectDialog(
         )
     }
 
+    val hasAnyEnabledRule = AutoConnectDecider.hasAnyEnabledRule(draftSettings)
+
+    val handleToggleVpnRule: (Boolean, (Boolean) -> Unit) -> Unit = { target, setter ->
+        if (!target) {
+            setter(false)
+        } else {
+            requestVpnOrRun { setter(true) }
+        }
+    }
+
     val handleToggleAppLaunch: (Boolean) -> Unit = { target ->
-        if (target && selectedPackages.isEmpty()) {
+        if (!target) {
+            showSelectAppsHint = false
+            onAppLaunch = false
+        } else if (selectedPackages.isEmpty()) {
             showSelectAppsHint = true
             onAppLaunch = false
-        } else {
+        } else if (!AutoConnectCoordinator.hasUsageAccess(context)) {
+            hasUsageAccess = false
             showSelectAppsHint = false
-            onAppLaunch = target
+            onAppLaunch = false
+        } else {
+            hasUsageAccess = true
+            showSelectAppsHint = false
+            requestVpnOrRun { onAppLaunch = true }
         }
     }
 
@@ -389,6 +454,66 @@ fun AutoConnectDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (!hasAnyEnabledRule) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(look.warning.copy(alpha = 0.14f))
+                        .border(0.8.dp, look.warning.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                        .testTag("auto_connect_no_rules_banner"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_connect_no_rules_banner),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textPrimary
+                    )
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.auto_connect_enable_recommended),
+                        icon = GlassIcons.Shield,
+                        tint = look.accent,
+                        onClick = { requestVpnOrRun { onAnyNetwork = true } },
+                        modifier = Modifier.testTag("auto_connect_enable_recommended_btn")
+                    )
+                }
+            }
+
+            if (showVpnPermHint && !hasVpnPerm) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(look.warning.copy(alpha = 0.14f))
+                        .border(0.8.dp, look.warning.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                        .testTag("auto_connect_vpn_perm_banner"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_connect_vpn_perm_required),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.auto_connect_grant_btn),
+                        tint = look.warning,
+                        onClick = {
+                            val prep = runCatching { VpnService.prepare(context) }.getOrNull()
+                            if (prep != null) vpnPrepareLauncher.launch(prep)
+                            else {
+                                hasVpnPerm = true
+                                showVpnPermHint = false
+                            }
+                        },
+                        modifier = Modifier.testTag("auto_connect_grant_vpn_btn")
+                    )
+                }
+            }
+
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -399,7 +524,7 @@ fun AutoConnectDialog(
                                 shape = RoundedCornerShape(12.dp),
                                 scaleOnFocus = 1.02f,
                                 focusRequester = firstFocus
-                            ) { startOnBoot = !startOnBoot }
+                            ) { handleToggleVpnRule(!startOnBoot) { startOnBoot = it } }
                         } else {
                             Modifier
                         }
@@ -409,7 +534,7 @@ fun AutoConnectDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(tr("Start on device boot", "اجرا هنگام روشن شدن دستگاه"), color = look.textPrimary)
-                GlassSwitch(checked = startOnBoot, onCheckedChange = if (isTv) null else { { startOnBoot = it } })
+                GlassSwitch(checked = startOnBoot, onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> startOnBoot = v } } })
             }
             Row(
                 Modifier
@@ -417,7 +542,7 @@ fun AutoConnectDialog(
                     .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (isTv) {
-                            Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) { onCellular = !onCellular }
+                            Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) { handleToggleVpnRule(!onCellular) { onCellular = it } }
                         } else {
                             Modifier
                         }
@@ -433,7 +558,7 @@ fun AutoConnectDialog(
                 )
                 GlassSwitch(
                     checked = onCellular,
-                    onCheckedChange = if (isTv) null else { { onCellular = it } },
+                    onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> onCellular = v } } },
                     modifier = Modifier.testTag("auto_connect_cellular_switch")
                 )
             }
@@ -443,7 +568,7 @@ fun AutoConnectDialog(
                     .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (isTv) {
-                            Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) { onWifi = !onWifi }
+                            Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) { handleToggleVpnRule(!onWifi) { onWifi = it } }
                         } else {
                             Modifier
                         }
@@ -459,7 +584,7 @@ fun AutoConnectDialog(
                 )
                 GlassSwitch(
                     checked = onWifi,
-                    onCheckedChange = if (isTv) null else { { onWifi = it } },
+                    onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> onWifi = v } } },
                     modifier = Modifier.testTag("auto_connect_wifi_switch")
                 )
             }
@@ -469,7 +594,7 @@ fun AutoConnectDialog(
                     .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (isTv) {
-                            Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) { onAnyNetwork = !onAnyNetwork }
+                            Modifier.tvFocusable(RoundedCornerShape(12.dp), 1.02f) { handleToggleVpnRule(!onAnyNetwork) { onAnyNetwork = it } }
                         } else {
                             Modifier
                         }
@@ -485,7 +610,7 @@ fun AutoConnectDialog(
                 )
                 GlassSwitch(
                     checked = onAnyNetwork,
-                    onCheckedChange = if (isTv) null else { { onAnyNetwork = it } },
+                    onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> onAnyNetwork = v } } },
                     modifier = Modifier.testTag("auto_connect_any_network_switch")
                 )
             }
@@ -527,7 +652,7 @@ fun AutoConnectDialog(
                 )
             }
 
-            if (onAppLaunch && !hasUsageAccess) {
+            if (!hasUsageAccess && (onAppLaunch || selectedPackages.isNotEmpty())) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -544,11 +669,35 @@ fun AutoConnectDialog(
                         modifier = Modifier.testTag("auto_connect_usage_access_card")
                     )
                     GlassCapsuleButton(
-                        text = stringResource(R.string.auto_connect_usage_access_open),
+                        text = stringResource(R.string.auto_connect_grant_btn),
                         icon = GlassIcons.Gear,
                         tint = look.warning,
                         onClick = { AutoConnectCoordinator.openUsageAccessSettings(context) },
                         modifier = Modifier.testTag("auto_connect_usage_access_btn")
+                    )
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm && hasAnyEnabledRule) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(look.fill2)
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_connect_notif_perm_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textSecondary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.auto_connect_grant_btn),
+                        onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                        modifier = Modifier.testTag("auto_connect_grant_notif_btn")
                     )
                 }
             }
@@ -792,7 +941,7 @@ fun AutoConnectDialog(
                         },
                         modifier = Modifier.testTag("auto_connect_test_rule_button")
                     ) {
-                        Text(stringResource(R.string.auto_connect_test_rule))
+                        Text(stringResource(R.string.auto_connect_run_now))
                     }
                 }
             }

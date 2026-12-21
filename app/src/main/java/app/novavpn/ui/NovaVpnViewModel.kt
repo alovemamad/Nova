@@ -260,6 +260,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     val unifiedDiagState: StateFlow<app.novavpn.core.net.diag.UnifiedDiagState> = _unifiedDiagState.asStateFlow()
     private var unifiedDiagJob: Job? = null
     private var unifiedAutoFixJob: Job? = null
+    private var verifyNetProfileJob: Job? = null
     private var latestUnifiedRemedies: List<app.novavpn.core.antifilter.Remedy> = emptyList()
 
     private val _domainTestResult = MutableStateFlow<DomainTestResult?>(null)
@@ -1737,6 +1738,17 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             val sni = MasqueFallbackLadder.normalizeSniToken(prof.masqueSni)
             val scanRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.core.antifilter.AntiFilterScanResult?>(null)
             val partialScanRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.core.antifilter.AntiFilterScanResult?>(null)
+            val netProfRef = java.util.concurrent.atomic.AtomicReference<NetworkProfile?>(networkProfile.value)
+            val operatorIdNow = withContext(Dispatchers.IO) {
+                OperatorDetector.detect(appCtx, currentSettings.manualOperatorOverride).operatorId
+            }
+            val transportNow = NetworkProfiler.readActiveTransportLabel(appCtx)
+            val verifiedScopeNow = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildScopeKey(
+                operatorId = operatorIdNow,
+                transportType = transportNow
+            )
+            val savedVerifiedNow = app.novavpn.core.net.diag.VerifiedNetworkProfileStore.loadValid(appCtx, verifiedScopeNow)
+            val operatorLabelFaNow = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.operatorLabelFa(operatorIdNow)
             val diagScanTimeoutMs = 10_000L
 
             fun synthesizeScanFromProfile(): app.novavpn.core.antifilter.AntiFilterScanResult? {
@@ -1954,6 +1966,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         masqueSni = sni,
                         includeExtendedDiagnostics = true
                     )
+                    netProfRef.set(netProf)
                     val h3Blocked = LearnedComboPolicy.isH3Blocked(
                         currentSettings.learnedMasqueCombos,
                         opKey,
@@ -2112,12 +2125,32 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             add("[recent_connects_5]")
                             recent.forEach(::add)
                         }
+                        val finalScan = scanRef.get() ?: ServiceLocator.antiFilterStore.latestScan()
+                        val finalNetProf = netProfRef.get() ?: networkProfile.value
+                        val prevDot = app.novavpn.core.net.diag.VerifiedNetworkProfileStore.readPreviousDotReachable(appCtx, verifiedScopeNow)
+                        val dnsEval = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.evaluateDnsRemedies(finalNetProf, prevDot)
+                        val momentaryThrottle = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.detectMomentaryThrottle(finalNetProf, finalScan)
+                        val bestRouteGuess = when {
+                            savedVerifiedNow != null -> savedVerifiedNow.routeSummaryLabel()
+                            finalScan?.quicReachable == true || finalNetProf?.quicReachable == true -> "AETHER/H3 (${finalScan?.bestSni?.sni ?: sni})"
+                            else -> "AETHER/H2 (${finalScan?.bestSni?.sni ?: sni})"
+                        }
+                        val summaryLines = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildThreeLineSummaryFa(
+                            mainProblemFa = if (momentaryThrottle) "احتمال throttle لحظه‌ای روی TCP/H2" else (dnsEval.bestRemedyFa),
+                            bestRouteFa = bestRouteGuess,
+                            momentaryThrottle = momentaryThrottle
+                        )
                         val compact = app.novavpn.core.net.diag.CompactReportFormatter.formatAppendix(
                             lastSessionRoute = status.activeRoute.name,
                             lastSessionCarrier = status.activeProtocol.name,
                             speed = null,
-                            scanResult = scanRef.get() ?: ServiceLocator.antiFilterStore.latestScan(),
-                            timestampMs = System.currentTimeMillis()
+                            scanResult = finalScan,
+                            timestampMs = System.currentTimeMillis(),
+                            networkProfile = finalNetProf,
+                            dotUnstable = dnsEval.dotUnstable,
+                            bestDnsRemedy = dnsEval.bestRemedyFa,
+                            momentaryThrottle = momentaryThrottle,
+                            summaryLinesFa = summaryLines
                         )
                         if (compact.isNotBlank()) add(compact)
                     },
@@ -2132,11 +2165,48 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             autoFixMessage = prevUi.autoFixMessage,
                             autoFixRunning = prevUi.autoFixRunning,
                             canRevert = prevUi.canRevert,
-                            canSaveForNetwork = prevUi.canSaveForNetwork
+                            canSaveForNetwork = prevUi.canSaveForNetwork,
+                            verifiedProfile = savedVerifiedNow ?: prevUi.verifiedProfile,
+                            verifiedScopeKey = verifiedScopeNow,
+                            verifiedOperatorLabelFa = operatorLabelFaNow,
+                            verifyRunning = prevUi.verifyRunning,
+                            verifyProgressText = prevUi.verifyProgressText,
+                            verifyCandidates = prevUi.verifyCandidates,
+                            verifyRecommended = prevUi.verifyRecommended,
+                            verifyMessage = prevUi.verifyMessage,
+                            threeLineSummaryFa = prevUi.threeLineSummaryFa,
+                            momentaryThrottleDetected = prevUi.momentaryThrottleDetected
                         )
                     }
                 )
                 if (!finalState.cancelled) {
+                    val finalScan = scanRef.get() ?: ServiceLocator.antiFilterStore.latestScan()
+                    val finalNetProf = netProfRef.get() ?: networkProfile.value
+                    val prevDot = app.novavpn.core.net.diag.VerifiedNetworkProfileStore.readPreviousDotReachable(appCtx, verifiedScopeNow)
+                    val dnsEval = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.evaluateDnsRemedies(finalNetProf, prevDot)
+                    if (finalNetProf != null) {
+                        app.novavpn.core.net.diag.VerifiedNetworkProfileStore.savePreviousDotReachable(
+                            appCtx, verifiedScopeNow, finalNetProf.dotReachable
+                        )
+                    }
+                    val momentaryThrottle = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.detectMomentaryThrottle(finalNetProf, finalScan)
+                    val bestRouteFa = when {
+                        savedVerifiedNow != null -> savedVerifiedNow.routeSummaryLabel()
+                        finalScan?.quicReachable == true || finalNetProf?.quicReachable == true -> "AETHER/H3 (${finalScan?.bestSni?.sni ?: sni})"
+                        else -> "AETHER/H2 (${finalScan?.bestSni?.sni ?: sni})"
+                    }
+                    val summaryLines = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildThreeLineSummaryFa(
+                        mainProblemFa = finalState.summary?.mainProblemFa ?: dnsEval.bestRemedyFa,
+                        bestRouteFa = bestRouteFa,
+                        momentaryThrottle = momentaryThrottle
+                    )
+                    _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                        verifiedProfile = savedVerifiedNow,
+                        verifiedScopeKey = verifiedScopeNow,
+                        verifiedOperatorLabelFa = operatorLabelFaNow,
+                        threeLineSummaryFa = summaryLines,
+                        momentaryThrottleDetected = momentaryThrottle
+                    )
                     val ts = finalState.lastRunTimestampMs ?: System.currentTimeMillis()
                     app.novavpn.core.net.diag.UnifiedDiagnosticsStore.recordRun(
                         context = appCtx,
@@ -2380,6 +2450,183 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 autoFixMessage = "تنظیمات پیشنهادی برای این شبکه ذخیره شد."
             )
         }
+    }
+
+    fun runVerifyNetworkProfile() {
+        verifyNetProfileJob?.cancel()
+        verifyNetProfileJob = viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val prof = activeProfile.value ?: settingsRepo.getActiveProfile()
+            val operatorId = withContext(Dispatchers.IO) {
+                OperatorDetector.detect(appCtx, currentSettings.manualOperatorOverride).operatorId
+            }
+            val transport = NetworkProfiler.readActiveTransportLabel(appCtx)
+            val scopeKey = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildScopeKey(
+                operatorId = operatorId,
+                transportType = transport
+            )
+            val opLabel = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.operatorLabelFa(operatorId)
+            val existing = app.novavpn.core.net.diag.VerifiedNetworkProfileStore.loadValid(appCtx, scopeKey)
+            val scan = ServiceLocator.antiFilterStore.latestScan()
+            val netProf = networkProfile.value
+            val candidates = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildCandidates(
+                operatorId = operatorId,
+                networkProfile = netProf,
+                scanResult = scan,
+                baseProfile = prof
+            )
+
+            _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                verifiedProfile = existing,
+                verifiedScopeKey = scopeKey,
+                verifiedOperatorLabelFa = opLabel,
+                verifyRunning = true,
+                verifyProgressText = "در حال بررسی ${candidates.size} ترکیب…",
+                verifyCandidates = emptyList(),
+                verifyRecommended = null,
+                verifyMessage = null
+            )
+
+            try {
+                val results = withContext(Dispatchers.IO) {
+                    app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.verifyCandidates(
+                        candidates = candidates,
+                        maxConcurrent = 2,
+                        perCandidateTimeoutMs = 15_000L,
+                        probeFn = { cand -> probeCandidateLightweight(cand) },
+                        onProgress = { completed, total, latest ->
+                            _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                                verifyProgressText = "بررسی ($completed/$total): ${latest.candidate.labelFa}"
+                            )
+                        }
+                    )
+                }
+                val best = results.firstOrNull { it.ok }
+                _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                    verifyRunning = false,
+                    verifyProgressText = "",
+                    verifyCandidates = results,
+                    verifyRecommended = best,
+                    verifyMessage = if (best != null) {
+                        "بهترین ترکیب: ${best.candidate.labelFa} (${best.connectMs}ms)"
+                    } else {
+                        "ترکیب فعالی روی این شبکه پاسخ نداد؛ می‌توانید دوباره تلاش کنید."
+                    }
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                    verifyRunning = false,
+                    verifyProgressText = "",
+                    verifyMessage = "بررسی متوقف شد."
+                )
+            }
+        }
+    }
+
+    fun cancelVerifyNetworkProfile() {
+        verifyNetProfileJob?.cancel()
+        verifyNetProfileJob = null
+        _unifiedDiagState.value = _unifiedDiagState.value.copy(
+            verifyRunning = false,
+            verifyProgressText = "",
+            verifyMessage = "بررسی متوقف شد."
+        )
+    }
+
+    fun saveVerifiedNetworkProfile() {
+        viewModelScope.launch {
+            val st = _unifiedDiagState.value
+            val best = st.verifyRecommended ?: return@launch
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val operatorId = withContext(Dispatchers.IO) {
+                OperatorDetector.detect(appCtx, currentSettings.manualOperatorOverride).operatorId
+            }
+            val transport = NetworkProfiler.readActiveTransportLabel(appCtx)
+            val scopeKey = st.verifiedScopeKey.ifBlank {
+                app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildScopeKey(operatorId, transport)
+            }
+            val saved = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.toVerifiedProfile(
+                scopeKey = scopeKey,
+                operatorId = operatorId,
+                transportType = transport,
+                outcome = best
+            )
+            withContext(Dispatchers.IO) {
+                app.novavpn.core.net.diag.VerifiedNetworkProfileStore.save(appCtx, saved)
+            }
+            _unifiedDiagState.value = st.copy(
+                verifiedProfile = saved,
+                verifiedScopeKey = scopeKey,
+                verifyMessage = "پروفایل تأییدشده برای «${saved.operatorDisplayNameFa}» به‌صورت محلی ذخیره شد."
+            )
+            postMessage("پروفایل شبکه ذخیره شد")
+        }
+    }
+
+    fun deleteVerifiedNetworkProfile() {
+        viewModelScope.launch {
+            val scopeKey = _unifiedDiagState.value.verifiedScopeKey
+            if (scopeKey.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    app.novavpn.core.net.diag.VerifiedNetworkProfileStore.delete(appCtx, scopeKey)
+                }
+            }
+            _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                verifiedProfile = null,
+                verifyMessage = "پروفایل ذخیره‌شده این شبکه حذف شد."
+            )
+        }
+    }
+
+    private fun probeCandidateLightweight(
+        candidate: app.novavpn.core.net.diag.VerifiedProfileCandidate
+    ): app.novavpn.core.net.diag.VerifiedCandidateOutcome {
+        val t0 = System.currentTimeMillis()
+        val targets = if (candidate.chain == RouteChain.FIREFOX || candidate.chain == RouteChain.AETHER_FIREFOX) {
+            listOf("api.accounts.firefox.com", "www.mozilla.org")
+        } else {
+            val gw = candidate.endpoint.substringBefore(":").takeIf { it.isNotBlank() }
+            listOfNotNull(gw, "cp.cloudflare.com", "one.one.one.one").distinct().take(2)
+        }
+        var okCount = 0
+        var lastErr: String? = null
+        for (host in targets) {
+            val port = candidate.endpoint.substringAfter(":", "").toIntOrNull()
+                ?.takeIf { host == candidate.endpoint.substringBefore(":") } ?: 443
+            val ok = try {
+                java.net.Socket().use { sock ->
+                    sock.connect(java.net.InetSocketAddress(host, port), 3_500)
+                    sock.soTimeout = 3_500
+                    val sniHost = candidate.sni.takeIf { it.isNotBlank() && candidate.protocol != AetherProtocol.WIREGUARD } ?: host
+                    val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+                    (sslFactory.createSocket(sock, sniHost, port, true) as javax.net.ssl.SSLSocket).use { ssl ->
+                        ssl.startHandshake()
+                    }
+                }
+                true
+            } catch (t: Throwable) {
+                lastErr = t.javaClass.simpleName
+                false
+            }
+            if (ok) okCount += 1
+        }
+        val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        val ok = okCount >= 1
+        val score = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.scoreOutcome(
+            ok = ok,
+            connectMs = elapsed,
+            httpsOkCount = okCount,
+            httpsTargetCount = targets.size
+        )
+        return app.novavpn.core.net.diag.VerifiedCandidateOutcome(
+            candidate = candidate,
+            ok = ok,
+            connectMs = elapsed,
+            httpsOkCount = okCount,
+            httpsTargetCount = targets.size,
+            score = score,
+            error = if (ok) null else (lastErr ?: "unreachable")
+        )
     }
 
     private fun applyAttemptStateToProfile(

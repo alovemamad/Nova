@@ -1,6 +1,7 @@
 package app.novavpn.core.net.diag
 
 import app.novavpn.core.antifilter.AntiFilterScanResult
+import app.novavpn.core.net.NetworkProfile
 import app.novavpn.domain.model.SpeedTestResult
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -19,7 +20,12 @@ object CompactReportFormatter {
         packetLoss: PacketLossSummary? = null,
         dnsAnalysis: DnsAnalysisReport? = null,
         cfTrace: CloudflareTraceHealth? = null,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        networkProfile: NetworkProfile? = null,
+        dotUnstable: Boolean = false,
+        bestDnsRemedy: String? = null,
+        momentaryThrottle: Boolean = false,
+        summaryLinesFa: List<String> = emptyList()
     ): String {
         val isoTime = runCatching {
             DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(timestampMs))
@@ -38,23 +44,41 @@ object CompactReportFormatter {
                 add("ping_ms=${speed.baselineLatencyMs ?: -1}")
             }
 
-            if (scanResult != null) {
+            if (scanResult != null || networkProfile != null) {
+                val resolvedQuic = scanResult?.quicReachable ?: networkProfile?.quicReachable
+                val resolvedMtu = scanResult?.probedMtu ?: networkProfile?.probedMtu
+                val resolvedPoisoned = scanResult?.dns?.poisoned ?: networkProfile?.dnsPoisoned ?: false
+                val resolvedDoh = scanResult?.dns?.dohReachable ?: networkProfile?.dohReachable ?: false
+                val resolvedDot = scanResult?.dns?.dotReachable ?: networkProfile?.dotReachable ?: false
+                val resolvedTcp443Blocked = scanResult?.tcp443CfBlocked
+                    ?: (networkProfile?.let { !it.tcp443 } ?: false)
+
                 add("")
                 add("[x1_antifilter_scan]")
-                add("scope=${scanResult.scope.storageKey()}")
-                add("via=${if (scanResult.viaTunnel) "tunnel" else "direct"}")
-                add("duration_ms=${scanResult.durationMs}")
-                add("best_gw=${scanResult.bestGateway?.endpoint ?: "none"}")
-                add("best_sni=${scanResult.bestSni?.let { "${it.sni}@${it.uploadKbps.toInt()}kbps" } ?: "none"}")
-                add("quic=${scanResult.quicReachable}")
-                add("dns_poisoned=${scanResult.dns.poisoned}")
-                add("doh=${scanResult.dns.dohReachable}")
-                add("mtu=${scanResult.probedMtu ?: "unknown"}")
-                add("tcp443_cf_blocked=${scanResult.tcp443CfBlocked}")
-                val reachLines = ServiceReachabilityReport.formatCompactLines(scanResult)
-                if (reachLines.isNotEmpty()) {
-                    add("")
-                    addAll(reachLines)
+                add("scope=${scanResult?.scope?.storageKey() ?: networkProfile?.operatorKey ?: "unknown"}")
+                add("via=${if (scanResult?.viaTunnel == true) "tunnel" else "direct"}")
+                add("duration_ms=${scanResult?.durationMs ?: 0L}")
+                add("best_gw=${scanResult?.bestGateway?.endpoint ?: "none"}")
+                add("best_sni=${scanResult?.bestSni?.let { "${it.sni}@${it.uploadKbps.toInt()}kbps" } ?: "none"}")
+                add("quic=${resolvedQuic ?: false}")
+                add("dns_poisoned=$resolvedPoisoned")
+                add("doh=$resolvedDoh")
+                add("dot=${if (dotUnstable) "ناپایدار" else resolvedDot.toString()}")
+                add("dns=${if (resolvedPoisoned) "poisoned" else if (resolvedDoh) "doh_ok" else if (resolvedDot && !dotUnstable) "dot_ok" else if (networkProfile?.udpScore ?: 0 >= 1) "udp_ok" else "restricted"}")
+                add("mtu=${resolvedMtu ?: 1420}")
+                add("tcp443_cf_blocked=$resolvedTcp443Blocked")
+                if (momentaryThrottle) {
+                    add("throttle_hint=احتمال throttle لحظه‌ای")
+                }
+                if (!bestDnsRemedy.isNullOrBlank()) {
+                    add("dns_best_remedy=$bestDnsRemedy")
+                }
+                if (scanResult != null) {
+                    val reachLines = ServiceReachabilityReport.formatCompactLines(scanResult)
+                    if (reachLines.isNotEmpty()) {
+                        add("")
+                        addAll(reachLines)
+                    }
                 }
             }
 
@@ -85,6 +109,12 @@ object CompactReportFormatter {
                 add("")
                 add("[fx_rejected_ports]")
                 add(fxRejected)
+            }
+
+            if (summaryLinesFa.isNotEmpty()) {
+                add("")
+                add("[summary_fa]")
+                addAll(summaryLinesFa)
             }
         }
         return lines.joinToString("\n")

@@ -62,6 +62,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -276,7 +277,11 @@ fun Modifier.liquidGlass(
 
     if (renderLiveBlur && backdrop != null) {
         val tiltEnabled = look.prefs.motionHighlights
-        val blurRadius = if (look.prefs.material == app.novavpn.domain.model.GlassMaterial.CLEAR) 10.dp else 18.dp
+        val blurRadius = if (elevated) {
+            if (look.prefs.material == app.novavpn.domain.model.GlassMaterial.CLEAR) 12.dp else 20.dp
+        } else {
+            if (look.prefs.material == app.novavpn.domain.model.GlassMaterial.CLEAR) 10.dp else 14.dp
+        }
         val isTintedMat = look.prefs.material == app.novavpn.domain.model.GlassMaterial.TINTED
         return this
             .clip(shape)
@@ -286,8 +291,12 @@ fun Modifier.liquidGlass(
                 effects = {
                     vibrancy()
                     blur(blurRadius.toPx())
-                    if (elevated && isGlassLensSupported()) {
-                        lens(12.dp.toPx(), 22.dp.toPx())
+                    if (isGlassLensSupported()) {
+                        if (elevated) {
+                            lens(12.dp.toPx(), 22.dp.toPx())
+                        } else {
+                            lens(5.dp.toPx(), 10.dp.toPx())
+                        }
                     }
                 },
                 highlight = {
@@ -378,6 +387,8 @@ fun Modifier.liquidGlass(
         }
 }
 
+private val LocalInsideGlassCard = compositionLocalOf { false }
+
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
@@ -387,15 +398,31 @@ fun GlassCard(
     backdrop: GlassBackdrop? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val look = LocalGlassLook.current
+    val insideCard = LocalInsideGlassCard.current
+    val chromeWall = LocalGlassChrome.current?.wall
+    val resolvedBackdrop = backdrop ?: if (
+        !insideCard &&
+        !look.reduced &&
+        look.prefs.glassLists &&
+        isGlassRenderEffectSupported()
+    ) {
+        chromeWall
+    } else {
+        null
+    }
     Box(
         modifier = modifier.liquidGlass(
             shape = RoundedCornerShape(cornerRadius),
             elevated = elevated,
             tintOverride = tintOverride,
-            backdrop = backdrop
-        ),
-        content = content
-    )
+            backdrop = resolvedBackdrop
+        )
+    ) {
+        CompositionLocalProvider(LocalInsideGlassCard provides true) {
+            content()
+        }
+    }
 }
 
 @Composable

@@ -36,6 +36,19 @@ data class AutoConnectDecision(
 object AutoConnectDecider {
     const val USER_STOP_COOLDOWN_MS: Long = 10 * 60_000L
 
+    fun shouldApplyCooldown(trigger: AutoConnectTrigger): Boolean =
+        trigger == AutoConnectTrigger.NETWORK_CHANGE ||
+            trigger == AutoConnectTrigger.PERIODIC ||
+            trigger == AutoConnectTrigger.MANUAL_CHECK
+
+    fun hasAnyEnabledRule(settings: AutoConnectSettings): Boolean =
+        settings.startOnBoot ||
+            settings.onWifi ||
+            settings.onUntrustedWifi ||
+            settings.onCellular ||
+            settings.onAnyNetwork ||
+            (settings.onAppLaunchEnabled && settings.triggerPackages.isNotEmpty())
+
     fun remainingCooldownMs(userStoppedAtMs: Long, nowMs: Long): Long {
         if (userStoppedAtMs <= 0L) return 0L
         val elapsed = nowMs - userStoppedAtMs
@@ -65,14 +78,16 @@ object AutoConnectDecider {
             )
         }
 
-        val cooldownRemaining = remainingCooldownMs(userStoppedAtMs, nowMs)
-        if (cooldownRemaining > 0L) {
-            val minsLeft = ((cooldownRemaining + 59_999L) / 60_000L).coerceAtLeast(1L)
-            return skip(
-                reason = AutoConnectSkipReason.USER_STOPPED_COOLDOWN,
-                detail = "${minsLeft}m",
-                log = "[$trigger] Skip: User stopped VPN recently ($minsLeft min cooldown remaining)"
-            )
+        if (shouldApplyCooldown(trigger)) {
+            val cooldownRemaining = remainingCooldownMs(userStoppedAtMs, nowMs)
+            if (cooldownRemaining > 0L) {
+                val minsLeft = ((cooldownRemaining + 59_999L) / 60_000L).coerceAtLeast(1L)
+                return skip(
+                    reason = AutoConnectSkipReason.USER_STOPPED_COOLDOWN,
+                    detail = "${minsLeft}m",
+                    log = "[$trigger] Skip: User stopped VPN recently ($minsLeft min cooldown remaining)"
+                )
+            }
         }
 
         val hasTunnelPermission = isProxyOnly || hasVpnPermission

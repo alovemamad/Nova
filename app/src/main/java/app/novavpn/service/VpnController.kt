@@ -180,9 +180,19 @@ class VpnController(
     var userStoppedAtMs: Long = 0L
         private set
 
-    fun markUserStopped(nowMs: Long = System.currentTimeMillis()) {
+    @Volatile
+    private var lastUserStopLogAtMs: Long = 0L
+
+    fun markUserStopped(
+        nowMs: Long = System.currentTimeMillis(),
+        isExplicitUserDisconnect: Boolean = true
+    ) {
+        if (!isExplicitUserDisconnect) return
         userStoppedAtMs = nowMs
-        LogRepository.i("AutoConnect", "User intentionally stopped VPN; auto-connect cooldown active for 10 min")
+        if (nowMs - lastUserStopLogAtMs >= 3_000L) {
+            lastUserStopLogAtMs = nowMs
+            LogRepository.i("AutoConnect", "User intentionally stopped VPN; auto-connect cooldown active for 10 min")
+        }
     }
 
     private val proxyProcessManager: CoreProcessManager = CoreProcessManager(

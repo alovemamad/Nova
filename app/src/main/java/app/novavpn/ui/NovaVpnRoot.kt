@@ -868,6 +868,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onApplyFinding = { finding -> viewModel.applyUnifiedFinding(finding) },
                                                         onRevert = { viewModel.revertUnifiedDiagnostics() },
                                                         onSaveForNetwork = { viewModel.saveUnifiedDiagnosticsForNetwork() },
+                                                        onVerifyProfile = { viewModel.runVerifyNetworkProfile() },
+                                                        onCancelVerifyProfile = { viewModel.cancelVerifyNetworkProfile() },
+                                                        onSaveVerifiedProfile = { viewModel.saveVerifiedNetworkProfile() },
+                                                        onDeleteVerifiedProfile = { viewModel.deleteVerifiedNetworkProfile() },
                                                         onCopyReportToast = { viewModel.postMessage(context.getString(R.string.udiag_report_copied)) },
                                                         onBack = { navController.popBackStack() }
                                                     )

@@ -56,6 +56,10 @@ object AutoConnectCoordinator {
     private val wifiCallbackRegistered = AtomicBoolean(false)
     private val cellularCallbackRegistered = AtomicBoolean(false)
     private val prefsLoaded = AtomicBoolean(false)
+    private val watcherDesiredLock = Any()
+    @Volatile private var lastWatcherDesired: Boolean? = null
+    @Volatile private var lastWatcherChangeAtMs: Long = 0L
+    private const val WATCHER_DEBOUNCE_MS = 1_500L
     private val _runtimeStatus = MutableStateFlow(AutoConnectRuntimeStatus())
     val runtimeStatus: StateFlow<AutoConnectRuntimeStatus> = _runtimeStatus.asStateFlow()
 
@@ -239,6 +243,18 @@ object AutoConnectCoordinator {
         }
     }
 
+    fun hasVpnPermission(context: Context): Boolean = runCatching {
+        android.net.VpnService.prepare(context) == null
+    }.getOrDefault(false)
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
     private fun syncAppLaunchWatcher(appCtx: Context, settings: AutoConnectSettings) {
         val hasAccess = hasUsageAccess(appCtx)
         if (settings.onAppLaunchEnabled && settings.triggerPackages.isNotEmpty() && !hasAccess) {
@@ -247,6 +263,20 @@ object AutoConnectCoordinator {
         val shouldRun = settings.onAppLaunchEnabled &&
             settings.triggerPackages.isNotEmpty() &&
             hasAccess
+        val now = android.os.SystemClock.elapsedRealtime()
+        val doTransition = synchronized(watcherDesiredLock) {
+            val prev = lastWatcherDesired
+            if (prev == shouldRun) {
+                false
+            } else if (prev != null && now - lastWatcherChangeAtMs < WATCHER_DEBOUNCE_MS) {
+                false
+            } else {
+                lastWatcherDesired = shouldRun
+                lastWatcherChangeAtMs = now
+                true
+            }
+        }
+        if (!doTransition) return
         if (shouldRun) {
             LogRepository.i("AutoConnect", "App-Launch watcher started (${settings.triggerPackages.size} apps)")
             AutoConnectWatcherService.start(appCtx)

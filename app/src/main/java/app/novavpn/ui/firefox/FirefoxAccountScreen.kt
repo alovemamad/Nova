@@ -118,7 +118,6 @@ fun FirefoxAccountScreen(
     var err by remember { mutableStateOf<String?>(null) }
     var browserOffered by remember { mutableStateOf(false) }
     var browserOpen by remember { mutableStateOf(false) }
-    var dashboardOpen by remember { mutableStateOf(false) }
     var addMore by remember { mutableStateOf(false) }
     var askRemove by remember { mutableStateOf<FxAccountInfo?>(null) }
     var thresholdPct by remember { mutableFloatStateOf(95f) }
@@ -436,29 +435,6 @@ fun FirefoxAccountScreen(
         }
     }
 
-    var dashboardWebViewOpen by remember { mutableStateOf(false) }
-    if (dashboardOpen) {
-        if (dashboardWebViewOpen) {
-            FxDashboardWebViewPage(
-                fxSettings = fxSettings,
-                onBack = {
-                    dashboardWebViewOpen = false
-                }
-            )
-        } else {
-            FxNativeDashboard(
-                fxSettings = fxSettings,
-                onOpenAdvancedWebView = { dashboardWebViewOpen = true },
-                onBack = {
-                    dashboardOpen = false
-                    dashboardWebViewOpen = false
-                    load(syncBackupAfter = true)
-                }
-            )
-        }
-        return
-    }
-
     if (browserOpen) {
         FxBrowserPage(
             email = email.trim(),
@@ -550,34 +526,6 @@ fun FirefoxAccountScreen(
                     tint = look.accent,
                     modifier = Modifier.testTag("fx_account_refresh_button")
                 )
-            }
-        }
-
-        // One-line web-ports hint & local dashboard WebView entry (Y1.2 / Y1.4)
-        item(key = "fx_web_ports_hint_card") {
-            GlassCard(
-                modifier = Modifier
-                    .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.fx_web_ports_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textSecondary
-                    )
-                    GlassCapsuleButton(
-                        text = stringResource(R.string.fx_dashboard_open_button),
-                        icon = GlassIcons.Globe,
-                        onClick = { dashboardOpen = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("fx_open_dashboard_button")
-                    )
-                }
             }
         }
 
@@ -913,12 +861,39 @@ fun FirefoxAccountScreen(
                                 err = null
                                 browserOffered = false
                                 scope.launch {
-                                    val next = Fx.withApi(ctx, fxSettings) { it.signInStart(cleanedEmail, password) }
+                                    Fx.syncConfigBeforeSignIn(ctx)
+                                    val liveUpstreamAtStart = Fx.resolveLiveAetherUpstream()
+                                    var next = Fx.withApi(ctx, fxSettings) { it.signInStart(cleanedEmail, password) }
+                                    val firstCat = next?.let { fxSignInErrorCategory(it) }
+                                    val firstShouldRetry = next == null ||
+                                        (next.step == "failed" && (firstCat == FxSignInErrorCategory.DNS_BLOCKED || firstCat == FxSignInErrorCategory.NETWORK))
+                                    if (firstShouldRetry) {
+                                        val firstRaw = next?.let { "${it.errorCode}: ${it.error} ${it.message}".trim() }
+                                            ?: Fx.lastApiFailure.orEmpty()
+                                        LogRepository.w(
+                                            "FirefoxSignIn",
+                                            "firefox sign-in attempt #1 failed (vpnUpstream=${liveUpstreamAtStart ?: "none"}): raw=$firstRaw -> retrying once with alternate mode"
+                                        )
+                                        val retryForceUpstream = liveUpstreamAtStart != null
+                                        val retryPreferDot = liveUpstreamAtStart == null
+                                        Fx.syncConfigBeforeSignIn(ctx, preferDotOnly = retryPreferDot)
+                                        next = Fx.withApi(
+                                            ctx = ctx,
+                                            fxSettingsOverride = fxSettings,
+                                            preferDotOnlyOverride = retryPreferDot,
+                                            forceLiveUpstream = retryForceUpstream
+                                        ) { it.signInStart(cleanedEmail, password) }
+                                    }
                                     busy = false
                                     when {
                                         next == null -> {
-                                            LogRepository.w("FirefoxSignIn", "firefox sign-in failed: category=CORE_UNAVAILABLE")
-                                            err = ctx.getString(R.string.fx_e_failed)
+                                            val raw = Fx.lastApiFailure.orEmpty()
+                                            LogRepository.w("FirefoxSignIn", "firefox sign-in failed: category=CORE_UNAVAILABLE raw=$raw")
+                                            err = if (app.novavpn.core.firefox.isFxDnsError(raw)) {
+                                                ctx.getString(R.string.fx_e_dns_blocked)
+                                            } else {
+                                                ctx.getString(R.string.fx_e_failed)
+                                            }
                                             browserOffered = true
                                         }
                                         next.step == "done" -> {
@@ -950,7 +925,7 @@ fun FirefoxAccountScreen(
                                                 val category = fxSignInErrorCategory(next)
                                                 LogRepository.w(
                                                     "FirefoxSignIn",
-                                                    "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }}"
+                                                    "firefox sign-in failed: category=$category errorCode=${next.errorCode.ifBlank { "none" }} raw=${next.error.ifBlank { next.message }}"
                                                 )
                                                 err = fxSignInErrorText(ctx, next)
                                                 browserOffered = fxBrowserMayHelp(next)

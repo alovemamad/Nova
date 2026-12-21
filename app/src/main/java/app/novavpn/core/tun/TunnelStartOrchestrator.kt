@@ -1585,11 +1585,26 @@ class TunnelStartOrchestrator(
         )
         var networkScores = settings.smartAutoScores[networkKey].orEmpty()
         val rankedRaw = SmartAutoScorer.rankCandidates(pool, networkScores, nowMs, isH3Blocked = isH3NotViable)
+        val verifiedScopeKey = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildScopeKey(
+            operatorId = operatorId,
+            transportType = transportLabel
+        )
+        val activeVerifiedProfile = if (context != null && !dropCachedGatewayAndSni && excludedRoutesOnFailover.isEmpty()) {
+            app.novavpn.core.net.diag.VerifiedNetworkProfileStore.loadValid(context, verifiedScopeKey, nowMs)
+        } else null
+        val rankedWithVerified = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.prioritizeWithVerifiedProfile(
+            items = rankedRaw,
+            verifiedProfile = activeVerifiedProfile,
+            manualOverride = (initialAttemptSpec != null),
+            nowMs = nowMs
+        ) { cand, vp ->
+            cand.route == vp.chain && cand.protocol == vp.protocol && cand.masqueOverH2 == vp.masqueOverH2
+        }
         val ranked = if (excludedRoutesOnFailover.isEmpty()) {
-            rankedRaw
+            rankedWithVerified
         } else {
-            rankedRaw.filterNot { it.route in excludedRoutesOnFailover } +
-                rankedRaw.filter { it.route in excludedRoutesOnFailover }
+            rankedWithVerified.filterNot { it.route in excludedRoutesOnFailover } +
+                rankedWithVerified.filter { it.route in excludedRoutesOnFailover }
         }
 
         val learnedCombo = activeLearnedCombo
@@ -2040,6 +2055,13 @@ class TunnelStartOrchestrator(
                 }
                 if (!isCancelled() && isNetworkOnline()) {
                     networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
+                    if (activeVerifiedProfile != null && context != null &&
+                        candidate.route == activeVerifiedProfile.chain &&
+                        candidate.protocol == activeVerifiedProfile.protocol &&
+                        candidate.masqueOverH2 == activeVerifiedProfile.masqueOverH2
+                    ) {
+                        app.novavpn.core.net.diag.VerifiedNetworkProfileStore.markNeedsReverify(context, verifiedScopeKey)
+                    }
                     if (learnedCombo != null && MasqueFallbackLadder.usesMasqueLadder(candidate.route, candidate.protocol)) {
                         val learnedSpec = MasqueAttemptSpec(learnedCombo.sni, learnedCombo.masqueOverH2, learnedCombo.ipVersion)
                         if (step.matchesCombo(learnedSpec)) {

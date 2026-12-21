@@ -74,7 +74,17 @@ data class UnifiedDiagState(
     val autoFixMessage: String? = null,
     val autoFixRunning: Boolean = false,
     val canRevert: Boolean = false,
-    val canSaveForNetwork: Boolean = false
+    val canSaveForNetwork: Boolean = false,
+    val verifiedProfile: VerifiedNetworkProfile? = null,
+    val verifiedScopeKey: String = "",
+    val verifiedOperatorLabelFa: String = "نامشخص",
+    val verifyRunning: Boolean = false,
+    val verifyProgressText: String = "",
+    val verifyCandidates: List<VerifiedCandidateOutcome> = emptyList(),
+    val verifyRecommended: VerifiedCandidateOutcome? = null,
+    val verifyMessage: String? = null,
+    val threeLineSummaryFa: List<String> = emptyList(),
+    val momentaryThrottleDetected: Boolean = false
 )
 
 /**

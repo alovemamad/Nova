@@ -1839,6 +1839,9 @@ class NovaVpnService : VpnService() {
                 val effectivePingLimit = AutoHealPolicy.monitorFailureThreshold(route, profile.pingFailureLimit)
                 reconnectMachine.updateConfig(settings.preferLastGoodGateway, effectivePingLimit)
                 updateNotification(getString(R.string.status_connected) + " · ${route.name}", isPaused = false)
+                if (!isFx) {
+                    Fx.onVpnStateChanged(applicationContext, connected = true, socksPort = socksPort)
+                }
                 if (isFx) {
                     val sessionFxSettings = activeSessionFirefoxSettings
                     attachFirefoxSessionListeners(sessionFxSettings)
@@ -2037,6 +2040,7 @@ class NovaVpnService : VpnService() {
                 stopStartedElapsedMs = 0L
                 lastCoreAliveElapsedMs = 0L
                 LogRepository.i("NovaVpnService", "Stop: state=${finalState.name} in ${totalStopMs}ms (reason=$reason)")
+                Fx.onVpnStateChanged(applicationContext, connected = false, socksPort = 0)
 
                 controller.updateRuntimeStatus {
                     it.copy(

@@ -306,12 +306,16 @@ fun computeGlassLook(
     }
 
     val sheetColor = when {
+        reduced && dynamicScheme != null && isDark -> dynamicScheme.surfaceContainerHigh
+        reduced && dynamicScheme != null -> dynamicScheme.surfaceContainerLowest
+        reduced && isDark -> Color(0xFF1B1C20)
+        reduced -> Color(0xFFF4F6FA)
         dynamicScheme != null && isDark ->
-            lerp(dynamicScheme.surfaceContainer, dynamicScheme.background, 0.25f).copy(alpha = 0.96f)
+            lerp(dynamicScheme.surfaceContainer, dynamicScheme.background, 0.22f).copy(alpha = 0.86f)
         dynamicScheme != null ->
-            dynamicScheme.surfaceContainerLowest.copy(alpha = 0.96f)
-        isDark -> Color(0xF51B1C20)
-        else -> Color(0xF7F4F6FA)
+            dynamicScheme.surfaceContainerLowest.copy(alpha = 0.88f)
+        isDark -> Color(0xDB1B1C20)
+        else -> Color(0xE0F4F6FA)
     }
 
     val baseTextPrimary = when {

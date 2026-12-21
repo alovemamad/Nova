@@ -74,6 +74,10 @@ fun UnifiedDiagnosticsScreen(
     onApplyFinding: (UnifiedDiagFinding) -> Unit,
     onRevert: () -> Unit,
     onSaveForNetwork: () -> Unit,
+    onVerifyProfile: () -> Unit = {},
+    onCancelVerifyProfile: () -> Unit = {},
+    onSaveVerifiedProfile: () -> Unit = {},
+    onDeleteVerifiedProfile: () -> Unit = {},
     onCopyReportToast: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -296,6 +300,183 @@ fun UnifiedDiagnosticsScreen(
                 }
             }
 
+            // N5: Verified Network Profile card (replaces extra manual "Test")
+            item(key = "udiag_verified_profile_card") {
+                val opLabel = state.verifiedOperatorLabelFa.ifBlank { "نامشخص" }
+                val vp = state.verifiedProfile
+                GlassCard(
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                        .testTag("udiag_verified_profile_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.udiag_verify_card_title, opLabel),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = look.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (vp?.needsReverify == true) {
+                                GlassBadge(
+                                    text = stringResource(R.string.udiag_verify_needs_reverify),
+                                    color = look.warning
+                                )
+                            } else if (vp != null) {
+                                GlassBadge(
+                                    text = fmtDigits("${vp.connectMs}ms"),
+                                    color = look.success
+                                )
+                            }
+                        }
+
+                        if (vp != null) {
+                            Text(
+                                text = vp.routeSummaryLabel(),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = look.textPrimary
+                            )
+                            val verifiedDate = remember(vp.verifiedAtMs) {
+                                SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(vp.verifiedAtMs))
+                            }
+                            Text(
+                                text = fmtDigits(stringResource(R.string.udiag_verify_last_checked, verifiedDate)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = look.textSecondary
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.udiag_verify_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                        }
+
+                        if (state.verifyRunning) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        color = look.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = state.verifyProgressText.ifBlank { stringResource(R.string.udiag_running) },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = look.accent
+                                    )
+                                }
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.udiag_verify_cancel_btn),
+                                    onClick = onCancelVerifyProfile,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("udiag_verify_cancel_button")
+                                )
+                            }
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                GlassCapsuleButton(
+                                    text = if (vp != null) {
+                                        stringResource(R.string.udiag_reverify_btn)
+                                    } else {
+                                        stringResource(R.string.udiag_verify_btn)
+                                    },
+                                    icon = GlassIcons.Shield,
+                                    prominent = vp == null || vp.needsReverify,
+                                    onClick = onVerifyProfile,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("udiag_verify_profile_button")
+                                )
+                                if (state.verifyRecommended != null) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_verify_save_btn),
+                                        icon = GlassIcons.Check,
+                                        prominent = true,
+                                        onClick = onSaveVerifiedProfile,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_save_verified_profile_button")
+                                    )
+                                }
+                                if (vp != null) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_verify_delete_btn),
+                                        tint = look.danger,
+                                        onClick = onDeleteVerifiedProfile,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_delete_verified_profile_button")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.verifyCandidates.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                state.verifyCandidates.forEachIndexed { idx, outcome ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = fmtDigits("${idx + 1}. ${outcome.candidate.labelFa}"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (outcome.ok) look.textPrimary else look.textMuted,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        GlassBadge(
+                                            text = if (outcome.ok) {
+                                                fmtDigits("${outcome.connectMs}ms · ${outcome.httpsOkCount}/${outcome.httpsTargetCount}")
+                                            } else {
+                                                outcome.error ?: "ناموفق"
+                                            },
+                                            color = if (outcome.ok) look.success else look.danger
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        state.verifyMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.accent
+                            )
+                        }
+
+                        Text(
+                            text = stringResource(R.string.udiag_verify_local_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = look.textMuted
+                        )
+                    }
+                }
+            }
+
             // Plain-Persian top summary
             state.summary?.let { summary ->
                 item(key = "udiag_summary_card") {
@@ -327,6 +508,12 @@ fun UnifiedDiagnosticsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = look.textSecondary
                             )
+                            if (state.momentaryThrottleDetected) {
+                                GlassBadge(
+                                    text = stringResource(R.string.udiag_throttle_hint),
+                                    color = look.warning
+                                )
+                            }
                         }
                     }
                 }
@@ -464,6 +651,62 @@ fun UnifiedDiagnosticsScreen(
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            // N5: 3-line Persian summary at end of report with Apply + Verify actions
+            if (state.threeLineSummaryFa.isNotEmpty()) {
+                item(key = "udiag_three_line_summary") {
+                    GlassCard(
+                        modifier = Modifier
+                            .widthIn(max = contentMaxWidth)
+                            .fillMaxWidth()
+                            .testTag("udiag_three_line_summary"),
+                        tintOverride = look.accent.copy(alpha = 0.10f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.udiag_summary_header),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = look.textPrimary
+                            )
+                            state.threeLineSummaryFa.forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textSecondary
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (state.findings.any { it.remedy != null || it.legacyFinding != null }) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_apply_btn),
+                                        icon = GlassIcons.Wand,
+                                        prominent = true,
+                                        onClick = onAutoFix,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_summary_apply_button")
+                                    )
+                                }
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.udiag_verify_btn),
+                                    icon = GlassIcons.Shield,
+                                    onClick = onVerifyProfile,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("udiag_summary_verify_button")
+                                )
                             }
                         }
                     }

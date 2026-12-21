@@ -274,12 +274,15 @@ class FirefoxCore(
         upstream: String? = null,
         listenAddress: String,
         useTun: Boolean = false,
-        tunMtu: Int = FirefoxVpnConfig.DEFAULT_MTU
+        tunMtu: Int = FirefoxVpnConfig.DEFAULT_MTU,
+        dohReachable: Boolean = false,
+        preferDotOnly: Boolean = false
     ) {
         val nl = ctx.applicationInfo.nativeLibraryDir
         val dir = Fx.dataDir(ctx).apply { mkdirs() }
+        val cleanUpstream = upstream?.trim()?.takeIf { it.isNotEmpty() }
         this.listenAddress = listenAddress
-        this.upstreamAddress = upstream?.trim()?.takeIf { it.isNotEmpty() }
+        this.upstreamAddress = cleanUpstream
         this.hasConnectionTestPassed = false
         this.proxyOffAgainDetected = false
         this.connectedAtMs = 0L
@@ -289,6 +292,21 @@ class FirefoxCore(
         this.directAppsReceivedAtMs = 0L
         failureLogLimiter.clear()
         synchronized(logEventLock) { badGatewayTimestampsMs.clear() }
+
+        val configOk = writeFxCoreConfigFile(
+            dataDir = dir,
+            upstream = cleanUpstream,
+            dohReachable = dohReachable,
+            preferDotOnly = preferDotOnly
+        )
+        val dnsModeLog = if (cleanUpstream != null) {
+            "upstream=$cleanUpstream"
+        } else if (preferDotOnly) {
+            "dns=dot_first"
+        } else {
+            "dns=udp_then_dot(doh=$dohReachable)"
+        }
+        LogRepository.i("FirefoxCore", "config.json written=$configOk mode=$dnsModeLog")
 
         val args = buildArgs(
             nativeLibDir = nl,
@@ -926,6 +944,86 @@ class FirefoxCore(
     }
 
     companion object {
+        fun resolveFxCoreDnsServers(
+            dohReachable: Boolean,
+            preferDotOnly: Boolean = false
+        ): List<String> = buildList {
+            if (preferDotOnly) {
+                add("tls://9.9.9.9")
+                add("tls://1.1.1.1")
+                add("1.1.1.1")
+                add("8.8.8.8")
+            } else {
+                add("1.1.1.1")
+                add("8.8.8.8")
+                add("tls://9.9.9.9")
+                add("tls://1.1.1.1")
+                if (dohReachable) {
+                    add("https://1.1.1.1/dns-query")
+                }
+            }
+        }
+
+        fun buildFxCoreConfigJson(
+            existingJson: String?,
+            upstream: String?,
+            dohReachable: Boolean,
+            preferDotOnly: Boolean = false
+        ): JSONObject {
+            val root = runCatching {
+                if (existingJson.isNullOrBlank()) JSONObject() else JSONObject(existingJson)
+            }.getOrElse { JSONObject() }
+
+            val cleanUpstream = upstream?.trim()?.takeIf { it.isNotEmpty() }
+            val dnsObj = root.optJSONObject("dns") ?: JSONObject()
+            val servers = JSONArray().apply {
+                resolveFxCoreDnsServers(dohReachable = dohReachable, preferDotOnly = preferDotOnly)
+                    .forEach { put(it) }
+            }
+            dnsObj.put("servers", servers)
+            dnsObj.put("fallback_to_system", true)
+            root.put("dns", dnsObj)
+
+            val netObj = root.optJSONObject("network") ?: JSONObject()
+            if (cleanUpstream != null) {
+                netObj.put("upstream_proxy_enabled", true)
+                netObj.put("upstream_proxy", cleanUpstream)
+                netObj.put("upstream_proxy_type", "socks5")
+            } else {
+                netObj.put("upstream_proxy_enabled", false)
+                netObj.put("upstream_proxy", "")
+                netObj.put("upstream_proxy_type", "")
+            }
+            netObj.put("upstream_proxy_username", "")
+            netObj.put("upstream_proxy_password", "")
+            root.put("network", netObj)
+            return root
+        }
+
+        fun writeFxCoreConfigFile(
+            dataDir: File,
+            upstream: String?,
+            dohReachable: Boolean,
+            preferDotOnly: Boolean = false
+        ): Boolean = runCatching {
+            dataDir.mkdirs()
+            val target = File(dataDir, "config.json")
+            val existing = runCatching { if (target.exists()) target.readText(Charsets.UTF_8) else null }.getOrNull()
+            val updated = buildFxCoreConfigJson(
+                existingJson = existing,
+                upstream = upstream,
+                dohReachable = dohReachable,
+                preferDotOnly = preferDotOnly
+            )
+            val tmp = File(dataDir, "config.json.tmp")
+            tmp.writeText(updated.toString(2), Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+
         fun countryArg(settings: FirefoxSettings): String =
             when (FirefoxSettings.normalizeMode(settings.mode)) {
                 FirefoxSettings.MODE_FAST -> "fastest"

@@ -10,6 +10,8 @@ import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.RouteChain
+import app.novavpn.domain.model.VpnRuntimeStatus
+import app.novavpn.domain.model.VpnState
 import app.novavpn.domain.validation.InputValidators
 import com.example.R
 import kotlinx.coroutines.CompletableDeferred
@@ -78,6 +80,8 @@ internal class FxCoordinator<H : ManagedFxApiHandle>(
         private set
     @Volatile var managementViaAether: Boolean? = null
         private set
+    @Volatile var managementConfigKey: String? = null
+        private set
     @Volatile var sessionHandle: H? = null
         private set
     @Volatile private var stoppingWaiter: CompletableDeferred<Unit>? = null
@@ -99,6 +103,8 @@ internal class FxCoordinator<H : ManagedFxApiHandle>(
 
     suspend fun <T> withApi(
         viaAether: Boolean,
+        configKey: String = if (viaAether) "aether" else "direct",
+        allowRestart: Boolean = true,
         startManagement: suspend (viaAether: Boolean) -> H?,
         runBlock: suspend (H) -> T?
     ): T? {
@@ -111,7 +117,8 @@ internal class FxCoordinator<H : ManagedFxApiHandle>(
             } else {
                 val cur = managementHandle
                 val viaChanged = managementViaAether != null && managementViaAether != viaAether
-                if (cur != null && cur.alive && !viaChanged) {
+                val cfgChanged = managementConfigKey != null && managementConfigKey != configKey
+                if (cur != null && cur.alive && (!allowRestart || (!viaChanged && !cfgChanged))) {
                     cur
                 } else {
                     if (cur != null) {
@@ -123,6 +130,7 @@ internal class FxCoordinator<H : ManagedFxApiHandle>(
                         } finally {
                             managementHandle = null
                             managementViaAether = null
+                            managementConfigKey = null
                             state = FxCoreState.IDLE
                             waiter.complete(Unit)
                             stoppingWaiter = null
@@ -131,6 +139,7 @@ internal class FxCoordinator<H : ManagedFxApiHandle>(
                     val started = startManagement(viaAether) ?: return null
                     managementHandle = started
                     managementViaAether = viaAether
+                    managementConfigKey = configKey
                     state = FxCoreState.MANAGEMENT
                     started
                 }
@@ -214,6 +223,7 @@ internal class FxCoordinator<H : ManagedFxApiHandle>(
                 } finally {
                     managementHandle = null
                     managementViaAether = null
+                    managementConfigKey = null
                     if (sessionHandle?.alive != true) {
                         state = FxCoreState.IDLE
                     } else {
@@ -379,6 +389,79 @@ object Fx {
     }
 
     @Volatile
+    private var pendingRestartAfterVpnChange = false
+
+    fun resolveLiveAetherUpstream(status: VpnRuntimeStatus? = null): String? {
+        val st = status ?: runCatching { ServiceLocator.vpnController.status.value }.getOrNull() ?: return null
+        if (st.state != VpnState.CONNECTED || st.isFirefoxSession) return null
+        val port = st.tunnelSocksPort.takeIf { it > 0 } ?: st.socksPort.takeIf { it > 0 } ?: return null
+        return if (CoreProcessManager.isTcpPortAccepting("127.0.0.1", port)) "127.0.0.1:$port" else null
+    }
+
+    fun isDohReachableFromProfile(): Boolean =
+        runCatching { ServiceLocator.networkProfiler.latestProfile.value?.dohReachable == true }.getOrDefault(false)
+
+    /**
+     * Updates fxcore `config.json` after VPN connect/disconnect and restarts an idle management
+     * core once so the new upstream/DNS settings apply. Never restarts mid-sign-in.
+     */
+    fun onVpnStateChanged(ctx: Context, connected: Boolean, socksPort: Int) {
+        val appCtx = ctx.applicationContext
+        val upstream = if (connected && socksPort > 0) "127.0.0.1:$socksPort" else null
+        val dohOk = isDohReachableFromProfile()
+        thread(isDaemon = true, name = "fx-vpn-cfg-sync") {
+            val verifiedUpstream = upstream?.takeIf {
+                val p = it.substringAfterLast(':').toIntOrNull() ?: return@takeIf false
+                CoreProcessManager.isTcpPortAccepting("127.0.0.1", p)
+            }
+            FirefoxCore.writeFxCoreConfigFile(
+                dataDir = dataDir(appCtx),
+                upstream = verifiedUpstream,
+                dohReachable = dohOk,
+                preferDotOnly = false
+            )
+            LogRepository.i(
+                "FirefoxCore",
+                "onVpnStateChanged connected=$connected upstream=${verifiedUpstream ?: "none"} doh=$dohOk signInActive=$signInActive"
+            )
+            if (sessionRunning) return@thread
+            if (signInActive) {
+                pendingRestartAfterVpnChange = true
+                return@thread
+            }
+            val mgmt = coordinator.managementHandle
+            if (mgmt != null && mgmt.alive) {
+                pendingRestartAfterVpnChange = false
+                releaseManagement()
+            }
+        }
+    }
+
+    /** Writes fresh config before starting sign-in and restarts an idle management core if needed. */
+    suspend fun syncConfigBeforeSignIn(
+        ctx: Context,
+        preferDotOnly: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        val liveUpstream = resolveLiveAetherUpstream()
+        val dohOk = isDohReachableFromProfile()
+        val targetKey = "up=${liveUpstream.orEmpty()}|dot=$preferDotOnly|doh=$dohOk"
+        FirefoxCore.writeFxCoreConfigFile(
+            dataDir = dataDir(ctx.applicationContext),
+            upstream = liveUpstream,
+            dohReachable = dohOk,
+            preferDotOnly = preferDotOnly
+        )
+        val cur = coordinator.managementHandle
+        if (!sessionRunning && cur != null && cur.alive &&
+            (pendingRestartAfterVpnChange || coordinator.managementConfigKey != targetKey)
+        ) {
+            pendingRestartAfterVpnChange = false
+            LogRepository.i("FirefoxCore", "Restarting management fxcore before sign-in ($targetKey)")
+            coordinator.releaseManagement()
+        }
+    }
+
+    @Volatile
     var lastApiFailure: String? = null
         private set
 
@@ -477,6 +560,8 @@ object Fx {
     suspend fun <T> withApi(
         ctx: Context,
         fxSettingsOverride: FirefoxSettings? = null,
+        preferDotOnlyOverride: Boolean = false,
+        forceLiveUpstream: Boolean = false,
         block: (FirefoxCore) -> T?
     ): T? = withContext(Dispatchers.IO) {
         lastApiUseMs = SystemClock.elapsedRealtime()
@@ -492,13 +577,23 @@ object Fx {
             return@withContext null
         }
 
+        val liveAetherUpstream = resolveLiveAetherUpstream()
+        val dohOk = isDohReachableFromProfile()
+        val configKey = "up=${liveAetherUpstream.orEmpty()}|via=${fxSettings.viaAether}|dot=$preferDotOnlyOverride|doh=$dohOk|force=$forceLiveUpstream"
+        val allowRestart = !signInActive || preferDotOnlyOverride || forceLiveUpstream
+
         val res = try {
             coordinator.withApi(
-                viaAether = fxSettings.viaAether,
+                viaAether = fxSettings.viaAether || liveAetherUpstream != null,
+                configKey = configKey,
+                allowRestart = allowRestart,
                 startManagement = { useAether ->
                     var mgmtAether: ManagementAetherProcess? = null
-                    var upstreamUri: String? = null
-                    if (useAether && (isManagementScreenOpen.value || signInActive)) {
+                    var upstreamUri: String? = liveAetherUpstream
+                    if (upstreamUri != null) {
+                        lastManagementDirectFallback.value = false
+                        LogRepository.i("FirefoxMgmt", "Reusing active VPN Aether upstream $upstreamUri for fxcore management")
+                    } else if (useAether && !preferDotOnlyOverride && (isManagementScreenOpen.value || signInActive)) {
                         val tunnelStatus = runCatching { ServiceLocator.vpnController.status.value }.getOrNull()
                         val excluded = buildSet {
                             tunnelStatus?.socksPort?.takeIf { it > 0 }?.let(::add)
@@ -525,7 +620,9 @@ object Fx {
                             fxSettings = fxSettings,
                             off = true,
                             upstream = upstreamUri,
-                            listenAddress = "127.0.0.1:0"
+                            listenAddress = "127.0.0.1:0",
+                            dohReachable = dohOk,
+                            preferDotOnly = preferDotOnlyOverride
                         )
                         LiveFirefoxCoreHandle(core, mgmtAether)
                     } catch (e: Exception) {
@@ -584,9 +681,22 @@ enum class FxSignInErrorCategory {
     NO_PASSWORD,
     WRONG_CODE,
     TIMED_OUT,
+    DNS_BLOCKED,
     NETWORK,
     BLOCKED,
     OTHER
+}
+
+fun isFxDnsError(rawError: String): Boolean {
+    val msg = rawError.trim().lowercase(Locale.ROOT)
+    if (msg.isEmpty()) return false
+    return msg.contains("resolving ") ||
+        msg.contains("no such host") ||
+        msg.contains("dns-query") ||
+        msg.contains("lookup ") ||
+        msg.contains("failed to resolve") ||
+        (msg.contains("dns") && (msg.contains("fail") || msg.contains("reset") || msg.contains("block") || msg.contains("timeout"))) ||
+        (msg.contains("connection reset") && (msg.contains("accounts.firefox") || msg.contains("dns") || msg.contains("1.1.1.1") || msg.contains("8.8.8.8") || msg.contains("9.9.9.9")))
 }
 
 /**
@@ -602,6 +712,7 @@ fun classifySignInError(rawError: String): FxSignInErrorCategory {
             FxSignInErrorCategory.INCORRECT_PASSWORD
         rateLimitRegex.containsMatchIn(msg) -> FxSignInErrorCategory.RATE_LIMITED
         msg.contains("unblock") -> FxSignInErrorCategory.UNBLOCK_REQUIRED
+        isFxDnsError(msg) -> FxSignInErrorCategory.DNS_BLOCKED
         else -> FxSignInErrorCategory.OTHER
     }
 }
@@ -690,6 +801,7 @@ fun fxSignInErrorText(ctx: Context, f: FxSignIn): String {
         FxSignInErrorCategory.UNBLOCK_REQUIRED -> R.string.fx_e_unblock
         FxSignInErrorCategory.WRONG_CODE -> R.string.fx_e_wrong_code
         FxSignInErrorCategory.TIMED_OUT -> R.string.fx_e_timed_out
+        FxSignInErrorCategory.DNS_BLOCKED -> R.string.fx_e_dns_blocked
         FxSignInErrorCategory.NETWORK -> R.string.fx_e_network
         FxSignInErrorCategory.BLOCKED -> R.string.fx_e_blocked
         FxSignInErrorCategory.OTHER -> 0

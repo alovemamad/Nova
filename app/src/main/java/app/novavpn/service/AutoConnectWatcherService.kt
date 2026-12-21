@@ -141,7 +141,10 @@ class AutoConnectWatcherService : Service() {
                     stopSelfCompat()
                     return@collectLatest
                 }
-                LogRepository.i("AutoConnect", "App-Launch watcher active (${ac.triggerPackages.size} apps)")
+                if (lastSkipLogKey != "active:${ac.triggerPackages.size}") {
+                    lastSkipLogKey = "active:${ac.triggerPackages.size}"
+                    LogRepository.i("AutoConnect", "App-Launch watcher active (${ac.triggerPackages.size} apps)")
+                }
                 if (!interactive) {
                     return@collectLatest
                 }

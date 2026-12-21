@@ -205,4 +205,75 @@ class AutoConnectDeciderTest {
         assertEquals(AutoConnectSkipReason.USAGE_ACCESS_MISSING, usageMissingDecision.skipReason)
         assertTrue(usageMissingDecision.logMessage.contains("Usage access missing"))
     }
+
+    @Test
+    fun `APP_LAUNCH executes during cooldown while NETWORK_CHANGE is skipped`() {
+        val now = 500_000L
+        val userStoppedAt = 400_000L // 100s ago (< 10 min cooldown)
+        val settings = AutoConnectSettings(
+            onWifi = true,
+            onAppLaunchEnabled = true,
+            triggerPackages = listOf("org.telegram.messenger")
+        )
+
+        val appLaunch = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.APP_LAUNCH,
+            settings = settings,
+            vpnState = VpnState.DISCONNECTED,
+            userStoppedAtMs = userStoppedAt,
+            nowMs = now,
+            hasVpnPermission = true,
+            isProxyOnly = false,
+            hasUsageAccess = true,
+            foregroundPackage = "org.telegram.messenger"
+        )
+        assertTrue(appLaunch.shouldConnect)
+        assertEquals("app_launch", appLaunch.matchedRule)
+
+        val networkChange = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.NETWORK_CHANGE,
+            settings = settings,
+            vpnState = VpnState.DISCONNECTED,
+            hasValidatedWifi = true,
+            userStoppedAtMs = userStoppedAt,
+            nowMs = now,
+            hasVpnPermission = true,
+            isProxyOnly = false
+        )
+        assertFalse(networkChange.shouldConnect)
+        assertEquals(AutoConnectSkipReason.USER_STOPPED_COOLDOWN, networkChange.skipReason)
+    }
+
+    @Test
+    fun `BOOT executes during cooldown and internal stop creates no cooldown`() {
+        val settings = AutoConnectSettings(startOnBoot = true, onAnyNetwork = true)
+        val bootDuringCooldown = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.BOOT,
+            settings = settings,
+            vpnState = VpnState.DISCONNECTED,
+            userStoppedAtMs = 450_000L,
+            nowMs = 500_000L,
+            hasVpnPermission = true,
+            isProxyOnly = false
+        )
+        assertTrue(bootDuringCooldown.shouldConnect)
+        assertEquals("boot", bootDuringCooldown.matchedRule)
+
+        // Internal stop leaves userStoppedAtMs = 0L -> no cooldown for NETWORK_CHANGE.
+        val afterInternalStop = AutoConnectDecider.evaluate(
+            trigger = AutoConnectTrigger.NETWORK_CHANGE,
+            settings = settings,
+            vpnState = VpnState.DISCONNECTED,
+            hasValidatedWifi = true,
+            userStoppedAtMs = 0L,
+            nowMs = 500_000L,
+            hasVpnPermission = true,
+            isProxyOnly = false,
+            hasValidatedNonVpnNetwork = true
+        )
+        assertTrue(afterInternalStop.shouldConnect)
+        assertFalse(AutoConnectDecider.shouldApplyCooldown(AutoConnectTrigger.APP_LAUNCH))
+        assertFalse(AutoConnectDecider.shouldApplyCooldown(AutoConnectTrigger.BOOT))
+        assertTrue(AutoConnectDecider.shouldApplyCooldown(AutoConnectTrigger.NETWORK_CHANGE))
+    }
 }

@@ -205,7 +205,7 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, e
 	cfg.Network.WarpEnabled = false
 	// Chained behind Aether: every connection to Mozilla goes through Aether's local SOCKS5 port.
 	// A SOCKS5 proxy carries TCP only, so HTTP/3 cannot be used then.
-	effectiveUpstream := dropStaleUpstream(cfg, upstream, forgetUpstream)
+	effectiveUpstream := dropStaleUpstream(&cfg, upstream, forgetUpstream)
 	cfg.Network.UpstreamProxyEnabled = effectiveUpstream != ""
 	if effectiveUpstream != "" {
 		cfg.Network.UpstreamProxyType = config.UpstreamSOCKS5
@@ -290,9 +290,13 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, e
 				apps := d.DirectApps()
 				printLine("FXCORE_DIRECT_APPS %s", strings.Join(apps, ","))
 			case "FORGET_UPSTREAM":
-				dropStaleUpstream(cfg, "", true)
-				_ = config.Save(paths.Config, cfg)
-				logx.Info("fxcore: FORGET_UPSTREAM cleared persisted upstream config")
+				if cur, _, err := config.Load(paths.Config); err == nil {
+					dropStaleUpstream(&cur, "", true)
+					_ = config.Save(paths.Config, cur)
+					logx.Info("fxcore: FORGET_UPSTREAM cleared persisted upstream config")
+				} else {
+					logx.Error("fxcore: FORGET_UPSTREAM load failed err=%s", logx.Err(err))
+				}
 			default:
 				// Ignore unknown stdin commands so malformed lines do not kill the core.
 			}

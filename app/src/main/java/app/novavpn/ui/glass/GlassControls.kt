@@ -170,7 +170,7 @@ private fun NovaOrbControl(
     val isBusy = vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING || vpnState == VpnState.RECOVERING
     val isError = vpnState == VpnState.ERROR
     val isPaused = vpnState == VpnState.PAUSED
-    val animateMotion = (isConnected || isBusy) && isResumed
+    val animateMotion = (isConnected || isBusy) && isResumed && !look.reduced
 
     val ringColor by animateColorAsState(
         targetValue = when {
@@ -336,7 +336,7 @@ private fun NovaZedGlassControl(
     val isBusy = vpnState == VpnState.CONNECTING || vpnState == VpnState.RECONNECTING || vpnState == VpnState.RECOVERING
     val isPaused = vpnState == VpnState.PAUSED
     val isError = vpnState == VpnState.ERROR
-    val animateMotion = (isConnected || isBusy) && isResumed
+    val animateMotion = (isConnected || isBusy) && isResumed && !look.reduced
     val shape = RoundedCornerShape(46.dp)
 
     val glowColor by animateColorAsState(

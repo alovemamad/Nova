@@ -54,21 +54,43 @@ class BufferedLogStore(
         }
     }
 
+    private var lastLogKey: String? = null
+    private var lastLogWallMs: Long = 0L
+    private var duplicateCount: Int = 0
+
     fun log(level: LogLevel, tag: String, message: String) {
         if (isLibboxSpam(tag, message) && level != LogLevel.WARN && level != LogLevel.ERROR) {
             return
         }
         val redacted = InputValidators.redactSensitiveForLog(message)
-        val entry = LogEntry(
-            timestampMs = nowWallMs(),
-            level = level,
-            tag = tag,
-            message = redacted
-        )
+        val now = nowWallMs()
+        val dedupKey = "${level.name}|$tag|$redacted"
         val isCritical = level == LogLevel.WARN || level == LogLevel.ERROR || tag in CRITICAL_TAGS
 
         val hasSubscribers: Boolean
         synchronized(lock) {
+            if (!isCritical && dedupKey == lastLogKey && (now - lastLogWallMs) in 0L..DUPLICATE_RATE_LIMIT_MS) {
+                duplicateCount++
+                return
+            }
+            val flushedSuffix = if (duplicateCount > 0 && lastLogKey != null && dedupKey == lastLogKey) {
+                val c = duplicateCount
+                duplicateCount = 0
+                " (×${c + 1})"
+            } else {
+                duplicateCount = 0
+                ""
+            }
+            lastLogKey = dedupKey
+            lastLogWallMs = now
+
+            val entry = LogEntry(
+                timestampMs = now,
+                level = level,
+                tag = tag,
+                message = redacted + flushedSuffix
+            )
+
             if (isCritical) {
                 if (pinnedBuffer.size >= maxPinnedEntries) {
                     pinnedBuffer.removeFirst()
@@ -83,7 +105,6 @@ class BufferedLogStore(
             dirty = true
             hasSubscribers = _logs.subscriptionCount.value > 0
             if (hasSubscribers && flushJob?.isActive != true) {
-                val now = nowWallMs()
                 val elapsed = (now - lastPublishWallMs).coerceAtLeast(0L)
                 val waitMs = if (throttleMs <= 0L || elapsed >= throttleMs) 0L else (throttleMs - elapsed)
                 flushJob = scope.launch {
@@ -214,6 +235,7 @@ class BufferedLogStore(
         const val DEFAULT_MAX_ENTRIES = 3000
         const val DEFAULT_PINNED_CAPACITY = 400
         const val DEFAULT_THROTTLE_MS = 300L
+        const val DUPLICATE_RATE_LIMIT_MS = 10_000L
 
         private val LIBBOX_MS_REGEX = Regex("""\[\d+ms\]""")
 

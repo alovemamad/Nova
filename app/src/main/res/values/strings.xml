@@ -1087,7 +1087,7 @@
     <string name="fx_dashboard_retry">Retry</string>
     <string name="udiag_title">Network Diagnostics</string>
     <string name="udiag_last_run">Last run: %1$s</string>
-    <string name="udiag_subtitle">Runs connection, DNS/TLS, network profile, anti-filtering, service reachability, and speed checks in under 60 seconds.</string>
+    <string name="udiag_subtitle">Runs connection, DNS/TLS, network profile, anti-filtering, and service reachability checks in parallel.</string>
     <string name="udiag_running">Checking network…</string>
     <string name="udiag_cancel_btn">Cancel</string>
     <string name="udiag_start_btn">Start Diagnostics</string>
@@ -1109,4 +1109,17 @@
     <string name="udiag_status_fail">Problem</string>
     <string name="udiag_status_skipped">Skipped</string>
     <string name="udiag_status_cancelled">Cancelled</string>
+    <string name="fx_native_dash_unreachable">Firefox core is not running / dashboard port is unavailable.</string>
+    <string name="fx_native_dash_advanced_signin">Advanced sign-in</string>
+    <string name="fx_native_dash_status_title">Status</string>
+    <string name="fx_native_dash_account">Active account</string>
+    <string name="fx_native_dash_location">Location</string>
+    <string name="fx_native_dash_usage">Usage</string>
+    <string name="fx_native_dash_test_btn">Test</string>
+    <string name="fx_native_dash_restart_btn">Restart</string>
+    <string name="fx_native_dash_ping_btn">Ping locations</string>
+    <string name="fx_native_dash_accounts_header">Accounts</string>
+    <string name="fx_native_dash_locations_header">Locations</string>
+    <string name="ports_auto_btn">Auto</string>
+    <string name="settings_oem_bg_btn">Background stability (%1$s)</string>
 </resources>

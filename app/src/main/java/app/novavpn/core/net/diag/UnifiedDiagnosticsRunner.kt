@@ -4,6 +4,9 @@ import android.content.Context
 import app.novavpn.core.antifilter.Remedy
 import app.novavpn.core.net.Finding
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class UnifiedDiagStepId(val order: Int, val titleFa: String) {
@@ -11,8 +14,7 @@ enum class UnifiedDiagStepId(val order: Int, val titleFa: String) {
     DNS_TLS_LOSS(2, "DNS و TLS و افت بسته"),
     NETWORK_PROFILE(3, "پروفایل شبکه"),
     GATEWAY_SNI_SCAN(4, "اسکن دروازه و SNI"),
-    SERVICE_REACHABILITY(5, "دسترسی سرویس‌ها"),
-    SPEED_TEST(6, "تست سرعت")
+    SERVICE_REACHABILITY(5, "دسترسی سرویس‌ها")
 }
 
 enum class UnifiedDiagStepStatus {
@@ -56,8 +58,7 @@ data class UnifiedDiagStepOutcome(
     val status: UnifiedDiagStepStatus,
     val detail: String,
     val findings: List<UnifiedDiagFinding> = emptyList(),
-    val reportSection: String = "",
-    val speedLabel: String? = null
+    val reportSection: String = ""
 )
 
 data class UnifiedDiagState(
@@ -66,7 +67,6 @@ data class UnifiedDiagState(
     val totalElapsedMs: Long = 0L,
     val lastRunTimestampMs: Long? = null,
     val viaTunnel: Boolean = false,
-    val speedLabel: String? = null,
     val steps: List<UnifiedDiagStepState> = UnifiedDiagStepId.entries.map { UnifiedDiagStepState(it) },
     val findings: List<UnifiedDiagFinding> = emptyList(),
     val summary: UnifiedDiagSummary? = null,
@@ -143,12 +143,13 @@ object UnifiedDiagnosticsSummaryBuilder {
 }
 
 /**
- * Bounded, cancellable 6-step unified diagnostics runner.
- * Total runtime is capped at [totalBudgetMs] (default 60 s).
+ * Bounded, cancellable 5-step unified diagnostics runner.
+ * Independent network steps run concurrently with per-step timeout capped at [stepTimeoutMs] (≤ 8 s).
  * One failing step never stops the others; cancellation is neutral.
  */
 class UnifiedDiagnosticsRunner(
     private val totalBudgetMs: Long = DEFAULT_TOTAL_BUDGET_MS,
+    private val stepTimeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS,
     private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
     suspend fun run(
@@ -161,127 +162,169 @@ class UnifiedDiagnosticsRunner(
     ): UnifiedDiagState {
         val startedAt = nowMs()
         val orderedIds = UnifiedDiagStepId.entries.sortedBy { it.order }
+        val indexById = orderedIds.withIndex().associate { (idx, id) -> id to idx }
+        val lock = Any()
         val steps = orderedIds.map { UnifiedDiagStepState(id = it, status = UnifiedDiagStepStatus.PENDING) }.toMutableList()
         val allFindings = mutableListOf<UnifiedDiagFinding>()
-        val reportSections = mutableListOf<String>()
-        var speedLabel: String? = null
+        val reportSections = linkedMapOf<UnifiedDiagStepId, String>()
         var cancelled = false
 
-        fun snapshot(running: Boolean, doneTimestamp: Long? = previousLastRunMs): UnifiedDiagState {
-            val elapsed = (nowMs() - startedAt).coerceAtLeast(0L)
-            val report = buildString {
-                if (headerLines.isNotEmpty()) {
-                    headerLines.forEach(::appendLine)
-                    appendLine()
+        fun snapshot(running: Boolean, doneTimestamp: Long? = previousLastRunMs): UnifiedDiagState =
+            synchronized(lock) {
+                val elapsed = (nowMs() - startedAt).coerceAtLeast(0L)
+                val report = buildString {
+                    if (headerLines.isNotEmpty()) {
+                        headerLines.forEach(::appendLine)
+                        appendLine()
+                    }
+                    appendLine("[unified_diagnostics]")
+                    appendLine("via=${if (viaTunnel) "tunnel" else "direct"}")
+                    appendLine("elapsed_ms=$elapsed")
+                    appendLine("cancelled=$cancelled")
+                    steps.forEach { s ->
+                        appendLine("step_${s.id.order}_${s.id.name.lowercase()}=${s.status.name} (${s.elapsedMs}ms) ${s.detail}".trimEnd())
+                    }
+                    val orderedSections = orderedIds.mapNotNull { reportSections[it]?.takeIf(String::isNotBlank) }
+                    if (orderedSections.isNotEmpty()) {
+                        appendLine()
+                        orderedSections.forEach(::appendLine)
+                    }
+                    if (footerLines.isNotEmpty()) {
+                        appendLine()
+                        footerLines.forEach(::appendLine)
+                    }
+                }.trimEnd()
+                UnifiedDiagState(
+                    running = running,
+                    cancelled = cancelled,
+                    totalElapsedMs = elapsed,
+                    lastRunTimestampMs = doneTimestamp,
+                    viaTunnel = viaTunnel,
+                    steps = steps.toList(),
+                    findings = allFindings.toList(),
+                    summary = if (running) null else UnifiedDiagnosticsSummaryBuilder.build(steps, allFindings),
+                    technicalReport = report
+                )
+            }
+
+        suspend fun runStep(id: UnifiedDiagStepId) {
+            val idx = indexById[id] ?: return
+            val remaining = (totalBudgetMs - (nowMs() - startedAt)).coerceAtLeast(0L)
+            if (remaining <= 0L) {
+                synchronized(lock) {
+                    steps[idx] = steps[idx].copy(
+                        status = UnifiedDiagStepStatus.SKIPPED,
+                        detail = "سقف زمانی تمام شد"
+                    )
                 }
-                appendLine("[unified_diagnostics]")
-                appendLine("via=${if (viaTunnel) "tunnel" else "direct"}")
-                appendLine("elapsed_ms=$elapsed")
-                appendLine("cancelled=$cancelled")
-                steps.forEach { s ->
-                    appendLine("step_${s.id.order}_${s.id.name.lowercase()}=${s.status.name} (${s.elapsedMs}ms) ${s.detail}".trimEnd())
+                return
+            }
+            val executor = stepExecutors[id]
+            if (executor == null) {
+                synchronized(lock) {
+                    steps[idx] = steps[idx].copy(
+                        status = UnifiedDiagStepStatus.SKIPPED,
+                        detail = "در دسترس نیست"
+                    )
                 }
-                if (reportSections.isNotEmpty()) {
-                    appendLine()
-                    reportSections.forEach { sec ->
-                        appendLine(sec)
+                return
+            }
+
+            val capMs = minOf(remaining, stepTimeoutMs).coerceAtLeast(1L)
+            val stepStart = nowMs()
+            synchronized(lock) {
+                steps[idx] = steps[idx].copy(status = UnifiedDiagStepStatus.RUNNING, detail = "در حال بررسی…")
+            }
+            onProgress(snapshot(running = true))
+
+            try {
+                val outcome = withTimeoutOrNull(capMs) {
+                    executor(capMs)
+                }
+                val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
+                synchronized(lock) {
+                    if (outcome == null) {
+                        steps[idx] = steps[idx].copy(
+                            status = UnifiedDiagStepStatus.WARN,
+                            detail = "زمان این مرحله تمام شد",
+                            elapsedMs = stepElapsed
+                        )
+                    } else {
+                        steps[idx] = steps[idx].copy(
+                            status = outcome.status,
+                            detail = outcome.detail,
+                            elapsedMs = stepElapsed
+                        )
+                        allFindings += outcome.findings
+                        if (outcome.reportSection.isNotBlank()) {
+                            reportSections[id] = outcome.reportSection
+                        }
                     }
                 }
-                if (footerLines.isNotEmpty()) {
-                    appendLine()
-                    footerLines.forEach(::appendLine)
+            } catch (ce: CancellationException) {
+                val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
+                synchronized(lock) {
+                    cancelled = true
+                    steps[idx] = steps[idx].copy(
+                        status = UnifiedDiagStepStatus.CANCELLED,
+                        detail = "متوقف شد",
+                        elapsedMs = stepElapsed
+                    )
                 }
-            }.trimEnd()
-            return UnifiedDiagState(
-                running = running,
-                cancelled = cancelled,
-                totalElapsedMs = elapsed,
-                lastRunTimestampMs = doneTimestamp,
-                viaTunnel = viaTunnel,
-                speedLabel = speedLabel,
-                steps = steps.toList(),
-                findings = allFindings.toList(),
-                summary = if (running) null else UnifiedDiagnosticsSummaryBuilder.build(steps, allFindings),
-                technicalReport = report
-            )
+                throw ce
+            } catch (e: Throwable) {
+                val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
+                synchronized(lock) {
+                    steps[idx] = steps[idx].copy(
+                        status = UnifiedDiagStepStatus.FAIL,
+                        detail = e.message?.take(100) ?: "خطا در اجرای مرحله",
+                        elapsedMs = stepElapsed
+                    )
+                }
+            }
+            onProgress(snapshot(running = true))
+        }
+
+        fun markUnfinishedCancelled() {
+            synchronized(lock) {
+                cancelled = true
+                for (i in steps.indices) {
+                    val st = steps[i].status
+                    if (st == UnifiedDiagStepStatus.PENDING || st == UnifiedDiagStepStatus.RUNNING) {
+                        steps[i] = steps[i].copy(
+                            status = UnifiedDiagStepStatus.CANCELLED,
+                            detail = "متوقف شد"
+                        )
+                    }
+                }
+            }
         }
 
         onProgress(snapshot(running = true))
 
-        for (index in orderedIds.indices) {
-            val id = orderedIds[index]
-            val remaining = (totalBudgetMs - (nowMs() - startedAt)).coerceAtLeast(0L)
-            if (remaining <= 0L) {
-                steps[index] = steps[index].copy(
-                    status = UnifiedDiagStepStatus.SKIPPED,
-                    detail = "سقف زمانی ۶۰ ثانیه تمام شد"
-                )
-                continue
-            }
-            val executor = stepExecutors[id]
-            if (executor == null) {
-                steps[index] = steps[index].copy(
-                    status = UnifiedDiagStepStatus.SKIPPED,
-                    detail = "در دسترس نیست"
-                )
-                continue
+        try {
+            // Wave 1: local checks & permissions
+            runStep(UnifiedDiagStepId.CONNECTION_PERMS)
+
+            // Wave 2: independent network probes executed in parallel
+            val parallelBatch = listOf(
+                UnifiedDiagStepId.DNS_TLS_LOSS,
+                UnifiedDiagStepId.NETWORK_PROFILE,
+                UnifiedDiagStepId.GATEWAY_SNI_SCAN
+            )
+            coroutineScope {
+                parallelBatch.map { id ->
+                    async { runStep(id) }
+                }.awaitAll()
             }
 
-            val stepStart = nowMs()
-            steps[index] = steps[index].copy(status = UnifiedDiagStepStatus.RUNNING, detail = "در حال بررسی…")
-            onProgress(snapshot(running = true))
-
-            try {
-                val outcome = withTimeoutOrNull(remaining) {
-                    executor(remaining)
-                }
-                val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
-                if (outcome == null) {
-                    steps[index] = steps[index].copy(
-                        status = UnifiedDiagStepStatus.WARN,
-                        detail = "زمان این مرحله تمام شد",
-                        elapsedMs = stepElapsed
-                    )
-                } else {
-                    steps[index] = steps[index].copy(
-                        status = outcome.status,
-                        detail = outcome.detail,
-                        elapsedMs = stepElapsed
-                    )
-                    allFindings += outcome.findings
-                    if (outcome.reportSection.isNotBlank()) {
-                        reportSections += outcome.reportSection
-                    }
-                    if (!outcome.speedLabel.isNullOrBlank()) {
-                        speedLabel = outcome.speedLabel
-                    }
-                }
-            } catch (_: CancellationException) {
-                cancelled = true
-                val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
-                steps[index] = steps[index].copy(
-                    status = UnifiedDiagStepStatus.CANCELLED,
-                    detail = "متوقف شد",
-                    elapsedMs = stepElapsed
-                )
-                for (rest in (index + 1) until orderedIds.size) {
-                    steps[rest] = steps[rest].copy(
-                        status = UnifiedDiagStepStatus.CANCELLED,
-                        detail = "متوقف شد"
-                    )
-                }
-                val finalState = snapshot(running = false, doneTimestamp = previousLastRunMs)
-                onProgress(finalState)
-                return finalState
-            } catch (e: Throwable) {
-                val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
-                steps[index] = steps[index].copy(
-                    status = UnifiedDiagStepStatus.FAIL,
-                    detail = e.message?.take(100) ?: "خطا در اجرای مرحله",
-                    elapsedMs = stepElapsed
-                )
-            }
-            onProgress(snapshot(running = true))
+            // Wave 3: reachability summary (consumes GATEWAY_SNI_SCAN result)
+            runStep(UnifiedDiagStepId.SERVICE_REACHABILITY)
+        } catch (_: CancellationException) {
+            markUnfinishedCancelled()
+            val finalState = snapshot(running = false, doneTimestamp = previousLastRunMs)
+            onProgress(finalState)
+            return finalState
         }
 
         val completedAt = nowMs()
@@ -291,7 +334,8 @@ class UnifiedDiagnosticsRunner(
     }
 
     companion object {
-        const val DEFAULT_TOTAL_BUDGET_MS = 60_000L
+        const val DEFAULT_TOTAL_BUDGET_MS = 30_000L
+        const val DEFAULT_STEP_TIMEOUT_MS = 8_000L
     }
 }
 

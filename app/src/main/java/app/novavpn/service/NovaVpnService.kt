@@ -35,6 +35,7 @@ import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosticsEngine
 import app.novavpn.core.net.OperatorConfigCatalog
 import app.novavpn.core.net.OperatorDetector
+import app.novavpn.core.power.PowerStateMonitor
 import app.novavpn.core.process.AetherCoreAdapter
 import app.novavpn.core.process.CoreProcessManager
 import app.novavpn.core.reconnect.AutoHealPolicy
@@ -263,6 +264,8 @@ class NovaVpnService : VpnService() {
     private lateinit var pausedNetworkGuard: PausedNetworkMonitorController
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var lastWakeLockRenewElapsedMs: Long = 0L
+    private lateinit var powerStateMonitor: PowerStateMonitor
     private val singBoxTrafficReader = SingBoxTrafficReader(nowMs = { SystemClock.elapsedRealtime() })
 
     @Volatile
@@ -333,6 +336,7 @@ class NovaVpnService : VpnService() {
         activeInstance = this
         ServiceLocator.init(applicationContext)
         NovaVpnApplication.createNotificationChannels(this)
+        powerStateMonitor = PowerStateMonitor(applicationContext).also { it.start() }
         tunPathProbe = TunPathProbe(
             context = applicationContext,
             healthSampler = tunnelHealthSampler,
@@ -784,6 +788,9 @@ class NovaVpnService : VpnService() {
         cancelBackgroundJobs()
         consistencyJob?.cancel()
         consistencyJob = null
+        if (::powerStateMonitor.isInitialized) {
+            powerStateMonitor.stop()
+        }
         releaseLocks()
         removeForegroundNotificationAndCancel()
         val fdToClose = tunInterface
@@ -962,20 +969,28 @@ class NovaVpnService : VpnService() {
         )
     }
 
+    private fun isCurrentPhysicalNetworkWifi(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = ConnectivityHelper.underlyingNetworkCapabilities(cm) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
     private fun acquireConnectingLocks() {
+        val powerState = if (::powerStateMonitor.isInitialized) powerStateMonitor.state.value else PowerStateMonitor.snapshotNow(this)
         if (wakeLock?.isHeld != true) {
             runCatching {
                 val pm = getSystemService(PowerManager::class.java)
                 wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NovaVpn:CoreWakeLock")?.apply {
                     setReferenceCounted(false)
-                    acquire(120_000L)
+                    acquire(WAKELOCK_TIMEOUT_MS)
                 }
+                lastWakeLockRenewElapsedMs = SystemClock.elapsedRealtime()
             }
         }
-        if (wifiLock?.isHeld != true) {
+        if (wifiLock?.isHeld != true && isCurrentPhysicalNetworkWifi()) {
             runCatching {
                 val wm = applicationContext.getSystemService(WifiManager::class.java)
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerState.screenOn) {
                     WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 } else {
                     @Suppress("DEPRECATION")
@@ -986,6 +1001,35 @@ class NovaVpnService : VpnService() {
                     acquire()
                 }
             }
+        }
+    }
+
+    private fun updateLocksForTraffic(hasActiveTraffic: Boolean, isScreenOn: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val state = coordinator.state
+        val connecting = state == VpnState.CONNECTING || state == VpnState.RECONNECTING || state == VpnState.VALIDATING
+        if (connecting || (state == VpnState.CONNECTED && hasActiveTraffic)) {
+            if (wakeLock?.isHeld != true || now - lastWakeLockRenewElapsedMs >= WAKELOCK_RENEW_INTERVAL_MS) {
+                runCatching {
+                    val pm = getSystemService(PowerManager::class.java)
+                    if (wakeLock == null) {
+                        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NovaVpn:CoreWakeLock")?.apply {
+                            setReferenceCounted(false)
+                        }
+                    }
+                    wakeLock?.acquire(WAKELOCK_TIMEOUT_MS)
+                    lastWakeLockRenewElapsedMs = now
+                }
+            }
+        } else if (state == VpnState.CONNECTED && !hasActiveTraffic) {
+            releaseWakeLockOnly()
+        }
+        val onWifi = isCurrentPhysicalNetworkWifi()
+        if (!onWifi || (state != VpnState.CONNECTED && !connecting)) {
+            runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+            wifiLock = null
+        } else if (wifiLock?.isHeld != true && isScreenOn) {
+            acquireConnectingLocks()
         }
     }
 
@@ -2095,11 +2139,18 @@ class NovaVpnService : VpnService() {
             var consecutiveProbeFailures = 0
             var tunProbeCounter = 0
             var lastTunPathProbeDead = false
+            var lastAdaptiveProbeElapsedMs = 0L
             var pingProbeJob: Job? = null
             val powerManager = getSystemService(PowerManager::class.java)
 
             while (isActive && !coordinator.isPaused && !coordinator.isUserStopping) {
-                delay(1000)
+                val tickPower = if (::powerStateMonitor.isInitialized) powerStateMonitor.state.value else PowerStateMonitor.snapshotNow(this@NovaVpnService)
+                val tickDelayMs = when {
+                    !tickPower.screenOn -> 4_000L
+                    tickPower.isPowerSaveMode || tickPower.batteryLow -> 2_000L
+                    else -> 1_000L
+                }
+                delay(tickDelayMs)
                 NovaTrace.section("Nova:TelemetryTick") {
                     tick++
                     val now = SystemClock.elapsedRealtime()
@@ -2221,7 +2272,10 @@ class NovaVpnService : VpnService() {
                     }
 
                     val uptime = sessionDurationTracker.currentUptimeSeconds()
-                    val isScreenOn = powerManager?.isInteractive != false
+                    val powerState = if (::powerStateMonitor.isInitialized) powerStateMonitor.state.value else PowerStateMonitor.snapshotNow(this@NovaVpnService)
+                    val isScreenOn = powerState.screenOn
+                    val hasActiveTraffic = displayDownBps > 0L || displayUpBps > 0L
+                    updateLocksForTraffic(hasActiveTraffic = hasActiveTraffic, isScreenOn = isScreenOn)
                     val sessionAgeMs = now - sessionStartRealtime
                     val currentSettings = ServiceLocator.settingsRepository.getSettings()
                     val sensitivity = currentSettings.autoHealSensitivity
@@ -2233,11 +2287,16 @@ class NovaVpnService : VpnService() {
                         sessionAgeMs = sessionAgeMs,
                         sensitivity = sensitivity
                     )
-                    val effectiveIntervalSec = (AutoHealPolicy.monitorProbeIntervalMs(isScreenOn, sensitivity) / 1000L)
-                        .toInt()
-                        .coerceIn(1, 120)
+                    val baseProbeIntervalMs = AutoHealPolicy.monitorProbeIntervalMs(isScreenOn, sensitivity)
+                    val adaptiveProbeIntervalMs = PowerStateMonitor.effectiveIntervalMs(
+                        baseMs = baseProbeIntervalMs,
+                        powerState = powerState,
+                        minScreenOffMs = 30_000L
+                    )
+                    val shouldRunProbeNow = (now - lastAdaptiveProbeElapsedMs) >= adaptiveProbeIntervalMs &&
+                        !powerState.isDeviceIdleMode
 
-                    if (isScreenOn || tick % 5 == 0) {
+                    if (isScreenOn || tick % 8 == 0) {
                         controller.pushSpeedSample(displayDownBps, displayUpBps)
                         controller.updateRuntimeStatus {
                             it.copy(
@@ -2252,7 +2311,8 @@ class NovaVpnService : VpnService() {
                         }
                     }
 
-                    if (tick % 4 == 0 && isScreenOn) {
+                    val shouldUpdateNotif = (isScreenOn && tick % 3 == 0) || (!isScreenOn && tick % 8 == 0)
+                    if (shouldUpdateNotif) {
                         val speedSummary = if (statsAvailable) {
                             "↓ ${formatCompactRate(displayDownBps)} · ↑ ${formatCompactRate(displayUpBps)}"
                         } else {
@@ -2423,11 +2483,12 @@ class NovaVpnService : VpnService() {
                     } else if (!isFxSession &&
                         currentSettings.autoHealEnabled &&
                         (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.DEGRADED) &&
-                        tick % effectiveIntervalSec == 0 &&
+                        shouldRunProbeNow &&
                         hasPhysicalNetworkNow() &&
                         !physicalLinkTracker.isCurrentlyDown &&
                         pingProbeJob?.isActive != true
                     ) {
+                        lastAdaptiveProbeElapsedMs = now
                         pingProbeJob = launch {
                             val result = diagnostics.verifyMonitorConnectivity(socksPort, auth, probeTimeoutMs)
                             if (coordinator.isPaused ||
@@ -2456,11 +2517,13 @@ class NovaVpnService : VpnService() {
                                 consecutiveProbeFailures = 0
                                 reconnectMachine.onPingSucceeded()
 
-                                // Even when SOCKS probe succeeds, run TunPathProbe if core RX hasn't grown or every 3rd check.
+                                // Skip heavy TunPathProbe when power-saving/screen-off/Doze unless RX has stopped growing.
+                                val skipHeavyProbe = PowerStateMonitor.shouldSkipHeavyProbes(powerState)
                                 tunProbeCounter++
                                 val shouldCheckTunPath = ::tunPathProbe.isInitialized &&
                                     !isAutomaticRestartInFlight &&
-                                    (!rxGrew || tunProbeCounter % 3 == 0)
+                                    !powerState.isDeviceIdleMode &&
+                                    (!rxGrew || (!skipHeavyProbe && tunProbeCounter % 3 == 0))
                                 val tunVerdict = if (shouldCheckTunPath) {
                                     tunPathProbe.probe(
                                         settings = currentSettings,
@@ -4239,6 +4302,8 @@ class NovaVpnService : VpnService() {
         private const val NOTIFICATION_ID = 4201
         private const val CONSISTENCY_CHECK_INTERVAL_MS = 10_000L
         private const val CORE_TUNNEL_ENDED_WAIT_MS = 25_000L
+        private const val WAKELOCK_TIMEOUT_MS = 10 * 60_000L
+        private const val WAKELOCK_RENEW_INTERVAL_MS = 8 * 60_000L
 
         @Volatile
         private var activeInstance: NovaVpnService? = null

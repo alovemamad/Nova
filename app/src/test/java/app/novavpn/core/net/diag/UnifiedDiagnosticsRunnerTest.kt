@@ -1,34 +1,36 @@
 package app.novavpn.core.net.diag
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 class UnifiedDiagnosticsRunnerTest {
 
     @Test
-    fun `runner executes exact 6 ordered steps and failing step does not stop later steps`() = runTest {
+    fun `runner executes exact 5 steps and failing step does not stop later steps`() = runTest {
         var fakeTime = 1_000L
-        val runner = UnifiedDiagnosticsRunner(totalBudgetMs = 60_000L, nowMs = { fakeTime })
-        val executedOrder = mutableListOf<UnifiedDiagStepId>()
+        val runner = UnifiedDiagnosticsRunner(totalBudgetMs = 30_000L, stepTimeoutMs = 8_000L, nowMs = { fakeTime })
+        val executed = CopyOnWriteArrayList<UnifiedDiagStepId>()
 
         val executors: Map<UnifiedDiagStepId, suspend (Long) -> UnifiedDiagStepOutcome> = mapOf(
             UnifiedDiagStepId.CONNECTION_PERMS to {
-                executedOrder += UnifiedDiagStepId.CONNECTION_PERMS
+                executed += UnifiedDiagStepId.CONNECTION_PERMS
                 fakeTime += 200L
                 UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "ok")
             },
             UnifiedDiagStepId.DNS_TLS_LOSS to {
-                executedOrder += UnifiedDiagStepId.DNS_TLS_LOSS
+                executed += UnifiedDiagStepId.DNS_TLS_LOSS
                 fakeTime += 300L
                 error("dns probe socket error")
             },
             UnifiedDiagStepId.NETWORK_PROFILE to {
-                executedOrder += UnifiedDiagStepId.NETWORK_PROFILE
+                executed += UnifiedDiagStepId.NETWORK_PROFILE
                 fakeTime += 200L
                 UnifiedDiagStepOutcome(
                     status = UnifiedDiagStepStatus.WARN,
@@ -48,19 +50,14 @@ class UnifiedDiagnosticsRunnerTest {
                 )
             },
             UnifiedDiagStepId.GATEWAY_SNI_SCAN to {
-                executedOrder += UnifiedDiagStepId.GATEWAY_SNI_SCAN
+                executed += UnifiedDiagStepId.GATEWAY_SNI_SCAN
                 fakeTime += 500L
                 UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "gw ok")
             },
             UnifiedDiagStepId.SERVICE_REACHABILITY to {
-                executedOrder += UnifiedDiagStepId.SERVICE_REACHABILITY
+                executed += UnifiedDiagStepId.SERVICE_REACHABILITY
                 fakeTime += 100L
                 UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "all ok")
-            },
-            UnifiedDiagStepId.SPEED_TEST to {
-                executedOrder += UnifiedDiagStepId.SPEED_TEST
-                fakeTime += 400L
-                UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "24 Mbps", speedLabel = "از داخل تونل")
             }
         )
 
@@ -71,29 +68,51 @@ class UnifiedDiagnosticsRunnerTest {
             onProgress = {}
         )
 
-        assertEquals(
-            listOf(
-                UnifiedDiagStepId.CONNECTION_PERMS,
-                UnifiedDiagStepId.DNS_TLS_LOSS,
-                UnifiedDiagStepId.NETWORK_PROFILE,
-                UnifiedDiagStepId.GATEWAY_SNI_SCAN,
-                UnifiedDiagStepId.SERVICE_REACHABILITY,
-                UnifiedDiagStepId.SPEED_TEST
-            ),
-            executedOrder
-        )
+        assertEquals(5, result.steps.size)
+        assertEquals(UnifiedDiagStepId.CONNECTION_PERMS, executed.first())
+        assertEquals(UnifiedDiagStepId.SERVICE_REACHABILITY, executed.last())
+        assertTrue(executed.containsAll(UnifiedDiagStepId.entries))
         assertFalse(result.running)
         assertFalse(result.cancelled)
         assertEquals(UnifiedDiagStepStatus.FAIL, result.steps[1].status)
-        assertEquals(UnifiedDiagStepStatus.PASS, result.steps[5].status)
-        assertEquals("از داخل تونل", result.speedLabel)
+        assertEquals(UnifiedDiagStepStatus.PASS, result.steps[4].status)
         assertNotNull(result.summary)
         assertEquals(UnifiedDiagStepStatus.FAIL, result.summary!!.severity)
-        assertEquals(2_700L, result.lastRunTimestampMs)
+        assertEquals(2_300L, result.lastRunTimestampMs)
     }
 
     @Test
-    fun `runner skips remaining steps once 60s budget expires`() = runTest {
+    fun `independent network steps run concurrently with per-step timeout cap`() = runTest {
+        val runner = UnifiedDiagnosticsRunner(totalBudgetMs = 30_000L, stepTimeoutMs = 200L)
+        val started = CopyOnWriteArrayList<String>()
+        val executors: Map<UnifiedDiagStepId, suspend (Long) -> UnifiedDiagStepOutcome> = mapOf(
+            UnifiedDiagStepId.CONNECTION_PERMS to {
+                UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "ok")
+            },
+            UnifiedDiagStepId.DNS_TLS_LOSS to {
+                started += "dns"
+                delay(150L)
+                UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "dns ok")
+            },
+            UnifiedDiagStepId.NETWORK_PROFILE to {
+                started += "prof"
+                delay(500L) // exceeds 200ms step timeout cap
+                UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "late")
+            },
+            UnifiedDiagStepId.GATEWAY_SNI_SCAN to {
+                started += "scan"
+                delay(150L)
+                UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "scan ok")
+            }
+        )
+        val result = runner.run(executors, viaTunnel = false, onProgress = {})
+        assertEquals(UnifiedDiagStepStatus.PASS, result.steps[1].status)
+        assertEquals(UnifiedDiagStepStatus.WARN, result.steps[2].status)
+        assertEquals(UnifiedDiagStepStatus.PASS, result.steps[3].status)
+    }
+
+    @Test
+    fun `runner skips remaining steps once budget expires`() = runTest {
         var fakeTime = 0L
         val runner = UnifiedDiagnosticsRunner(totalBudgetMs = 1_000L, nowMs = { fakeTime })
         val executors: Map<UnifiedDiagStepId, suspend (Long) -> UnifiedDiagStepOutcome> = mapOf(
@@ -112,7 +131,7 @@ class UnifiedDiagnosticsRunnerTest {
 
     @Test
     fun `cancellation marks remaining steps cancelled neutrally and preserves previous timestamp`() = runTest {
-        val runner = UnifiedDiagnosticsRunner(totalBudgetMs = 60_000L, nowMs = { 5_000L })
+        val runner = UnifiedDiagnosticsRunner(totalBudgetMs = 30_000L, nowMs = { 5_000L })
         val executors: Map<UnifiedDiagStepId, suspend (Long) -> UnifiedDiagStepOutcome> = mapOf(
             UnifiedDiagStepId.CONNECTION_PERMS to {
                 UnifiedDiagStepOutcome(UnifiedDiagStepStatus.PASS, "ok")
@@ -131,7 +150,7 @@ class UnifiedDiagnosticsRunnerTest {
         assertEquals(1_234L, result.lastRunTimestampMs)
         assertEquals(UnifiedDiagStepStatus.PASS, result.steps[0].status)
         assertEquals(UnifiedDiagStepStatus.CANCELLED, result.steps[1].status)
-        assertEquals(UnifiedDiagStepStatus.CANCELLED, result.steps[5].status)
+        assertEquals(UnifiedDiagStepStatus.CANCELLED, result.steps[4].status)
         assertEquals(UnifiedDiagStepStatus.CANCELLED, result.summary?.severity)
     }
 

@@ -346,6 +346,7 @@ class FirefoxCore(
                         }
                     }
                     FirefoxVpnConfig.extractDestinationFailure(line)?.let { fail ->
+                        FxRejectedPortCounter.recordIfNonWebRejected(fail)
                         if (failureLogLimiter.shouldLog(fail.key)) {
                             LogRepository.i("FirefoxTun", "dest_fail name=${fail.destination} port=${fail.port} reason=${fail.reason}")
                         }

@@ -123,6 +123,7 @@ func main() {
 	off := flag.Bool("off", false, "account and location management only: the proxy stays off")
 	enableTun := flag.Bool("tun", false, "open core TUN listener and emit hev-socks5-tunnel YAML config")
 	tunMTU := flag.Int("tun-mtu", defaultTunMTU, "default VPN TUN MTU when core tun.mtu is unset")
+	forgetUpstream := flag.Bool("forget-upstream", false, "clear any persisted upstream proxy config before start")
 	verbose := flag.Bool("verbose", false, "log more")
 	flag.Parse()
 
@@ -130,13 +131,56 @@ func main() {
 		fmt.Fprintln(os.Stderr, "fxcore: -data-dir is required")
 		os.Exit(2)
 	}
-	if err := run(*dataDir, *listen, *country, *transport, *ipVersion, *upstream, *off, *enableTun, *tunMTU, *verbose); err != nil {
+	if err := run(*dataDir, *listen, *country, *transport, *ipVersion, *upstream, *off, *enableTun, *tunMTU, *forgetUpstream, *verbose); err != nil {
 		fmt.Fprintf(os.Stderr, "fxcore: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(dataDir, listen, country, transport, ipVersion, upstream string, off, enableTun bool, tunMTU int, verbose bool) error {
+// dropStaleUpstream clears any previously persisted upstream proxy when running direct,
+// when forgetUpstream is requested, or when the configured loopback upstream is unreachable.
+func dropStaleUpstream(cfg *config.Config, upstream string, forget bool) string {
+	if forget || upstream == "" {
+		if cfg.Network.UpstreamProxyEnabled || cfg.Network.UpstreamProxy != "" {
+			logx.Info("fxcore: dropStaleUpstream cleared persisted upstream=%s forget=%v", cfg.Network.UpstreamProxy, forget)
+		}
+		cfg.Network.UpstreamProxyEnabled = false
+		cfg.Network.UpstreamProxy = ""
+		cfg.Network.UpstreamProxyUsername = ""
+		cfg.Network.UpstreamProxyPassword = ""
+		return ""
+	}
+	conn, err := net.DialTimeout("tcp", upstream, 500*time.Millisecond)
+	if err != nil {
+		logx.Info("fxcore: dropStaleUpstream unreachable upstream=%s err=%s", upstream, logx.Err(err))
+		cfg.Network.UpstreamProxyEnabled = false
+		cfg.Network.UpstreamProxy = ""
+		cfg.Network.UpstreamProxyUsername = ""
+		cfg.Network.UpstreamProxyPassword = ""
+		return ""
+	}
+	_ = conn.Close()
+	return upstream
+}
+
+// freeLoopback checks if a loopback address is free to bind; if busy, returns a fresh free 127.0.0.1 port.
+func freeLoopback(addr string) string {
+	ln, err := net.Listen("tcp", addr)
+	if err == nil {
+		_ = ln.Close()
+		return addr
+	}
+	ln2, err2 := net.Listen("tcp", "127.0.0.1:0")
+	if err2 != nil {
+		return addr
+	}
+	picked := ln2.Addr().String()
+	_ = ln2.Close()
+	logx.Info("fxcore: freeLoopback replaced busy %s with %s", addr, picked)
+	return picked
+}
+
+func run(dataDir, listen, country, transport, ipVersion, upstream string, off, enableTun bool, tunMTU int, forgetUpstream, verbose bool) error {
 	paths, err := service.ResolveDataPaths(dataDir)
 	if err != nil {
 		return err
@@ -152,7 +196,7 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, e
 	if err != nil {
 		return err
 	}
-	cfg.Proxy.Listen = listen
+	cfg.Proxy.Listen = freeLoopback(listen)
 	cfg.Proxy.Country = strings.TrimSpace(country)
 	cfg.Proxy.Server = "" // an exact server would override the chosen location
 	cfg.Proxy.Transport = transport
@@ -161,10 +205,11 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, e
 	cfg.Network.WarpEnabled = false
 	// Chained behind Aether: every connection to Mozilla goes through Aether's local SOCKS5 port.
 	// A SOCKS5 proxy carries TCP only, so HTTP/3 cannot be used then.
-	cfg.Network.UpstreamProxyEnabled = upstream != ""
-	if upstream != "" {
+	effectiveUpstream := dropStaleUpstream(cfg, upstream, forgetUpstream)
+	cfg.Network.UpstreamProxyEnabled = effectiveUpstream != ""
+	if effectiveUpstream != "" {
 		cfg.Network.UpstreamProxyType = config.UpstreamSOCKS5
-		cfg.Network.UpstreamProxy = upstream
+		cfg.Network.UpstreamProxy = effectiveUpstream
 		cfg.Network.UpstreamProxyUsername = ""
 		cfg.Network.UpstreamProxyPassword = ""
 		if cfg.Proxy.Transport == "h3" {
@@ -244,6 +289,10 @@ func run(dataDir, listen, country, transport, ipVersion, upstream string, off, e
 			case "DIRECT_APPS":
 				apps := d.DirectApps()
 				printLine("FXCORE_DIRECT_APPS %s", strings.Join(apps, ","))
+			case "FORGET_UPSTREAM":
+				dropStaleUpstream(cfg, "", true)
+				_ = config.Save(paths.Config, cfg)
+				logx.Info("fxcore: FORGET_UPSTREAM cleared persisted upstream config")
 			default:
 				// Ignore unknown stdin commands so malformed lines do not kill the core.
 			}

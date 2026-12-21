@@ -62,7 +62,7 @@ import java.util.Locale
 
 /**
  * Unified full-screen Glass diagnostics page ("عیب‌یابی شبکه") merging diagnostics checks,
- * NetworkProfiler, anti-filter scan, service reachability, and speed test into one flow.
+ * NetworkProfiler, anti-filter scan, and service reachability into one fast flow.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -177,7 +177,7 @@ fun UnifiedDiagnosticsScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     val activeStep = state.steps.firstOrNull { it.status == UnifiedDiagStepStatus.RUNNING }
                                     Text(
-                                        text = activeStep?.titleFa ?: stringResource(R.string.udiag_running),
+                                        text = fmtDigits("${activeStep?.titleFa ?: stringResource(R.string.udiag_running)} ($doneSteps/${state.steps.size})"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = look.accent
                                     )
@@ -303,7 +303,7 @@ fun UnifiedDiagnosticsScreen(
                 }
             }
 
-            // 6 per-step progress / result chips
+            // 5 per-step progress / result chips
             item(key = "udiag_steps_card") {
                 GlassCard(
                     modifier = Modifier

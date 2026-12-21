@@ -679,8 +679,18 @@ class SettingsRepository(
         updateSettings { current ->
             if (current.portsInitialized) current
             else {
-                val (socks, http) = SettingsMigrator.generateRandomPorts()
-                current.copy(localSocksPort = socks, localHttpPort = http, portsInitialized = true)
+                val socks = if (current.localSocksPort in 1024..65535) current.localSocksPort else 10808
+                val http = if (current.localHttpPort in 1024..65535 && current.localHttpPort != socks) {
+                    current.localHttpPort
+                } else {
+                    if (socks < 65535) socks + 1 else socks - 1
+                }
+                current.copy(
+                    localSocksPort = socks,
+                    localHttpPort = http,
+                    portsInitialized = true,
+                    customPortsFixed = true
+                )
             }
         }
     }

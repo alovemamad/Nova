@@ -378,12 +378,9 @@ class TypedLibboxBridge : LibboxBridge {
             override fun checkPlatformShell() = Unit
 
             override fun openShellSession(
-                user: PlatformUser,
-                command: String,
-                environ: StringIterator,
-                term: String,
-                rows: Int,
-                cols: Int
+                command: String?,
+                args: StringIterator?,
+                env: StringIterator?
             ): ShellSession {
                 throw UnsupportedOperationException("platform shell unsupported")
             }

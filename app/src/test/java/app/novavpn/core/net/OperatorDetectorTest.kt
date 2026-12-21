@@ -56,7 +56,8 @@ class OperatorDetectorTest {
         assertTrue(mciPreset.wireGuardLast)
 
         val irancellPreset = OperatorConfigCatalog.presetFor(OperatorId.IRANCELL)
-        assertFalse(irancellPreset.prefersH2OverH3)
+        assertTrue(irancellPreset.prefersH2OverH3)
+        assertTrue(irancellPreset.disableIpv6Prior)
         assertEquals("chatgpt.com", irancellPreset.preferredSniOrder.first())
         assertTrue(irancellPreset.earlyWireGuard)
 

@@ -168,6 +168,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }.stateIn(viewModelScope, SharingStarted.Lazily, GeoDiagnosticsState())
     val unresolvedGeoTags: StateFlow<List<String>> = geoDiagnostics
         .map { it.unresolvedTags }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val compiledGeoPreview: StateFlow<GeoDatParser.CompiledProfileGeoRules> = combine(
@@ -1544,7 +1545,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         val compact = app.novavpn.core.net.diag.CompactReportFormatter.formatAppendix(
             lastSessionRoute = currentStatus.activeRoute.name,
             lastSessionCarrier = currentStatus.activeProtocol.name,
-            speed = mergedReport.speedTestResult,
+            speed = null,
             scanResult = x1Scan,
             timestampMs = System.currentTimeMillis()
         )
@@ -1732,7 +1733,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             val sni = MasqueFallbackLadder.normalizeSniToken(prof.masqueSni)
             val scanRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.core.antifilter.AntiFilterScanResult?>(null)
-            val speedRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.domain.model.SpeedTestResult?>(null)
 
             val runner = app.novavpn.core.net.diag.UnifiedDiagnosticsRunner(
                 totalBudgetMs = app.novavpn.core.net.diag.UnifiedDiagnosticsRunner.DEFAULT_TOTAL_BUDGET_MS
@@ -2016,47 +2016,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             reportSection = app.novavpn.core.net.diag.ServiceReachabilityReport.formatCompactLines(scan).joinToString("\n")
                         )
                     }
-                },
-                app.novavpn.core.net.diag.UnifiedDiagStepId.SPEED_TEST to { _ ->
-                    val speedRes = diagnosticsEngine.runSpeedAndBufferbloatTest(
-                        socksPort = tunnelPort,
-                        auth = tunnelAuth,
-                        vpnConnected = isConnected,
-                        baselineLatencyMs = null,
-                        languageCode = "fa",
-                        route = status.activeRoute.name,
-                        onProgress = {}
-                    )
-                    val speed = speedRes.getOrNull()
-                    if (speed != null) {
-                        speedRef.set(speed)
-                        val modeTag = if (speed.viaTunnel) {
-                            "از داخل تونل"
-                        } else {
-                            "بدون VPN (روی شبکه عادی؛ سرعت تونل متفاوت است)"
-                        }
-                        val dlStr = String.format(Locale.US, "%.1f", speed.downloadMbps)
-                        val ulStr = String.format(Locale.US, "%.1f", speed.uploadMbps)
-                        val detail = "دانلود ${dlStr} Mbps · آپلود ${ulStr} Mbps · $modeTag"
-                        val err = speed.errorMessage?.takeIf { it.isNotBlank() }
-                        val st = when {
-                            err != null && speed.downloadMbps <= 0.0 -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.FAIL
-                            err != null || !speed.viaTunnel -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
-                            else -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS
-                        }
-                        app.novavpn.core.net.diag.UnifiedDiagStepOutcome(
-                            status = st,
-                            detail = detail,
-                            reportSection = "speed_via=${if (speed.viaTunnel) "tunnel" else "direct"} dl_mbps=$dlStr ul_mbps=$ulStr ping_ms=${speed.baselineLatencyMs ?: -1}",
-                            speedLabel = modeTag
-                        )
-                    } else {
-                        val msg = speedRes.exceptionOrNull()?.message ?: "خطا در تست سرعت"
-                        app.novavpn.core.net.diag.UnifiedDiagStepOutcome(
-                            status = app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN,
-                            detail = msg
-                        )
-                    }
                 }
             )
 
@@ -2075,7 +2034,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         val compact = app.novavpn.core.net.diag.CompactReportFormatter.formatAppendix(
                             lastSessionRoute = status.activeRoute.name,
                             lastSessionCarrier = status.activeProtocol.name,
-                            speed = speedRef.get(),
+                            speed = null,
                             scanResult = scanRef.get() ?: ServiceLocator.antiFilterStore.latestScan(),
                             timestampMs = System.currentTimeMillis()
                         )
@@ -3321,6 +3280,14 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun openAppBatteryDetailsSettings() {
         val intents = BatteryOptimizationPlanner.resolveXiaomiAppBatteryIntents(appCtx)
+        for (intent in intents) {
+            if (DevicePlatform.safeStartActivity(appCtx, intent)) return
+        }
+        _uiMessage.value = appCtx.getString(R.string.msg_battery_settings_unavailable)
+    }
+
+    fun openOemBackgroundSettings() {
+        val intents = BatteryOptimizationPlanner.buildOemBackgroundIntents(appCtx)
         for (intent in intents) {
             if (DevicePlatform.safeStartActivity(appCtx, intent)) return
         }

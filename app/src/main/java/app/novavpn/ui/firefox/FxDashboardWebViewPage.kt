@@ -285,6 +285,37 @@ fun FxDashboardWebViewPage(
                                             }
                                             return null
                                         }
+
+                                        override fun onReceivedError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            error: android.webkit.WebResourceError?
+                                        ) {
+                                            if (request?.isForMainFrame == true) {
+                                                val code = error?.errorCode ?: -1
+                                                val desc = error?.description?.toString().orEmpty()
+                                                app.novavpn.data.log.LogRepository.w(
+                                                    "FxDashboardWebView",
+                                                    "WebView error on 127.0.0.1:$port code=$code desc=$desc"
+                                                )
+                                                errorMsg = ctx.getString(R.string.fx_native_dash_unreachable)
+                                            }
+                                        }
+
+                                        override fun onReceivedHttpError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            errorResponse: WebResourceResponse?
+                                        ) {
+                                            if (request?.isForMainFrame == true) {
+                                                val code = errorResponse?.statusCode ?: -1
+                                                app.novavpn.data.log.LogRepository.w(
+                                                    "FxDashboardWebView",
+                                                    "HTTP error on 127.0.0.1:$port status=$code"
+                                                )
+                                                errorMsg = ctx.getString(R.string.fx_native_dash_unreachable)
+                                            }
+                                        }
                                     }
                                     loadUrl(dashboardUrl, mapOf("X-Local-Token" to token))
                                 }

@@ -33,7 +33,8 @@ class OperatorConfigCatalogTest {
         assertEquals("روی همراه اول H3 پایدارتر از H2 است؛ SNI پیشنهادی grok.com", mci.hintFa)
 
         val irancell = OperatorConfigCatalog.presetFor(OperatorId.IRANCELL)
-        assertFalse(irancell.prefersH2OverH3)
+        assertTrue(irancell.prefersH2OverH3)
+        assertTrue(irancell.disableIpv6Prior)
         assertEquals("chatgpt.com", irancell.preferredSniOrder.first())
         assertTrue(irancell.earlyWireGuard)
 

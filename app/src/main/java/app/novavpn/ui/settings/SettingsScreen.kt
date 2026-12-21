@@ -198,6 +198,7 @@ fun SettingsScreen(
     onVerifyBatteryOptimization: () -> Unit = {},
     onConfirmXiaomiBattery: () -> Unit = {},
     onOpenXiaomiAutoStart: () -> Unit = {},
+    onOpenOemBackgroundSettings: () -> Unit = {},
     onDismissTvBuildHint: () -> Unit = {},
     onClearGeoError: () -> Unit = {},
     onAddGeoFromUri: (Uri) -> Unit = {},
@@ -823,6 +824,19 @@ fun SettingsScreen(
                                             .testTag("settings_battery_xiaomi_confirm_btn")
                                     )
                                 }
+                            }
+                            if (!isXiaomiDevice) {
+                                GlassCapsuleButton(
+                                    text = stringResource(
+                                        R.string.settings_oem_bg_btn,
+                                        remember { BatteryOptimizationPlanner.detectedOemName() }
+                                    ),
+                                    icon = GlassIcons.Shield,
+                                    onClick = onOpenOemBackgroundSettings,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("settings_battery_oem_btn")
+                                )
                             }
                             GlassCapsuleButton(
                                 text = stringResource(R.string.settings_battery_verify_btn),

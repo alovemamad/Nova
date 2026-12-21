@@ -63,6 +63,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -175,11 +176,14 @@ fun HomeScreen(
     }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(telemetryUpdatedAtMs) {
+    val homeLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(telemetryUpdatedAtMs, homeLifecycleOwner) {
         if (telemetryUpdatedAtMs > 0L) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(5_000L)
+            homeLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                while (true) {
+                    nowMs = System.currentTimeMillis()
+                    delay(5_000L)
+                }
             }
         }
     }

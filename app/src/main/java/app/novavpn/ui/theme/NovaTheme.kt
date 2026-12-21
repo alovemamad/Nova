@@ -367,10 +367,24 @@ fun NovaVpnTheme(
         extractedPalette = resolved
     }
 
-    val baseLook = remember(isDark, effectiveGlassPrefs, dynamicActive, baseColorScheme, isFa) {
+    val lowPowerOrWeak = remember(baseContext) {
+        val pm = runCatching { baseContext.getSystemService(android.os.PowerManager::class.java) }.getOrNull()
+        val am = runCatching { baseContext.getSystemService(android.app.ActivityManager::class.java) }.getOrNull()
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+            pm?.isPowerSaveMode == true ||
+            am?.isLowRamDevice == true
+    }
+    val powerAwareGlassPrefs = remember(effectiveGlassPrefs, lowPowerOrWeak) {
+        if (lowPowerOrWeak && !effectiveGlassPrefs.reduceTransparency) {
+            effectiveGlassPrefs.copy(reduceTransparency = true)
+        } else {
+            effectiveGlassPrefs
+        }
+    }
+    val baseLook = remember(isDark, powerAwareGlassPrefs, dynamicActive, baseColorScheme, isFa) {
         computeGlassLook(
             isDark = isDark,
-            glassPrefs = effectiveGlassPrefs,
+            glassPrefs = powerAwareGlassPrefs,
             dynamicColor = dynamicActive,
             colorScheme = baseColorScheme,
             latin = !isFa

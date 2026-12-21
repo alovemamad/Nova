@@ -1,0 +1,95 @@
+NOVA — FINAL PROMPT (AI Studio) — همه چیز در یک فایل
+=====================================================
+پروژه: Nova VPN (Kotlin/Compose). همین یک فایل را در یک چت بده. اگر وسط کار قطع شد، کاربر می‌نویسد "continue" و تو از آیتم بعدی ادامه می‌دهی.
+
+قوانین ثابت (نقض = شکست):
+- متن UI و release notes فارسی؛ اصطلاحات فنی انگلیسی. عبارت «unofficial / not affiliated with Mozilla» حفظ شود.
+- رشته‌های جدید هم در values و هم در values-fa.
+- هیچ تعریف top-level تکراری نساز (قبلاً CI را شکست داده). قبل از ساخت هر کلاس/تابع، وجودش را در پروژه چک کن.
+- دست نزن به: .github/workflows/*، فایل‌های Gradle، version.properties، نسخه‌های aether/fxcore/libbox، کد updater/auto-update.
+- فایلی به public/assets/aistudio/ یا ریشه ریپو اضافه نکن. متن لایسنس ننویس.
+- UI را ریستایل نکن (به‌جز D10 قبلی). Neutral/cancel هرگز failure نیست.
+- بعد از هر آیتم build/test نگیر. فقط یک بررسی کلیِ نهایی (آخر کار): کامپایل ذهنی، import/نام تکراری، تست‌های موجود که به SPEED_TEST اشاره دارند.
+- پرامپت کوتاه؛ فقط توابع تغییرکرده را ویرایش کن.
+
+------------------------------------------------------------
+Z1 — حذف تست سرعت از عیب‌یابی (اولویت ۱؛ چون عیب‌یابی را کند می‌کند)
+------------------------------------------------------------
+مکان‌ها:
+- app/src/main/java/app/novavpn/core/net/diag/UnifiedDiagnosticsRunner.kt
+  * enum UnifiedDiagStepId: ورودی SPEED_TEST(6, "تست سرعت") حذف شود.
+  * فیلدهای speedLabel (خطوط ~60، 69، 167، 201، 255-256) حذف شوند.
+  * جایی که step ها اجرا می‌شود، فراخوانی SPEED_TEST و پارامتر لامبدای آن حذف شود.
+- app/src/main/java/app/novavpn/ui/diagnostics/UnifiedDiagnosticsScreen.kt: کامنت و هر نمایش «سرعت» حذف شود؛ تعداد مراحل/progress (مثلاً x از 6) با تعداد جدید همخوان شود.
+- NovaVpnViewModel.kt (جایی که runner ساخته می‌شود): لامبدای SPEED_TEST حذف شود.
+- گزارش diagnostic (متن/JSON خروجی): فیلد speed حذف شود؛ نه مقدار stale.
+- تست app/src/test/.../UnifiedDiagnosticsRunnerTest.kt: ورودی SPEED_TEST (خطوط ~60-89) و assert مربوط به speedLabel حذف شود تا تست‌ها کامپایل شوند.
+- کد موتور SpeedTest و صفحه/دکمه مستقل تست سرعت (در جای دیگر) دست‌نخورده بماند؛ فقط از مسیر عیب‌یابی جدا شود. اگر دکمه «تست سرعت» داخل صفحه عیب‌یابی بود، به صفحه/بخش مستقل خودش منتقل شود، نه حذف.
+- تا حد امکان step های باقی‌مانده (DNS/TLS/loss، profile، scan، services) را موازی اجرا کن اگر مستقل‌اند (async + awaitAll) و timeout هر step را محدود کن (≤8 s) تا کل عیب‌یابی سریع شود.
+
+------------------------------------------------------------
+Z2 — باتری برای همه گوشی‌ها
+------------------------------------------------------------
+وضع فعلی: WakeLock PARTIAL (NovaVpnService ~969) و WifiLock (~984)؛ 40 جا delay/Handler/postDelayed در service و core/reconnect؛ HomeScreen.kt:182 هر 5 ثانیه delay؛ AutoConnectWatcherService فقط screen state دارد.
+کارها:
+1. WakeLock: فقط در حالت CONNECTING/RECONNECTING یا وقتی tunnel فعال و ترافیک وجود دارد؛ با timeout (مثلاً 10 دقیقه، تمدید خودکار) و release در حالت idle/قطع. هرگز بی‌انتها نگه نداشتن. WifiLock فقط وقتی شبکه فعلی Wi‑Fi است و VPN وصل است (WIFI_MODE_FULL_LOW_LATENCY فقط API 29+ و فقط وقتی screen on؛ در غیر این‌صورت FULL_HIGH_PERF/FULL).
+2. یک کلاس واحد جدید PowerStateMonitor (در core/power؛ ابتدا وجود نداشتنش را چک کن): StateFlow برای screenOn، isPowerSaveMode، isDeviceIdleMode (Doze)، charging، batteryLow؛ با BroadcastReceiver ثبت‌شده فقط تا وقتی سرویس زنده است.
+3. همه حلقه‌های periodic (AutoHealWatchdog، TunPathProbe ~5-15 s، ZeroRxSafetyNet، FirefoxSessionMonitor، NetworkLinkTracker، polling آمار در Home) از PowerStateMonitor تبعیت کنند:
+   - screen off: interval ×4 (حداقل 30-60 s)، probe های غیرضروری صفر؛ فقط تشخیص قطع واقعی.
+   - power save / battery low: interval ×2 و scan/probe های سنگین (anti-filter scan، RTT probe) غیرفعال مگر خطای واقعی.
+   - Doze: به‌جای delay کوتاه، از واکنش به رویداد شبکه (ConnectivityManager.NetworkCallback) استفاده کن؛ AlarmManager.setAndAllowWhileIdle فقط اگر واقعاً لازم است.
+   - هیچ حلقه while(isActive){delay(<5000)} باقی نماند مگر وقتی screen on و UI قابل مشاهده است. Home polling فقط در STARTED lifecycle (collectAsStateWithLifecycle / repeatOnLifecycle).
+4. Foreground service: type درست (specialUse/systemExempted طبق Manifest فعلی؛ تغییر نده اگر کار می‌کند)، notification با IMPORTANCE_LOW، و به‌روزرسانی notification (سرعت/زمان) فقط وقتی screen on و حداکثر هر 2-3 s؛ در screen off هر 30 s یا اصلاً.
+5. NetworkCallback واحد: اگر چند جا registerNetworkCallback/registerDefaultNetworkCallback هست، یکی کن و بین مصرف‌کننده‌ها به اشتراک بگذار.
+6. BatteryOptimizationPlanner موجود را گسترش بده: تشخیص OEM (Xiaomi/MIUI/HyperOS، Samsung، Huawei/EMUI، Oppo/ColorOS، Vivo، OnePlus، Realme، Honor) و باز کردن صفحه autostart/battery مخصوص آن از طریق Intent با fallback به ACTION_APPLICATION_DETAILS_SETTINGS. یک کارت ساده فارسی در تنظیمات «پایداری در پس‌زمینه» با دکمه یک‌کلیک (فقط یک بار پیشنهاد در first-run؛ اگر رد شد اجبار نکن). Intent ها را با resolveActivity چک کن (crash نکند).
+7. هسته‌ها (sing-box/hev/fxcore/aether): لاگ debug را در release خاموش نگه دار (logLevel=warn/error مگر کاربر debug را روشن کند)؛ محدودیت حجم لاگ در حافظه.
+8. WorkManager/Job های تکراری: اگر کار پس‌زمینه‌ای هست که لازم نیست، حذف یا constrained (NetworkType.CONNECTED، batteryNotLow).
+
+------------------------------------------------------------
+Z3 — روان‌تر شدن برنامه
+------------------------------------------------------------
+- NovaVpnViewModel.kt بسیار بزرگ است: StateFlow های پرتکرار را با distinctUntilChanged و sample/conflate (مثلاً آمار سرعت حداکثر 1×/s) محدود کن؛ هیچ کار I/O یا JSON روی Main نباشد (Dispatchers.IO/Default).
+- در Compose: remember/derivedStateOf برای مقادیر مشتق؛ key پایدار در LazyColumn؛ کلاس‌های state را @Immutable/@Stable؛ لیست لاگ را محدود (آخرین N=500) و با LazyColumn؛ از collectAsStateWithLifecycle استفاده کن.
+- جلوه‌های Glass/blur (GlassTabBar و کارت‌ها): فقط وقتی صفحه قابل مشاهده است رندر شوند؛ در Power Save یا دستگاه ضعیف (Build.VERSION.SDK_INT<31 یا ActivityManager.isLowRamDevice) نسخه ساده بدون blur/lens پویا. انیمیشن‌های بی‌پایان (infinite) در screen off/ background متوقف شوند. ظاهر فعلی را برای دستگاه‌های معمولی تغییر نده.
+- Baseline Profile/R8: فقط اگر از قبل در پروژه هست دست نزن؛ چیزی به Gradle اضافه نکن.
+- آغاز برنامه (Application.onCreate/MainActivity): کارهای سنگین (init هسته‌ها، خواندن فایل‌های بزرگ، scan ها) lazy یا بعد از اولین frame.
+- لاگ‌های پرتکرار (D9) را کم کن: همان پیام تکراری را rate-limit (هر 10 s یک بار با شمارنده).
+
+------------------------------------------------------------
+Y3 — داشبورد بومی Firefox (به‌جای وابستگی به صفحه وب)
+------------------------------------------------------------
+مشکل: داشبورد محلی Arman (http://127.0.0.1:<port>/app/#overview) برای کاربر «بالا نمیاد». FxDashboardWebViewPage.kt (استفاده در FirefoxAccountScreen.kt:440) فقط WebView است.
+کار:
+- صفحه Compose بومی جدید ui/firefox/FxNativeDashboard.kt (قبلاً وجود ندارد) که از HTTP محلی هسته (127.0.0.1:<port>، بدون اینترنت) با OkHttp/HttpURLConnection بخواند:
+  GET /api/status (وضعیت/اکانت/لوکیشن)، GET /api/accounts، GET /api/usage، GET /api/locations، POST /api/locations/ping، POST /api/location (انتخاب)، POST /api/proxy/restart، POST /api/test، GET /api/session (قبل از بقیه برای کوکی/توکن لاگین لوکال؛ ببین هسته چه می‌خواهد و همان را بفرست).
+  نمایش: وضعیت اتصال، اکانت فعال، مصرف، لیست لوکیشن با ping، دکمه Restart، دکمه Test. همه فارسی، بدون ریستایل جدید (از کامپوننت‌های موجود).
+- Polling فقط وقتی صفحه دیده می‌شود (Z2 را رعایت کن)، interval ≥3 s.
+- ورود به اکانت (/api/signin*) پیچیده است: برای آن فقط دکمه «ورود پیشرفته» که همان WebView فعلی را باز می‌کند نگه دار.
+- اگر هسته پاسخ نداد: پیام فارسی روشن «هسته Firefox در حال اجرا نیست / پورت داشبورد در دسترس نیست» + دکمه تلاش مجدد، و علت را در لاگ بنویس (پورت، HTTP code، exception). در WebView فعلی هم onReceivedError/HTTP error صفحه خطای فارسی نشان بده نه صفحه سفید.
+- اگر پورت/endpoint ها با نسخه fxcore پین‌شده (1.0.22) فرق دارد، مسیر ناموجود را بی‌صدا رد کن (404 = بخش پنهان)، crash نکند.
+
+------------------------------------------------------------
+Y4 — پورت ثابت پروکسی محلی
+------------------------------------------------------------
+مشکل: در حالت Proxy (ProxyMode، service/VpnController.kt ~200) پورت لوکال هر بار عوض می‌شود (در TunEngine.kt:243 و :588 allocateFreeLoopbackPort استفاده می‌شود).
+کار:
+- تنظیم جدید «پورت پروکسی محلی» در SettingsDataStore، پیش‌فرض 10808 (SOCKS+HTTP mixed روی 127.0.0.1 فقط). قابل تغییر (1024-65535).
+- هنگام شروع Proxy mode همان پورت را bind کن؛ اگر اشغال بود: یک بار خطای فارسی «پورت X اشغال است» + پیشنهاد پورت آزاد بعدی؛ بی‌صدا پورت تصادفی نگذار (کاربر را گیج می‌کند) مگر کاربر «خودکار» را بزند.
+- در صفحه اصلی در حالت Proxy یک خط «127.0.0.1:10808» + دکمه کپی.
+- فقط loopback؛ هرگز 0.0.0.0. پورت‌های داخلی هسته (clash api و ...) همان تصادفی بمانند.
+- برای مسیرهای مختلف (Aether/Firefox/...) از همین پورت ثابت به‌عنوان ورودی استفاده شود؛ جابه‌جایی مسیر نباید پورت را عوض کند.
+
+------------------------------------------------------------
+Z4 — موارد باقی‌مانده (اول در main چک کن؛ اگر هست «DONE» بنویس و رد شو)
+------------------------------------------------------------
+R1 (ROUND2 F1): تلاش direct در Firefox حداکثر 25 s، بعد زنجیره بعدی؛ نه 150 s.
+R2 (F2): محافظت‌های wrapper fxcore شبیه 8vpn: dropStaleUpstream / freeLoopback / forget-upstream (fxcore/main.go).
+R3 (F3): لاگ زمان‌بندی هر مرحله اتصال (ms).
+R4 (D6): پریست اپراتور (Rightel: UDP/QUIC بسته → H2 اول؛ Irancell: H2 و IPv6 خاموش؛ MCI: H3 ok) به‌عنوان prior، نه اجبار؛ انتخاب کاربر اولویت دارد.
+R5: Firefox روی TUN جدید (hev + mapdns 172.19.0.2): پورت‌های غیر 80/443 (853/5222/5228) rejected code=2 را در لاگ شمارش کن و در گزارش عیب‌یابی نشان بده (فقط گزارش، رفتار را عوض نکن).
+
+------------------------------------------------------------
+COMPLETION GATE (آخر کار، یک بار)
+------------------------------------------------------------
+برای هر آیتم Z1, Z2, Z3, Y3, Y4, R1-R5 بنویس: فایل + تابع/کلاس تغییرکرده + «DONE/ALREADY/NOT DONE». بدون evidence = NOT DONE.
+بعد: تایید کن که (۱) هیچ ارجاعی به SPEED_TEST/speedLabel در مسیر diagnostics و تست‌ها نمانده، (۲) هیچ نام top-level تکراری نیست، (۳) workflow/Gradle/version.properties/updater دست نخورده، (۴) رشته‌های جدید در values و values-fa هستند. تست روی سیم‌کارت واقعی کار کاربر است.

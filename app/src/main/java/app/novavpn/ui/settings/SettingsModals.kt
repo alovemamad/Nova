@@ -825,7 +825,7 @@ fun LogsViewerDialog(
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
     val closeFocus = remember { FocusRequester() }
-    val formatted = remember(logs) { app.novavpn.data.log.LogRepository.exportText() }
+    val visibleLogs = remember(logs) { logs.takeLast(500) }
 
     GlassModalDialog(
         onDismissRequest = onDismiss,
@@ -834,15 +834,19 @@ fun LogsViewerDialog(
         initialFocusRequester = closeFocus
     ) {
         LazyColumn(modifier = Modifier.heightIn(max = if (isTv) 210.dp else 320.dp)) {
-            if (logs.isEmpty()) {
-                item {
+            if (visibleLogs.isEmpty()) {
+                item(key = "logs_empty") {
                     Text(
                         tr("No log entries yet.", "هنوز لاگی ثبت نشده است."),
                         color = look.textSecondary
                     )
                 }
             } else {
-                items(logs.takeLast(120)) { entry ->
+                items(
+                    count = visibleLogs.size,
+                    key = { idx -> val e = visibleLogs[idx]; "${idx}_${e.timestampMs}_${e.tag}" }
+                ) { idx ->
+                    val entry = visibleLogs[idx]
                     Text(
                         text = "[${entry.level.name.firstOrNull() ?: 'I'}] ${entry.tag}: ${entry.message}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
@@ -864,16 +868,18 @@ fun LogsViewerDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
                     onClick = {
+                        val text = app.novavpn.data.log.LogRepository.exportText()
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Nova VPN Logs", formatted))
+                        cm?.setPrimaryClip(ClipData.newPlainText("Nova VPN Logs", text))
                     },
                     modifier = Modifier.tvFocusVisual(RoundedCornerShape(12.dp), 1.04f)
                 ) { Text(stringResource(R.string.common_copy)) }
                 TextButton(
                     onClick = {
+                        val text = app.novavpn.data.log.LogRepository.exportText()
                         val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, formatted)
+                            putExtra(Intent.EXTRA_TEXT, text)
                         }
                         val chooser = Intent.createChooser(share, "Share Nova VPN Logs")
                         if (!DevicePlatform.safeStartActivity(context, chooser)) {
@@ -1010,25 +1016,45 @@ fun PortsEditorDialog(
             )
             err?.let { Text(it, color = look.danger, style = MaterialTheme.typography.bodySmall) }
             Spacer(modifier = Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                GlassCapsuleButton(
-                    text = stringResource(R.string.common_cancel),
-                    onClick = onDismiss
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                GlassCapsuleButton(
-                    text = stringResource(R.string.common_save),
-                    prominent = true,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
                     onClick = {
-                        val s = socks.toIntOrNull() ?: 0
-                        val h = http.toIntOrNull() ?: 0
-                        if (s !in 1024..65535 || h !in 1024..65535 || s == h) {
-                            err = "Enter distinct valid ports between 1024 and 65535"
-                        } else {
-                            onSave(s, h)
+                        val base = (10808..11000).firstOrNull { port ->
+                            runCatching {
+                                java.net.ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1")).use { true }
+                            }.getOrDefault(false)
+                        } ?: 10808
+                        socks = base.toString()
+                        http = (if (base < 65535) base + 1 else base - 1).toString()
+                        err = null
+                    },
+                    modifier = Modifier.testTag("ports_auto_button")
+                ) {
+                    Text(stringResource(R.string.ports_auto_btn))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.common_cancel),
+                        onClick = onDismiss
+                    )
+                    GlassCapsuleButton(
+                        text = stringResource(R.string.common_save),
+                        prominent = true,
+                        onClick = {
+                            val s = socks.toIntOrNull() ?: 0
+                            val h = http.toIntOrNull() ?: 0
+                            if (s !in 1024..65535 || h !in 1024..65535 || s == h) {
+                                err = "پورت معتبر بین 1024 تا 65535 وارد کنید"
+                            } else {
+                                onSave(s, h)
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }

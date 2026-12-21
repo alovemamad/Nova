@@ -178,12 +178,23 @@ class TunnelStartOrchestrator(
         val allowAutoReplacePorts: Boolean
     )
 
+    private fun findNextFreeLoopbackPort(startPort: Int): Int? {
+        val from = startPort.coerceIn(1024, 65535)
+        for (port in from..(from + 200).coerceAtMost(65535)) {
+            val free = runCatching {
+                java.net.ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1")).use { true }
+            }.getOrDefault(false)
+            if (free) return port
+        }
+        return null
+    }
+
     private fun allocateAttemptPorts(
         settings: AppSettings,
         isAutomaticRestart: Boolean,
         previousPorts: MutableSet<Int>
     ): AttemptPortAllocation {
-        val fixedProxyPorts = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
+        val fixedProxyPorts = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed
         if (fixedProxyPorts) {
             return AttemptPortAllocation(
                 socksPortOverride = null,
@@ -448,11 +459,16 @@ class TunnelStartOrchestrator(
                 if (attemptProfile.routeChain == RouteChain.FIREFOX) {
                     val ctx = context!!
                     val fxSettings = resolvedFxSettings ?: FirefoxSettings()
-                    val dedicatedFxPort = Fx.resolveDedicatedSessionPort(
-                        appSocksPort = settings.localSocksPort,
-                        appHttpPort = settings.localHttpPort,
-                        excluded = usedAttemptPorts
-                    )
+                    val fixedFxProxyPort = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed
+                    val dedicatedFxPort = if (fixedFxProxyPort) {
+                        settings.localSocksPort
+                    } else {
+                        Fx.resolveDedicatedSessionPort(
+                            appSocksPort = settings.localSocksPort,
+                            appHttpPort = settings.localHttpPort,
+                            excluded = usedAttemptPorts
+                        )
+                    }
                     usedAttemptPorts += dedicatedFxPort
                     val attemptStart = elapsedMsProvider()
                     return startAndAwaitFirefoxCore(
@@ -1078,9 +1094,11 @@ class TunnelStartOrchestrator(
                     is SmartCandidateResult.PortConflict -> {
                         consecutiveExitMismatchFailures = 0
                         if (allowFixedPortError) {
+                            val nextFree = findNextFreeLoopbackPort(res.port + 1)
+                            val suggestion = nextFree?.let { " (پورت آزاد پیشنهادی: $it)" }.orEmpty()
                             return CoreProbeOutcome.Failure(
                                 dropReason = DropReason.PORT_CONFLICT,
-                                errorMessage = "Custom local port ${res.port} is already in use by another process.",
+                                errorMessage = "پورت ${res.port} اشغال است$suggestion",
                                 suggestedFix = SuggestedFixAction.NONE
                             )
                         }
@@ -1797,9 +1815,11 @@ class TunnelStartOrchestrator(
                     is SmartCandidateResult.PortConflict -> {
                         consecutiveExitMismatchFailures = 0
                         if (allowFixedPortError) {
+                            val nextFree = findNextFreeLoopbackPort(res.port + 1)
+                            val suggestion = nextFree?.let { " (پورت آزاد پیشنهادی: $it)" }.orEmpty()
                             return CoreProbeOutcome.Failure(
                                 dropReason = DropReason.PORT_CONFLICT,
-                                errorMessage = "Custom local port ${res.port} is already in use by another process.",
+                                errorMessage = "پورت ${res.port} اشغال است$suggestion",
                                 suggestedFix = SuggestedFixAction.NONE
                             )
                         }
@@ -2385,7 +2405,13 @@ class TunnelStartOrchestrator(
             coreManager.stopAll(killOrphans = true)
         }
         var effectivePort = requestedSocksPort
+        val fixedProxyPort = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed
         if (!Fx.waitUntilPortFree(bindHost, effectivePort, 3_000L)) {
+            if (fixedProxyPort) {
+                Fx.clearSessionAndRelease()
+                if (!stopExistingFirst) coreManager.stopAll(killOrphans = true)
+                return SmartCandidateResult.PortConflict(effectivePort)
+            }
             effectivePort = Fx.resolveDedicatedSessionPort(
                 appSocksPort = settings.localSocksPort,
                 appHttpPort = settings.localHttpPort,
@@ -2767,11 +2793,15 @@ class TunnelStartOrchestrator(
                     "Native binary missing: ${res.binaryName} (${res.expectedPath}).",
                     SuggestedFixAction.NONE
                 )
-                is SmartCandidateResult.PortConflict -> CoreProbeOutcome.Failure(
-                    DropReason.PORT_CONFLICT,
-                    "Local port ${res.port} is already in use by another process.",
-                    SuggestedFixAction.NONE
-                )
+                is SmartCandidateResult.PortConflict -> {
+                    val nextFree = findNextFreeLoopbackPort(res.port + 1)
+                    val suggestion = nextFree?.let { " (پورت آزاد پیشنهادی: $it)" }.orEmpty()
+                    CoreProbeOutcome.Failure(
+                        DropReason.PORT_CONFLICT,
+                        "پورت ${res.port} اشغال است$suggestion",
+                        SuggestedFixAction.NONE
+                    )
+                }
                 is SmartCandidateResult.Failed -> CoreProbeOutcome.Failure(
                     res.dropReason,
                     res.reason,

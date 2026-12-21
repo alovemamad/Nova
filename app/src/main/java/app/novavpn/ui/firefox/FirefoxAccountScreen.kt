@@ -436,14 +436,26 @@ fun FirefoxAccountScreen(
         }
     }
 
+    var dashboardWebViewOpen by remember { mutableStateOf(false) }
     if (dashboardOpen) {
-        FxDashboardWebViewPage(
-            fxSettings = fxSettings,
-            onBack = {
-                dashboardOpen = false
-                load(syncBackupAfter = true)
-            }
-        )
+        if (dashboardWebViewOpen) {
+            FxDashboardWebViewPage(
+                fxSettings = fxSettings,
+                onBack = {
+                    dashboardWebViewOpen = false
+                }
+            )
+        } else {
+            FxNativeDashboard(
+                fxSettings = fxSettings,
+                onOpenAdvancedWebView = { dashboardWebViewOpen = true },
+                onBack = {
+                    dashboardOpen = false
+                    dashboardWebViewOpen = false
+                    load(syncBackupAfter = true)
+                }
+            )
+        }
         return
     }
 

@@ -387,10 +387,25 @@ fun GlassThemeProvider(
     wallpaperTheme: WallpaperThemeOverride? = null,
     content: @Composable () -> Unit
 ) {
-    val look = remember(isDark, glassPrefs, dynamicColor, colorScheme, latin, wallpaperTheme) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lowPowerOrWeak = remember(context) {
+        val pm = runCatching { context.getSystemService(android.os.PowerManager::class.java) }.getOrNull()
+        val am = runCatching { context.getSystemService(android.app.ActivityManager::class.java) }.getOrNull()
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+            pm?.isPowerSaveMode == true ||
+            am?.isLowRamDevice == true
+    }
+    val effectivePrefs = remember(glassPrefs, lowPowerOrWeak) {
+        if (lowPowerOrWeak && !glassPrefs.reduceTransparency) {
+            glassPrefs.copy(reduceTransparency = true)
+        } else {
+            glassPrefs
+        }
+    }
+    val look = remember(isDark, effectivePrefs, dynamicColor, colorScheme, latin, wallpaperTheme) {
         computeGlassLook(
             isDark = isDark,
-            glassPrefs = glassPrefs,
+            glassPrefs = effectivePrefs,
             dynamicColor = dynamicColor,
             colorScheme = colorScheme,
             latin = latin,

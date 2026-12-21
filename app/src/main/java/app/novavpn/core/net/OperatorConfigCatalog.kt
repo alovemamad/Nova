@@ -14,6 +14,7 @@ data class OperatorPreset(
     val ipv6PreferredSni: String? = null,
     val earlyWireGuard: Boolean = false,
     val wireGuardLast: Boolean = false,
+    val disableIpv6Prior: Boolean = false,
     val hintFa: String? = null,
     val hintEn: String? = null
 )
@@ -69,7 +70,8 @@ object OperatorConfigCatalog {
                 "one.one.one.one"
             ),
             recommendedMtu = 1440,
-            prefersH2OverH3 = false,
+            prefersH2OverH3 = true,
+            disableIpv6Prior = true,
             earlyWireGuard = true
         ),
         // unverified community reports, Dec 2026

@@ -1087,7 +1087,7 @@
     <string name="fx_dashboard_retry">تلاش دوباره</string>
     <string name="udiag_title">عیب‌یابی شبکه</string>
     <string name="udiag_last_run">آخرین اجرا: %1$s</string>
-    <string name="udiag_subtitle">بررسی یکپارچه اتصال، DNS/TLS، پروفایل شبکه، ضد فیلترینگ، دسترسی سرویس‌ها و سرعت در کمتر از ۶۰ ثانیه.</string>
+    <string name="udiag_subtitle">بررسی سریع و موازی اتصال، DNS/TLS، پروفایل شبکه، ضد فیلترینگ و دسترسی سرویس‌ها.</string>
     <string name="udiag_running">در حال عیب‌یابی…</string>
     <string name="udiag_cancel_btn">توقف</string>
     <string name="udiag_start_btn">شروع عیب‌یابی</string>
@@ -1109,4 +1109,17 @@
     <string name="udiag_status_fail">خطا</string>
     <string name="udiag_status_skipped">رد شد</string>
     <string name="udiag_status_cancelled">لغو شد</string>
+    <string name="fx_native_dash_unreachable">هسته Firefox در حال اجرا نیست / پورت داشبورد در دسترس نیست</string>
+    <string name="fx_native_dash_advanced_signin">ورود پیشرفته</string>
+    <string name="fx_native_dash_status_title">وضعیت</string>
+    <string name="fx_native_dash_account">اکانت فعال</string>
+    <string name="fx_native_dash_location">لوکیشن</string>
+    <string name="fx_native_dash_usage">مصرف</string>
+    <string name="fx_native_dash_test_btn">تست</string>
+    <string name="fx_native_dash_restart_btn">ریستارت</string>
+    <string name="fx_native_dash_ping_btn">پینگ لوکیشن‌ها</string>
+    <string name="fx_native_dash_accounts_header">اکانت‌ها</string>
+    <string name="fx_native_dash_locations_header">لوکیشن‌ها</string>
+    <string name="ports_auto_btn">خودکار</string>
+    <string name="settings_oem_bg_btn">پایداری در پس‌زمینه (%1$s)</string>
 </resources>

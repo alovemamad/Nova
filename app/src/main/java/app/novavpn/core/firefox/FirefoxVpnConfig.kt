@@ -211,3 +211,32 @@ class FirefoxFailureLogLimiter(
         lastLoggedAt.clear()
     }
 }
+
+/** Counts rejected non-web destination ports (e.g. 853/5222/5228, code=2) from fxcore TUN logs (report only). */
+object FxRejectedPortCounter {
+    private val WEB_PORTS = setOf(80, 443, 8080, 8443)
+    val TRACKED_PORTS = setOf(853, 5222, 5228)
+    private val counts = ConcurrentHashMap<Int, java.util.concurrent.atomic.AtomicInteger>()
+
+    fun recordIfNonWebRejected(failure: DestinationFailure) {
+        if (failure.reason != "port_rejected") return
+        if (failure.port in WEB_PORTS) return
+        counts.computeIfAbsent(failure.port) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+    }
+
+    fun snapshot(): Map<Int, Int> =
+        counts.entries.associate { (k, v) -> k to v.get() }.filterValues { it > 0 }.toSortedMap()
+
+    fun totalCount(): Int = counts.values.sumOf { it.get() }
+
+    fun formatCompactLine(): String? {
+        val snap = snapshot()
+        if (snap.isEmpty()) return null
+        val breakdown = snap.entries.joinToString(",") { "${it.key}=${it.value}" }
+        return "total=${snap.values.sum()} ports=[$breakdown]"
+    }
+
+    fun reset() {
+        counts.clear()
+    }
+}

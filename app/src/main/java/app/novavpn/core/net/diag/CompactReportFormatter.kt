@@ -79,6 +79,13 @@ object CompactReportFormatter {
                 add("[cf_trace]")
                 add("ok=${cfTrace.ok} colo=${cfTrace.colo ?: "-"} loc=${cfTrace.loc ?: "-"} warp=${cfTrace.warp ?: "-"}")
             }
+
+            val fxRejected = app.novavpn.core.firefox.FxRejectedPortCounter.formatCompactLine()
+            if (fxRejected != null) {
+                add("")
+                add("[fx_rejected_ports]")
+                add(fxRejected)
+            }
         }
         return lines.joinToString("\n")
     }

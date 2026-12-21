@@ -47,12 +47,56 @@ object BatteryOptimizationPlanner {
         return combined.contains("huawei") || combined.contains("honor")
     }
 
+    fun isOppoOrColorOs(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean {
+        val combined = "$manufacturer $brand".lowercase()
+        return combined.contains("oppo") || combined.contains("coloros")
+    }
+
+    fun isRealme(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean = "$manufacturer $brand".lowercase().contains("realme")
+
+    fun isOnePlus(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean = "$manufacturer $brand".lowercase().contains("oneplus")
+
+    fun isVivo(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean {
+        val combined = "$manufacturer $brand".lowercase()
+        return combined.contains("vivo") || combined.contains("iqoo")
+    }
+
+    fun detectedOemName(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): String = when {
+        isXiaomiOrHyperOs(manufacturer, brand) -> "Xiaomi/HyperOS"
+        isSamsung(manufacturer, brand) -> "Samsung"
+        isHuaweiOrHonor(manufacturer, brand) -> "Huawei/Honor"
+        isOppoOrColorOs(manufacturer, brand) -> "Oppo/ColorOS"
+        isRealme(manufacturer, brand) -> "Realme"
+        isOnePlus(manufacturer, brand) -> "OnePlus"
+        isVivo(manufacturer, brand) -> "Vivo"
+        else -> manufacturer.ifBlank { brand }.ifBlank { "Android" }
+    }
+
     fun needsOemAutostartGuidance(
         manufacturer: String = Build.MANUFACTURER.orEmpty(),
         brand: String = Build.BRAND.orEmpty()
     ): Boolean = isXiaomiOrHyperOs(manufacturer, brand) ||
         isSamsung(manufacturer, brand) ||
-        isHuaweiOrHonor(manufacturer, brand)
+        isHuaweiOrHonor(manufacturer, brand) ||
+        isOppoOrColorOs(manufacturer, brand) ||
+        isRealme(manufacturer, brand) ||
+        isOnePlus(manufacturer, brand) ||
+        isVivo(manufacturer, brand)
 
     fun evaluateStatus(
         isIgnoringBatteryOptimizations: Boolean,
@@ -94,6 +138,92 @@ object BatteryOptimizationPlanner {
         }
     )
 
+    fun oemBackgroundIntents(
+        packageName: String,
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): List<Intent> = when {
+        isXiaomiOrHyperOs(manufacturer, brand) ->
+            xiaomiAutoStartIntents(packageName) + xiaomiPowerKeeperIntents(packageName)
+        isSamsung(manufacturer, brand) -> listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.samsung.android.lool",
+                    "com.samsung.android.sm.battery.ui.BatteryActivity"
+                )
+            },
+            Intent().apply {
+                component = ComponentName(
+                    "com.samsung.android.lool",
+                    "com.samsung.android.sm.ui.battery.BatteryActivity"
+                )
+            }
+        )
+        isHuaweiOrHonor(manufacturer, brand) -> listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+                )
+            },
+            Intent().apply {
+                component = ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.optimize.process.ProtectActivity"
+                )
+            }
+        )
+        isOppoOrColorOs(manufacturer, brand) || isRealme(manufacturer, brand) -> listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.permission.startup.StartupAppListActivity"
+                )
+            },
+            Intent().apply {
+                component = ComponentName(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.startupapp.StartupAppListActivity"
+                )
+            },
+            Intent().apply {
+                component = ComponentName(
+                    "com.oplus.battery",
+                    "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"
+                )
+            }
+        )
+        isOnePlus(manufacturer, brand) -> listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.oneplus.security",
+                    "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"
+                )
+            },
+            Intent().apply {
+                component = ComponentName(
+                    "com.oplus.battery",
+                    "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"
+                )
+            }
+        )
+        isVivo(manufacturer, brand) -> listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.iqoo.secure",
+                    "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"
+                )
+            },
+            Intent().apply {
+                component = ComponentName(
+                    "com.vivo.permissionmanager",
+                    "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
+                )
+            }
+        )
+        else -> emptyList()
+    }
+
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = runCatching { context.getSystemService(PowerManager::class.java) }.getOrNull()
         return pm?.let {
@@ -127,6 +257,12 @@ object BatteryOptimizationPlanner {
     fun canResolve(context: Context, intent: Intent): Boolean =
         runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
 
+    fun buildOemBackgroundIntents(context: Context): List<Intent> {
+        val pkg = context.packageName
+        return (oemBackgroundIntents(pkg) + listOf(ignoreListIntent(), appDetailsIntent(pkg)))
+            .filter { canResolve(context, it) }
+    }
+
     fun buildXiaomiCustomIntents(context: Context): List<Intent> {
         val pkg = context.packageName
         return (xiaomiPowerKeeperIntents(pkg) + xiaomiAutoStartIntents(pkg))
@@ -157,7 +293,7 @@ object BatteryOptimizationPlanner {
         val direct = directRequestIntent(pkg)
         val list = ignoreListIntent()
         val details = appDetailsIntent(pkg)
-        val oemExtras = if (isXiaomiOrHyperOs()) buildXiaomiCustomIntents(context) else emptyList()
+        val oemExtras = oemBackgroundIntents(pkg).filter { canResolve(context, it) }
         val resolution = resolveAction(
             isTv = isTv,
             isAlreadyExempt = isIgnoringBatteryOptimizations(context),

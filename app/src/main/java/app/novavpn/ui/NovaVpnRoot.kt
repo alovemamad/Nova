@@ -823,6 +823,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onVerifyBatteryOptimization = { viewModel.verifyBatteryOptimizationStatus() },
                                                         onConfirmXiaomiBattery = { viewModel.confirmXiaomiBatterySteps() },
                                                         onOpenXiaomiAutoStart = { viewModel.openXiaomiAutoStartSettings() },
+                                                        onOpenOemBackgroundSettings = { viewModel.openOemBackgroundSettings() },
                                                         onDismissTvBuildHint = { viewModel.dismissTvBuildHint() },
                                                         onClearGeoError = { viewModel.clearGeoActionError() },
                                                         onAddGeoFromUri = { uri -> viewModel.addGeoResourceFromUri(uri) },

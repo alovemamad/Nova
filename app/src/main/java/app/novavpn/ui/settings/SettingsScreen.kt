@@ -125,6 +125,7 @@ import app.novavpn.ui.glass.GlassCard
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
+import app.novavpn.ui.glass.GlassOptionPill
 import app.novavpn.ui.glass.GlassRow
 import app.novavpn.ui.glass.GlassSegmented
 import app.novavpn.ui.glass.GlassSwitch
@@ -955,6 +956,44 @@ fun SettingsScreen(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(advancedMode = checked) } },
                     modifier = Modifier.testTag("settings_advanced_mode_switch")
                 )
+                AnimatedVisibility(visible = settings.advancedMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_h3_opener_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = look.textPrimary
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_h3_opener_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textSecondary
+                        )
+                        val openerOptions = listOf(
+                            "" to stringResource(R.string.profile_opener_auto),
+                            "stun" to "STUN",
+                            "quic-v2" to "QUIC v2",
+                            "off" to stringResource(R.string.profile_opener_off)
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            openerOptions.forEach { (value, label) ->
+                                GlassOptionPill(
+                                    label = label,
+                                    selected = settings.h3Opener == value,
+                                    modifier = Modifier.testTag("settings_h3_opener_${value.ifEmpty { "auto" }}"),
+                                    onClick = { onUpdateSettings { it.copy(h3Opener = value) } }
+                                )
+                            }
+                        }
+                    }
+                }
                 GlassDivider()
                 GlassRow(
                     title = stringResource(R.string.settings_split_tunnel),

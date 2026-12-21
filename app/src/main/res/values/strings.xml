@@ -886,6 +886,8 @@
     <string name="profile_opener_desc">Defaults to automatic and should not be changed except for troubleshooting</string>
     <string name="profile_opener_auto">Auto (Default)</string>
     <string name="profile_opener_off">Off</string>
+    <string name="settings_h3_opener_title">H3 Opener (Global Default)</string>
+    <string name="settings_h3_opener_desc">Applied via --opener on H3 attempts when profile opener is Auto (STUN masks initial QUIC packets from DPI)</string>
 
     <!-- GeoResources UI Polish -->
     <string name="geo_batch_progress">Updating %1$d of %2$d: %3$s</string>

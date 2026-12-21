@@ -20,7 +20,7 @@ public interface PlatformInterface {
   void registerMyInterface(String name) throws Exception;
   boolean usePlatformShell();
   void checkPlatformShell() throws Exception;
-  ShellSession openShellSession(String command, StringIterator args, StringIterator env) throws Exception;
+  ShellSession openShellSession(PlatformUser user, String command, StringIterator environ, String term, int rows, int cols) throws Exception;
   PlatformUser lookupUser(String username) throws Exception;
   String lookupSFTPServer() throws Exception;
   String readSystemSSHHostKey() throws Exception;

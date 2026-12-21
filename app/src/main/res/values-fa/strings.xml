@@ -886,6 +886,8 @@
     <string name="profile_opener_desc">پیش‌فرض خودکار است و نباید تغییر کند مگر برای عیب‌یابی</string>
     <string name="profile_opener_auto">خودکار (پیش‌فرض)</string>
     <string name="profile_opener_off">خاموش</string>
+    <string name="settings_h3_opener_title">H3 Opener (پیش‌فرض سراسری)</string>
+    <string name="settings_h3_opener_desc">در تلاش‌های H3 وقتی Opener پروفایل خودکار است با --opener اعمال می‌شود (STUN پکت‌های ابتدایی QUIC را از DPI پنهان می‌کند)</string>
 
     <!-- GeoResources UI Polish -->
     <string name="geo_batch_progress">به‌روزرسانی %1$d از %2$d: %3$s</string>

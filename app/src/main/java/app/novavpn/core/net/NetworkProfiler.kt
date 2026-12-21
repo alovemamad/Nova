@@ -98,6 +98,7 @@ data class NetworkProfile(
     val dnsOverTcpLatencyMs: Long? = null,
     val rttMedianMs: Long? = null,
     val quicAnsweredEndpoints: List<String> = emptyList(),
+    val h3StunOpenerOk: Boolean? = null,
     val mobileNetworkToken: String = ""
 )
 
@@ -280,6 +281,8 @@ class NetworkProfiler(
         }
         val quicAnswered = Collections.synchronizedList(mutableListOf<String>())
         val quicAnyOk = AtomicInteger(0)
+        val quicStunAnyOk = AtomicInteger(0)
+        val quicStunAnswered = Collections.synchronizedList(mutableListOf<String>())
         val quicSemaphore = Semaphore(QUIC_PROBE_MAX_CONCURRENCY)
 
         val h2Result = AtomicReference<Pair<Int, Long>?>(null)
@@ -332,7 +335,7 @@ class NetworkProfiler(
                     val quicJob = async {
                         withTimeoutOrNull(QUIC_PROBE_CAP_MS) {
                             coroutineScope {
-                                quicTargets.map { (ip, port) ->
+                                val plainJobs = quicTargets.map { (ip, port) ->
                                     async {
                                         quicSemaphore.withPermit {
                                             val start = System.nanoTime()
@@ -346,7 +349,26 @@ class NetworkProfiler(
                                             }
                                         }
                                     }
-                                }.awaitAll()
+                                }
+                                val stunTargets = MASQUE_CANDIDATE_IPS.take(2).flatMap { ip ->
+                                    listOf(443, 4500).map { port -> ip to port }
+                                }
+                                val stunJobs = stunTargets.map { (ip, port) ->
+                                    async {
+                                        quicSemaphore.withPermit {
+                                            val start = System.nanoTime()
+                                            val ok = probeQuicReachWithStunOpener(ip, port, underlyingNetwork, openSockets)
+                                            if (ok) {
+                                                val ms = elapsedMsSinceNano(start)
+                                                val ep = "$ip:$port"
+                                                quicStunAnswered.add(ep)
+                                                quicStunAnyOk.incrementAndGet()
+                                                LogRepository.i(LOG_TAG, "quic_stun_opener_answered=$ep (${ms}ms)")
+                                            }
+                                        }
+                                    }
+                                }
+                                (plainJobs + stunJobs).awaitAll()
                             }
                         }
                     }
@@ -455,7 +477,10 @@ class NetworkProfiler(
 
         val finalUdpScore = (dnsScore.get() + ntpScore.get()).coerceIn(0, 4)
         val answeredList = synchronized(quicAnswered) { quicAnswered.distinct() }
-        val finalQuic = answeredList.isNotEmpty() || quicAnyOk.get() > 0
+        val stunAnsweredList = synchronized(quicStunAnswered) { quicStunAnswered.distinct() }
+        val plainQuicOk = answeredList.isNotEmpty() || quicAnyOk.get() > 0
+        val stunQuicOk = stunAnsweredList.isNotEmpty() || quicStunAnyOk.get() > 0
+        val finalQuic = plainQuicOk || stunQuicOk
         val finalUdpOpen = classifyUdpOpen(finalUdpScore, finalQuic)
         val finalH2 = h2Result.get()
         val finalDnsPoisoned = dnsPoisonedRef.get() > 0
@@ -474,10 +499,14 @@ class NetworkProfiler(
         } else {
             "h2_best=FAIL"
         }
-        val quicSummaryLines = if (answeredList.isNotEmpty()) {
-            answeredList.map { ep -> "quic_$ep=OK" }
-        } else {
-            listOf("quic_ports(${QUIC_CANDIDATE_PORTS.joinToString(",")})=FAIL")
+        val quicSummaryLines = buildList {
+            if (answeredList.isNotEmpty()) {
+                answeredList.forEach { ep -> add("quic_$ep=OK") }
+            } else {
+                add("quic_ports(${QUIC_CANDIDATE_PORTS.joinToString(",")})=FAIL")
+            }
+            add("quic_plain=${if (plainQuicOk) "OK" else "FAIL"}")
+            add("quic_stun_opener=${if (stunQuicOk) "OK" else "FAIL"}")
         }
         val h2V6Line = when {
             ipv6OkRef.get() == false -> "h2_v6=SKIP(ipv6_down)"
@@ -520,6 +549,8 @@ class NetworkProfiler(
         }
 
         val notes = buildList {
+            if (!plainQuicOk && !stunQuicOk) add("UDP به Cloudflare بسته است")
+            else if (!plainQuicOk && stunQuicOk) add("h3_needs_stun_opener")
             if (!finalUdpOpen && !finalQuic) add("udp_blocked")
             else if (finalUdpScore == 0 && finalQuic) add("udp_partial_quic_ok")
             else if (finalUdpScore <= 1 && !finalQuic) add("udp_degraded_no_quic")
@@ -558,7 +589,8 @@ class NetworkProfiler(
             dnsOverTcpReachable = finalDnsTcp?.first,
             dnsOverTcpLatencyMs = finalDnsTcp?.second,
             rttMedianMs = finalRttMedian,
-            quicAnsweredEndpoints = answeredList,
+            quicAnsweredEndpoints = (answeredList + stunAnsweredList).distinct(),
+            h3StunOpenerOk = stunQuicOk,
             mobileNetworkToken = context?.let { readMobileNetworkToken(it) }.orEmpty()
         )
 
@@ -573,7 +605,7 @@ class NetworkProfiler(
         val h2Summary = if (finalH2 != null) "${finalH2.first}@${finalH2.second}ms" else "none"
         LogRepository.i(
             LOG_TAG,
-            "profile($operatorKey): udp=$finalUdpScore/4 quic=$finalQuic answered=${answeredList.size} h2=$h2Summary h2_v6=${finalH2V6?.first} dnsTcp53=${finalDnsTcp?.first} rttMed=${finalRttMedian}ms dnsPoisoned=$finalDnsPoisoned tcp443=$finalTcp443 -> plan=$planTag"
+            "profile($operatorKey): udp=$finalUdpScore/4 quic_plain=$plainQuicOk quic_stun=$stunQuicOk quic=$finalQuic answered=${answeredList.size} h2=$h2Summary h2_v6=${finalH2V6?.first} dnsTcp53=${finalDnsTcp?.first} rttMed=${finalRttMedian}ms dnsPoisoned=$finalDnsPoisoned tcp443=$finalTcp443 -> plan=$planTag"
         )
         return profile
     }
@@ -942,6 +974,37 @@ class NetworkProfiler(
             ds = createBoundUdpSocket(network, PROBE_TIMEOUT_MS, registry)
             val addr = InetAddress.getByName(gatewayIp)
             ds.send(DatagramPacket(pkt, pkt.size, addr, port))
+            val rxBuf = ByteArray(1500)
+            val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
+            ds.receive(rxPacket)
+            isQuicVersionNegotiation(rxBuf, rxPacket.length)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (ds != null) {
+                registry.remove(ds)
+                runCatching { ds.close() }
+            }
+        }
+    }
+
+    private fun probeQuicReachWithStunOpener(
+        gatewayIp: String,
+        port: Int,
+        network: Network?,
+        registry: MutableSet<Closeable>
+    ): Boolean {
+        val stunPkt = buildStunBindingRequest()
+        val dcid = ByteArray(8).also { rng.nextBytes(it) }
+        val quicPkt = buildQuicGreasePacket(dcid)
+        var ds: DatagramSocket? = null
+        return try {
+            ds = createBoundUdpSocket(network, PROBE_TIMEOUT_MS, registry)
+            val addr = InetAddress.getByName(gatewayIp)
+            ds.send(DatagramPacket(stunPkt, stunPkt.size, addr, port))
+            ds.send(DatagramPacket(quicPkt, quicPkt.size, addr, port))
             val rxBuf = ByteArray(1500)
             val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
             ds.receive(rxPacket)
@@ -1376,6 +1439,22 @@ class NetworkProfiler(
 
         fun isValidNtpReply(length: Int): Boolean = length >= 48
 
+        fun buildStunBindingRequest(): ByteArray {
+            // RFC 5389 20-byte STUN Binding Request with magic cookie 0x2112A442
+            val buf = ByteArray(20)
+            buf[0] = 0x00
+            buf[1] = 0x01
+            buf[2] = 0x00
+            buf[3] = 0x00
+            buf[4] = 0x21
+            buf[5] = 0x12
+            buf[6] = 0xA4.toByte()
+            buf[7] = 0x42
+            val txId = ByteArray(12).also { rng.nextBytes(it) }
+            System.arraycopy(txId, 0, buf, 8, 12)
+            return buf
+        }
+
         fun buildQuicGreasePacket(dcid: ByteArray = ByteArray(8).also { rng.nextBytes(it) }): ByteArray {
             val normalizedDcid = if (dcid.size <= 20 && dcid.isNotEmpty()) dcid else dcid.copyOf(8)
             val buf = ByteArray(1200)
@@ -1436,6 +1515,7 @@ class NetworkProfiler(
                 add("udp_score=${p.udpScore}/4")
                 add("udp_open=${p.udpOpen}")
                 add("quic_reachable=${p.quicReachable}")
+                if (p.h3StunOpenerOk != null) add("quic_stun_opener=${p.h3StunOpenerOk}")
                 if (p.probeLines.isNotEmpty()) {
                     addAll(p.probeLines)
                 } else {

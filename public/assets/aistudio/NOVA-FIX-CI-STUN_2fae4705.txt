@@ -1,0 +1,44 @@
+NOVA — FIX CI + STUN (AI Studio) — کوتاه، یک فایل
+=================================================
+قوانین: workflow/Gradle/version.properties/updater را دست نزن. نام top-level تکراری نساز. رشته جدید در values و values-fa. فقط یک بررسی نهایی در آخر.
+
+------------------------------------------------------------
+F0 — رفع شکست CI (اولویت ۱، حتماً)
+------------------------------------------------------------
+خطا (compileDebugKotlin):
+  TypedLibboxBridge.kt: Class '<anonymous>' is not abstract and does not implement abstract member
+  fun openShellSession(user: PlatformUser!, command: String!, environ: StringIterator!, term: String!, rows: Int, cols: Int): ShellSession!
+  'openShellSession' overrides nothing.
+
+علت: در commit e6fb278 امضای openShellSession در Kotlin به سه پارامتر (command, args, env) تغییر داده شد. libbox واقعی sing-box v1.14.10 (experimental/libbox/platform.go) شش پارامتر دارد. امضای stub هم غلط است.
+
+کار (فقط این دو فایل):
+1) app/src/libbox/kotlin/app/novavpn/core/tun/TypedLibboxBridge.kt (~خط 380) دقیقاً این شود:
+    override fun openShellSession(
+        user: PlatformUser,
+        command: String,
+        environ: StringIterator,
+        term: String,
+        rows: Int,
+        cols: Int
+    ): ShellSession {
+        throw UnsupportedOperationException("platform shell unsupported")
+    }
+2) app/src/libbox-stub/java/io/nekohasekai/libbox/PlatformInterface.java:
+    ShellSession openShellSession(PlatformUser user, String command, StringIterator environ, String term, int rows, int cols) throws Exception;
+قانون: امضای متدهای libbox را هرگز از روی stub عوض نکن؛ مرجع فقط سورس v1.14.10 است. بقیه متدهای PlatformInterface درست‌اند، دست نزن.
+اگر این تغییر باعث شد جای دیگری (stub یا تست) به امضای قدیمی ارجاع بدهد، همان‌جا هم اصلاح کن.
+
+------------------------------------------------------------
+S1 — STUN opener برای H3 (فقط اگر هسته پشتیبانی کند؛ کوتاه)
+------------------------------------------------------------
+زمینه: Aether v2.5.0 آپشن «HTTP/3 opening packet» دارد (STUN / QUIC v2 / Auto / Off / core-decides). STUN پکت‌های اول QUIC را از DPI پنهان می‌کند؛ اگر کل UDP به Cloudflare بسته باشد کمکی نمی‌کند.
+کار:
+- در AetherCommandBuilder.kt (~خط 202، بلوک isH3Attempt) یک تنظیم «H3 opener» (Auto پیش‌فرض / STUN / QUIC v2 / Off) به SettingsDataStore و تنظیمات پیشرفته اضافه کن.
+- اسم flag را حدس نزن: در کد از قبل اگر برای opener flag/env هست همان را بزن؛ اگر نیست، آیتم را فقط به‌صورت «تنظیم ذخیره می‌شود ولی به هسته پاس داده نمی‌شود تا flag تأیید شود» پیاده کن و در گزارش آخر بنویس NEEDS-FLAG-NAME (من از help باینری می‌گیرم). هیچ flag ناشناخته‌ای به هسته نده (crash می‌کند).
+- در probe شبکه دو حالت جدا بسنج: QUIC ساده و QUIC با STUN opener؛ اگر هر دو شکست خوردند: «UDP به Cloudflare بسته است» → H3 تلاش نشود، مستقیم H2. رفتار فعلی رایتل (H2 اول) عوض نشود.
+
+------------------------------------------------------------
+COMPLETION GATE
+------------------------------------------------------------
+برای F0 و S1: فایل + تابع + DONE / NOT DONE / NEEDS-FLAG-NAME. تأیید کن که هیچ ارجاعی به امضای ۳ پارامتری openShellSession نمانده و فایل‌های workflow/Gradle دست‌نخورده‌اند.

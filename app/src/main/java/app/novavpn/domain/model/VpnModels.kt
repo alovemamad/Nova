@@ -448,7 +448,8 @@ data class AppSettings(
     val firstRunPermissionsSheetDone: Boolean = false,
     val notificationDenialCount: Int = 0,
     val advancedMode: Boolean = false,
-    val antiFilterAutoRun: Boolean = true
+    val antiFilterAutoRun: Boolean = true,
+    val h3Opener: String = ""
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16

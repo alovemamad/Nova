@@ -159,7 +159,8 @@ class AntiFilterScanner(
             }
 
             // (c) H3 check: reuse existing NetworkProfiler result, never re-implement QUIC VN probes here
-            emit(AntiFilterProgress(AntiFilterStage.H3_CHECK, 1, 1, "quic=${existingProfile?.quicReachable}"))
+            val effectiveStunOk = h3StunOpenerOk ?: existingProfile?.h3StunOpenerOk
+            emit(AntiFilterProgress(AntiFilterStage.H3_CHECK, 1, 1, "quic=${existingProfile?.quicReachable},stun=$effectiveStunOk"))
 
             // (d) DNS check: reuse NetworkProfiler poisoned/DoH/DoT + optional in-tunnel DNS verification
             emit(AntiFilterProgress(AntiFilterStage.DNS_CHECK, 0, 1, "dns_check"))
@@ -232,7 +233,7 @@ class AntiFilterScanner(
                         .thenBy { it.rttMs ?: Long.MAX_VALUE }
                 ),
                 quicReachable = existingProfile?.quicReachable,
-                h3StunOpenerOk = h3StunOpenerOk,
+                h3StunOpenerOk = h3StunOpenerOk ?: existingProfile?.h3StunOpenerOk,
                 dns = dnsSummary,
                 reachability = reachability,
                 probedMtu = probedMtu,

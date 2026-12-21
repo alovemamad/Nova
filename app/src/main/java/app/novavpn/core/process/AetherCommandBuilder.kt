@@ -200,6 +200,12 @@ object AetherCommandBuilder {
             profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
             profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
         val isH3Attempt = usesMasqueProtocol && !profile.masqueOverH2
+        val effectiveProfile = if (isH3Attempt && profile.opener.isBlank()) {
+            val globalOpener = InputValidators.normalizeOpener(settings.h3Opener)
+            if (globalOpener.isNotEmpty()) profile.copy(opener = globalOpener) else profile
+        } else {
+            profile
+        }
         val aetherMtuOverride = extraEnvVars["AETHER_MASQUE_MTU"]?.toIntOrNull()
         if (isH3Attempt) {
             checkTunMtuCompatibility(mtuValue, aetherMtuOverride, usesMasqueProtocol)?.let { mtuWarn ->
@@ -240,7 +246,7 @@ object AetherCommandBuilder {
                     workDir = effectiveWorkDir,
                     socksBindAddress = "$bindHost:$socksPort",
                     httpBindAddress = httpPort?.let { "$bindHost:$it" },
-                    profile = profile,
+                    profile = effectiveProfile,
                     settings = settings,
                     useFreshScan = useFreshScan,
                     extraArgs = extraCliArgs,
@@ -295,7 +301,7 @@ object AetherCommandBuilder {
                     workDir = effectiveWorkDir,
                     socksBindAddress = "127.0.0.1:$aetherInternalPort",
                     httpBindAddress = null,
-                    profile = profile,
+                    profile = effectiveProfile,
                     settings = settings,
                     useFreshScan = useFreshScan,
                     extraArgs = extraCliArgs,
@@ -327,7 +333,7 @@ object AetherCommandBuilder {
                     workDir = effectiveWorkDir,
                     socksBindAddress = "$bindHost:$socksPort",
                     httpBindAddress = httpPort?.let { "$bindHost:$it" },
-                    profile = profile,
+                    profile = effectiveProfile,
                     settings = settings,
                     useFreshScan = useFreshScan,
                     extraArgs = extraCliArgs,
@@ -384,7 +390,7 @@ object AetherCommandBuilder {
                     workDir = effectiveWorkDir,
                     socksBindAddress = "127.0.0.1:$aetherInternalPort",
                     httpBindAddress = null,
-                    profile = profile,
+                    profile = effectiveProfile,
                     settings = settings,
                     useFreshScan = useFreshScan,
                     extraArgs = extraCliArgs,
@@ -416,7 +422,7 @@ object AetherCommandBuilder {
                     workDir = effectiveWorkDir,
                     socksBindAddress = "$bindHost:$socksPort",
                     httpBindAddress = httpPort?.let { "$bindHost:$it" },
-                    profile = profile,
+                    profile = effectiveProfile,
                     settings = settings,
                     useFreshScan = useFreshScan,
                     extraArgs = extraCliArgs,

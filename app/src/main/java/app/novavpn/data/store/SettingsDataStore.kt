@@ -195,7 +195,8 @@ object SettingsMigrator {
                 decoded.copy(
                     sniFallbackList = migratedSniFallback,
                     autoConnect = migratedAutoConnect,
-                    glass = sanitizedGlass
+                    glass = sanitizedGlass,
+                    h3Opener = InputValidators.normalizeOpener(decoded.h3Opener)
                 )
             }
         }.getOrElse {
@@ -859,6 +860,7 @@ class SettingsRepository(
                     schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION,
                     activeProfileId = activeId,
                     glass = cleanGlass,
+                    h3Opener = InputValidators.normalizeOpener(payload.settings.h3Opener),
                     wasVpnActiveBeforeKill = false,
                     wasFirefoxActiveBeforeKill = false
                 )

@@ -37,9 +37,7 @@ object AutoConnectDecider {
     const val USER_STOP_COOLDOWN_MS: Long = 10 * 60_000L
 
     fun shouldApplyCooldown(trigger: AutoConnectTrigger): Boolean =
-        trigger == AutoConnectTrigger.NETWORK_CHANGE ||
-            trigger == AutoConnectTrigger.PERIODIC ||
-            trigger == AutoConnectTrigger.MANUAL_CHECK
+        trigger == AutoConnectTrigger.NETWORK_CHANGE
 
     fun hasAnyEnabledRule(settings: AutoConnectSettings): Boolean =
         settings.startOnBoot ||

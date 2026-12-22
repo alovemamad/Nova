@@ -1131,4 +1131,10 @@
     <string name="diag_h3_dataplane_via_warning">QUIC پاسخ می‌دهد ولی دادهٔ H3 مستقیم عبور نمی‌کند؛ با handshake از طریق Psiphon کار می‌کند</string>
     <string name="diag_h3_carrier_via_label">H3 با handshake از طریق Psiphon</string>
     <string name="remedy_enable_handshake_via_title">فعال‌سازی First handshake via Psiphon (%1$s)</string>
+    <string name="profile_builder_btn">ساخت پروفایل مناسب این شبکه</string>
+    <string name="profile_builder_cancel_btn">توقف</string>
+    <string name="profile_builder_cancelled">ساخت پروفایل لغو شد.</string>
+    <string name="profile_builder_created">پروفایل «%1$s» ساخته شد (%2$s · %3$d/%4$d کاندید تست شد).</string>
+    <string name="profile_builder_no_winner">ترکیب فعالی روی این شبکه پاسخ نداد (%1$d کاندید تست شد).</string>
+    <string name="profile_builder_progress">آزمایش %1$d/%2$d: %3$s</string>
 </resources>

@@ -166,9 +166,14 @@ object FirefoxVpnConfig {
             low.contains("dial failed") ||
             low.contains("forbidden port")
         if (!looksLikeFailure) return null
-        val hostPort = HOST_PORT_REGEX.find(line) ?: return null
-        val host = hostPort.groupValues[1].trim()
+        val withoutTimestamps = ISO_TIMESTAMP_REGEX.replace(line, " ")
+        val hostPort = DEST_HOST_PORT_REGEX.find(withoutTimestamps)
+            ?: HOST_PORT_REGEX.find(withoutTimestamps)
+            ?: return null
+        val host = hostPort.groupValues[1].trim().trimEnd('.')
         val port = hostPort.groupValues[2].toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
+        if (!isValidFailureHost(host)) return null
         val reason = when {
             low.contains("code=2") || low.contains("not allowed") || low.contains("forbidden") -> "port_rejected"
             low.contains("refused") -> "refused"
@@ -178,7 +183,23 @@ object FirefoxVpnConfig {
         return DestinationFailure(destination = host, port = port, reason = reason)
     }
 
-    private val HOST_PORT_REGEX = Regex("""([a-zA-Z0-9._-]+):(\d{1,5})""")
+    private fun isValidFailureHost(host: String): Boolean {
+        if (host.isEmpty() || host.length > 253) return false
+        if (ISO_DATE_PREFIX_REGEX.containsMatchIn(host)) return false
+        if (host.equals("localhost", ignoreCase = true)) return true
+        // IPv4 literal
+        val octets = host.split('.')
+        if (octets.size == 4 && octets.all { it.toIntOrNull() in 0..255 }) return true
+        // Domain name must contain at least one dot and valid TLD letters
+        if (!host.contains('.')) return false
+        val tld = octets.last()
+        return tld.length >= 2 && tld.all { it.isLetter() }
+    }
+
+    private val ISO_TIMESTAMP_REGEX = Regex("""\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?\b""")
+    private val ISO_DATE_PREFIX_REGEX = Regex("""^\d{4}-\d{2}-\d{2}T\d{1,2}$""")
+    private val DEST_HOST_PORT_REGEX = Regex("""\bdest=([a-zA-Z0-9._-]+):(\d{1,5})\b""")
+    private val HOST_PORT_REGEX = Regex("""\b([a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,251}[a-zA-Z0-9])?):(\d{1,5})\b""")
 }
 
 data class DestinationFailure(

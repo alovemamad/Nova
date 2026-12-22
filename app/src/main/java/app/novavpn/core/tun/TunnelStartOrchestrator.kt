@@ -863,14 +863,23 @@ class TunnelStartOrchestrator(
         val check = diagnostics.verifyTunnelTraffic(
             socksPort = result.socksPort,
             auth = result.auth,
-            route = result.route.name
+            route = result.route.name,
+            maxAttemptsPerEndpoint = 1,
+            fastFailOnFirstTimeout = true
         )
         if (isCancelled()) return result
         if (check.isSuccess) {
             return result.copy(pingMs = check.getOrThrow())
         }
         val reason = check.exceptionOrNull()?.message ?: "TrafficCheck failed: no expected HTTP response"
-        LogRepository.w("TrafficCheck", "attempt rejected route=${result.route} reason=$reason")
+        if (result.candidate.masqueOverH2) {
+            LogRepository.w(
+                "TrafficCheck",
+                "H2 data-plane suspicious (aether validated but TrafficCheck failed) route=${result.route} reason=$reason"
+            )
+        } else {
+            LogRepository.w("TrafficCheck", "attempt rejected route=${result.route} reason=$reason")
+        }
         stopAttempt()
         return SmartCandidateResult.Failed(
             candidate = result.candidate,

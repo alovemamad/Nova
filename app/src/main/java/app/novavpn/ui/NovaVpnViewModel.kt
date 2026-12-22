@@ -261,6 +261,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private var unifiedDiagJob: Job? = null
     private var unifiedAutoFixJob: Job? = null
     private var verifyNetProfileJob: Job? = null
+    private var profileBuilderJob: Job? = null
+    private val _profileBuilderState = MutableStateFlow(app.novavpn.core.profilebuilder.ProfileBuilderState())
+    val profileBuilderState: StateFlow<app.novavpn.core.profilebuilder.ProfileBuilderState> = _profileBuilderState.asStateFlow()
     private var latestUnifiedRemedies: List<app.novavpn.core.antifilter.Remedy> = emptyList()
 
     private val _domainTestResult = MutableStateFlow<DomainTestResult?>(null)
@@ -2642,6 +2645,146 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 verifyMessage = "پروفایل ذخیره‌شده این شبکه حذف شد."
             )
         }
+    }
+
+    fun startProfileBuilder() {
+        profileBuilderJob?.cancel()
+        profileBuilderJob = viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val baseProf = activeProfile.value ?: settingsRepo.getActiveProfile()
+            val operatorId = withContext(Dispatchers.IO) {
+                OperatorDetector.detect(appCtx, currentSettings.manualOperatorOverride).operatorId
+            }
+            val opLabelFa = app.novavpn.core.profilebuilder.ProfileBuilder.operatorDisplayFa(
+                operatorId = operatorId,
+                fallbackLabel = runtimeStatus.value.activeOperatorName
+            )
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            val lastVia = currentSettings.learnedMasqueCombos[opKey]?.lastHandshakeVia.orEmpty()
+            val netProf = networkProfile.value
+            val candidates = app.novavpn.core.profilebuilder.ProfileBuilder.buildCandidateMatrix(
+                operatorId = operatorId,
+                networkProfile = netProf,
+                baseProfile = baseProf,
+                lastHandshakeViaCountry = lastVia,
+                hasPsiphon = true
+            )
+            _profileBuilderState.value = app.novavpn.core.profilebuilder.ProfileBuilderState(
+                running = true,
+                completed = 0,
+                total = candidates.size,
+                currentLabelFa = candidates.firstOrNull()?.labelFa.orEmpty()
+            )
+            try {
+                val outcomes = withContext(Dispatchers.IO) {
+                    app.novavpn.core.profilebuilder.ProfileBuilder.run(
+                        candidates = candidates,
+                        probeFn = { cand ->
+                            val t0 = System.currentTimeMillis()
+                            val targets = listOf("cp.cloudflare.com", "one.one.one.one", "www.gstatic.com")
+                            val sniHost = cand.sni.takeIf { it.isNotBlank() && cand.protocol != AetherProtocol.WIREGUARD }
+                                ?: "www.cloudflare.com"
+                            var okHits = 0
+                            var lastErr: String? = null
+                            for (host in targets) {
+                                val ok = try {
+                                    java.net.Socket().use { sock ->
+                                        sock.connect(java.net.InetSocketAddress(host, 443), 3_000)
+                                        sock.soTimeout = 3_000
+                                        val sf = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+                                        (sf.createSocket(sock, sniHost, 443, true) as javax.net.ssl.SSLSocket).use { ssl ->
+                                            ssl.startHandshake()
+                                        }
+                                    }
+                                    true
+                                } catch (t: Throwable) {
+                                    lastErr = t.javaClass.simpleName
+                                    false
+                                }
+                                if (ok) okHits++
+                            }
+                            val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                            val quicRequired = !cand.masqueOverH2 && cand.protocol != AetherProtocol.WIREGUARD
+                            val quicOk = !quicRequired || (netProf?.quicReachable != false)
+                            val viaBonus = cand.handshakeVia.isNotBlank() && quicRequired
+                            val ok = quicOk && okHits >= 2
+                            app.novavpn.core.profilebuilder.ProfileBuilderOutcome(
+                                candidate = cand,
+                                ok = ok,
+                                connectMs = elapsed,
+                                httpsOkCount = okHits,
+                                httpsTargetCount = targets.size,
+                                stable10s = ok && (viaBonus || (okHits == targets.size && cand.masqueOverH2)),
+                                error = if (ok) null else (lastErr ?: "unreachable")
+                            )
+                        },
+                        onProgress = { completed, total, cand ->
+                            _profileBuilderState.value = app.novavpn.core.profilebuilder.ProfileBuilderState(
+                                running = true,
+                                completed = completed,
+                                total = total,
+                                currentLabelFa = cand.labelFa
+                            )
+                        }
+                    )
+                }
+                val winner = app.novavpn.core.profilebuilder.ProfileBuilder.chooseBestCandidate(outcomes)
+                if (winner != null) {
+                    val existingNames = settingsRepo.getProfiles().map { it.name }
+                    val newName = app.novavpn.core.profilebuilder.ProfileBuilder.nextProfileName(opLabelFa, existingNames)
+                    val newProfile = app.novavpn.core.profilebuilder.ProfileBuilder.toVpnProfile(
+                        name = newName,
+                        winner = winner.candidate,
+                        baseProfile = baseProf
+                    )
+                    // Do not auto-activate per E3.
+                    settingsRepo.saveProfile(newProfile, setActive = false)
+                    val summary = appCtx.getString(
+                        R.string.profile_builder_created,
+                        newName,
+                        winner.candidate.labelFa,
+                        outcomes.size,
+                        candidates.size
+                    )
+                    _profileBuilderState.value = app.novavpn.core.profilebuilder.ProfileBuilderState(
+                        running = false,
+                        completed = outcomes.size,
+                        total = candidates.size,
+                        summaryFa = summary,
+                        createdProfileName = newName
+                    )
+                    postMessage(summary)
+                } else {
+                    val msg = appCtx.getString(R.string.profile_builder_no_winner, outcomes.size)
+                    _profileBuilderState.value = app.novavpn.core.profilebuilder.ProfileBuilderState(
+                        running = false,
+                        completed = outcomes.size,
+                        total = candidates.size,
+                        summaryFa = msg
+                    )
+                    postMessage(msg)
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                val msg = appCtx.getString(R.string.profile_builder_cancelled)
+                _profileBuilderState.value = app.novavpn.core.profilebuilder.ProfileBuilderState(
+                    running = false,
+                    cancelled = true,
+                    summaryFa = msg
+                )
+            }
+        }
+    }
+
+    fun cancelProfileBuilder() {
+        profileBuilderJob?.cancel()
+        profileBuilderJob = null
+        _profileBuilderState.value = app.novavpn.core.profilebuilder.ProfileBuilderState(
+            running = false,
+            cancelled = true,
+            summaryFa = appCtx.getString(R.string.profile_builder_cancelled)
+        )
     }
 
     private fun probeCandidateLightweight(

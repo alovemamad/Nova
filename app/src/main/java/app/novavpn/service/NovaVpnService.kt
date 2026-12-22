@@ -3053,10 +3053,21 @@ class NovaVpnService : VpnService() {
         }
         val plan = planResult.getOrThrow()
 
+        val isMasqueQuicH3 = !profile.masqueOverH2 && (
+            profile.aetherProtocol == AetherProtocol.MASQUE ||
+                profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+                profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+            )
+        val effectiveTunMtu = if (isMasqueQuicH3) {
+            minOf(profile.mtu.coerceIn(576, 1500), 1280)
+        } else {
+            profile.mtu.coerceIn(576, 1500)
+        }
+
         return runCatching {
             val builder = Builder()
                 .setSession("Nova · ${profile.name}")
-                .setMtu(profile.mtu.coerceIn(576, 1500))
+                .setMtu(effectiveTunMtu)
                 .addAddress("198.18.0.1", 32)
                 .addRoute("0.0.0.0", 0)
 

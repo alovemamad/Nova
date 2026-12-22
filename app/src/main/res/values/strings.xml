@@ -1131,4 +1131,10 @@
     <string name="diag_h3_dataplane_via_warning">QUIC responds, but direct H3 data does not pass; it works with handshake via Psiphon.</string>
     <string name="diag_h3_carrier_via_label">H3 with handshake via Psiphon</string>
     <string name="remedy_enable_handshake_via_title">Enable First handshake via Psiphon (%1$s)</string>
+    <string name="profile_builder_btn">Build profile for this network</string>
+    <string name="profile_builder_cancel_btn">Cancel</string>
+    <string name="profile_builder_cancelled">Profile build cancelled.</string>
+    <string name="profile_builder_created">Created profile “%1$s” (%2$s · %3$d/%4$d tested).</string>
+    <string name="profile_builder_no_winner">No working combination responded on this network (%1$d tested).</string>
+    <string name="profile_builder_progress">Testing %1$d/%2$d: %3$s</string>
 </resources>

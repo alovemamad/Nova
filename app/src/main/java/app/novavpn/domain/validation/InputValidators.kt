@@ -426,11 +426,33 @@ object InputValidators {
 
     private val ANSI_ESCAPE_REGEX = Regex("""\u001B\[[0-9;]*[A-Za-z]""")
 
+    private val ROUTE_FLAG_CSV_REGEX = Regex("""(--route-(?:direct|block))\s+(\S+)""")
+
     /**
-     * Strips ANSI color codes and redacts sensitive bridge certs, proxy credentials, and third-party IPs before storing in logs.
+     * Summarizes massive `--route-direct <csv>` / `--route-block <csv>` argument values
+     * to `<N rules, X.X KB>` so logs and diagnostics exports remain compact.
+     */
+    fun summarizeRouteFlagArgs(raw: String): String {
+        if (!raw.contains("--route-")) return raw
+        return ROUTE_FLAG_CSV_REGEX.replace(raw) { m ->
+            val flag = m.groupValues[1]
+            val value = m.groupValues[2]
+            if (value.startsWith("<")) {
+                m.value
+            } else {
+                val count = value.split(',').count { it.isNotBlank() }
+                val kb = value.toByteArray(Charsets.UTF_8).size / 1024.0
+                "$flag <$count rules, ${String.format(java.util.Locale.US, "%.1f", kb)} KB>"
+            }
+        }
+    }
+
+    /**
+     * Strips ANSI color codes, summarizes large routing CSV flags, and redacts sensitive bridge certs, proxy credentials, and third-party IPs before storing in logs.
      */
     fun redactSensitiveForLog(raw: String): String {
         var sanitized = ANSI_ESCAPE_REGEX.replace(raw, "")
+        sanitized = summarizeRouteFlagArgs(sanitized)
         // Redact obfs4 cert= and webtunnel url=
         sanitized = sanitized.replace(Regex("""cert=[A-Za-z0-9+/=]+"""), "cert=[REDACTED]")
         sanitized = sanitized.replace(Regex("""url=https?://\S+"""), "url=[REDACTED]")

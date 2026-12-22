@@ -1,0 +1,80 @@
+=== NOVA ROUND 5 (AI Studio) — یک پرامپت یکپارچه ===
+قوانین ثابت (همیشه رعایت شود):
+- UI و release notes فارسی، اصطلاحات فنی انگلیسی. عبارت "unofficial / not affiliated with Mozilla" حفظ شود.
+- AI Studio نمی‌تواند Gradle/CI اجرا کند یا فایل حذف کند.
+- قبل از ساخت هر declaration سطح‌بالا grep بزن؛ تکراری ممنوع (CI قبلاً خراب شد).
+- متن لایسنس ننویس. فایلی در public/assets/aistudio/ یا ریشهٔ ریپو نساز.
+- رشتهٔ جدید هم در values هم values-fa.
+- دست نزن به: .github/workflows/*، فایل‌های Gradle، version.properties، نسخهٔ aether/fxcore/libbox، GitHubUpdater.kt.
+- هیچ فلگ aether را حدس نزن؛ فقط فلگ‌هایی که در CoreAdapter/AetherCommandBuilder یا لاگ واقعی هست. امضای libbox فقط از سورس sing-box v1.14.10.
+- پورت از ریپوهای AGPL/GPL مجاز با هدر: // Adapted from <owner/repo> (<license>), <path>
+- هیچ کلید خصوصی/توکن در کد یا چت.
+- neutral/cancel هرگز failure نیست.
+- پروتکل کار: در هر چت فقط ONE فایل؛ فقط تابع‌های تغییرکرده + مسیر. اگر جا نشد بنویس "ادامه می‌دهم" و منتظر "continue" بمان. بعد از هر آیتم build/test نکن؛ فقط یک وریفای نهایی.
+- پایان کار: COMPLETION GATE — برای هر آیتم: فایل+تابع، DONE/NOT DONE. بدون مدرک = NOT DONE.
+
+اول چک کن (اگر نشده انجام بده): F0 — openShellSession در TypedLibboxBridge.kt و libbox-stub باید 6 پارامتری باشد (user, command, environ: StringIterator, term, rows, cols) و UnsupportedOperationException بیندازد.
+
+---------- A. باگ‌های پیدا‌شده در لاگ MCI (v2.0.39) ----------
+
+A1. Quick-reconnect/learned بعد از Stop کاربر روی MCI به H2 می‌افتد (grok/chess/chatgpt/discord) و هر تلاش ~28s هدر می‌رود (TrafficCheck 2×2 probe × 6s؛ discord.com حتی "scan deadline reached" 45s). در حالی‌که روی MCI فقط H3 (+handshake-via US) واقعاً کار می‌کند. در TunnelStartOrchestrator / SmartAuto:
+ - learned باید per-network کلید (carrier, handshakeVia, SNI) را نگه دارد و quick-reconnect اولین تلاشش همان آخرین موفق باشد؛ H2 هرگز نباید جلوتر از H3 موفق بنشیند.
+ - carrier/SNI که در همین session روی این شبکه شکست خورده، تا TTL (مثلاً 30 دقیقه) رد شود.
+ - TrafficCheck زودتر شکست بخورد: اگر aether خودش "tunnel validated" داده ولی هر 2 probe اول timeout شد، فقط 1 endpoint × 1 تلاش (≤6s) قبل از رد؛ سقف زمان هر تلاش ≤12s.
+ - نکته: روی H2، aether "end-to-end data confirmed" می‌دهد ولی TrafficCheck timeout می‌شود → H2 روی MCI را "data-plane مشکوک" علامت بزن.
+
+A2. TUN MTU: وقتی carrier=H3/MASQUE-QUIC است، MTU را 1280 بگذار (aether خودش "inner mtu 1280"؛ Nova هشدار "recommended <=1280" می‌دهد ولی 1500 می‌گذارد). برای H2 همان 1500 بماند.
+
+A3. Route switch (Firefox→Aether) دوبار USER_DISCONNECTED ثبت و cooldown 10 دقیقه‌ای auto-connect می‌گذارد. توقف داخلی (route switch، retry، remedy apply) نباید userStoppedAt بگذارد؛ فقط دکمهٔ Stop کاربر. cooldown فقط برای NETWORK_CHANGE؛ APP_LAUNCH/BOOT هرگز بلاک نشود.
+
+A4. Auto-connect: در دستگاه کاربر هر سه rule خاموش است (RULE_DISABLED). در UI "آخرین تصمیم" و راهنمای "قانون را روشن کن" نشان بده؛ اگر rule خاموش است یک banner/اکشن "روشن کردن" بده.
+
+A5. FirefoxTun parser: log fxcore با timestamp مثل 13:31:32Z به‌عنوان host:port پارس می‌شود (dest_fail name=2026-12-22T13 port=31 reason=refused). regex را طوری بساز که فقط host:port معتبر (IP/دامنه + port 1..65535) و با الگوی dest=... بپذیرد؛ timestamp ردیف را ignore کن. این شمارنده‌های شکست/watchdog را آلوده نکند.
+
+A6. USE_IN_TUNNEL_DNS remedy باز connect_failed ms=25298 (full reconnect). apply ریمدی‌ها بدون reconnect کامل: تنظیم را در حافظه اعمال، فقط DNS tunnel/resolver را عوض کن؛ اگر تست real شکست خورد rollback خودکار به تنظیم قبلی.
+
+A7. شروع TUN با libbox 1.14 کندتر شده (2085ms در برابر 772ms) و با هر network re-available / route switch کش NetProfile باطل و 28 QUIC probe دوباره اجرا می‌شود. کش NetProfile را per (operator, network type) با TTL 10 دقیقه نگه دار و فقط با تغییر واقعی شبکه (SSID/cellular id/IP) باطل کن؛ route switch کش را باطل نکند.
+
+---------- B. «حد 96KB» قوانین aether (--route-direct/--route-block) ----------
+مشکل: argv غول‌پیکر؛ فقط 5816 از 57638 قانون direct لود شد؛ کل خط exec در لاگ چاپ می‌شود.
+B0. (اولویت اول B) این هشدار «محدودیت ۹۶ کیلوبایتی قوانین در هستهٔ Aether» پیام خود Nova است (در UI عیب‌یابی). اول رشته و ثابت ۹۶KB را grep کن و ببین کجا cap می‌شود. راه‌حل اصلی: چون موتور TUN همان sing-box/libbox است، قوانین direct/block (geo) را در route rules خود sing-box اعمال کن (direct outbound برای دامنه/IP ایرانی، block برای تبلیغات)، نه از طریق argv آیتر. آیتر فقط ترافیک پروکسی‌شده را می‌گیرد و --route-direct/--route-block فقط یک زیرمجموعهٔ کوچک (مثلاً مهم‌ترین‌ها تا ۹۶KB) یا اصلاً خالی بماند. امضای config sing-box فقط از سورس v1.14.10. بعد از این، هشدار نارنجی را حذف کن یا فقط وقتی نشان بده که قانون واقعاً بریده شده. اگر ساخت در sing-box ممکن نبود، بنویس NOT DONE با دلیل.
+B1. (فقط اگر B0 کامل نشد، به‌عنوان fallback) در AetherCommandBuilder/CoreAdapter: محدودیت واقعی را اندازه بگیر (Linux argv: هر آرگومان ≤128KB، کل ≤~2MB؛ aether ممکن است محدودیت داخلی داشته باشد). بدون حدس فلگ جدید:
+ - سقف مجموع طول rule-args را یک ثابت بگذار (مثلاً 96_000 بایت) و قبل از ساخت، قوانین را اولویت‌دهی کن: (1) دامنه‌های ایرانی پرتکرار/سرویس‌های داخلی و IP‌های CIDR فشرده، (2) بقیه. دامنه‌هایی که با یک suffix مشترک پوشش داده می‌شوند dedupe/merge شوند (مثلاً a.example.ir و b.example.ir → example.ir اگر معنا عوض نشود).
+ - اگر CoreAdapter/aether.toml فعلی بخش routing در فایل دارد (فقط اگر در کد/لاگ واقعی دیده می‌شود) قوانین را به آنجا ببر؛ وگرنه حدس نزن و فقط trim کن.
+ - در UI/لاگ: "N از M قانون اعمال شد" نشان بده (یک خط).
+B2. لاگ: خط exec را قبل از چاپ redact کن: بعد از --route-direct/--route-block فقط "<N rules, X KB>" بنویس. این لاگ را سبک می‌کند.
+B3. در مسیر خروجی (log export / diagnostics) هم همین خلاصه‌سازی.
+
+---------- C. Geo files ----------
+C1. حذف geo file در GeoResources/GeoResourcesDialog: پیش‌نمایش (preview/list) بعد از حذف هنوز نشان می‌دهد. بعد از delete: کش in-memory/StateFlow/compiled rules را باطل کن، state لیست را دوباره از دیسک بخوان، "Compiled geo rules" را دوباره بساز. تست دستی: حذف → لیست و تعداد فوراً صفر.
+C2. اگر geo خالی است (direct=0 block=0) خطای "geosite:category-ads-all not found" فقط DEBUG باشد (نه INFO/WARN) و در diagnostics پیام step_2 "برچسب‌های بدون مدخل (۰): geosite:ads, geosite:ir, geosite:other" WARN نباشد؛ INFO "geo خالی است — اختیاری" باشد.
+
+---------- D. Diagnostics باید واقعاً تست و واقعاً تنظیم عوض کند ----------
+وضعیت فعلی: recommended_carrier=H3 ولی summary_fa می‌گوید "AETHER/H2 (chatgpt.com)" و "مشکل اصلی: DNS داخل تونل"؛ h3_dataplane=UNKNOWN؛ step_4 "SNI: یافت نشد".
+D1. در UnifiedDiagnosticsRunner یک مرحلهٔ "تأیید واقعی" بساز: برای هر کاندید یک شروع واقعی کوتاه تونل + verifyTunnelTraffic (همان TrafficCheck، دو هدف) انجام شود. ترتیب کاندیدها: (1) H3 + handshake-via (US) + SNI خودکار، (2) H3 ساده، (3) H3 + SNI های ladder، (4) H2، (5) WG آخر. هر کاندید timeout ≤15s، حداکثر 2 همزمان نه (ترتیبی برای تونل‌ها)، موفق‌ترین (سریع‌ترین پایدار) برنده.
+D2. بدون "recommended" یا "WARN" حدسی: h3_dataplane فقط از نتیجهٔ واقعی D1 پر شود (OK/FAIL)؛ UNKNOWN فقط وقتی تست انجام نشده.
+D3. summary_fa و recommended_carrier باید از یک منبع (نتیجهٔ D1) تولید شوند؛ تناقض ممنوع.
+D4. «اعمال» واقعاً تنظیم را عوض کند: پروفایل فعال (یا پروفایل انتخاب‌شده) را با برندهٔ D1 به‌روز کند: protocol (H3/H2)، SNI (خودکار یا مقدار)، handshake-via/exit country، MTU (A2)، DNS mode. بعد از apply یک verify واقعی ببیند وصل می‌شود؛ شکست → rollback و پیام فارسی.
+D5. مورد کاربر: پروفایل «سریع» وصل نمی‌شود و diagnostics هم کمک نکرد، اما دستی "H3 + SNI خودکار + انتخاب کشور" وصل شد. این ترکیب (H3 + auto SNI + handshake-via/exit country از لیست) باید کاندید صریح D1 باشد و diagnostics/ProfileBuilder بتوانند آن را روی هر پروفایل (از جمله «سریع») اعمال کنند، فقط وقتی verify موفق بود.
+D6. در دورهٔ بعد از پاک‌کردن اطلاعات برنامه، پروفایل Auto دوباره وصل شد ولی «سریع» نه؛ بعد از اولین موفقیت Auto، نتیجه را در learned ذخیره کن تا پروفایل‌های دیگر هم از آن استفاده کنند (بی‌آنکه تنظیم پروفایل را بی‌اجازه عوض کند؛ فقط پیشنهاد "اعمال روی این پروفایل").
+
+---------- E. «ساخت پروفایل مناسب این شبکه» (ProfileBuilder) ----------
+E1. دکمه در ProfilesScreen: «ساخت پروفایل مناسب این شبکه». فایل جدید core/profilebuilder/ProfileBuilder.kt (قبل از ساخت grep).
+E2. ترکیب‌های واقعی را تست کند: route × protocol/transport × (noize / SNI / gateway / IPv4 / MTU / DNS) × handshake-via country؛ حداکثر 24 کاندید، سقف زمان هر کاندید 15s، HTTPS واقعی به 3 هدف + 10s پایداری. کاندید H3+auto SNI+handshake-via/country باید حتماً باشد (D5).
+E3. بهترین را به‌صورت یک VpnProfile معمولی با نام «مناسب {اپراتور}» در تب Profiles بسازد (قابل انتخاب و اتصال). خودکار فعال نشود. مستقل از UnifiedDiagnosticsRunner/AutoConnect/SmartAuto. اگر پروفایل هم‌نام هست، به‌روز یا «مناسب {اپراتور} 2».
+E4. progress قابل لغو (cancel = neutral)، نتیجهٔ خلاصه فارسی: کدام ترکیب، زمان اتصال، چند کاندید تست شد.
+E5. --ironclad فقط اگر binary واقعی پشتیبانی کند (کد/لاگ ثابت کند)؛ وگرنه نزن.
+E6. ProfileBuilderTest (unit) برای انتخاب برنده و نام‌گذاری.
+
+---------- F. TV: «انگل» روی آیکون‌ها/صفحه ----------
+F1. در بیلد TV (tvBuild/leanback) افکت‌های سنگین glass/blur/shader/animation را غیرفعال کن و به fallback ساده (رنگ نیمه‌شفاف + border) برو؛ GlassKit را با flag یک‌جا کنترل کن. چک کن focus highlight/overdraw، clipToBounds روی blur، و layerهای hardware در TV. هیچ overlay نیمه‌شفاف ثابت روی آیکون‌ها نماند. فقط تابع‌های مربوط به glass و تشخیص TV را تغییر بده.
+
+---------- G. باقی‌ماندهٔ قبلی (اگر هنوز انجام نشده) ----------
+G1. حذف کامل داشبورد محلی (FxDashboardWebViewPage, FxNativeDashboard, /app/#overview, متن "for Telegram").
+G2. همهٔ UI با کیت liquid glass موجود (ui/glass).
+G3. ورود Firefox: "connection to Mozilla failed" — DNS udp/DoT + upstream_proxy از طریق SOCKS آیتر وقتی VPN روشن است.
+G4. AntiFilterScanner.scanStream (emit در finally → channelFlow/trySend)، دکمهٔ «اعمال» وقتی remedy هست.
+G5. کارت «سرعت» هنوز در تب عیب‌یابی هست (اسکرین‌شات) و تست سرعت از diagnostics حذف نشده؛ حذف کن. همچنین بالای صفحهٔ عیب‌یابی یک کارت خالی نیمه‌بریده دیده می‌شود؛ اگر محتوا ندارد حذفش کن. تست سرعت از diagnostics حذف؛ بهینه‌سازی باتری (PowerStateMonitor)؛ پورت ثابت proxy 10808.
+
+---------- وریفای نهایی (یک بار) ----------
+در پایان: grep برای declarationهای تکراری، چک strings در values/values-fa، چک نبودن تغییر در فایل‌های ممنوع. سپس COMPLETION GATE (A1..G5).

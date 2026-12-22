@@ -202,19 +202,20 @@ class NetworkProfiler(
 
     fun onNetworkChanged(networkHandle: Long?, invalidateNow: Boolean = false) {
         val prev = lastObservedNetworkHandle
-        val changed = invalidateNow || (prev != null && networkHandle != null && prev != networkHandle)
         if (networkHandle != null) {
             lastObservedNetworkHandle = networkHandle
         }
-        if (changed) {
+        if (invalidateNow) {
             clearCache(null)
-            LogRepository.i(LOG_TAG, "cache invalidated on network change (prev=$prev next=$networkHandle)")
+            LogRepository.i(LOG_TAG, "cache invalidated on explicit network switch (prev=$prev next=$networkHandle)")
+        } else if (prev != null && networkHandle != null && prev != networkHandle) {
+            // A7: Do not clear cached NetProfile on mere handle churn / route switch; contextKey (operator/SSID/SIM/transport) handles real changes.
+            LogRepository.d(LOG_TAG, "network handle changed (prev=$prev next=$networkHandle); keeping cache within TTL until context changes")
         }
     }
 
     fun onLinkRecovered(networkHandle: Long?, reason: String) {
-        val isSwitchReason = reason.contains("handle_changed", ignoreCase = true) ||
-            reason.contains("network_switch", ignoreCase = true)
+        val isSwitchReason = reason.contains("network_switch", ignoreCase = true)
         onNetworkChanged(networkHandle, invalidateNow = isSwitchReason)
     }
 

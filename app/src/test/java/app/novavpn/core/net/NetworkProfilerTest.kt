@@ -124,12 +124,14 @@ class NetworkProfilerTest {
         assertTrue(NetworkProfiler.isCacheExpired(sample.atMs, now))
         assertNull(profiler.cached("mobile|rightel"))
 
-        // Re-populate and verify invalidation on network handle change
+        // Re-populate and verify cache survives mere handle churn (A7) and clears on explicit network_switch
         val refreshed = sample.copy(atMs = now)
         profiler.putCached(refreshed)
         profiler.onNetworkChanged(networkHandle = 101L, invalidateNow = false)
         assertNotNull(profiler.cached("mobile|rightel"))
         profiler.onLinkRecovered(networkHandle = 202L, reason = "handle_changed_on_recovery")
+        assertNotNull(profiler.cached("mobile|rightel"))
+        profiler.onLinkRecovered(networkHandle = 303L, reason = "network_switch")
         assertNull(profiler.cached("mobile|rightel"))
     }
 

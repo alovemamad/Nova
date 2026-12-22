@@ -246,11 +246,12 @@ fun Modifier.liquidGlass(
     backdrop: GlassBackdrop? = null
 ): Modifier {
     val look = LocalGlassLook.current
+    val isTv = LocalIsTv.current
     val tiltState = LocalGlassTiltState.current
     val fallbackTilt = LocalGlassTiltOffset.current
     val baseSurface = tintOverride ?: if (elevated) look.pillSurface else look.cardSurface
 
-    if (look.reduced) {
+    if (look.reduced || isTv) {
         val opaqueSurface = if (tintOverride != null && tintOverride.alpha < 1f) {
             tintOverride.compositeOver(look.solidSurface)
         } else if (tintOverride != null) {

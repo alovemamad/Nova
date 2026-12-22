@@ -501,7 +501,9 @@ class DiagnosticsEngine {
         route: String,
         languageCode: String = Locale.getDefault().language,
         endpointProber: TunnelTrafficEndpointProber? = null,
-        retryPortProvider: (suspend () -> Int?)? = null
+        retryPortProvider: (suspend () -> Int?)? = null,
+        maxAttemptsPerEndpoint: Int = TUNNEL_TRAFFIC_MAX_ATTEMPTS,
+        fastFailOnFirstTimeout: Boolean = false
     ): Result<Int> {
         val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
         if (socksPort == null || socksPort !in 1..65535) {
@@ -532,15 +534,18 @@ class DiagnosticsEngine {
         var activePort: Int = socksPort
         var didPortRefreshRetry = false
 
+        var abortFastOnTimeout = false
+        val effectiveAttempts = maxAttemptsPerEndpoint.coerceIn(1, TUNNEL_TRAFFIC_MAX_ATTEMPTS)
         for (endpoint in endpoints) {
+            if (abortFastOnTimeout) break
             var endpointSucceeded = false
-            repeat(TUNNEL_TRAFFIC_MAX_ATTEMPTS) { attemptIndex ->
-                if (endpointSucceeded) return@repeat
+            repeat(effectiveAttempts) { attemptIndex ->
+                if (endpointSucceeded || abortFastOnTimeout) return@repeat
                 currentCoroutineContext().ensureActive()
                 val attempt = attemptIndex + 1
                 LogRepository.i(
                     "TrafficCheck",
-                    "probe route=$route port=$activePort endpoint=${endpoint.label} attempt=$attempt/$TUNNEL_TRAFFIC_MAX_ATTEMPTS"
+                    "probe route=$route port=$activePort endpoint=${endpoint.label} attempt=$attempt/$effectiveAttempts"
                 )
                 val result = prober.execute(
                     socksPort = activePort,
@@ -564,6 +569,10 @@ class DiagnosticsEngine {
                         "TrafficCheck",
                         "failed route=$route port=$activePort endpoint=${endpoint.label} attempt=$attempt reason=${error.message}"
                     )
+                    if (fastFailOnFirstTimeout && error is java.net.SocketTimeoutException) {
+                        abortFastOnTimeout = true
+                        return@repeat
+                    }
                     if (!didPortRefreshRetry && retryPortProvider != null) {
                         didPortRefreshRetry = true
                         val refreshedPort = runCatching { retryPortProvider() }.getOrNull()
@@ -1815,10 +1824,15 @@ class DiagnosticsEngine {
             it.equals("geosite:category-ads-all", ignoreCase = true)
         }
 
-        val zeroWarning = if (nonOptionalZeroTokens.isNotEmpty()) {
-            if (isFa) "\nبرچسب‌های بدون مدخل (۰): ${nonOptionalZeroTokens.joinToString(", ")}"
-            else "\n0-entry tokens: ${nonOptionalZeroTokens.joinToString(", ")}"
-        } else ""
+        val geoEmpty = directCount == 0 && blockCount == 0 && !suggestPreset
+        val zeroWarning = when {
+            geoEmpty -> if (isFa) "\ngeo خالی است — اختیاری" else "\nGeo is empty — optional"
+            nonOptionalZeroTokens.isNotEmpty() -> {
+                if (isFa) "\nبرچسب‌های بدون مدخل (۰): ${nonOptionalZeroTokens.joinToString(", ")}"
+                else "\n0-entry tokens: ${nonOptionalZeroTokens.joinToString(", ")}"
+            }
+            else -> ""
+        }
 
         val chainNotice = when {
             skippedForChain -> if (isFa) {
@@ -1837,7 +1851,7 @@ class DiagnosticsEngine {
         if (blockCount == 0) {
             LogRepository.i(
                 "Diagnostics",
-                "geo_rules_info: direct=$directCount block=$blockCount optionalAdsOnlyMissing=$optionalAdsOnlyMissing"
+                "geo_rules_info: direct=$directCount block=$blockCount optionalAdsOnlyMissing=$optionalAdsOnlyMissing geoEmpty=$geoEmpty"
             )
         }
 
@@ -1854,7 +1868,7 @@ class DiagnosticsEngine {
 
         val status = when {
             vpnConnected && !foreignOk -> DiagnosticCheckStatus.FAIL
-            suggestPreset || nonOptionalZeroTokens.isNotEmpty() || irMs == null -> DiagnosticCheckStatus.WARNING
+            suggestPreset || (!geoEmpty && nonOptionalZeroTokens.isNotEmpty()) || irMs == null -> DiagnosticCheckStatus.WARNING
             else -> DiagnosticCheckStatus.OK
         }
         val explanation = when {
@@ -1868,12 +1882,13 @@ class DiagnosticsEngine {
                     "iran.dat tags (ads, ir, other) are imported, but profile rules aren't using them yet."
                 }
             }
-            nonOptionalZeroTokens.isNotEmpty() -> {
+            !geoEmpty && nonOptionalZeroTokens.isNotEmpty() -> {
                 if (isFa) "برخی قوانین Geo با ۰ مدخل نادیده گرفته شدند." else "Some geo tokens matched 0 rules in .dat files."
             }
             irMs == null -> {
                 if (isFa) "تست مستقیم سایت ایرانی با خطا مواجه شد." else "Direct Iranian host probe did not respond."
             }
+            geoEmpty -> if (isFa) "geo خالی است — اختیاری." else "Geo is empty — optional."
             else -> ""
         }
 

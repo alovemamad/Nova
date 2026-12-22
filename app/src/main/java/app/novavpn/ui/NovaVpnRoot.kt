@@ -173,6 +173,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val networkProfileRunning by viewModel.networkProfileRunning.collectAsStateWithLifecycle()
         val antiFilterUiState by viewModel.antiFilterUiState.collectAsStateWithLifecycle()
         val unifiedDiagState by viewModel.unifiedDiagState.collectAsStateWithLifecycle()
+        val profileBuilderState by viewModel.profileBuilderState.collectAsStateWithLifecycle()
         val networkFindings by viewModel.networkFindings.collectAsStateWithLifecycle()
         val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
         val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
@@ -701,7 +702,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onTabBarShrinkChanged = { tabBarShrunk = it },
                                                         advancedMode = settings.advancedMode,
                                                         networkProfile = networkProfile,
-                                                        operatorLabel = status.activeOperatorName
+                                                        operatorLabel = status.activeOperatorName,
+                                                        profileBuilderState = profileBuilderState,
+                                                        onBuildBestProfile = { viewModel.startProfileBuilder() },
+                                                        onCancelBuildBestProfile = { viewModel.cancelProfileBuilder() }
                                                     )
                                                 }
                                                 composable<NovaDestination.Firefox> {

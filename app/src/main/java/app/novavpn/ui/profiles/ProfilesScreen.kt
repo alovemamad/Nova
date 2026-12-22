@@ -104,7 +104,10 @@ fun ProfilesScreen(
     onTabBarShrinkChanged: (Boolean) -> Unit = {},
     advancedMode: Boolean = false,
     networkProfile: app.novavpn.core.net.NetworkProfile? = null,
-    operatorLabel: String = ""
+    operatorLabel: String = "",
+    profileBuilderState: app.novavpn.core.profilebuilder.ProfileBuilderState = app.novavpn.core.profilebuilder.ProfileBuilderState(),
+    onBuildBestProfile: () -> Unit = {},
+    onCancelBuildBestProfile: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val look = LocalGlassLook.current
@@ -226,6 +229,59 @@ fun ProfilesScreen(
                     color = look.accent,
                     modifier = Modifier.testTag("profiles_operator_hint")
                 )
+            }
+        }
+
+        item(key = "profile_builder_row") {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = contentMaxWidth)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (profileBuilderState.running) {
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.profile_builder_cancel_btn),
+                            icon = GlassIcons.Stop,
+                            tint = look.danger,
+                            onClick = onCancelBuildBestProfile,
+                            modifier = Modifier.testTag("cancel_profile_builder_button")
+                        )
+                        Text(
+                            text = fmtDigits(
+                                stringResource(
+                                    R.string.profile_builder_progress,
+                                    profileBuilderState.completed,
+                                    profileBuilderState.total,
+                                    profileBuilderState.currentLabelFa
+                                )
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.accent,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.profile_builder_btn),
+                            icon = GlassIcons.Wand,
+                            onClick = onBuildBestProfile,
+                            modifier = Modifier.testTag("build_best_profile_button")
+                        )
+                    }
+                }
+                profileBuilderState.summaryFa?.takeIf { it.isNotBlank() && !profileBuilderState.running }?.let { msg ->
+                    Text(
+                        text = fmtDigits(msg),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (profileBuilderState.createdProfileName != null) look.success else look.textSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
             }
         }
 

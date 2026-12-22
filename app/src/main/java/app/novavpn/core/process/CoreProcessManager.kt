@@ -395,8 +395,26 @@ class CoreProcessManager(
             val noGatewayCount = java.util.concurrent.atomic.AtomicInteger(0)
             val effectiveDir = (effectivePlan.workDir ?: workDir()).apply { mkdirs() }
 
-            // Log the full Aether command line once per attempt (redacting secrets), matching 8VPN.
-            val sanitizedCmdArgs = stage.args.drop(1).joinToString(" ") { InputValidators.redactSensitiveForLog(it) }
+            // Log the Aether command line once per attempt (redacting secrets and summarizing huge route CSVs).
+            val rawArgs = stage.args.drop(1)
+            val summarizedArgs = buildList(rawArgs.size) {
+                var i = 0
+                while (i < rawArgs.size) {
+                    val tok = rawArgs[i]
+                    if ((tok == "--route-direct" || tok == "--route-block") && i + 1 < rawArgs.size) {
+                        val csv = rawArgs[i + 1]
+                        val count = csv.split(',').count { it.isNotBlank() }
+                        val kb = csv.toByteArray(Charsets.UTF_8).size / 1024.0
+                        add(tok)
+                        add("<$count rules, ${String.format(java.util.Locale.US, "%.1f", kb)} KB>")
+                        i += 2
+                    } else {
+                        add(InputValidators.redactSensitiveForLog(tok))
+                        i++
+                    }
+                }
+            }
+            val sanitizedCmdArgs = summarizedArgs.joinToString(" ")
             LogRepository.i("CoreProcess", "exec: aether $sanitizedCmdArgs")
 
             val proc = try {

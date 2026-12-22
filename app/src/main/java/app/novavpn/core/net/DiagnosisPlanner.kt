@@ -104,10 +104,10 @@ object DiagnosisPlanner {
                 findings.add(
                     Finding(
                         id = "dns_poisoned",
-                        severity = DiagnosticSeverity.FAIL,
+                        severity = DiagnosticSeverity.WARNING,
                         titleFa = "DNS سیستم آلوده و DoH مسدود است",
-                        causeFa = "DNS سیستم جعلی است و دسترسی مستقیم DoH به 1.1.1.1 پاسخ نداد.",
-                        actionFa = "DoH فعال نمی‌شود؛ از مسیر مستقیم IP-literal و DNS درون تونل استفاده کنید.",
+                        causeFa = "DNS سیستم جعلی است (در شبکه‌های ایران رایج است) و دسترسی مستقیم DoH پاسخ نداد.",
+                        actionFa = "پیشنهاد: از DNS درون تونل یا IP-literal استفاده کنید.",
                         fix = dnsFix
                     )
                 )

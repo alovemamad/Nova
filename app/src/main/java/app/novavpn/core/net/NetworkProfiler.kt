@@ -99,8 +99,18 @@ data class NetworkProfile(
     val rttMedianMs: Long? = null,
     val quicAnsweredEndpoints: List<String> = emptyList(),
     val h3StunOpenerOk: Boolean? = null,
-    val mobileNetworkToken: String = ""
+    val mobileNetworkToken: String = "",
+    val h3Dataplane: H3DataplaneState = H3DataplaneState.UNKNOWN,
+    val plainH3Failed: Boolean = false,
+    val h3ViaSucceeded: Boolean = false
 )
+
+@Serializable
+enum class H3DataplaneState {
+    OK,
+    FAIL,
+    UNKNOWN
+}
 
 /**
  * Clean-room pre-connect network profiler (~3s parallel probes) that characterizes the active
@@ -1380,25 +1390,36 @@ class NetworkProfiler(
 
         fun recommendPlan(p: NetworkProfile, hasCountry: Boolean): ConnectPlan {
             val h3Blocked = isH3NotViable(p.udpScore, p.quicReachable)
-            return if (h3Blocked) {
-                val reason = if (hasCountry) {
-                    "QUIC روی این اپراتور پاسخ نداد (امتیاز UDP=${p.udpScore})؛ H3 غیرفعال و از H2 + Psiphon استفاده می‌شود"
-                } else {
-                    "QUIC روی این اپراتور پاسخ نداد (امتیاز UDP=${p.udpScore})؛ H3 غیرفعال و از H2 استفاده می‌شود"
+            return when {
+                p.quicReachable && p.plainH3Failed && p.h3ViaSucceeded -> {
+                    ConnectPlan(
+                        carrier = CarrierChoice.H3,
+                        usePsiphon = true,
+                        firstPort = null,
+                        reasonFa = "QUIC پاسخ می‌دهد ولی دادهٔ H3 مستقیم عبور نمی‌کند؛ با handshake از طریق Psiphon کار می‌کند"
+                    )
                 }
-                ConnectPlan(
-                    carrier = CarrierChoice.H2,
-                    usePsiphon = hasCountry,
-                    firstPort = p.h2Port,
-                    reasonFa = reason
-                )
-            } else {
-                ConnectPlan(
-                    carrier = CarrierChoice.H3,
-                    usePsiphon = false,
-                    firstPort = null,
-                    reasonFa = "UDP و QUIC روی این شبکه باز است؛ اتصال با H3 برقرار می‌شود"
-                )
+                h3Blocked -> {
+                    val reason = if (hasCountry) {
+                        "QUIC روی این اپراتور پاسخ نداد (امتیاز UDP=${p.udpScore})؛ H3 غیرفعال و از H2 + Psiphon استفاده می‌شود"
+                    } else {
+                        "QUIC روی این اپراتور پاسخ نداد (امتیاز UDP=${p.udpScore})؛ H3 غیرفعال و از H2 استفاده می‌شود"
+                    }
+                    ConnectPlan(
+                        carrier = CarrierChoice.H2,
+                        usePsiphon = hasCountry,
+                        firstPort = p.h2Port,
+                        reasonFa = reason
+                    )
+                }
+                else -> {
+                    ConnectPlan(
+                        carrier = CarrierChoice.H3,
+                        usePsiphon = false,
+                        firstPort = null,
+                        reasonFa = "UDP و QUIC روی این شبکه باز است؛ اتصال با H3 برقرار می‌شود"
+                    )
+                }
             }
         }
 
@@ -1532,7 +1553,13 @@ class NetworkProfiler(
                     add("dns_poisoned=${p.dnsPoisoned}")
                     add("tcp_443=${if (p.tcp443) "OK" else "FAIL"}")
                 }
-                add("recommended_carrier=${plan.carrier.name}")
+                add("h3_dataplane=${p.h3Dataplane.name}")
+                if (p.quicReachable && p.plainH3Failed && p.h3ViaSucceeded) {
+                    add("recommended_carrier=H3+handshake-via")
+                    add("recommended_carrier_fa=H3 با handshake از طریق Psiphon")
+                } else {
+                    add("recommended_carrier=${plan.carrier.name}")
+                }
                 add("recommended_psiphon=${plan.usePsiphon}")
                 if (p.notes.isNotEmpty()) {
                     add("notes=${p.notes.joinToString("; ")}")

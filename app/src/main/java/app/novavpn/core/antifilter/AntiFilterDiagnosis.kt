@@ -213,7 +213,8 @@ object AntiFilterDiagnosis {
         "ipv6_broken",
         "ipv6_only",
         "wireguard_dead",
-        "tcp_throttle" -> true
+        "tcp_throttle",
+        "h3_dataplane_blocked" -> true
         else -> false
     }
 

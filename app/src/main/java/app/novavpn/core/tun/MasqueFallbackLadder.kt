@@ -20,7 +20,8 @@ data class MasqueAttemptSpec(
     val usesPsiphon: Boolean = false,
     val protocolOverride: AetherProtocol? = null,
     val opener: String = "",
-    val endpointOverride: String? = null
+    val endpointOverride: String? = null,
+    val handshakeVia: String = ""
 ) {
     fun carrierTag(protocol: AetherProtocol, routeChain: RouteChain): String {
         if (routeChain == RouteChain.PSIPHON_REVERSE || routeChain == RouteChain.TOR_REVERSE) {
@@ -61,7 +62,11 @@ data class MasqueAttemptSpec(
             masqueOverH2 = effectiveH2,
             ipv4Enabled = ipv4,
             ipv6Enabled = ipv6,
-            exitCountryH3 = if (suppressExitCountryH3) "" else base.exitCountryH3,
+            exitCountryH3 = when {
+                suppressExitCountryH3 -> ""
+                !effectiveH2 && handshakeVia.isNotBlank() -> handshakeVia
+                else -> base.exitCountryH3
+            },
             opener = effOpener
         )
     }
@@ -74,7 +79,8 @@ data class MasqueAttemptSpec(
             usesPsiphon == other.usesPsiphon &&
             protocolOverride == other.protocolOverride &&
             opener == other.opener &&
-            endpointOverride == other.endpointOverride
+            endpointOverride == other.endpointOverride &&
+            handshakeVia == other.handshakeVia
 }
 
 object MasqueFallbackLadder {
@@ -743,15 +749,55 @@ object LearnedComboPolicy {
     const val H3_BLOCKED_COOLDOWN_MS = 6L * 60L * 60L * 1000L // 6 hours
     const val H3_FRESH_HISTORY_MS = 24L * 60L * 60L * 1000L // 24 hours
     const val HANDSHAKE_VIA_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
+    const val WG_SESSION_BLOCK_TTL_MS = 30L * 60L * 1000L // 30 minutes
     private const val MAX_STORED_KEYS = 24
     private val inMemoryHandshakeViaBlocks = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val inMemoryWgFailures = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    fun markWgFailedInSession(networkOperatorKey: String, nowMs: Long): Int {
+        if (networkOperatorKey.isBlank()) return 0
+        val prev = inMemoryWgFailures[networkOperatorKey]
+        val nextCount = if (prev != null && prev.second > nowMs) prev.first + 1 else 1
+        inMemoryWgFailures[networkOperatorKey] = nextCount to (nowMs + WG_SESSION_BLOCK_TTL_MS)
+        return nextCount
+    }
+
+    fun wgFailCountInSession(networkOperatorKey: String, nowMs: Long): Int {
+        if (networkOperatorKey.isBlank()) return 0
+        val entry = inMemoryWgFailures[networkOperatorKey] ?: return 0
+        return if (entry.second > nowMs) entry.first else 0
+    }
+
+    fun isWgBlockedInSession(networkOperatorKey: String, nowMs: Long): Boolean =
+        wgFailCountInSession(networkOperatorKey, nowMs) >= 1
+
+    fun clearWgFailuresInSession(networkOperatorKey: String) {
+        if (networkOperatorKey.isNotBlank()) inMemoryWgFailures.remove(networkOperatorKey)
+    }
+
+    internal fun clearInMemoryBlocks() {
+        inMemoryHandshakeViaBlocks.clear()
+        inMemoryWgFailures.clear()
+    }
+
+    fun effectiveHandshakeViaForRetry(
+        profile: VpnProfile,
+        learnedCombo: LearnedMasqueCombo?,
+        defaultCountry: String = "US"
+    ): String {
+        val fromProfile = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        if (MasqueFallbackLadder.isTwoLetterCountryCode(fromProfile)) return fromProfile.uppercase(Locale.US)
+        val fromLearned = InputValidators.normalizeExitCountry(learnedCombo?.lastHandshakeVia.orEmpty())
+        if (MasqueFallbackLadder.isTwoLetterCountryCode(fromLearned)) return fromLearned.uppercase(Locale.US)
+        return defaultCountry.uppercase(Locale.US)
+    }
 
     fun isHandshakeViaBlocked(
         combo: LearnedMasqueCombo?,
         networkOperatorKey: String,
         nowMs: Long
     ): Boolean {
-        if (combo != null && combo.handshakeViaBlockedUntilMs > nowMs) return true
+        if (combo != null && (combo.h3ViaBlockedUntilMs > nowMs || combo.handshakeViaBlockedUntilMs > nowMs)) return true
         if (networkOperatorKey.isNotBlank()) {
             val memUntil = inMemoryHandshakeViaBlocks[networkOperatorKey] ?: 0L
             if (memUntil > nowMs) return true
@@ -769,19 +815,24 @@ object LearnedComboPolicy {
         inMemoryHandshakeViaBlocks[networkOperatorKey] = until
         val prev = existing[networkOperatorKey]
         val nextCombo = prev?.copy(
+            h3ViaBlockedUntilMs = maxOf(prev.h3ViaBlockedUntilMs, until),
             handshakeViaBlockedUntilMs = maxOf(prev.handshakeViaBlockedUntilMs, until)
         ) ?: LearnedMasqueCombo(
             sni = "",
             masqueOverH2 = false,
             consecutiveFailures = 0,
             lastWorkedAtMs = 0L,
+            h3ViaBlockedUntilMs = until,
             handshakeViaBlockedUntilMs = until
         )
         return existing + (networkOperatorKey to nextCombo)
     }
 
+    fun isPlainH3Blocked(combo: LearnedMasqueCombo?, nowMs: Long): Boolean =
+        combo != null && (combo.plainH3BlockedUntilMs > nowMs || combo.h3BlockedUntilMs > nowMs)
+
     fun isH3Blocked(combo: LearnedMasqueCombo?, nowMs: Long): Boolean =
-        combo != null && combo.h3BlockedUntilMs > nowMs
+        isPlainH3Blocked(combo, nowMs)
 
     fun isH3Blocked(
         existing: Map<String, LearnedMasqueCombo>,
@@ -789,7 +840,47 @@ object LearnedComboPolicy {
         nowMs: Long
     ): Boolean {
         if (networkOperatorKey.isBlank()) return false
-        return isH3Blocked(existing[networkOperatorKey], nowMs)
+        return isPlainH3Blocked(existing[networkOperatorKey], nowMs)
+    }
+
+    /**
+     * Marks ONLY plain H3 (no --handshake-via) blocked on this network.
+     * Never blocks H3+handshake-via.
+     */
+    fun markPlainH3Blocked(
+        existing: Map<String, LearnedMasqueCombo>,
+        networkOperatorKey: String,
+        nowMs: Long
+    ): Map<String, LearnedMasqueCombo> {
+        if (networkOperatorKey.isBlank()) return existing
+        val until = nowMs + H3_BLOCKED_COOLDOWN_MS
+        val prev = existing[networkOperatorKey]
+        val nextCombo = if (prev == null) {
+            LearnedMasqueCombo(
+                sni = "",
+                masqueOverH2 = true,
+                consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
+                lastWorkedAtMs = 0L,
+                h3BlockedUntilMs = until,
+                plainH3BlockedUntilMs = until,
+                lastH3PlainFailAtMs = nowMs
+            )
+        } else if (!prev.masqueOverH2 && prev.lastHandshakeVia.isBlank()) {
+            prev.copy(
+                consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
+                lastWorkedAtMs = 0L,
+                h3BlockedUntilMs = maxOf(prev.h3BlockedUntilMs, until),
+                plainH3BlockedUntilMs = maxOf(prev.plainH3BlockedUntilMs, until),
+                lastH3PlainFailAtMs = nowMs
+            )
+        } else {
+            prev.copy(
+                h3BlockedUntilMs = maxOf(prev.h3BlockedUntilMs, until),
+                plainH3BlockedUntilMs = maxOf(prev.plainH3BlockedUntilMs, until),
+                lastH3PlainFailAtMs = nowMs
+            )
+        }
+        return existing + (networkOperatorKey to nextCombo)
     }
 
     fun hasFreshH3Success(
@@ -813,29 +904,7 @@ object LearnedComboPolicy {
         existing: Map<String, LearnedMasqueCombo>,
         networkOperatorKey: String,
         nowMs: Long
-    ): Map<String, LearnedMasqueCombo> {
-        if (networkOperatorKey.isBlank()) return existing
-        val until = nowMs + H3_BLOCKED_COOLDOWN_MS
-        val prev = existing[networkOperatorKey]
-        val nextCombo = if (prev == null) {
-            LearnedMasqueCombo(
-                sni = "",
-                masqueOverH2 = true,
-                consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
-                lastWorkedAtMs = 0L,
-                h3BlockedUntilMs = until
-            )
-        } else if (!prev.masqueOverH2) {
-            prev.copy(
-                consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
-                lastWorkedAtMs = 0L,
-                h3BlockedUntilMs = maxOf(prev.h3BlockedUntilMs, until)
-            )
-        } else {
-            prev.copy(h3BlockedUntilMs = maxOf(prev.h3BlockedUntilMs, until))
-        }
-        return existing + (networkOperatorKey to nextCombo)
-    }
+    ): Map<String, LearnedMasqueCombo> = markPlainH3Blocked(existing, networkOperatorKey, nowMs)
 
     fun clearH3Blocked(
         existing: Map<String, LearnedMasqueCombo>,
@@ -982,13 +1051,27 @@ object LearnedComboPolicy {
         val preservedUnstable = prev?.unstableComboStats
             ?.filterValues { it.unstableUntilMs > nowMs || it.recentDeadEventsMs.any { ts -> nowMs - ts <= UNSTABLE_WINDOW_MS } }
             .orEmpty()
-        val preservedH3Blocked = if (spec.masqueOverH2 && prev != null && prev.h3BlockedUntilMs > nowMs) {
+        val preservedH3Blocked = if ((spec.masqueOverH2 || spec.handshakeVia.isNotBlank()) && prev != null && prev.h3BlockedUntilMs > nowMs) {
             prev.h3BlockedUntilMs
         } else {
             0L
         }
+        val preservedPlainH3Blocked = if ((spec.masqueOverH2 || spec.handshakeVia.isNotBlank()) && prev != null && prev.plainH3BlockedUntilMs > nowMs) {
+            prev.plainH3BlockedUntilMs
+        } else {
+            0L
+        }
+        val preservedH3ViaBlocked = if ((spec.masqueOverH2 || spec.handshakeVia.isBlank()) && prev != null && prev.h3ViaBlockedUntilMs > nowMs) {
+            prev.h3ViaBlockedUntilMs
+        } else {
+            0L
+        }
         val cleanTransport = transport.trim()
+        val normVia = InputValidators.normalizeExitCountry(spec.handshakeVia)
         val nextH3At = if (!spec.masqueOverH2) nowMs else (prev?.lastH3SuccessAtMs ?: 0L)
+        val nextH3ViaAt = if (!spec.masqueOverH2 && normVia.isNotEmpty()) nowMs else (prev?.lastH3ViaSuccessAtMs ?: 0L)
+        val nextHandshakeVia = if (!spec.masqueOverH2 && normVia.isNotEmpty()) normVia else (prev?.lastHandshakeVia.orEmpty())
+        val nextPlainFail = if (!spec.masqueOverH2 && normVia.isEmpty()) 0L else (prev?.lastH3PlainFailAtMs ?: 0L)
         val nextH3Sub = if (!spec.masqueOverH2) simSubId else prev?.lastH3SimSubId
         val nextH3Transport = if (!spec.masqueOverH2) cleanTransport else (prev?.lastH3Transport.orEmpty())
         val nextH3OpKey = if (!spec.masqueOverH2) networkOperatorKey else (prev?.lastH3NetworkOperatorKey.orEmpty())
@@ -999,10 +1082,15 @@ object LearnedComboPolicy {
             consecutiveFailures = 0,
             lastWorkedAtMs = nowMs,
             unstableComboStats = preservedUnstable,
-            usesPsiphon = spec.usesPsiphon,
+            usesPsiphon = spec.usesPsiphon || normVia.isNotEmpty(),
             h3BlockedUntilMs = preservedH3Blocked,
-            handshakeViaBlockedUntilMs = prev?.handshakeViaBlockedUntilMs ?: 0L,
+            plainH3BlockedUntilMs = preservedPlainH3Blocked,
+            h3ViaBlockedUntilMs = preservedH3ViaBlocked,
+            handshakeViaBlockedUntilMs = if (!spec.masqueOverH2 && normVia.isNotEmpty()) 0L else (prev?.handshakeViaBlockedUntilMs ?: 0L),
+            lastHandshakeVia = nextHandshakeVia,
             lastH3SuccessAtMs = nextH3At,
+            lastH3ViaSuccessAtMs = nextH3ViaAt,
+            lastH3PlainFailAtMs = nextPlainFail,
             lastH3SimSubId = nextH3Sub,
             lastH3Transport = nextH3Transport,
             lastH3NetworkOperatorKey = nextH3OpKey

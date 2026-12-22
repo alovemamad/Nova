@@ -1128,4 +1128,7 @@
     <string name="udiag_verify_local_note">Local learning only; nothing is sent to any server.</string>
     <string name="udiag_summary_header">Quick summary</string>
     <string name="udiag_throttle_hint">Possible momentary throttling detected</string>
+    <string name="diag_h3_dataplane_via_warning">QUIC responds, but direct H3 data does not pass; it works with handshake via Psiphon.</string>
+    <string name="diag_h3_carrier_via_label">H3 with handshake via Psiphon</string>
+    <string name="remedy_enable_handshake_via_title">Enable First handshake via Psiphon (%1$s)</string>
 </resources>

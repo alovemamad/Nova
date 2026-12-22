@@ -790,10 +790,15 @@ class TunnelStartOrchestrator(
         runCatching {
             settingsRepo.updateSettings { s ->
                 val nextCombos = if (usesLadder) {
+                    val savedVia = if (!step.masqueOverH2) {
+                        InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.exitCountryH3 })
+                    } else {
+                        ""
+                    }
                     LearnedComboPolicy.recordSuccess(
                         existing = s.learnedMasqueCombos,
                         networkOperatorKey = networkOperatorKey,
-                        spec = step,
+                        spec = step.copy(handshakeVia = savedVia),
                         nowMs = nowEpochMs,
                         simSubId = simSubId,
                         transport = activeTransport
@@ -815,9 +820,12 @@ class TunnelStartOrchestrator(
             }
         }
         if (usesLadder) {
+            val viaLog = if (!step.masqueOverH2) {
+                InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.exitCountryH3 }).ifBlank { "none" }
+            } else "none"
             LogRepository.i(
                 "TunnelStart",
-                "learned: sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} net=$networkOperatorKey"
+                "learned: sni=$sniLabel carrier=$carrierTag handshakeVia=$viaLog ip=${step.ipVersion.logTag} net=$networkOperatorKey"
             )
         }
         return CoreProbeOutcome.Ready(
@@ -1568,23 +1576,43 @@ class TunnelStartOrchestrator(
                 "profile disagrees with history (smart_auto operatorKey=$networkOperatorKey sim=$simSubId transport=$transportLabel)"
             )
         }
-        var h3BlockedInThisRun = LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMs)
+        var h3BlockedInThisRun = LearnedComboPolicy.isPlainH3Blocked(activeLearnedCombo, nowMs)
+        var h3ViaBlockedInThisRun = LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMs)
         val isH3NotViable = h3BlockedInThisRun || h3Policy.blockH3
-        val skipWireGuard = cachedProf != null && cachedProf.udpScore == 0 && !cachedProf.quicReachable
+        val wgBlockedInSession = LearnedComboPolicy.isWgBlockedInSession(networkOperatorKey, nowMs)
+        val skipWireGuard = (cachedProf != null && cachedProf.udpScore == 0 && !cachedProf.quicReachable) || wgBlockedInSession
         val operatorId = context?.let {
             OperatorDetector.detect(it, settings.manualOperatorOverride).operatorId
         } ?: settings.manualOperatorOverride
         val operatorPreset = OperatorConfigCatalog.presetFor(operatorId)
+        val learnedViaCountry = LearnedComboPolicy.effectiveHandshakeViaForRetry(profile, activeLearnedCombo, "US")
+        val preferH3WithVia = !h3ViaBlockedInThisRun &&
+            (activeLearnedCombo?.lastHandshakeVia?.isNotBlank() == true || (h3BlockedInThisRun && cachedProf?.quicReachable == true))
+        var networkScores = settings.smartAutoScores[networkKey].orEmpty()
+        val wgDataPlaneVerified = networkScores.any {
+            (it.protocol == AetherProtocol.WIREGUARD || it.protocol == AetherProtocol.WARP_IN_WARP) &&
+                it.lastSuccessMs > 0L && it.consecutiveFailures == 0
+        }
         val pool = SmartAutoScorer.buildCandidatePool(
             profile = profile,
             hasPsiphon = hasPsiphon,
             hasTor = hasTor,
             isH3Blocked = isH3NotViable,
             skipWireGuard = skipWireGuard,
-            operatorId = operatorId
+            operatorId = operatorId,
+            quicReachable = cachedProf?.quicReachable == true,
+            preferH3WithVia = preferH3WithVia,
+            handshakeViaCountry = learnedViaCountry,
+            isH3ViaBlocked = h3ViaBlockedInThisRun,
+            wgDataPlaneVerified = wgDataPlaneVerified
         )
-        var networkScores = settings.smartAutoScores[networkKey].orEmpty()
-        val rankedRaw = SmartAutoScorer.rankCandidates(pool, networkScores, nowMs, isH3Blocked = isH3NotViable)
+        val rankedRaw = SmartAutoScorer.rankCandidates(
+            pool,
+            networkScores,
+            nowMs,
+            isH3Blocked = isH3NotViable,
+            isH3ViaBlocked = h3ViaBlockedInThisRun
+        )
         val verifiedScopeKey = app.novavpn.core.net.diag.VerifiedNetworkProfileEngine.buildScopeKey(
             operatorId = operatorId,
             transportType = transportLabel
@@ -1718,7 +1746,18 @@ class TunnelStartOrchestrator(
             val requestedExit = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
             val exitCountryNotApplied = requestedExit.isNotEmpty() && !candidateSupportsExitCountry(candidate, requestedExit)
             val usesExitHelper = AetherCommandBuilder.usesH3ExitCountryHelper(candidate.route, attemptProfile)
-            val capBase = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS + if (usesExitHelper) AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS else 0L
+            val isWgCandidate = candidate.protocol == AetherProtocol.WIREGUARD || candidate.protocol == AetherProtocol.WARP_IN_WARP
+            val wgPriorFails = if (isWgCandidate) {
+                maxOf(
+                    LearnedComboPolicy.wgFailCountInSession(networkOperatorKey, nowMsProvider()),
+                    networkScores.firstOrNull { candidate.matches(it) }?.consecutiveFailures ?: 0
+                )
+            } else 0
+            val capBase = if (isWgCandidate && wgPriorFails >= 2) {
+                SmartAutoScorer.WG_SHORT_TIMEOUT_MS
+            } else {
+                SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS + if (usesExitHelper) AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS else 0L
+            }
             val candidateCapMs = minOf(
                 AetherCommandBuilder.effectiveReadinessTimeoutMs(candidate.route, attemptProfile),
                 capBase
@@ -1943,23 +1982,118 @@ class TunnelStartOrchestrator(
 
                         if (!isCancelled() && !candidate.masqueOverH2 && (res.isH3NoGateway || res.isVerifyTrafficFailed)) {
                             val nowBlockMs = nowMsProvider()
-                            h3BlockedInThisRun = true
-                            var updatedBlockedMap = settings.learnedMasqueCombos
-                            runCatching {
-                                settingsRepo.updateSettings { s ->
-                                    updatedBlockedMap = LearnedComboPolicy.markH3Blocked(
-                                        existing = s.learnedMasqueCombos,
-                                        networkOperatorKey = networkOperatorKey,
-                                        nowMs = nowBlockMs
-                                    )
-                                    s.copy(learnedMasqueCombos = updatedBlockedMap)
+                            val usedHandshakeVia = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3).isNotEmpty()
+                            if (usedHandshakeVia) {
+                                h3ViaBlockedInThisRun = true
+                                var updatedBlockedMap = settings.learnedMasqueCombos
+                                runCatching {
+                                    settingsRepo.updateSettings { s ->
+                                        updatedBlockedMap = LearnedComboPolicy.markHandshakeViaBlocked(
+                                            existing = s.learnedMasqueCombos,
+                                            networkOperatorKey = networkOperatorKey,
+                                            nowMs = nowBlockMs
+                                        )
+                                        s.copy(learnedMasqueCombos = updatedBlockedMap)
+                                    }
+                                }
+                                activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
+                                LogRepository.w(
+                                    "SmartAuto",
+                                    "H3+handshake-via failed (${if (res.isVerifyTrafficFailed) "verifyTunnelTraffic" else "no_gateway"}) on $networkOperatorKey; blocking H3+handshake-via for 30m"
+                                )
+                            } else {
+                                h3BlockedInThisRun = true
+                                var updatedBlockedMap = settings.learnedMasqueCombos
+                                runCatching {
+                                    settingsRepo.updateSettings { s ->
+                                        updatedBlockedMap = LearnedComboPolicy.markPlainH3Blocked(
+                                            existing = s.learnedMasqueCombos,
+                                            networkOperatorKey = networkOperatorKey,
+                                            nowMs = nowBlockMs
+                                        )
+                                        s.copy(learnedMasqueCombos = updatedBlockedMap)
+                                    }
+                                }
+                                activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
+                                LogRepository.w(
+                                    "SmartAuto",
+                                    "H3 plain failed (${if (res.isVerifyTrafficFailed) "verifyTunnelTraffic" else "no_gateway"}) on $networkOperatorKey; blocking plain H3 only (H3+handshake-via remains eligible)"
+                                )
+
+                                // M1: If QUIC probe is open and handshake-via isn't blocked, retry immediately with --handshake-via before H2/WG.
+                                if (cachedProf?.quicReachable == true && hasPsiphon && !h3ViaBlockedInThisRun && !isCancelled()) {
+                                    val viaCountry = LearnedComboPolicy.effectiveHandshakeViaForRetry(activeProfileForRun, activeLearnedCombo, "US")
+                                    val viaStep = step.copy(handshakeVia = viaCountry, usesPsiphon = true, suppressExitCountryH3 = false)
+                                    val viaProfile = attemptProfile.copy(masqueOverH2 = false, exitCountryH3 = viaCountry)
+                                    val viaTimeout = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS + AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS
+                                    LogRepository.i("SmartAuto", "Retrying H3 with --handshake-via $viaCountry on $networkOperatorKey (QUIC open, plain H3 failed)")
+                                    onProbeProgress("Retrying H3 via Psiphon ($viaCountry)…")
+                                    when (
+                                        val viaRes = runCandidateWithTraffic(
+                                            candidate = candidate.copy(handshakeVia = viaCountry),
+                                            attemptProfile = viaProfile,
+                                            useQuickCache = false,
+                                            readinessTimeoutOverrideMs = viaTimeout,
+                                            endpointOverride = viaStep.endpointOverride
+                                        )
+                                    ) {
+                                        is SmartCandidateResult.Success -> {
+                                            if (!isCancelled()) {
+                                                val elapsedSec = String.format(Locale.US, "%.1f", viaRes.connectElapsedMs / 1000.0)
+                                                networkScores = SmartAutoScorer.recordSuccess(
+                                                    existing = networkScores,
+                                                    candidate = candidate.copy(handshakeVia = viaCountry),
+                                                    connectTimeMs = viaRes.connectElapsedMs,
+                                                    probeLatencyMs = viaRes.pingMs ?: 120,
+                                                    nowMs = nowMs
+                                                )
+                                                val scoreVal = SmartAutoScorer.computeScore(
+                                                    networkScores.firstOrNull { candidate.matches(it) },
+                                                    nowMs
+                                                )
+                                                val why = SmartAutoScorer.formatDecisionReason(
+                                                    winner = candidate.copy(handshakeVia = viaCountry),
+                                                    modeLabel = "H3+via($viaCountry) ${elapsedSec}s",
+                                                    score = scoreVal,
+                                                    alternativesTried = alternativesTried
+                                                )
+                                                return finalizeSuccess(
+                                                    result = viaRes,
+                                                    profile = viaProfile,
+                                                    attemptSpec = viaStep,
+                                                    networkKey = networkKey,
+                                                    networkOperatorKey = networkOperatorKey,
+                                                    updatedNetworkScores = networkScores,
+                                                    compiledGeo = compiledGeo,
+                                                    smartAutoDecisionReason = why,
+                                                    smartAutoScore = scoreVal,
+                                                    startOverallMs = startOverallMs,
+                                                    winnerSource = "h3_handshake_via",
+                                                    h3BlockedAppliedViaPsiphon = true
+                                                )
+                                            }
+                                        }
+                                        is SmartCandidateResult.Failed -> {
+                                            lastError = viaRes.reason
+                                            lastDropReason = viaRes.dropReason
+                                            lastSuggestedFix = viaRes.suggestedFix
+                                            backend.stopAll(killOrphans = true)
+                                            h3ViaBlockedInThisRun = true
+                                            runCatching {
+                                                settingsRepo.updateSettings { s ->
+                                                    val map = LearnedComboPolicy.markHandshakeViaBlocked(
+                                                        existing = s.learnedMasqueCombos,
+                                                        networkOperatorKey = networkOperatorKey,
+                                                        nowMs = nowMsProvider()
+                                                    )
+                                                    s.copy(learnedMasqueCombos = map)
+                                                }
+                                            }
+                                        }
+                                        else -> backend.stopAll(killOrphans = true)
+                                    }
                                 }
                             }
-                            activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
-                            LogRepository.w(
-                                "SmartAuto",
-                                "H3 failed (${if (res.isVerifyTrafficFailed) "verifyTunnelTraffic" else "no_gateway"}) on $networkOperatorKey; blocking H3 and skipping remaining H3 attempts"
-                            )
                         }
 
                         if (isExitMismatch &&
@@ -2055,6 +2189,9 @@ class TunnelStartOrchestrator(
                 }
                 if (!isCancelled() && isNetworkOnline()) {
                     networkScores = SmartAutoScorer.recordFailure(networkScores, candidate, nowMs)
+                    if (candidate.protocol == AetherProtocol.WIREGUARD || candidate.protocol == AetherProtocol.WARP_IN_WARP) {
+                        LearnedComboPolicy.markWgFailedInSession(networkOperatorKey, nowMsProvider())
+                    }
                     if (activeVerifiedProfile != null && context != null &&
                         candidate.route == activeVerifiedProfile.chain &&
                         candidate.protocol == activeVerifiedProfile.protocol &&
@@ -2106,10 +2243,11 @@ class TunnelStartOrchestrator(
                     masqueOverH2 = cand.masqueOverH2,
                     ipVersion = if (isMasque) primaryIpVersion else MasqueFallbackLadder.baseIpVersion(activeProfileForRun),
                     useFreshScan = forceFreshAll,
-                    usesPsiphon = stepUsesPsiphon,
-                    opener = stepOpener
+                    usesPsiphon = stepUsesPsiphon || (!cand.masqueOverH2 && cand.handshakeVia.isNotBlank()),
+                    opener = stepOpener,
+                    handshakeVia = if (!cand.masqueOverH2) cand.handshakeVia else ""
                 )
-                val isH3ExitUnstable = isMasque && !cand.masqueOverH2 && requestedExitNorm.isNotEmpty() &&
+                val isH3ExitUnstable = isMasque && !cand.masqueOverH2 && cand.handshakeVia.isBlank() && requestedExitNorm.isNotEmpty() &&
                     LearnedComboPolicy.isComboUnstable(
                         unstableStats = activeLearnedCombo?.unstableComboStats.orEmpty(),
                         networkOperatorKey = networkOperatorKey,
@@ -2246,11 +2384,11 @@ class TunnelStartOrchestrator(
             for ((idx, entry) in allAttempts.withIndex()) {
                 val (cand, candProf, step) = entry
                 val isForcedInitial = idx == 0 && initialStepPrepended != null
-                if (!isForcedInitial &&
-                    h3BlockedInThisRun &&
-                    MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
-                    !cand.masqueOverH2
-                ) {
+                val isPlainH3Step = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
+                    !cand.masqueOverH2 && step.handshakeVia.isBlank()
+                val isViaH3Step = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
+                    !cand.masqueOverH2 && step.handshakeVia.isNotBlank()
+                if (!isForcedInitial && ((isPlainH3Step && h3BlockedInThisRun) || (isViaH3Step && h3ViaBlockedInThisRun))) {
                     continue
                 }
                 val outcome = runCandidateAttempt(cand, candProf, step, idx + 1, totalPlanned)
@@ -2323,16 +2461,26 @@ class TunnelStartOrchestrator(
         runCatching {
             settingsRepo.updateSettings { s ->
                 val nextCombos = if (isMasque) {
+                    val savedVia = if (!attemptSpec.masqueOverH2) {
+                        InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.exitCountryH3 })
+                    } else {
+                        ""
+                    }
                     LearnedComboPolicy.recordSuccess(
                         existing = s.learnedMasqueCombos,
                         networkOperatorKey = networkOperatorKey,
-                        spec = attemptSpec,
+                        spec = attemptSpec.copy(handshakeVia = savedVia),
                         nowMs = nowEpochMs,
                         simSubId = simSubId,
                         transport = activeTransport
                     )
                 } else {
                     s.learnedMasqueCombos
+                }
+                if (candidateProfile.aetherProtocol == AetherProtocol.WIREGUARD ||
+                    candidateProfile.aetherProtocol == AetherProtocol.WARP_IN_WARP
+                ) {
+                    LearnedComboPolicy.clearWgFailuresInSession(networkOperatorKey)
                 }
                 s.copy(
                     learnedMasqueCombos = nextCombos,
@@ -2357,9 +2505,12 @@ class TunnelStartOrchestrator(
             }
         }
         if (isMasque) {
+            val viaLog = if (!attemptSpec.masqueOverH2) {
+                InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.exitCountryH3 }).ifBlank { "none" }
+            } else "none"
             LogRepository.i(
                 "SmartAuto",
-                "learned: sni=${attemptSpec.sni.ifEmpty { "default" }} carrier=${attemptSpec.carrierTag(candidateProfile.aetherProtocol, result.route)} ip=${attemptSpec.ipVersion.logTag} net=$networkOperatorKey"
+                "learned: sni=${attemptSpec.sni.ifEmpty { "default" }} carrier=${attemptSpec.carrierTag(candidateProfile.aetherProtocol, result.route)} handshakeVia=$viaLog ip=${attemptSpec.ipVersion.logTag} net=$networkOperatorKey"
             )
         }
 

@@ -1128,4 +1128,7 @@
     <string name="udiag_verify_local_note">یادگیری سبک و فقط محلی؛ چیزی به سرور فرستاده نمی‌شود.</string>
     <string name="udiag_summary_header">جمع‌بندی ۳ خطی</string>
     <string name="udiag_throttle_hint">احتمال throttle لحظه‌ای</string>
+    <string name="diag_h3_dataplane_via_warning">QUIC پاسخ می‌دهد ولی دادهٔ H3 مستقیم عبور نمی‌کند؛ با handshake از طریق Psiphon کار می‌کند</string>
+    <string name="diag_h3_carrier_via_label">H3 با handshake از طریق Psiphon</string>
+    <string name="remedy_enable_handshake_via_title">فعال‌سازی First handshake via Psiphon (%1$s)</string>
 </resources>

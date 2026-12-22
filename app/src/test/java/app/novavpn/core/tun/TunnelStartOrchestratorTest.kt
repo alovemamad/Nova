@@ -16,6 +16,7 @@ import app.novavpn.domain.routing.GeoDatParserTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -30,6 +31,11 @@ class TunnelStartOrchestratorTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Before
+    fun resetInMemoryBlocks() {
+        LearnedComboPolicy.clearInMemoryBlocks()
+    }
 
     @Test
     fun `describeCarrier reflects H2+Frag, H3, WireGuard, Psiphon, and Tor`() {

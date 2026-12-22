@@ -265,8 +265,13 @@ data class LearnedMasqueCombo(
     val unstableComboStats: Map<String, UnstableComboEntry> = emptyMap(),
     val usesPsiphon: Boolean = false,
     val h3BlockedUntilMs: Long = 0L,
+    val plainH3BlockedUntilMs: Long = 0L,
+    val h3ViaBlockedUntilMs: Long = 0L,
     val handshakeViaBlockedUntilMs: Long = 0L,
+    val lastHandshakeVia: String = "",
     val lastH3SuccessAtMs: Long = 0L,
+    val lastH3ViaSuccessAtMs: Long = 0L,
+    val lastH3PlainFailAtMs: Long = 0L,
     val lastH3SimSubId: Int? = null,
     val lastH3Transport: String = "",
     val lastH3NetworkOperatorKey: String = ""

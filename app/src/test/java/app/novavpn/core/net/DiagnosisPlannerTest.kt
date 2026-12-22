@@ -78,7 +78,7 @@ class DiagnosisPlannerTest {
             probedMtu = null,
             recentConnects = emptyList()
         ).first { it.id == "dns_poisoned" }
-        assertEquals(DiagnosticSeverity.FAIL, poisonedWithoutDoh.severity)
+        assertEquals(DiagnosticSeverity.WARNING, poisonedWithoutDoh.severity)
         val fixedNoDoh = poisonedWithoutDoh.fix!!.modify(currentDoh)
         assertEquals(DnsMode.PLAIN, fixedNoDoh.dnsMode)
         assertEquals("1.1.1.1", fixedNoDoh.customDnsPrimary)

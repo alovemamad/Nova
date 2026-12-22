@@ -12,7 +12,8 @@ data class SmartAutoCandidate(
     val route: RouteChain,
     val protocol: AetherProtocol,
     val masqueOverH2: Boolean = true,
-    val tlsFragment: Boolean = false
+    val tlsFragment: Boolean = false,
+    val handshakeVia: String = ""
 ) {
     val label: String
         get() = when (route) {
@@ -22,7 +23,7 @@ data class SmartAutoCandidate(
                         if (masqueOverH2) {
                             if (tlsFragment) "H2+Frag" else "H2"
                         } else {
-                            "H3"
+                            if (handshakeVia.isNotBlank()) "H3+via($handshakeVia)" else "H3"
                         }
                     AetherProtocol.WIREGUARD, AetherProtocol.WARP_IN_WARP -> "WG"
                 }
@@ -55,6 +56,7 @@ object SmartAutoScorer {
     const val FAILURES_BEFORE_DEMOTION = 3
     const val SWITCH_COOLDOWN_MS = 120_000L
     const val DEFAULT_HYSTERESIS_MARGIN = 120.0
+    const val WG_SHORT_TIMEOUT_MS = 12_000L
 
     private val TOR_ROUTES = setOf(RouteChain.TOR_ONLY, RouteChain.AETHER_TOR, RouteChain.TOR_REVERSE)
 
@@ -70,19 +72,37 @@ object SmartAutoScorer {
         hasTor: Boolean,
         isH3Blocked: Boolean = false,
         skipWireGuard: Boolean = false,
-        operatorId: app.novavpn.domain.model.OperatorId = app.novavpn.domain.model.OperatorId.AUTO
+        operatorId: app.novavpn.domain.model.OperatorId = app.novavpn.domain.model.OperatorId.AUTO,
+        quicReachable: Boolean = false,
+        preferH3WithVia: Boolean = false,
+        handshakeViaCountry: String = "",
+        isH3ViaBlocked: Boolean = false,
+        wgDataPlaneVerified: Boolean = false
     ): List<SmartAutoCandidate> {
         val list = mutableListOf<SmartAutoCandidate>()
         val hasTwoLetterExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.exitCountryH3)
         val isIrancell = operatorId == app.novavpn.domain.model.OperatorId.IRANCELL
         val isMci = operatorId == app.novavpn.domain.model.OperatorId.MCI
+        val effectiveVia = handshakeViaCountry.trim().uppercase()
+            .takeIf { MasqueFallbackLadder.isTwoLetterCountryCode(it) }
+            ?: profile.exitCountryH3.trim().uppercase().takeIf { MasqueFallbackLadder.isTwoLetterCountryCode(it) }
+            ?: "US"
 
-        val h3Cand = SmartAutoCandidate(
+        val h3PlainCand = SmartAutoCandidate(
             route = RouteChain.AETHER,
             protocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
-            tlsFragment = false
+            tlsFragment = false,
+            handshakeVia = ""
         )
+        val h3ViaCand = SmartAutoCandidate(
+            route = RouteChain.AETHER,
+            protocol = AetherProtocol.MASQUE,
+            masqueOverH2 = false,
+            tlsFragment = false,
+            handshakeVia = effectiveVia
+        )
+        val h3Cand = h3PlainCand
         val h2Cand = if (hasTwoLetterExit && hasPsiphon) {
             SmartAutoCandidate(
                 route = RouteChain.AETHER_PSIPHON,
@@ -107,8 +127,13 @@ object SmartAutoScorer {
 
         when {
             isMci -> {
-                // MCI: H3 first (unless blocked), then H2/H2+Psiphon, then Aether+Psiphon, WireGuard LAST
-                if (!isH3Blocked) list += h3Cand
+                // MCI: H3+handshake-via (if preferred/eligible or plain H3 blocked while QUIC open)
+                // -> H3 plain (if not blocked) -> H2 -> WG LAST (WG first only if data-plane verified)
+                if (wgDataPlaneVerified && !skipWireGuard) list += wgCand
+                val addVia = hasPsiphon && !isH3ViaBlocked && (preferH3WithVia || (isH3Blocked && quicReachable))
+                if (addVia) list += h3ViaCand
+                if (!isH3Blocked) list += h3PlainCand
+                if (!addVia && hasPsiphon && !isH3ViaBlocked && quicReachable) list += h3ViaCand
                 list += h2Cand
                 if (hasPsiphon) {
                     list += SmartAutoCandidate(
@@ -118,7 +143,7 @@ object SmartAutoScorer {
                         tlsFragment = profile.tlsFragment
                     )
                 }
-                if (!skipWireGuard) list += wgCand
+                if (!wgDataPlaneVerified && !skipWireGuard) list += wgCand
             }
             isIrancell -> {
                 // Irancell: H3 first, then WireGuard right after first H3 attempt, then H2
@@ -246,12 +271,14 @@ object SmartAutoScorer {
         pool: List<SmartAutoCandidate>,
         scoresForNetwork: List<SmartAutoRouteScore>,
         nowMs: Long,
-        isH3Blocked: Boolean = false
+        isH3Blocked: Boolean = false,
+        isH3ViaBlocked: Boolean = false
     ): List<SmartAutoCandidate> {
         return pool.sortedWith(
             compareByDescending<SmartAutoCandidate> { cand ->
-                val isH3OrQuic = (!cand.masqueOverH2 && cand.protocol != AetherProtocol.WIREGUARD)
-                if (isH3Blocked && isH3OrQuic) {
+                val isH3Via = (!cand.masqueOverH2 && cand.protocol != AetherProtocol.WIREGUARD && cand.handshakeVia.isNotBlank())
+                val isPlainH3 = (!cand.masqueOverH2 && cand.protocol != AetherProtocol.WIREGUARD && cand.handshakeVia.isBlank())
+                if ((isPlainH3 && isH3Blocked) || (isH3Via && isH3ViaBlocked)) {
                     -20_000.0
                 } else {
                     val rec = scoresForNetwork.firstOrNull { cand.matches(it) }

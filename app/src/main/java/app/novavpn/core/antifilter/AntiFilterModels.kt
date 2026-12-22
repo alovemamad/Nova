@@ -16,7 +16,8 @@ enum class AntiFilterCause {
     MTU_BLACK_HOLE,
     IPV6_BROKEN,
     IPV6_ONLY_WORKS,
-    WIREGUARD_DEAD
+    WIREGUARD_DEAD,
+    H3_DATAPLANE_BLOCKED
 }
 
 /**
@@ -32,7 +33,8 @@ enum class RemedyKind {
     SET_MTU,
     DISABLE_IPV6,
     PREFER_H2_V6,
-    SKIP_WIREGUARD
+    SKIP_WIREGUARD,
+    ENABLE_HANDSHAKE_VIA
 }
 
 /**

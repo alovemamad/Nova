@@ -20,7 +20,8 @@ data class AttemptState(
     val ipv6Enabled: Boolean = false,
     val preferH2V6: Boolean = false,
     val skipWireGuard: Boolean = false,
-    val h3Skipped6h: Boolean = false
+    val h3Skipped6h: Boolean = false,
+    val exitCountryH3: String = ""
 ) {
     fun withRemedy(remedy: Remedy): AttemptState = when (remedy.kind) {
         RemedyKind.SWITCH_H2_PSIPHON -> copy(
@@ -45,6 +46,12 @@ data class AttemptState(
         RemedyKind.DISABLE_IPV6 -> copy(ipv6Enabled = false)
         RemedyKind.PREFER_H2_V6 -> copy(preferH2V6 = true, ipv6Enabled = true)
         RemedyKind.SKIP_WIREGUARD -> copy(skipWireGuard = true)
+        RemedyKind.ENABLE_HANDSHAKE_VIA -> copy(
+            masqueOverH2 = false,
+            usePsiphon = true,
+            h3Skipped6h = false,
+            exitCountryH3 = remedy.params["country"].orEmpty().ifBlank { "US" }
+        )
     }
 }
 

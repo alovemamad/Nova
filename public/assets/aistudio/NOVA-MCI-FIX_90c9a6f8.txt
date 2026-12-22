@@ -1,0 +1,31 @@
+NOVA — FIX همراه اول (MCI): تشخیص اشتباه H3 + ترتیب اتصال (AI Studio) — کوتاه
+========================================================================
+قوانین: workflow/Gradle/version.properties/updater و نسخه هسته‌ها دست نخورد. نام top-level تکراری نساز. رشته جدید در values و values-fa. بدون حدس flag برای هسته: فقط flagهایی که در لاگ واقعی دیده شده یا در CoreAdapter هست. یک بررسی نهایی.
+
+یافته از لاگ واقعی MCI (2026-12-21):
+- NetworkProfiler: همه quic probe ها OK، quic_plain=OK، quic_stun_opener=OK → recommended_carrier=H3.
+- ولی اتصال واقعی H3 بدون handshake-via شکست خورد: «H3 failed (verifyTunnelTraffic) on mobile|mci; blocking H3» و TrafficCheck timeout روی gstatic/1.1.1.1. (probe فقط می‌گوید Cloudflare جواب اولیه QUIC را می‌دهد، نه اینکه data-plane باز است.)
+- اتصال موفق همیشه این بوده: `aether --masque --h3 --masque-sni grok.com --handshake-via US` (لاگ: «quic handshake done through the helper», «[handoff] moved to this line», «exit location US accepted»). زمان 11.7–17.9 s. یعنی «First handshake via Psiphon (US)» لازم است.
+- SmartAuto برای MCI ابتدا WG را امتحان کرد (3 بار پشت‌سرهم، هر بار ~25-30 s، «Connection refused» / «no valid data from peer ...:864»)، بعد H2، بعد AETHER_PSIPHON (همه شکست)، و فقط وقتی به مسیر TunnelStart با exitCountry=US رسید وصل شد. ExitCountry در تلاش‌های SmartAuto «requested=NONE» بود.
+- remedy آنتی‌فیلتر USE_IN_TUNNEL_DNS بار اول connect_failed بعد از 25 s و بار دوم ok بعد از 18 s (اتصال کامل دوباره).
+
+M1 — بلاک H3 باید با حالت helper جدا باشد (SmartAuto)
+- «blocking H3 on mobile|mci» (جایی که verifyTunnelTraffic شکست H3 را ثبت می‌کند؛ grep «blocking H3») کلید جدید بگیرد: (شبکه, H3 ساده) و (شبکه, H3+handshake-via) جدا. شکست H3 ساده نباید H3+handshake-via را مسدود کند.
+- اگر H3 ساده شکست خورد ولی QUIC probe باز است، به‌جای رفتن به WG/H2 اول، همان H3 را با handshake-via (کشور از profile.exitCountryH3 یا آخرین کشور موفق، پیش‌فرض US) امتحان کن.
+- «learned» (TunnelStart learned: sni=… carrier=h3 net=…) باید فیلد handshakeVia را هم ذخیره کند و در تلاش بعدی همان شبکه اول همان را اجرا کند (quick reconnect هم با همان flag).
+
+M2 — ترتیب SmartAuto برای MCI
+- وقتی پروفایل شبکه quic_reachable=true و recommended_carrier=H3 است، ترتیب: H3+handshake-via (اگر قبلاً موفق بوده) → H3 ساده → H2 → WG آخر. WG تنها وقتی اول بیاید که udp_dns و data-plane قبلاً تأیید شده یا کاربر انتخاب کرده. سقف زمان WG روی شبکه‌ای که قبلاً دو بار شکست داده 12 s نه 90 s.
+- تلاش‌های تکراری «attempt 1/25 WG» سه بار در یک دقیقه (01:54:23، 01:55:04، 01:55:24) نباید از ترتیب خودکار/watchdog دوباره شروع شوند؛ یک شکست WG روی همین شبکه در همان session ثبت شود تا دوباره امتحان نشود (TTL 30 min).
+
+M3 — عیب‌یابی نباید quic را «سالم» اعلام کند وقتی data-plane شکست خورده
+- NetworkProfile/عیب‌یابی: علاوه بر quic_reachable، فیلد h3Dataplane ∈ {OK, FAIL, UNKNOWN} داشته باشد. منبع: آخرین نتیجه واقعی اتصال H3 روی همین scope (verifyTunnelTraffic موفق/ناموفق، با/بدون handshake-via) — بدون ساخت probe جدید. اگر آخرین H3 ساده FAIL و H3+via OK بود، recommended_carrier = «H3 + handshake-via» (متن فارسی: «H3 با handshake از طریق Psiphon»).
+- گزارش: هشدار فارسی «QUIC پاسخ می‌دهد ولی دادهٔ H3 مستقیم عبور نمی‌کند؛ با handshake از طریق Psiphon کار می‌کند» و remedy قابل‌اعمال که تنظیم «First handshake via» را روشن کند (profile.exitCountryH3 = US یا کشور موفق).
+- finding «dns_poisoned FAIL» را به WARN تبدیل کن و در عین حال remedy DNS درون‌تونل را فقط پیشنهاد بده (در ایران طبیعی است).
+
+M4 — اعمال remedy بدون اتصال مجدد کامل
+- USE_IN_TUNNEL_DNS (AntiFilterApplier): اگر VPN وصل و سالم است، فقط حالت DNS را تغییر بده؛ در صورت نیاز به restart، همان ترکیب «learned» را مستقیم اجرا کن (نه SmartAuto از اول). اگر تلاش اول شکست خورد rollback به تنظیم قبلی (نه ماندن در حالت قطع).
+
+M5 — پروفایل‌ساز (N5-REVISED): بعد جدید «handshake-via» (کشور) را در ماتریس کاندیدها اضافه کن: H3 با و بدون handshake-via؛ کشورها: آخرین موفق، US، و حداکثر یکی دیگر. معیار موفقیت = همان verifyTunnelTraffic واقعی. پروفایل خروجی فیلد handshakeVia/exitCountryH3 را پر کند.
+
+COMPLETION GATE: برای M1–M5: فایل + تابع + DONE/NOT DONE. تأیید کن که هیچ flag جدیدی به aether داده نشده (فقط --handshake-via و flagهای موجود در CoreAdapter) و workflow/Gradle/updater دست‌نخورده‌اند. تست واحد: SmartAutoOrderTest (ترتیب با quic باز + H3 ساده شکست‌خورده → H3+via اول)، و تست کلید بلاک H3.

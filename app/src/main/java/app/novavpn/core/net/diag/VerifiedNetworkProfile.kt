@@ -40,7 +40,8 @@ data class VerifiedNetworkProfile(
     val score: Int = 0,
     val verifiedAtMs: Long = 0L,
     val ttlMs: Long = DEFAULT_TTL_MS,
-    val needsReverify: Boolean = false
+    val needsReverify: Boolean = false,
+    val handshakeVia: String = ""
 ) {
     fun isExpired(nowMs: Long): Boolean =
         verifiedAtMs <= 0L || (nowMs - verifiedAtMs) > ttlMs
@@ -52,6 +53,7 @@ data class VerifiedNetworkProfile(
             chain == RouteChain.AETHER_PSIPHON -> "AETHER+PSIPHON"
             protocol == AetherProtocol.WIREGUARD -> "WIREGUARD"
             masqueOverH2 -> "AETHER/H2"
+            handshakeVia.isNotBlank() -> "AETHER/H3+via($handshakeVia)"
             else -> "AETHER/H3"
         }
         val extra = buildList {
@@ -79,7 +81,8 @@ data class VerifiedProfileCandidate(
     val dnsMode: DnsMode,
     val ipv6Enabled: Boolean,
     val mtu: Int,
-    val sourceTag: String
+    val sourceTag: String,
+    val handshakeVia: String = ""
 )
 
 data class VerifiedCandidateOutcome(
@@ -142,7 +145,8 @@ object VerifiedNetworkProfileEngine {
         operatorId: OperatorId,
         networkProfile: NetworkProfile?,
         scanResult: AntiFilterScanResult?,
-        baseProfile: VpnProfile = VpnProfile(id = "diag", name = "diag")
+        baseProfile: VpnProfile = VpnProfile(id = "diag", name = "diag"),
+        lastHandshakeViaCountry: String = ""
     ): List<VerifiedProfileCandidate> {
         val preset = OperatorConfigCatalog.presetFor(operatorId)
         val bestGateway = scanResult?.bestGateway?.endpoint?.takeIf { it.isNotBlank() }
@@ -177,8 +181,32 @@ object VerifiedNetworkProfileEngine {
             sourceTag = if (scanResult?.bestSni != null || scanResult?.bestGateway != null) "scan" else "preset"
         )
 
-        // 2. AETHER/H3 — ONLY when QUIC is confirmed reachable (never waste time if blocked)
+        // 2. AETHER/H3 — plain AND with handshake-via countries (last successful, US, + at most 1 other)
         if (quicReachable == true) {
+            val viaCountries = buildList {
+                listOf(lastHandshakeViaCountry, "US", baseProfile.exitCountryH3, "DE").forEach { raw ->
+                    val cc = raw.trim().uppercase(Locale.ROOT)
+                    if (cc.matches(Regex("^[A-Z]{2}$")) && cc !in this && size < 3) {
+                        add(cc)
+                    }
+                }
+            }
+            viaCountries.forEach { cc ->
+                out += VerifiedProfileCandidate(
+                    id = "aether_h3_via_${cc.lowercase(Locale.ROOT)}",
+                    labelFa = "AETHER / H3 + via=$cc ($bestSni)",
+                    chain = RouteChain.AETHER,
+                    protocol = AetherProtocol.MASQUE,
+                    masqueOverH2 = false,
+                    sni = bestSni,
+                    endpoint = bestGateway,
+                    dnsMode = dnsMode,
+                    ipv6Enabled = ipv6Choice,
+                    mtu = mtu,
+                    sourceTag = "handshake_via",
+                    handshakeVia = cc
+                )
+            }
             out += VerifiedProfileCandidate(
                 id = "aether_h3",
                 labelFa = "AETHER / MASQUE H3 ($bestSni)",
@@ -353,7 +381,8 @@ object VerifiedNetworkProfileEngine {
             score = outcome.score,
             verifiedAtMs = nowMs,
             ttlMs = VerifiedNetworkProfile.DEFAULT_TTL_MS,
-            needsReverify = false
+            needsReverify = false,
+            handshakeVia = c.handshakeVia
         )
     }
 

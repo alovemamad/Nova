@@ -318,9 +318,10 @@
     <string name="update_modal_download">Update</string>
     <string name="update_modal_later">Later</string>
 
-    <!-- About Notice & Telegram Support -->
-    <string name="about_notice_text">برای این برنامه توسط توسعه‌دهنده زحمت زیادی کشیده شده است. شرعاً استفاده از آن برای کوچکی مجاز نمی‌باشد. اگر یک کوچکی هستید فوراً برنامه را ترک کنید.</string>
-    <string name="about_telegram_support">Telegram Support (@momo1f)</string>
+    <!-- About & Telegram Support -->
+    <string name="about_made_with_prefix">made with</string>
+    <string name="about_made_with_heart_cd">Open Nova on GitHub</string>
+    <string name="about_telegram_support">Telegram Support</string>
     <string name="about_telegram_url">https://t.me/momo1f</string>
 
     <!-- Android TV & Safe Intent Fallbacks -->
@@ -1127,4 +1128,34 @@
     <string name="profile_builder_created">Created profile “%1$s” (%2$s · %3$d/%4$d tested).</string>
     <string name="profile_builder_no_winner">No working combination responded on this network (%1$d tested).</string>
     <string name="profile_builder_progress">Testing %1$d/%2$d: %3$s</string>
+    <string name="whats_new_title">What’s New in %1$s</string>
+    <string name="whats_new_got_it">Got it</string>
+    <string name="whats_new_2_0_41_1">Fast reconnect: optionally keep core alive on Disconnect for instant resume on slow handshake-via routes.</string>
+    <string name="whats_new_2_0_41_2">Eliminated unnecessary geo-resource reconnect loops and noisy NetProfile logs.</string>
+    <string name="whats_new_2_0_41_3">Smarter unified diagnostics and AntiFilter checks (skips already-active remedies and avoids premature timeouts).</string>
+    <string name="whats_new_2_0_41_4">Performance-gated advanced glass effects with Auto / On / Off control and battery-safe defaults.</string>
+    <string name="whats_new_2_0_41_5">New theme-matched procedural wallpapers including AMOLED Black and Midnight.</string>
+    <string name="settings_fast_connect_title">Fast connect (keep core alive)</string>
+    <string name="settings_fast_connect_desc">On Stop, pause TUN and keep the core warm until the timer ends (auto-enabled at 5 min for slow handshake-via routes).</string>
+    <string name="settings_fast_connect_off">Off</string>
+    <string name="settings_fast_connect_min">%1$d min</string>
+    <string name="status_disconnected_fast_ready">Disconnected (ready for fast connect)</string>
+    <string name="settings_advanced_glass_title">Advanced glass effects</string>
+    <string name="settings_advanced_glass_auto">Auto</string>
+    <string name="settings_advanced_glass_on">On</string>
+    <string name="settings_advanced_glass_off">Off</string>
+    <string name="wallpaper_black">Black</string>
+    <string name="wallpaper_midnight">Midnight</string>
+    <string name="wallpaper_emerald">Emerald</string>
+    <string name="wallpaper_violet_night">Violet Night</string>
+    <string name="wallpaper_crimson">Crimson</string>
+    <string name="wallpaper_aurora">Aurora</string>
+    <string name="wallpaper_sunset">Sunset</string>
+    <string name="wallpaper_ocean">Ocean</string>
+    <string name="wallpaper_mist">Mist</string>
+    <string name="wallpaper_lagoon">Lagoon</string>
+    <string name="wallpaper_dusk">Dusk</string>
+    <string name="wallpaper_graphite">Graphite</string>
+    <string name="wallpaper_plain">Plain</string>
+    <string name="geo_updated_next_connect">Geo-resource %1$s updated (will apply on next connect).</string>
 </resources>

@@ -318,9 +318,10 @@
     <string name="update_modal_download">به‌روزرسانی</string>
     <string name="update_modal_later">بعداً</string>
 
-    <!-- About Notice & Telegram Support -->
-    <string name="about_notice_text">برای این برنامه توسط توسعه‌دهنده زحمت زیادی کشیده شده است. شرعاً استفاده از آن برای کوچکی مجاز نمی‌باشد. اگر یک کوچکی هستید فوراً برنامه را ترک کنید.</string>
-    <string name="about_telegram_support">پشتیبانی تلگرام (momo1f@)</string>
+    <!-- About & Telegram Support -->
+    <string name="about_made_with_prefix">made with</string>
+    <string name="about_made_with_heart_cd">باز کردن Nova در گیت‌هاب</string>
+    <string name="about_telegram_support">پشتیبانی تلگرام</string>
     <string name="about_telegram_url">https://t.me/momo1f</string>
 
     <!-- Android TV & Safe Intent Fallbacks -->
@@ -1127,4 +1128,34 @@
     <string name="profile_builder_created">پروفایل «%1$s» ساخته شد (%2$s · %3$d/%4$d کاندید تست شد).</string>
     <string name="profile_builder_no_winner">ترکیب فعالی روی این شبکه پاسخ نداد (%1$d کاندید تست شد).</string>
     <string name="profile_builder_progress">آزمایش %1$d/%2$d: %3$s</string>
+    <string name="whats_new_title">تازه‌های نسخه %1$s</string>
+    <string name="whats_new_got_it">متوجه شدم</string>
+    <string name="whats_new_2_0_41_1">اتصال سریع: نگه‌داشتن اختیاری هسته هنگام قطع برای وصل دوبارهٔ آنی در مسیرهای کند handshake-via.</string>
+    <string name="whats_new_2_0_41_2">رفع حلقهٔ ری‌استارت غیرضروری فایل‌های geo و کاهش نویز لاگ‌های NetProfile.</string>
+    <string name="whats_new_2_0_41_3">بهبود عیب‌یابی یکپارچه و AntiFilter (رد کردن راهکارهای از قبل فعال و جلوگیری از timeout زودهنگام).</string>
+    <string name="whats_new_2_0_41_4">گیت عملکرد و باتری برای افکت‌های شیشه‌ای پیشرفته با تنظیم خودکار / روشن / خاموش.</string>
+    <string name="whats_new_2_0_41_5">تصاویر زمینهٔ پیش‌فرض جدید هماهنگ با تم شامل مشکی AMOLED و سرمه‌ای نیمه‌شب.</string>
+    <string name="settings_fast_connect_title">اتصال سریع (نگه‌داشتن هسته)</string>
+    <string name="settings_fast_connect_desc">هنگام قطع، TUN متوقف می‌شود و هسته تا پایان مهلت زنده می‌ماند (پیش‌فرض ۵ دقیقه فقط برای مسیرهای کند handshake-via).</string>
+    <string name="settings_fast_connect_off">خاموش</string>
+    <string name="settings_fast_connect_min">%1$d دقیقه</string>
+    <string name="status_disconnected_fast_ready">قطع (آمادهٔ اتصال سریع)</string>
+    <string name="settings_advanced_glass_title">افکت‌های شیشه‌ای پیشرفته</string>
+    <string name="settings_advanced_glass_auto">خودکار</string>
+    <string name="settings_advanced_glass_on">روشن</string>
+    <string name="settings_advanced_glass_off">خاموش</string>
+    <string name="wallpaper_black">مشکی</string>
+    <string name="wallpaper_midnight">سرمه‌ای شب</string>
+    <string name="wallpaper_emerald">زمردی</string>
+    <string name="wallpaper_violet_night">بنفش شب</string>
+    <string name="wallpaper_crimson">قرمز تیره</string>
+    <string name="wallpaper_aurora">شفق</string>
+    <string name="wallpaper_sunset">غروب</string>
+    <string name="wallpaper_ocean">اقیانوس</string>
+    <string name="wallpaper_mist">مه</string>
+    <string name="wallpaper_lagoon">مرداب</string>
+    <string name="wallpaper_dusk">گرگ‌ومیش</string>
+    <string name="wallpaper_graphite">گرافیت</string>
+    <string name="wallpaper_plain">ساده</string>
+    <string name="geo_updated_next_connect">منبع geo «%1$s» به‌روز شد (در اتصال بعدی اعمال می‌شود).</string>
 </resources>

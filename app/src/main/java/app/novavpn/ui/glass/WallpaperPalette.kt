@@ -25,6 +25,31 @@ data class WallpaperPalette(
 )
 
 /**
+ * Analytical luminance/palette metadata for procedural [app.novavpn.domain.model.GlassWallpaper]
+ * presets (M4). Guarantees BLACK reports pure-dark luminance so text/icons stay crisp and light.
+ */
+fun proceduralWallpaperPalette(
+    wallpaper: app.novavpn.domain.model.GlassWallpaper,
+    isDark: Boolean
+): WallpaperPalette {
+    val stops = wallpaperStops(wallpaper = wallpaper, isDark = isDark)
+    val avgR = stops.map { it.red }.average().toFloat()
+    val avgG = stops.map { it.green }.average().toFloat()
+    val avgB = stops.map { it.blue }.average().toFloat()
+    val lums = stops.map { wcagRelativeLuminance(it.red, it.green, it.blue) }
+    val avgLum = lums.average().toFloat().coerceIn(0f, 1f)
+    return WallpaperPalette(
+        accent = Color.Unspecified,
+        secondary = Color.Unspecified,
+        avgLuminance = if (wallpaper == app.novavpn.domain.model.GlassWallpaper.BLACK && isDark) 0f else avgLum,
+        brightLuminance = (lums.maxOrNull() ?: avgLum).coerceIn(0f, 1f),
+        darkLuminance = (lums.minOrNull() ?: avgLum).coerceIn(0f, 1f),
+        avgColor = Color(avgR, avgG, avgB, 1f),
+        colorfulness = 0f
+    )
+}
+
+/**
  * Pure Kotlin palette & luminance extraction for wallpaper thumbnails/samples.
  * Accepts ARGB pixels (e.g. from a 64x64 scaled sample) with zero android.graphics calls
  * so unit tests can exercise it directly on the JVM.

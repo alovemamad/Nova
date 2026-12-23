@@ -494,6 +494,21 @@ class CoreProcessManager(
                                 }
                                 HandshakeWatchdogAction.NONE -> Unit
                             }
+                            if (stageName == AetherCoreAdapter.id &&
+                                !readySignaled &&
+                                line.contains("did not carry over to this line in time", ignoreCase = true)
+                            ) {
+                                handshakeTimerJob?.cancel()
+                                handshakeTimerJob = null
+                                LogRepository.w(
+                                    "CoreProcess",
+                                    "Handoff failed to carry over on cached gateway; aborting fast for fresh scan retry"
+                                )
+                                readyDeferred.complete(
+                                    Result.failure(HandshakeViaFailedException("handoff: the connection did not carry over to this line in time"))
+                                )
+                                break
+                            }
                             if (stageName == AetherCoreAdapter.id) {
                                 AetherCoreAdapter.captureVersionFromLine(line)
                                 ExitCountryCatalog.parsePsiphonCanLeaveFromLine(line, context)

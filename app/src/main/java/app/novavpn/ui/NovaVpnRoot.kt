@@ -105,6 +105,7 @@ import app.novavpn.ui.glass.layerBackdrop
 import app.novavpn.ui.glass.rememberGlassChromeBackdrops
 import app.novavpn.ui.glass.rememberGlassTilt
 import app.novavpn.ui.glass.tvReadOnlyFocusable
+import app.novavpn.ui.about.WhatsNew
 import app.novavpn.ui.extensions.ExtensionsScreen
 import app.novavpn.ui.firefox.FirefoxAccountScreen
 import app.novavpn.ui.firefox.FirefoxScreen
@@ -1109,6 +1110,49 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                             style = MaterialTheme.typography.labelSmall,
                                             color = look.textMuted,
                                             maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        var whatsNewDismissedLocal by remember { mutableStateOf(false) }
+                        val whatsNewIds = remember { WhatsNew.notesForVersion(BuildConfig.VERSION_NAME) }
+                        val showWhatsNewPopup = !whatsNewDismissedLocal &&
+                            settings.onboardingCompleted &&
+                            WhatsNew.shouldShowPopup(BuildConfig.VERSION_NAME, settings.lastSeenWhatsNewVersion) &&
+                            !updateInfo.isAutoPrompt
+                        if (showWhatsNewPopup && whatsNewIds.isNotEmpty()) {
+                            val dismissWhatsNew: () -> Unit = {
+                                whatsNewDismissedLocal = true
+                                viewModel.markWhatsNewSeen(BuildConfig.VERSION_NAME)
+                            }
+                            GlassModalDialog(
+                                onDismissRequest = dismissWhatsNew,
+                                title = fmtDigits(stringResource(R.string.whats_new_title, BuildConfig.VERSION_NAME)),
+                                icon = GlassIcons.Sparkles
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    whatsNewIds.forEach { resId ->
+                                        Text(
+                                            text = "• ${stringResource(resId)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = look.textSecondary
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        GlassCapsuleButton(
+                                            text = stringResource(R.string.whats_new_got_it),
+                                            prominent = true,
+                                            onClick = dismissWhatsNew,
+                                            modifier = Modifier.testTag("whats_new_dismiss_button")
                                         )
                                     }
                                 }

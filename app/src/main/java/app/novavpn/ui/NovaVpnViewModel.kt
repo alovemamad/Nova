@@ -419,6 +419,15 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun markWhatsNewSeen(version: String) {
+        if (version.isBlank()) return
+        viewModelScope.launch {
+            settingsRepo.updateSettings {
+                if (it.lastSeenWhatsNewVersion == version) it else it.copy(lastSeenWhatsNewVersion = version)
+            }
+        }
+    }
+
     fun dismissNotificationHintForSession() {
         _notificationHintDismissedThisStart.value = true
     }
@@ -904,7 +913,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             geoResourceRepo.importFromUri(uri)
                 .onSuccess { item ->
                     _uiMessage.value = "Added geo-resource: ${item.name}"
-                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    notifyGeoChanged(item.name)
                 }
                 .onFailure { err ->
                     _geoActionError.value = err.message ?: "Invalid geo-resource file"
@@ -928,7 +937,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             geoResourceRepo.addFromUrl(url, customName, socksPort = port, proxyAuth = auth)
                 .onSuccess { item ->
                     _uiMessage.value = "Downloaded geo-resource: ${item.name}"
-                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    notifyGeoChanged(item.name)
                 }
                 .onFailure { err ->
                     _geoActionError.value = err.message ?: "Invalid URL or download failed"
@@ -949,7 +958,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     geoResourceRepo.addFromUrl(cleanUrl, socksPort = port, proxyAuth = auth)
                         .onSuccess { item ->
                             _uiMessage.value = "Imported geo-resource from QR: ${item.name}"
-                            reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                            notifyGeoChanged(item.name)
                         }
                         .onFailure { err ->
                             _geoActionError.value = err.message ?: "Failed to download QR resource"
@@ -963,8 +972,22 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun notifyGeoChanged(name: String) {
+        val st = runtimeStatus.value.state
+        when {
+            st == VpnState.CONNECTING || st == VpnState.VALIDATING -> {
+                _uiMessage.value = appCtx.getString(R.string.geo_updated_next_connect, name)
+            }
+            st == VpnState.CONNECTED || st == VpnState.DEGRADED -> {
+                _uiMessage.value = appCtx.getString(R.string.geo_updated_next_connect, name)
+            }
+            else -> Unit
+        }
+    }
+
     fun refreshGeoResource(id: String) {
         if (id in _updatingGeoIds.value) return
+        val prevHash = geoResourceRepo.resources.value.firstOrNull { it.id == id }?.sha256
         if (geoResourceRepo.resources.value.any { it.id == id && it.status == GeoResourceStatus.UPDATING }) return
         viewModelScope.launch {
             _updatingGeoIds.value = _updatingGeoIds.value + id
@@ -973,8 +996,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 val (port, auth) = activeProxyForDownloads()
                 geoResourceRepo.updateSingleUrlResource(id, socksPort = port, proxyAuth = auth)
                     .onSuccess { item ->
-                        _uiMessage.value = "Updated ${item.name}"
-                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                        if (item.sha256 != prevHash) {
+                            notifyGeoChanged(item.name)
+                        } else {
+                            _uiMessage.value = "Up to date: ${item.name}"
+                        }
                     }
                     .onFailure { err ->
                         _geoActionError.value = err.message ?: "Update failed"
@@ -988,22 +1014,25 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     fun refreshAllGeoResources() {
         viewModelScope.launch {
             _geoActionError.value = null
+            val prevHashes = geoResourceRepo.resources.value.associate { it.id to it.sha256 }
             val (port, auth) = activeProxyForDownloads()
             val summary = geoResourceRepo.updateAllUrlResources(socksPort = port, proxyAuth = auth)
             if (summary.skippedDuplicate) return@launch
+            val changedCount = geoResourceRepo.resources.value.count { prevHashes[it.id] != it.sha256 }
             when {
                 summary.totalUrlResources == 0 ->
                     _uiMessage.value = "No URL geo-resources to update"
                 summary.failedCount == 0 -> {
-                    _uiMessage.value = "Updated ${summary.updatedCount} geo-resource(s)"
-                    if (summary.updatedCount > 0) {
-                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    if (changedCount > 0) {
+                        notifyGeoChanged("$changedCount geo-resource(s)")
+                    } else {
+                        _uiMessage.value = "All geo-resources are up to date"
                     }
                 }
                 else -> {
                     _geoActionError.value = "Updated ${summary.updatedCount}, failed ${summary.failedCount} (previous healthy files preserved)"
-                    if (summary.updatedCount > 0) {
-                        reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                    if (changedCount > 0) {
+                        notifyGeoChanged("$changedCount geo-resource(s)")
                     }
                 }
             }
@@ -1017,7 +1046,12 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             _geoActionError.value = null
             try {
                 geoResourceRepo.deleteResource(id)
-                reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                val st = runtimeStatus.value.state
+                if (st != VpnState.CONNECTING && st != VpnState.VALIDATING && st != VpnState.CONNECTED) {
+                    reconnectIfActive(forceFreshTunRebuild = true, useFreshScan = false)
+                } else {
+                    _uiMessage.value = appCtx.getString(R.string.geo_updated_next_connect, id)
+                }
             } finally {
                 _deletingGeoIds.value = _deletingGeoIds.value - id
             }
@@ -2392,25 +2426,42 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             )
             val quicOpen = networkProfile.value?.quicReachable == true
 
-            // H4(a) & H6(e): Build ordered remedy list:
-            // (1) H3+via US, (2) H3 plain, (3) alt SNI, (4) DNS in-tunnel, (5) H2, (6) H2+psiphon (unless h2Suspicious), (7) WG
+            // H4(a), H6(e) & J5(a): Build ordered remedy list, excluding remedies already active in profile
+            fun isRemedyAlreadyActive(r: app.novavpn.core.antifilter.Remedy): Boolean = when (r.kind) {
+                app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA -> {
+                    val country = r.params["country"].orEmpty().ifBlank { "US" }
+                    !baseProf.masqueOverH2 && baseProf.exitCountryH3.equals(country, ignoreCase = true)
+                }
+                app.novavpn.core.antifilter.RemedyKind.SWITCH_SNI -> {
+                    val sni = r.params["sni"].orEmpty()
+                    sni.isNotBlank() && baseProf.masqueSni.equals(sni, ignoreCase = true)
+                }
+                app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS -> baseProf.dnsMode == DnsMode.PLAIN
+                app.novavpn.core.antifilter.RemedyKind.DISABLE_IPV6 -> !baseProf.ipv6Enabled
+                app.novavpn.core.antifilter.RemedyKind.SET_MTU -> {
+                    val m = r.params["mtu"]?.toIntOrNull()
+                    m != null && baseProf.mtu == m
+                }
+                else -> false
+            }
+
             val orderedRemedies = buildList {
                 val existingVia = rawRemedies.firstOrNull { it.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA }
                 if (existingVia != null) {
-                    add(existingVia)
+                    if (!isRemedyAlreadyActive(existingVia)) add(existingVia)
                 } else if (quicOpen || !h2Suspicious) {
-                    add(
-                        app.novavpn.core.antifilter.Remedy(
-                            kind = app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA,
-                            cause = app.novavpn.core.antifilter.AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                            params = mapOf("country" to learnedViaCountry, "sni" to "auto"),
-                            evidence = "autofix_quic_open=$quicOpen",
-                            confidence = 0.96
-                        )
+                    val synthVia = app.novavpn.core.antifilter.Remedy(
+                        kind = app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA,
+                        cause = app.novavpn.core.antifilter.AntiFilterCause.H3_DATAPLANE_BLOCKED,
+                        params = mapOf("country" to learnedViaCountry, "sni" to "auto"),
+                        evidence = "autofix_quic_open=$quicOpen",
+                        confidence = 0.96
                     )
+                    if (!isRemedyAlreadyActive(synthVia)) add(synthVia)
                 }
                 val filtered = rawRemedies.filterNot { r ->
-                    r.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA ||
+                    isRemedyAlreadyActive(r) ||
+                        r.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA ||
                         (r.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON && (quicOpen || h2Suspicious))
                 }
                 fun orderRank(r: app.novavpn.core.antifilter.Remedy): Int = when (r.kind) {
@@ -2454,8 +2505,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 ipv6Enabled = baseProf.ipv6Enabled,
                 exitCountryH3 = baseProf.exitCountryH3
             )
+            var lateConnectSucceeded = false
             val executor = object : app.novavpn.core.antifilter.RemedyExecutor {
                 override suspend fun applyAndReconnect(candidateState: app.novavpn.core.antifilter.AttemptState): Boolean {
+                    lateConnectSucceeded = false
                     val patched = applyAttemptStateToProfile(baseProf, candidateState)
                     settingsRepo.saveProfile(patched, setActive = true)
                     val curState = runtimeStatus.value.state
@@ -2472,18 +2525,21 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         delay(300L)
                     }
                     vpnController.connect(useFreshScan = false)
-                    // H4(d) & H6(c): Per-remedy connect wait timeout
-                    val connectTimeoutMs = when {
-                        !candidateState.masqueOverH2 && candidateState.exitCountryH3.isNotBlank() -> 40_000L
-                        candidateState.masqueOverH2 && candidateState.usePsiphon -> 70_000L
-                        else -> 25_000L
-                    }
+                    // J5(b): Wait based on real core state until CONNECTED or ERROR (cap 90s)
+                    val connectTimeoutMs = 90_000L
                     val deadline = SystemClock.elapsedRealtime() + connectTimeoutMs
                     while (SystemClock.elapsedRealtime() < deadline) {
                         val st = runtimeStatus.value.state
                         if (st == VpnState.CONNECTED || st == VpnState.DEGRADED) return true
                         if (st == VpnState.ERROR) return false
                         delay(400L)
+                    }
+                    // J5(c): Check once more in case core transitioned to CONNECTED right at the cap
+                    val finalState = runtimeStatus.value.state
+                    if (finalState == VpnState.CONNECTED || finalState == VpnState.DEGRADED) {
+                        lateConnectSucceeded = true
+                        LogRepository.i("AntiFilter", "result=connect_ok_late cap_ms=$connectTimeoutMs")
+                        return true
                     }
                     return false
                 }
@@ -2495,9 +2551,14 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 override suspend fun rollback(previousState: app.novavpn.core.antifilter.AttemptState) {
+                    // J5(c): Never roll back if the connection actually came up late
+                    val st = runtimeStatus.value.state
+                    if (lateConnectSucceeded || st == VpnState.CONNECTED || st == VpnState.DEGRADED) {
+                        LogRepository.i("AntiFilter", "result=connect_ok_late skipping_rollback")
+                        return
+                    }
                     val backup = antiFilterSavedBackupProfile ?: baseProf
                     settingsRepo.saveProfile(backup, setActive = true)
-                    val st = runtimeStatus.value.state
                     if (wasConnectedAtStart && (st == VpnState.DISCONNECTED || st == VpnState.ERROR)) {
                         vpnController.connect(useFreshScan = false)
                     }

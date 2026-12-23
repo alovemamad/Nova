@@ -244,6 +244,8 @@ class NovaVpnService : VpnService() {
     private var activeAetherUpstreamPort: Int? = null
     @Volatile
     private var lastFirefoxChainRestartElapsedMs: Long = 0L
+    private val fx502RestartTimestampsMs = ArrayDeque<Long>()
+    private val exitLocationUnreadableCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val fxcoreRecoveryMutex = Mutex()
     private var fxNetRecoveryJob: Job? = null
     private var fxcoreExpiryJob: Job? = null
@@ -442,6 +444,32 @@ class NovaVpnService : VpnService() {
                     !activeSessionIsFirefox &&
                     (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.DEGRADED)
                 ) {
+                    val isExitUnreadable = summary.contains("exit location could not be read", ignoreCase = true)
+                    var handledExitUnreadable = false
+                    if (isExitUnreadable) {
+                        val hits = exitLocationUnreadableCount.incrementAndGet()
+                        LogRepository.w("CoreEvent", "MASQUE exit location unreadable ($hits/2): $summary")
+                        if (hits >= 2) {
+                            exitLocationUnreadableCount.set(0)
+                            handledExitUnreadable = true
+                            serviceScope.launch {
+                                if (!isAutomaticRestartInFlight && !coordinator.isUserStopping && !coordinator.isPaused) {
+                                    LogRepository.w("Watchdog", "2x consecutive exit-location-unreadable -> triggering fresh scan")
+                                    val curSettings = ServiceLocator.settingsRepository.getSettings()
+                                    requestSerializedAutoRestart(
+                                        trigger = "exit_location_unreadable_2x",
+                                        useFreshScan = true,
+                                        keepTunOpen = curSettings.keepTunOnReconnect,
+                                        forceFreshStart = false,
+                                        enableStage2Escalation = true
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        exitLocationUnreadableCount.set(0)
+                    }
+                    if (!handledExitUnreadable) {
                     LogRepository.w(
                         "CoreEvent",
                         "Tunnel ended notification from core ($summary); awaiting self-reconnect for ${CORE_TUNNEL_ENDED_WAIT_MS / 1000L}s"
@@ -488,6 +516,7 @@ class NovaVpnService : VpnService() {
                             forceFreshStart = false,
                             enableStage2Escalation = true
                         )
+                    }
                     }
                 }
             },
@@ -1964,29 +1993,46 @@ class NovaVpnService : VpnService() {
                 singBoxTrafficReader.stop()
                 sessionDurationTracker.onPaused()
                 releaseLocks()
+                val settingsNow = settingsRepo.getSettings()
+                val activeProfNow = runCatching { settingsRepo.getActiveProfile() }.getOrNull()
+                val isSlowViaRoute = activeProfNow != null &&
+                    !activeProfNow.masqueOverH2 &&
+                    activeProfNow.exitCountryH3.isNotBlank()
+                val fastKeepAliveMin = when {
+                    settingsNow.fastConnectKeepAliveExplicit -> settingsNow.fastConnectKeepAliveMinutes
+                    isSlowViaRoute -> 5
+                    else -> settingsNow.pauseAutoStopMinutes
+                }
+                val isFastReady = fastKeepAliveMin > 0
                 controller.updateRuntimeStatus {
                     it.copy(
                         state = VpnState.PAUSED,
                         activeTunEngine = TunEngineType.NONE,
                         downSpeedBps = 0L,
                         upSpeedBps = 0L,
-                        optimizingConnection = false
+                        optimizingConnection = false,
+                        fastConnectReady = isFastReady
                     )
                 }
-                updateNotification(getString(R.string.status_paused_tap_to_resume), isPaused = true)
+                val pausedLabel = if (isFastReady) {
+                    getString(R.string.status_disconnected_fast_ready)
+                } else {
+                    getString(R.string.status_paused_tap_to_resume)
+                }
+                updateNotification(pausedLabel, isPaused = true)
                 pausedNetworkGuard.onPauseStarted(
                     PausedNetworkPolicy.capturePhysicalNetworkSnapshot(
                         getSystemService(ConnectivityManager::class.java)
                     )
                 )
-                LogRepository.i("NovaVpnService", "TUN interface paused (direct traffic bypass active; core kept alive)")
+                LogRepository.i("NovaVpnService", "TUN interface paused (direct traffic bypass active; core kept alive, fastReady=$isFastReady, keepAliveMin=$fastKeepAliveMin)")
                 pauseAutoStopJob?.cancel()
-                val timeoutMinutes = settingsRepo.getSettings().pauseAutoStopMinutes
-                if (timeoutMinutes > 0) {
+                if (fastKeepAliveMin > 0) {
                     pauseAutoStopJob = serviceScope.launch {
-                        delay(timeoutMinutes * 60_000L)
+                        delay(fastKeepAliveMin * 60_000L)
                         if (coordinator.isPaused && !coordinator.isUserStopping) {
-                            LogRepository.i("NovaVpnService", "Paused core auto-stopped after $timeoutMinutes min")
+                            LogRepository.i("NovaVpnService", "Paused core auto-stopped after $fastKeepAliveMin min")
+                            controller.updateRuntimeStatus { it.copy(fastConnectReady = false) }
                             coordinator.stop(DropReason.USER_DISCONNECTED, errorMessage = null, stopService = true)
                         }
                     }
@@ -2004,6 +2050,7 @@ class NovaVpnService : VpnService() {
                 pauseAutoStopJob?.cancel()
                 pauseAutoStopJob = null
                 pausedNetworkGuard.onResumedOrStopped()
+                controller.updateRuntimeStatus { it.copy(fastConnectReady = false) }
                 networkIdentityPolicy.reset()
                 physicalLinkTracker.reset()
                 zeroRxSafetyNet.resetSession()
@@ -3897,9 +3944,30 @@ class NovaVpnService : VpnService() {
         }
         sess.on502Burst = {
             if (activeSessionIsFirefox && !coordinator.isUserStopping && !coordinator.isPaused) {
-                LogRepository.w("FirefoxNet", "fxcore received 3x '502 Bad Gateway' within 20s -> restarting only fxcore")
-                serviceScope.launch {
-                    restartFxcoreOnly(trigger = "502_burst", fxSettingsOverride = fxSettings)
+                if (sess.hasConnectionTestPassed) {
+                    LogRepository.d("FirefoxNet", "Ignoring 502_burst because connection test is passing")
+                } else {
+                    val now = SystemClock.elapsedRealtime()
+                    val allowed = synchronized(fx502RestartTimestampsMs) {
+                        while (fx502RestartTimestampsMs.isNotEmpty() && now - fx502RestartTimestampsMs.first() > 10 * 60_000L) {
+                            fx502RestartTimestampsMs.removeFirst()
+                        }
+                        val last = fx502RestartTimestampsMs.lastOrNull() ?: 0L
+                        if (fx502RestartTimestampsMs.size >= 2 || (last > 0L && now - last < 2 * 60_000L)) {
+                            false
+                        } else {
+                            fx502RestartTimestampsMs.addLast(now)
+                            true
+                        }
+                    }
+                    if (!allowed) {
+                        LogRepository.w("FirefoxNet", "502_burst restart suppressed (cooldown 2m or max 2 per 10m)")
+                    } else {
+                        LogRepository.w("FirefoxNet", "fxcore 502_burst (>=10 in 30s, >=3 dests, connection test failed) -> restarting only fxcore")
+                        serviceScope.launch {
+                            restartFxcoreOnly(trigger = "502_burst", fxSettingsOverride = fxSettings)
+                        }
+                    }
                 }
             }
         }

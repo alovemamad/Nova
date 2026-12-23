@@ -78,19 +78,22 @@ fun GlassWallpaperLayer(
     val stops = remember(look.prefs.wallpaper, look.isDark, look.dynamicColor, colorScheme) {
         wallpaperStops(look.prefs.wallpaper, look.isDark, look.dynamicColor, colorScheme)
     }
+    val batterySaver = GlassPerfGate.isBatterySaverActive()
     val glowPair = remember(
         look.prefs.wallpaper,
         look.isDark,
         look.dynamicColor,
         look.accent,
-        look.secondaryAccent
+        look.secondaryAccent,
+        batterySaver
     ) {
         wallpaperGlowPair(
             wallpaper = look.prefs.wallpaper,
             isDark = look.isDark,
             dynamicColor = look.dynamicColor,
             accent = look.accent,
-            secondaryAccent = look.secondaryAccent
+            secondaryAccent = look.secondaryAccent,
+            batterySaver = batterySaver
         )
     }
     val tiltState = LocalGlassTiltState.current
@@ -139,7 +142,10 @@ fun GlassWallpaperLayer(
                             .fillMaxSize()
                             .background(Brush.verticalGradient(colors = stops))
                     ) {
-                        if (look.prefs.wallpaper != GlassWallpaper.PLAIN) {
+                        val skipGlow = look.prefs.wallpaper == GlassWallpaper.PLAIN ||
+                            (look.prefs.wallpaper == GlassWallpaper.BLACK && batterySaver) ||
+                            (glowPair.first == Color.Transparent && glowPair.second == Color.Transparent)
+                        if (!skipGlow) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val tilt = tiltState?.value ?: fallbackTilt
                                 val tiltX = tilt.x * 0.04f

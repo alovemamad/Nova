@@ -206,7 +206,7 @@ class FirefoxCore(
     private var proc: Process? = null
     private val stdinLock = Any()
     private val logEventLock = Any()
-    private val badGatewayTimestampsMs = ArrayDeque<Long>()
+    private val badGatewayEvents = ArrayDeque<Pair<Long, String>>()
     @Volatile private var stdinStream: OutputStream? = null
     @Volatile private var addr: String? = null
     @Volatile private var token: String? = null
@@ -291,7 +291,7 @@ class FirefoxCore(
         this.directApps = emptyList()
         this.directAppsReceivedAtMs = 0L
         failureLogLimiter.clear()
-        synchronized(logEventLock) { badGatewayTimestampsMs.clear() }
+        synchronized(logEventLock) { badGatewayEvents.clear() }
 
         val configOk = writeFxCoreConfigFile(
             dataDir = dir,
@@ -402,14 +402,17 @@ class FirefoxCore(
             runCatching { onProxyOffAgain?.invoke() }
         }
         if (low.contains("502 bad gateway")) {
+            val dest = extractBadGatewayDestination(line)
             val triggerBurst = synchronized(logEventLock) {
                 val now = SystemClock.elapsedRealtime()
-                badGatewayTimestampsMs.addLast(now)
-                while (badGatewayTimestampsMs.isNotEmpty() && now - badGatewayTimestampsMs.first() > 20_000L) {
-                    badGatewayTimestampsMs.removeFirst()
+                badGatewayEvents.addLast(now to dest)
+                while (badGatewayEvents.isNotEmpty() && now - badGatewayEvents.first().first > 30_000L) {
+                    badGatewayEvents.removeFirst()
                 }
-                if (badGatewayTimestampsMs.size >= 3) {
-                    badGatewayTimestampsMs.clear()
+                val distinctDests = badGatewayEvents.asSequence().map { it.second }.filter { it.isNotEmpty() }.toSet().size
+                val enoughDests = distinctDests >= 3 || (distinctDests == 0 && badGatewayEvents.size >= 10)
+                if (!hasConnectionTestPassed && badGatewayEvents.size >= 10 && enoughDests) {
+                    badGatewayEvents.clear()
                     true
                 } else {
                     false
@@ -419,6 +422,11 @@ class FirefoxCore(
                 runCatching { on502Burst?.invoke() }
             }
         }
+    }
+
+    private fun extractBadGatewayDestination(line: String): String {
+        val hostRegex = Regex("""(?:https?://)?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::\d+)?""")
+        return hostRegex.find(line)?.groupValues?.getOrNull(1)?.lowercase(Locale.US).orEmpty()
     }
 
     private fun isWarnCoreLogLine(line: String): Boolean {

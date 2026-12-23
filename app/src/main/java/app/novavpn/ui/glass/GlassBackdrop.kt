@@ -17,7 +17,8 @@ typealias CombinedBackdrop = Backdrop
 
 fun isGlassRenderEffectSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-fun isGlassLensSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+fun isGlassLensSupported(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && GlassPerfGate.isLensAllowed()
 
 fun isRenderEffectSupported(): Boolean = isGlassRenderEffectSupported()
 

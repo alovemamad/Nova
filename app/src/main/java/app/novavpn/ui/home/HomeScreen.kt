@@ -204,9 +204,17 @@ fun HomeScreen(
         VpnState.DISCONNECTING -> stringResource(R.string.status_disconnecting)
         VpnState.RECONNECTING -> stringResource(R.string.status_reconnecting_attempt, status.reconnectAttempt)
         VpnState.RECOVERING -> stringResource(R.string.status_recovering)
-        VpnState.PAUSED -> stringResource(R.string.status_paused_tap_to_resume)
+        VpnState.PAUSED -> if (status.fastConnectReady) {
+            stringResource(R.string.status_disconnected_fast_ready)
+        } else {
+            stringResource(R.string.status_paused_tap_to_resume)
+        }
         VpnState.ERROR -> stringResource(R.string.status_error)
-        VpnState.DISCONNECTED -> stringResource(R.string.status_disconnected)
+        VpnState.DISCONNECTED -> if (status.fastConnectReady) {
+            stringResource(R.string.status_disconnected_fast_ready)
+        } else {
+            stringResource(R.string.status_disconnected)
+        }
     }
 
     LazyColumn(

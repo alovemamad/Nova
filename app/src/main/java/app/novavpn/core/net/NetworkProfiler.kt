@@ -356,7 +356,7 @@ class NetworkProfiler(
                                                 val ep = "$ip:$port"
                                                 quicAnswered.add(ep)
                                                 quicAnyOk.incrementAndGet()
-                                                LogRepository.i(LOG_TAG, "quic_answered=$ep (${ms}ms)")
+                                                LogRepository.d(LOG_TAG, "quic_answered=$ep (${ms}ms)")
                                             }
                                         }
                                     }
@@ -374,7 +374,7 @@ class NetworkProfiler(
                                                 val ep = "$ip:$port"
                                                 quicStunAnswered.add(ep)
                                                 quicStunAnyOk.incrementAndGet()
-                                                LogRepository.i(LOG_TAG, "quic_stun_opener_answered=$ep (${ms}ms)")
+                                                LogRepository.d(LOG_TAG, "quic_stun_opener_answered=$ep (${ms}ms)")
                                             }
                                         }
                                     }
@@ -517,7 +517,8 @@ class NetworkProfiler(
         }
         val quicSummaryLines = buildList {
             if (answeredList.isNotEmpty()) {
-                answeredList.forEach { ep -> add("quic_$ep=OK") }
+                LogRepository.d(LOG_TAG, answeredList.joinToString(" ") { ep -> "quic_$ep=OK" })
+                add("quic_ok_count=${answeredList.size}")
             } else {
                 add("quic_ports(${QUIC_CANDIDATE_PORTS.joinToString(",")})=FAIL")
             }

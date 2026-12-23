@@ -1,0 +1,150 @@
+=== NOVA ROUND 5 (AI Studio) — یک پرامپت یکپارچه ===
+قوانین ثابت (همیشه رعایت شود):
+- UI و release notes فارسی، اصطلاحات فنی انگلیسی. عبارت "unofficial / not affiliated with Mozilla" حفظ شود.
+- AI Studio نمی‌تواند Gradle/CI اجرا کند یا فایل حذف کند.
+- قبل از ساخت هر declaration سطح‌بالا grep بزن؛ تکراری ممنوع (CI قبلاً خراب شد).
+- متن لایسنس ننویس. فایلی در public/assets/aistudio/ یا ریشهٔ ریپو نساز.
+- رشتهٔ جدید هم در values هم values-fa.
+- دست نزن به: .github/workflows/*، فایل‌های Gradle، version.properties، نسخهٔ aether/fxcore/libbox، GitHubUpdater.kt.
+- هیچ فلگ aether را حدس نزن؛ فقط فلگ‌هایی که در CoreAdapter/AetherCommandBuilder یا لاگ واقعی هست. امضای libbox فقط از سورس sing-box v1.14.10.
+- پورت از ریپوهای AGPL/GPL مجاز با هدر: // Adapted from <owner/repo> (<license>), <path>
+- هیچ کلید خصوصی/توکن در کد یا چت.
+- neutral/cancel هرگز failure نیست.
+- پروتکل کار: در هر چت فقط ONE فایل؛ فقط تابع‌های تغییرکرده + مسیر. اگر جا نشد بنویس "ادامه می‌دهم" و منتظر "continue" بمان. بعد از هر آیتم build/test نکن؛ فقط یک وریفای نهایی.
+- پایان کار: COMPLETION GATE — برای هر آیتم: فایل+تابع، DONE/NOT DONE. بدون مدرک = NOT DONE.
+
+اول چک کن (اگر نشده انجام بده): F0 — openShellSession در TypedLibboxBridge.kt و libbox-stub باید 6 پارامتری باشد (user, command, environ: StringIterator, term, rows, cols) و UnsupportedOperationException بیندازد.
+
+---------- A. باگ‌های پیدا‌شده در لاگ MCI (v2.0.39) ----------
+
+A1. Quick-reconnect/learned بعد از Stop کاربر روی MCI به H2 می‌افتد (grok/chess/chatgpt/discord) و هر تلاش ~28s هدر می‌رود (TrafficCheck 2×2 probe × 6s؛ discord.com حتی "scan deadline reached" 45s). در حالی‌که روی MCI فقط H3 (+handshake-via US) واقعاً کار می‌کند. در TunnelStartOrchestrator / SmartAuto:
+ - learned باید per-network کلید (carrier, handshakeVia, SNI) را نگه دارد و quick-reconnect اولین تلاشش همان آخرین موفق باشد؛ H2 هرگز نباید جلوتر از H3 موفق بنشیند.
+ - carrier/SNI که در همین session روی این شبکه شکست خورده، تا TTL (مثلاً 30 دقیقه) رد شود.
+ - TrafficCheck زودتر شکست بخورد: اگر aether خودش "tunnel validated" داده ولی هر 2 probe اول timeout شد، فقط 1 endpoint × 1 تلاش (≤6s) قبل از رد؛ سقف زمان هر تلاش ≤12s.
+ - نکته: روی H2، aether "end-to-end data confirmed" می‌دهد ولی TrafficCheck timeout می‌شود → H2 روی MCI را "data-plane مشکوک" علامت بزن.
+
+A2. TUN MTU: وقتی carrier=H3/MASQUE-QUIC است، MTU را 1280 بگذار (aether خودش "inner mtu 1280"؛ Nova هشدار "recommended <=1280" می‌دهد ولی 1500 می‌گذارد). برای H2 همان 1500 بماند.
+
+A3. Route switch (Firefox→Aether) دوبار USER_DISCONNECTED ثبت و cooldown 10 دقیقه‌ای auto-connect می‌گذارد. توقف داخلی (route switch، retry، remedy apply) نباید userStoppedAt بگذارد؛ فقط دکمهٔ Stop کاربر. cooldown فقط برای NETWORK_CHANGE؛ APP_LAUNCH/BOOT هرگز بلاک نشود.
+
+A4. Auto-connect: در دستگاه کاربر هر سه rule خاموش است (RULE_DISABLED). در UI "آخرین تصمیم" و راهنمای "قانون را روشن کن" نشان بده؛ اگر rule خاموش است یک banner/اکشن "روشن کردن" بده.
+
+A5. FirefoxTun parser: log fxcore با timestamp مثل 13:31:32Z به‌عنوان host:port پارس می‌شود (dest_fail name=2026-12-22T13 port=31 reason=refused). regex را طوری بساز که فقط host:port معتبر (IP/دامنه + port 1..65535) و با الگوی dest=... بپذیرد؛ timestamp ردیف را ignore کن. این شمارنده‌های شکست/watchdog را آلوده نکند.
+
+A6. USE_IN_TUNNEL_DNS remedy باز connect_failed ms=25298 (full reconnect). apply ریمدی‌ها بدون reconnect کامل: تنظیم را در حافظه اعمال، فقط DNS tunnel/resolver را عوض کن؛ اگر تست real شکست خورد rollback خودکار به تنظیم قبلی.
+
+A7. شروع TUN با libbox 1.14 کندتر شده (2085ms در برابر 772ms) و با هر network re-available / route switch کش NetProfile باطل و 28 QUIC probe دوباره اجرا می‌شود. کش NetProfile را per (operator, network type) با TTL 10 دقیقه نگه دار و فقط با تغییر واقعی شبکه (SSID/cellular id/IP) باطل کن؛ route switch کش را باطل نکند.
+
+A8. (لاگ 23 Dec 02:00) MTU ناهمگون: اولین اتصال H3 روی MCI با mtu=1500 TUN باز شد و اتصال بعدی با همان H3 با 1280. MTU باید فقط از carrier نهایی‌شدهٔ همان اتصال محاسبه شود (H3/QUIC → 1280، H2/psiphon → 1500) درست قبل از openTun، نه از وضعیت قبلی/کش. (A2 را با همین قاعده پیاده کن.)
+A9. رایتل: تلاش اول H3+handshake-via روی شبکه‌ای که NetProfile خودش گفته "H3 not viable" ~35s هدر داد (5s تأیید gateway کش‌شده + 30s scan). وقتی NetProfile می‌گوید quic=false و پروفایل "دستی" نیست یا دستی است، حداکثر 10s به H3 بده، بعد فوراً سراغ H2 برو. همچنین اسکن آیتر با SNI=grok.com روی رایتل 45s بی‌نتیجه ماند ولی با chatgpt.com در ~1s gateway پیدا شد: اگر اسکن یک SNI در 12s نتیجه نداد، به SNI بعدی ladder برو (نه صبر تا 45s)، و SNI موفق را per-operator در learned ذخیره کن.
+A10. warning "libbox close returned cleanly but left dupFd open; force-closed" در هر stop تکرار می‌شود؛ اگر force-close عمداً لازم است سطحش DEBUG باشد.
+
+---------- B. «حد 96KB» قوانین aether (--route-direct/--route-block) ----------
+مشکل: argv غول‌پیکر؛ فقط 5816 از 57638 قانون direct لود شد؛ کل خط exec در لاگ چاپ می‌شود.
+B0. (اولویت اول B) این هشدار «محدودیت ۹۶ کیلوبایتی قوانین در هستهٔ Aether» پیام خود Nova است (در UI عیب‌یابی). اول رشته و ثابت ۹۶KB را grep کن و ببین کجا cap می‌شود. راه‌حل اصلی: چون موتور TUN همان sing-box/libbox است، قوانین direct/block (geo) را در route rules خود sing-box اعمال کن (direct outbound برای دامنه/IP ایرانی، block برای تبلیغات)، نه از طریق argv آیتر. آیتر فقط ترافیک پروکسی‌شده را می‌گیرد و --route-direct/--route-block فقط یک زیرمجموعهٔ کوچک (مثلاً مهم‌ترین‌ها تا ۹۶KB) یا اصلاً خالی بماند. امضای config sing-box فقط از سورس v1.14.10. بعد از این، هشدار نارنجی را حذف کن یا فقط وقتی نشان بده که قانون واقعاً بریده شده. اگر ساخت در sing-box ممکن نبود، بنویس NOT DONE با دلیل.
+B1. (فقط اگر B0 کامل نشد، به‌عنوان fallback) در AetherCommandBuilder/CoreAdapter: محدودیت واقعی را اندازه بگیر (Linux argv: هر آرگومان ≤128KB، کل ≤~2MB؛ aether ممکن است محدودیت داخلی داشته باشد). بدون حدس فلگ جدید:
+ - سقف مجموع طول rule-args را یک ثابت بگذار (مثلاً 96_000 بایت) و قبل از ساخت، قوانین را اولویت‌دهی کن: (1) دامنه‌های ایرانی پرتکرار/سرویس‌های داخلی و IP‌های CIDR فشرده، (2) بقیه. دامنه‌هایی که با یک suffix مشترک پوشش داده می‌شوند dedupe/merge شوند (مثلاً a.example.ir و b.example.ir → example.ir اگر معنا عوض نشود).
+ - اگر CoreAdapter/aether.toml فعلی بخش routing در فایل دارد (فقط اگر در کد/لاگ واقعی دیده می‌شود) قوانین را به آنجا ببر؛ وگرنه حدس نزن و فقط trim کن.
+ - در UI/لاگ: "N از M قانون اعمال شد" نشان بده (یک خط).
+B2. لاگ: خط exec را قبل از چاپ redact کن: بعد از --route-direct/--route-block فقط "<N rules, X KB>" بنویس. این لاگ را سبک می‌کند.
+B3. در مسیر خروجی (log export / diagnostics) هم همین خلاصه‌سازی.
+
+---------- C. Geo files ----------
+C1. حذف geo file در GeoResources/GeoResourcesDialog: پیش‌نمایش (preview/list) بعد از حذف هنوز نشان می‌دهد. بعد از delete: کش in-memory/StateFlow/compiled rules را باطل کن، state لیست را دوباره از دیسک بخوان، "Compiled geo rules" را دوباره بساز. تست دستی: حذف → لیست و تعداد فوراً صفر.
+C2. اگر geo خالی است (direct=0 block=0) خطای "geosite:category-ads-all not found" فقط DEBUG باشد (نه INFO/WARN) و در diagnostics پیام step_2 "برچسب‌های بدون مدخل (۰): geosite:ads, geosite:ir, geosite:other" WARN نباشد؛ INFO "geo خالی است — اختیاری" باشد.
+
+---------- D. Diagnostics باید واقعاً تست و واقعاً تنظیم عوض کند ----------
+وضعیت فعلی: recommended_carrier=H3 ولی summary_fa می‌گوید "AETHER/H2 (chatgpt.com)" و "مشکل اصلی: DNS داخل تونل"؛ h3_dataplane=UNKNOWN؛ step_4 "SNI: یافت نشد".
+D1. در UnifiedDiagnosticsRunner یک مرحلهٔ "تأیید واقعی" بساز: برای هر کاندید یک شروع واقعی کوتاه تونل + verifyTunnelTraffic (همان TrafficCheck، دو هدف) انجام شود. ترتیب کاندیدها: (1) H3 + handshake-via (US) + SNI خودکار، (2) H3 ساده، (3) H3 + SNI های ladder، (4) H2، (5) WG آخر. هر کاندید timeout ≤15s، حداکثر 2 همزمان نه (ترتیبی برای تونل‌ها)، موفق‌ترین (سریع‌ترین پایدار) برنده.
+D2. بدون "recommended" یا "WARN" حدسی: h3_dataplane فقط از نتیجهٔ واقعی D1 پر شود (OK/FAIL)؛ UNKNOWN فقط وقتی تست انجام نشده.
+D3. summary_fa و recommended_carrier باید از یک منبع (نتیجهٔ D1) تولید شوند؛ تناقض ممنوع.
+D4. «اعمال» واقعاً تنظیم را عوض کند: پروفایل فعال (یا پروفایل انتخاب‌شده) را با برندهٔ D1 به‌روز کند: protocol (H3/H2)، SNI (خودکار یا مقدار)، handshake-via/exit country، MTU (A2)، DNS mode. بعد از apply یک verify واقعی ببیند وصل می‌شود؛ شکست → rollback و پیام فارسی.
+D5. مورد کاربر: پروفایل «سریع» وصل نمی‌شود و diagnostics هم کمک نکرد، اما دستی "H3 + SNI خودکار + انتخاب کشور" وصل شد. این ترکیب (H3 + auto SNI + handshake-via/exit country از لیست) باید کاندید صریح D1 باشد و diagnostics/ProfileBuilder بتوانند آن را روی هر پروفایل (از جمله «سریع») اعمال کنند، فقط وقتی verify موفق بود.
+D6. در دورهٔ بعد از پاک‌کردن اطلاعات برنامه، پروفایل Auto دوباره وصل شد ولی «سریع» نه؛ بعد از اولین موفقیت Auto، نتیجه را در learned ذخیره کن تا پروفایل‌های دیگر هم از آن استفاده کنند (بی‌آنکه تنظیم پروفایل را بی‌اجازه عوض کند؛ فقط پیشنهاد "اعمال روی این پروفایل").
+
+---------- E. «ساخت پروفایل مناسب این شبکه» (ProfileBuilder) ----------
+E1. دکمه در ProfilesScreen: «ساخت پروفایل مناسب این شبکه». فایل جدید core/profilebuilder/ProfileBuilder.kt (قبل از ساخت grep).
+E2. ترکیب‌های واقعی را تست کند: route × protocol/transport × (noize / SNI / gateway / IPv4 / MTU / DNS) × handshake-via country؛ حداکثر 24 کاندید، سقف زمان هر کاندید 15s، HTTPS واقعی به 3 هدف + 10s پایداری. کاندید H3+auto SNI+handshake-via/country باید حتماً باشد (D5).
+E3. بهترین را به‌صورت یک VpnProfile معمولی با نام «مناسب {اپراتور}» در تب Profiles بسازد (قابل انتخاب و اتصال). خودکار فعال نشود. مستقل از UnifiedDiagnosticsRunner/AutoConnect/SmartAuto. اگر پروفایل هم‌نام هست، به‌روز یا «مناسب {اپراتور} 2».
+E4. progress قابل لغو (cancel = neutral)، نتیجهٔ خلاصه فارسی: کدام ترکیب، زمان اتصال، چند کاندید تست شد.
+E5. --ironclad فقط اگر binary واقعی پشتیبانی کند (کد/لاگ ثابت کند)؛ وگرنه نزن.
+E6. ProfileBuilderTest (unit) برای انتخاب برنده و نام‌گذاری.
+
+---------- F. TV: «انگل» روی آیکون‌ها/صفحه ----------
+F1. در بیلد TV (tvBuild/leanback) افکت‌های سنگین glass/blur/shader/animation را غیرفعال کن و به fallback ساده (رنگ نیمه‌شفاف + border) برو؛ GlassKit را با flag یک‌جا کنترل کن. چک کن focus highlight/overdraw، clipToBounds روی blur، و layerهای hardware در TV. هیچ overlay نیمه‌شفاف ثابت روی آیکون‌ها نماند. فقط تابع‌های مربوط به glass و تشخیص TV را تغییر بده.
+
+---------- G. باقی‌ماندهٔ قبلی (اگر هنوز انجام نشده) ----------
+G1. حذف کامل داشبورد محلی (FxDashboardWebViewPage, FxNativeDashboard, /app/#overview, متن "for Telegram").
+G2. همهٔ UI با کیت liquid glass موجود (ui/glass).
+G3. ورود Firefox: "connection to Mozilla failed" — DNS udp/DoT + upstream_proxy از طریق SOCKS آیتر وقتی VPN روشن است.
+G4. AntiFilterScanner.scanStream (emit در finally → channelFlow/trySend)، دکمهٔ «اعمال» وقتی remedy هست.
+G5. کارت «سرعت» هنوز در تب عیب‌یابی هست (اسکرین‌شات) و تست سرعت از diagnostics حذف نشده؛ حذف کن. همچنین بالای صفحهٔ عیب‌یابی یک کارت خالی نیمه‌بریده دیده می‌شود؛ اگر محتوا ندارد حذفش کن. تست سرعت از diagnostics حذف؛ بهینه‌سازی باتری (PowerStateMonitor)؛ پورت ثابت proxy 10808.
+
+---------- H. یکپارچه‌سازی عیب‌یابی (درخواست کاربر، اولویت بالا) ----------
+هدف: فقط «یک» عیب‌یابی خودکار یکپارچه. ProfileBuilder (دکمهٔ «ساخت پروفایل مناسب این شبکه» بالای تب Profiles) همان‌طور که هست می‌ماند.
+H1. در UnifiedDiagnosticsScreen کارت «پروفایل مناسب برای {اپراتور}» (رشته‌های udiag_verify_*, دکمه‌های «تأیید پروفایل این شبکه» و «ذخیره به‌عنوان پروفایل این اپراتور» و لیست ۵ کاندید) را از صفحهٔ عیب‌یابی حذف کن. هر بخشش که واقعاً مفید است (نتیجهٔ تأیید واقعی هر کاندید با latency) در همان خروجی «عیب‌یابی خودکار / رفع خودکار» ادغام شود؛ مابقی و رشته‌های بلااستفاده حذف شوند (قبل از حذف grep کن که جای دیگر استفاده نشده باشد).
+H2. در تب «آمار» (StatsScreen / NetworkScanCard) بخش/کارت عیب‌یابی جداگانه را حذف کن و به‌جایش فقط یک ردیف/دکمه «عیب‌یابی شبکه» بگذار که به همان صفحهٔ UnifiedDiagnosticsScreen (route موجود در NovaVpnRoot ~خط 867) می‌رود. هر چیز تکراری بین NetworkScanCard و UnifiedDiagnosticsScreen: مورد نیاز → ادغام در Unified، اضافه → حذف. کارت «آزمایشگر دامنه» اگر مفید است در صفحهٔ Unified بیاید (نه در آمار)؛ هشدار 96KB طبق B0.
+H3. یک ورودی واحد: «شروع عیب‌یابی» + «رفع خودکار» + «تلاش مجدد اسکن» + «کپی گزارش». رفع خودکار = D1..D5 (تأیید واقعی کاندیدها و اعمال برنده).
+H4. باگ همراه اول: «هیچ راه‌حلی ترافیک واقعی را برقرار نکرد؛ تنظیمات قبلی بازگردانده شد» در حالی که اتصال عادی کار می‌کند و خود کارت پروفایل ۵ کاندید با 2/2 نشان داد (پس تست کاندید با رفع‌خودکار ناهمخوان است). در NovaVpnViewModel.autoFixUnifiedDiagnostics (~خط 2306..2420) بررسی و رفع کن:
+  a) remedies فقط از AntiFilter (DNS/SNI/gateway/MTU...) می‌آیند و ترکیب برندهٔ MCI یعنی H3 + handshake-via US + SNI خودکار در لیست نیست → باید کاندید باشد (D5) و AttemptState فیلد handshakeVia/exitCountry داشته باشد و applyAttemptStateToProfile آن را اعمال کند.
+  b) executor.verifyTunnelTraffic از resolveSpeedTestTunnelProxy استفاده می‌کند؛ بعد از حذف تست سرعت (Z1) مطمئن شو این تابع هنوز پورت SOCKS واقعی را می‌دهد و null نمی‌شود (در این صورت همیشه "tunnel socks port unavailable" و شکست). اگر null شد، از پورت فعال runtimeStatus یا CoreProcess استفاده کن.
+  c) وقتی کاربر از قبل وصل و سالم است، رفع خودکار نباید ابتدا tunnel را قطع کند و با learned دوباره وصل شود و بعد fail شود؛ اول verify روی تونل فعلی، اگر سالم بود پیام «اتصال فعلی سالم است» و کاندیدهای بهتر را فقط پیشنهاد بده (نه تخریب).
+  d) timeout انتظار 25s برای H3+via روی MCI کافی نیست (connect ≈12–20s + verify)؛ برای کاندید handshake-via تا 40s.
+  e) نتیجهٔ نهایی باید علت واقعی هر کاندید را نشان دهد (کدام شکست: connect/TrafficCheck/timeout) نه فقط پیام کلی.
+H5. خلاصه: summary_fa و «مشکل اصلی» از نتیجهٔ تأیید واقعی بیاید (D3)؛ «DNS سیستم آی‌پی صفحه فیلترینگ 10.10.34.x» (dns_poisoned) صرفاً اطلاع/یادداشت باشد و برنده‌بودن H3/H2 را نقض نکند.
+
+H6. (لاگ MCI، ساعت 02:19 — دلیل قطعی شکست رفع خودکار) تشخیص نادرست: NetProfile خودش quic_plain=OK و quic_stun=OK و plan=H3 گفت، ولی AntiFilter علت را "H3_BLOCKED" گذاشت و remedy اول را SWITCH_H2_PSIPHON زد؛ این مسیر H2+psiphon روی MCI نتیجهٔ بدی دارد (Core ready در 62s، "H2 data-plane suspicious: aether validated but TrafficCheck failed"، meek reset). بعد USE_IN_TUNNEL_DNS هم connect_failed ms=25333 شد. در نتیجه همه شکست و تنظیم برگشت، در حالی که H3 + handshake-via US (همان learned) در 12s وصل می‌شود. اصلاح:
+  a) در AntiFilterDiagnosis: اگر QUIC probe پاسخ می‌دهد (quic_plain/stun OK) علت "H3_BLOCKED" ممنوع؛ علت جدید مثلاً H3_DATAPLANE_NEEDS_HANDSHAKE_VIA و remedy اول ENABLE_H3_HANDSHAKE_VIA (US) با SNI خودکار/learned. اگر در learned برای این شبکه handshakeVia موفق ثبت شده، همان را اول کاندید کن.
+  b) remedy SWITCH_H2_PSIPHON فقط وقتی اجازه دارد که QUIC واقعاً fail است (رایتل) و H2 در این شبکه "suspicious" علامت نخورده باشد؛ علامت suspicious را per-network (TTL 30 دقیقه) ذخیره کن و ladder/remedy را از آن رد کن.
+  c) timeout هر remedy ثابت 25s نباشد: سقف = زمان واقعی اتصال آن مسیر (H3+via تا 40s، H2+psiphon تا 70s) ولی اگر aether می‌گوید validated و TrafficCheck دو probe اول fail شد، زودتر (≤15s) رد کن.
+  d) قبل از هر remedy مخرب، اگر اتصال فعلی/learned سالم است (verify واقعی OK) هیچ تغییری نده؛ پیام «اتصال فعلی سالم است».
+  e) ترتیب remedyها بعد از d: (1) H3+via US، (2) H3 ساده، (3) SNI دیگر، (4) DNS in-tunnel (بدون reconnect کامل، M4)، (5) H2، (6) H2+psiphon، (7) WG.
+
+---------- I. ایده‌های ریپوی mirarr-app/network-checker (GPL-3.0؛ هدر Adapted from الزامی) ----------
+ریپو (Flutter) را کلون/مطالعه کن: lib/core/services/{masque_sni_scanner,masque_scout_scanner,dns_hunter_service,dns_latency_service,protocol_accessibility_service,edge_ip_scanner,internet_diagnostics_service}.dart. فقط آنچه با Nova سازگار است را به Kotlin پورت کن؛ کد Flutter/xray/ECH/VLESS/Netlify/SMS را نیاور.
+I0. سؤال کاربر: چرا "دروازه یافت شد ولی SNI یافت نشد"؟ علت: پروب دروازه فقط یک handshake سبک TCP+TLS+H2 SETTINGS است، اما اسکن SNI (AntiFilterScanner.scanSnis) روی همان دروازه آپلود واقعی (~512KB با حداقل minUploadKbps=50) روی H2/TCP می‌زند. روی MCI، H2/TCP throttle می‌شود (در لاگ: "H2 data-plane suspicious") پس هیچ SNI آپلود را پاس نمی‌کند؛ در حالی که مسیر واقعی MCI یعنی H3 + handshake-via اصلاً در این اسکن تست نمی‌شود. اصلاح:
+  a) پیام «SNI: یافت نشد» را تفکیک کن: «دروازه سالم ولی H2 این شبکه کند/محدود است (SNI برای H2 معتبر نیست)» در برابر «هیچ SNI جواب نداد». اگر h3 recommended است، SNI را از learned/نتیجهٔ H3 بنویس (مثلاً grok.com [H3+via])، نه "یافت نشد".
+  b) اگر اسکن H2-SNI صفر شد ولی QUIC OK است، 3 تا 5 SNI برتر (learned اول، بعد ladder) را با یک اتصال واقعی کوتاه H3 (+via) تأیید کن (همان D1) و بهترین را به‌عنوان best_sni گزارش کن.
+  c) "throttled" (TLS وصل شد ولی آپلود کند) را مانند network-checker (MasqueSniResult.isThrottled) جدا نشان بده؛ مقدار minUploadKbps بر اساس نوع شبکه موبایل قابل تنظیم (پیش‌فرض 20 برای موبایل).
+I1. Masque Scout: probe دروازه با QUIC v1 Initial + ALPN h3 و TCP/H2 هر دو (masque_scout_scanner.dart خطوط ~286 و ~401). اگر AntiFilterScanner/NetworkProfiler چنین چیزی دارد تکرار نکن؛ فقط مقایسه کن و تفاوت‌های مفید را اضافه کن (مثلاً multiPort روی همهٔ پورت‌های MASQUE: 443,500,1701,4500,4443,8443,8095، و نمایش RTT برای هر پورت).
+I2. DNS Hunter / DNS latency: روی MCI DoH/DoT بسته و DNS سیستم مسموم است. یک «پیدا کردن DNS سالم» سبک اضافه کن: چند DNS عمومی UDP (1.1.1.1, 8.8.8.8, 9.9.9.9, 208.67.222.222, ...) را با dns_latency و تأیید جواب غیرجعلی (not 10.10.x.x) بسنج و بهترینِ سالم را به‌عنوان --dns تونل (یا DNS in-tunnel) پیشنهاد/اعمال کن؛ ذخیره per-network. به‌جای اسکن CIDR بزرگ فقط لیست کوتاه ثابت (باتری/دیتا).
+I3. Protocol accessibility + packet loss: یک فاز کوتاه (≤8s) packet loss/latency به چند endpoint (UDP/QUIC/TCP) بگیر و در summary_fa و انتخاب MTU/carrier استفاده کن (loss بالای QUIC → H2 یا MTU کمتر).
+I4. Domestic/International IP discovery + website reachability (Google/YouTube/AI tools): اگر کارت «دسترسی سرویس‌ها» فعلی Nova کافی است تکرار نکن؛ فقط لیست‌های هدف مفید (chat/AI, social) را برای verify واقعی تونل (D1) به‌عنوان هدف سوم اضافه کن.
+I5. اجازه داری هر پیش‌نیاز کوچکی (اگر در گرِیدل/کتابخانه لازم شد) را با اصل «بدون دست‌زدن به فایل‌های Gradle» حل کنی؛ اگر لازم شد، نام پکیج و دلیل را بنویس تا کاربر خودش اضافه کند (NOT DONE با دلیل). از پورت‌کردن VLESS/xray/ECH/Load Balancer/Netlify/SMS خودداری کن (به Nova ربطی ندارد).
+
+---------- J. کندی اتصال MCI بعد از خاموش/روشن (از لاگ 23 Dec 20:06..20:44) ----------
+J1. حلقهٔ ری‌استارت ژئو: بعد از دانلود geo ("Downloaded geo-resource geosite-ir.srs") و سپس چندین بار "Updated 'geosite-ir.srs' (310185 bytes)" با همان اندازه، TUN هر بار قطع و اتصال از نو شروع شد (20:40:22 درست بعد از CONNECTED، TUN stopped و attempt جدید؛ دوباره 20:41:04). اصلاح: به‌روزرسانی geo فقط اگر hash محتوا (SHA-256) واقعاً عوض شده بود اثر کند؛ هیچ ری‌استارتی وقتی state=CONNECTING/VALIDATING؛ حداکثر یک ری‌استارت برای هر batch (debounce 10s) و ترجیحاً «اعمال در اتصال بعدی» با پیام کوتاه اگر VPN وصل است؛ دانلود/آپدیت geo هرگز نباید قبل از پایان اتصال در حال انجام اجرا شود.
+J2. «روشن‌کردن سریع بعد از خاموش»: لاگ نشان می‌دهد مسیر "TUN interface paused (core kept alive)" و resume در حدود 3 ثانیه (20:24:47 resumed=true) وجود دارد، ولی Stop عادی کل core را می‌کشد و اتصال بعدی 15 تا 65 ثانیه طول می‌کشد (psiphon helper + handshake + connect-ip + move). تنظیم جدید «اتصال سریع (نگه‌داشتن هسته)» با گزینه‌های خاموش/۲/۵/۱۵ دقیقه (پیش‌فرض ۵ دقیقه فقط برای مسیرهایی که handshake-via دارند و کند وصل می‌شوند، در بقیه خاموش): با دکمهٔ Stop کاربر، TUN pause شود و core تا پایان مهلت زنده بماند و با Connect بعدی resume شود؛ بعد از مهلت یا قطع شبکهٔ واقعی/تغییر شبکه یا Battery Saver شدید، core کامل بسته شود. وضعیت UI باید «قطع (آمادهٔ اتصال سریع)» نشان دهد. مراقب باتری باش: heartbeat کم، بدون probe دوره‌ای وقتی صفحه خاموش.
+J3. شکست handoff تکراری: "handoff: the connection did not carry over to this line in time; helper may reach another Cloudflare node" (2 بار × 10s، بعد دروازه 300s کنار گذاشته می‌شود، مجموع 67s). اصلاح در منطق شروع Nova (نه با حدس فلگ): اگر بعد از اولین شکست handoff روی دروازهٔ cached، اتصال همچنان در حال انتظار است، سریع (≤12s) آن تلاش را بشکن و بلافاصله تلاش جدید با --no-quick-reconnect (fresh scan) بزن؛ دروازه‌ای که handoff آن شکست خورد را در learned برای (شبکه، handshakeVia) به‌مدت 10 دقیقه علامت بزن. اگر کشور خروجی «خودکار» است می‌توانی via را بین چند کشور Psiphon (US, DE, NL, GB, FR, CA) بچرخانی؛ اگر کاربر کشور ثابت (US) خواسته، نچرخان.
+J4. "MASQUE tunnel ended: the exit location could not be read, so the policy cannot be honoured; reconnecting" (≈7s هدر هر بار): لاگ و شمارنده نگه دار؛ اگر 2 بار پشت سر هم رخ داد، یک تلاش fresh scan بزن. (در این مورد فلگ جدید حدس نزن.)
+J5. Remedy AntiFilter با timeout ثابت 40s شکست خورد (cause=H3_DATAPLANE_BLOCKED remedy=ENABLE_HANDSHAKE_VIA connect_failed ms=40154) در حالی که اتصال 8 ثانیه بعد موفق شد؛ و remedy پیشنهادی از قبل در پروفایل فعال بود (handshakeVia=US). (a) remedy‌ای که از قبل در پروفایل فعال است نباید پیشنهاد/اعمال شود؛ (b) timeout را با وضعیت واقعی core تعیین کن (تا CONNECTED یا ERROR، سقف 90s)، نه 25/40 ثابت؛ (c) اگر اتصال پس از timeout موفق شد، نتیجه را connect_ok_late ثبت کن و rollback نکن.
+J6. Firefox: "restartFxcoreOnly[502_burst]" سه بار در 16 ثانیه بدون فایده (502 از پروکسی Mozilla برای مقصدهای خاص است و connection test بعد از هر restart پاس می‌شود). شرط restart: ≥10 خطای 502 در 30s روی ≥3 مقصد متفاوت و همزمان fail شدن connection test؛ cooldown 2 دقیقه، حداکثر 2 بار در 10 دقیقه؛ اگر connection test پاس است هرگز restart نکن.
+J7. نویز لاگ/باتری: هر بار NetProfile حدود 60 خط INFO (quic_answered / quic_<ip>=OK) چاپ می‌کند؛ سطح خطوط per-probe را DEBUG کن و فقط یک خط خلاصهٔ profile(...) INFO بماند. کش NetProfile (A7) را رعایت کن.
+
+---------- K. UI/UX با Liquid-Glass-Android (MIT) ----------
+ریپو: github.com/QWEA0/Liquid-Glass-Android — کتابخانهٔ View (نه Compose) با AGSL RuntimeShader (API 33+) و مسیر کلاسیک C++/NEON برای API پایین‌تر؛ Nova (Compose، minSdk 26) نباید JitPack/AAR/.so اضافه کند (فایل‌های Gradle ممنوع است). پس فقط ایده‌ها و shader را به Kotlin/Compose پورت کن: منابع مطالعه: liquidglass/.../GlassLensRenderer.kt (AGSL: SDF rounded-rect، refraction با inverse-power falloff، dispersion، rim light، smin merge)، LightSourceController (نور از شیب گوشی)، BackdropLuminanceMeter (tint تطبیقی)، ScrollEdgeBlurView، docs/LIQUID_GLASS_V2.md. هدر: // Adapted from QWEA0/Liquid-Glass-Android (MIT), <path>.
+K0. کتابخانهٔ Compose: Kyant0/AndroidLiquidGlass (artifact: io.github.kyant0:backdrop، Maven Central، Apache-2.0؛ Compose-native؛ API: rememberLayerBackdrop + Modifier.layerBackdrop(backdrop) روی پس‌زمینه، و Modifier.drawBackdrop(backdrop, shape = { RoundedCornerShape(..) }, effects = { vibrancy(); blur(..); lens(refractionHeight, refractionAmount, depthEffect, chromaticAberration) })؛ lens فقط با CornerBasedShape کار می‌کند؛ docs: kyant.gitbook.io/backdrop). شرط: AI Studio به Gradle دست نمی‌زند، پس اول بررسی کن که در app/build.gradle.kts خط implementation("io.github.kyant0:backdrop:...") وجود دارد (کاربر خودش اضافه می‌کند).
+  - اگر وجود دارد: یک لایهٔ نازک ui/glass/KyantGlass.kt بساز (wrapperهایی مثل Modifier.novaGlass(...) و NovaBackdropHost) و GlassKit/GlassTabBar/GlassControls/کارت‌ها/دیالوگ‌ها را به آن وصل کن؛ هر جا KyantGlass در دسترس نیست (API پایین/TV/گیت عملکرد K3) به کیت فعلی fallback شود؛ API دقیق را از docs/ریپو بخوان نه از حافظه.
+  - اگر وجود ندارد: هیچ importی از com.kyant.* ننویس (کامپایل می‌شکند)؛ K1 (پورت AGSL خودمان) را انجام بده و در گزارش بنویس "KyantGlass: NOT DONE (dependency missing)".
+  - هر دو مسیر هم‌زمان ممنوع؛ یکی انتخاب شود تا کد تکراری نشود.
+K1. (مسیر بدون Kyant) در ui/glass یک modifier مثل Modifier.liquidLens(shape, refraction, dispersion, rim, tint) با RenderEffect.createRuntimeShaderEffect (graphicsLayer.renderEffect) بساز؛ فقط API 33+؛ پایین‌تر یا وقتی غیرفعال است fallback به کیت فعلی (GlassKit/GlassBackdrop). از GlassTilt/LiquidInteractiveHighlight/LiquidDampedDrag موجود استفاده کن، sensor جدید نساز.
+K2. اعمال یکدست در همهٔ صفحه‌ها: Home، Profiles، Stats، Settings، Firefox، Diagnostics، دیالوگ‌ها، toast، chip، tab bar، دکمه‌ها (GlassTabBar/GlassControls). tint تطبیقی از WallpaperLegibility موجود (رنگ متن/آیکون بر اساس روشنایی پس‌زمینه). progressive scroll-edge blur برای لیست‌های بلند (Profiles/Settings) فقط اگر ارزان بود.
+K3. گیت عملکرد/باتری: lens و dispersion خاموش در: بیلد TV، Battery Saver، Reduce animations سیستم، RAM کم، وقتی اپ در پس‌زمینه یا صفحه خاموش است؛ سقف تعداد لایهٔ lens فعال در هر صفحه (مثلاً 4)؛ هیچ انیمیشن پیوسته در حالت idle؛ shader یک‌بار compile و cache شود؛ در تنظیمات یک سوییچ «افکت‌های شیشه‌ای پیشرفته (خودکار / روشن / خاموش)».
+K4. بهینه‌سازی کل برنامه (روانی و مصرف): collectAsStateWithLifecycle، stable keys در LazyColumn، remember/derivedStateOf، جلوگیری از recomposition ناشی از flowهای پرتکرار (traffic stats فقط وقتی صفحهٔ آن مرئی است)، قطع probe/تایمر دوره‌ای وقتی UI مرئی نیست و VPN وصل و سالم است. فقط hot spotهای مشخص را اصلاح کن و گزارش بده کدام.
+
+---------- L. متن‌ها و About ----------
+L1. «تغییرات این نسخه» داخل برنامه: یک نقشهٔ ثابت در کد (مثلاً WhatsNew.kt) با کلید BuildConfig.VERSION_NAME → لیست بولت‌های فارسی/انگلیسی (در strings جدا). (a) بعد از آپدیت یک بار دیالوگ شیشه‌ای «تازه‌های این نسخه» نشان بده (آخرین نسخهٔ دیده‌شده را در تنظیمات محلی ذخیره کن)؛ (b) همان لیست در Settings → About زیر شمارهٔ نسخه همیشه قابل مشاهده باشد. GitHubUpdater.kt را دست نزن. محتوای این نسخه فقط از آیتم‌هایی نوشته شود که در COMPLETION GATE واقعاً DONE شده‌اند (مثلاً: اتصال سریع، عیب‌یابی یکپارچه، ساخت پروفایل مناسب شبکه، رفع حلقهٔ geo، UI شیشه‌ای جدید).
+L2. در About (SettingsScreen ~خط 1959): رشتهٔ about_notice_text («...زحمت زیادی کشیده... شرعاً... کوچکی...») و testTag آن را از کد و هر دو values/values-fa حذف کن. به‌جایش وسط‌چین و درشت: «made with ♥ .» که قلب emoji نباشد؛ آیکون قلب را با Canvas/ImageVector طراحی کن (هم‌رنگ تم، سایه/گلو ملایم، فقط هنگام لمس انیمیشن کوچک)، قابل کلیک، و با Intent.ACTION_VIEW صفحهٔ https://github.com/alovemamad/Nova را باز کند (داخل try/catch؛ contentDescription مناسب).
+L3. درست زیر همین جمله، وسط‌چین، دکمه/متن «پشتیبانی تلگرام» (رشتهٔ about_telegram_support را به همین متن کوتاه کن و "(momo1f@)" را کاملاً از متن حذف کن؛ لینک/Intent فعلی تلگرام دست‌نخورده بماند).
+
+---------- M. تصاویر زمینهٔ پیش‌فرض ----------
+وضعیت کد: والپیپرهای داخلی دو دسته‌اند: (1) enum GlassWallpaper {MIST, LAGOON(پیش‌فرض), DUSK, GRAPHITE, PLAIN} با wallpaperStops/wallpaperGlowPair در ui/glass/GlassTheme.kt؛ (2) شش عکس assets/wallpapers/01..06.webp. اگر می‌توانی تصویر تولید کنی و فایل باینری در ریپو بنویسی (M6) همین کار را بکن؛ در هر حال مسیر پروسیجرال زیر (Brush/گرادیان/glow در Compose) پایهٔ تضمین‌شده است و نباید به تولید تصویر وابسته باشد.
+M1. رنگ‌های پیش‌فرض را عوض کن تا با تم (tint ها و حالت تیره/روشن) هماهنگ باشند: به GlassWallpaper گزینه‌های جدید اضافه کن (نام‌های جدید، مقدار enum موجود را حذف/تغییر نام نده تا تنظیمات ذخیره‌شده و بکاپ نشکنند): BLACK (مشکی خالص AMOLED با glow بسیار ملایم)، MIDNIGHT (سرمه‌ای تیره)، EMERALD، VIOLET_NIGHT، CRIMSON، AURORA (تیل→بنفش)، SUNSET (نارنجی→بنفش تیره)، OCEAN. برای هر کدام stops و glow در wallpaperStops/wallpaperGlowPair بنویس (هر دو حالت dark/light، و dynamicColor).
+M2. پیش‌فرض نصب تازه: MIDNIGHT یا AURORA (هرکدام با tint پیش‌فرض بهتر جور بود) نه LAGOON؛ کاربران موجود که LAGOON انتخاب کرده‌اند تغییری نکنند. «مشکی» در انتخابگر والپیپر در صدر لیست و با پیش‌نمایش درست دیده شود.
+M3. شش عکس 01..06: از لیست پیش‌فرض انتخابگر کنار بگذار (از کاتالوگ حذف، فایل‌ها را دست نزن؛ کاربر خودش فایل‌های assets/wallpapers را برای کم‌کردن حجم حذف می‌کند). اگر کاربری قبلاً یکی از آن‌ها را انتخاب کرده، فایل موجود است و کار کند؛ در غیر این صورت به MIDNIGHT برگرد (بدون crash).
+M4. WallpaperLegibility/WallpaperPalette برای مقادیر جدید روشنایی را تحلیلی/ثابت بدهند (BLACK = بسیار تیره → متن روشن) و در K2 (tint تطبیقی) لحاظ شوند. اگر در K3 «حالت بهینهٔ باتری» هست، BLACK بدون glow/لایهٔ اضافه رندر شود.
+M6. (اختیاری، اگر توانایی داری) 8 والپیپر تصویری جدید و هماهنگ با تم (مشکی خالص، سرمه‌ای، زمردی، بنفش شب، قرمز تیره، شفق، غروب، اقیانوس) بساز: webp، 1080x2400، هر کدام ≤150KB، گرادیان/mesh نرم بدون متن و لوگو، در app/src/main/assets/wallpapers/ با نام‌های 07..14 و به کاتالوگ اضافه کن؛ اگر می‌توانی فایل‌های 01..06 را حذف کن (در غیر این صورت فقط از کاتالوگ بردار). حجم کل افزوده ≤1.2MB. اگر امکان تولید/نوشتن باینری نداشتی، M6 را NOT DONE بنویس و به پروسیجرال بسنده کن.
+M5. تست واحد کوچک: هر مقدار enum جدید stops غیرخالی بدهد و serialization قدیمی (LAGOON/MIST/...) هنوز decode شود.
+
+---------- وریفای نهایی (یک بار) ----------
+در پایان: grep برای declarationهای تکراری، چک strings در values/values-fa، چک نبودن تغییر در فایل‌های ممنوع. سپس COMPLETION GATE (A1..A10, B0..B3, C, D, E, F, G, H1..H6, I0..I5, J1..J7, K0..K4, L1..L3, M1..M6).

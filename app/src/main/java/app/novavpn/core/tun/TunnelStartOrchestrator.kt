@@ -1149,6 +1149,45 @@ class TunnelStartOrchestrator(
 
                         if (res.isHandshakeViaFailed && !isCancelled()) {
                             val nowBlockMs = nowMsProvider()
+                            val isHandoffTimeout = res.reason.contains("did not carry over to this line in time", ignoreCase = true)
+                            val activeVia = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+                            if (isHandoffTimeout && activeVia.isNotEmpty()) {
+                                LearnedComboPolicy.markHandoffGatewayFailed(networkOperatorKey, activeVia, nowBlockMs)
+                                val nextVia = LearnedComboPolicy.nextHandshakeViaCountry(
+                                    requestedExitCountry = profile.exitCountryH3,
+                                    currentVia = activeVia,
+                                    networkOperatorKey = networkOperatorKey,
+                                    nowMs = nowBlockMs
+                                )
+                                LogRepository.w(
+                                    "TunnelStart",
+                                    "J3 handoff failed on $networkOperatorKey via=$activeVia (marked 10m); retrying fresh scan with via=$nextVia"
+                                )
+                                val retryProfile = attemptProfile.copy(exitCountryH3 = nextVia)
+                                val retryStep = step.copy(handshakeVia = nextVia, suppressExitCountryH3 = false)
+                                when (val freshRes = runAttemptWithTraffic(useFreshScan = true, attemptProfile = retryProfile)) {
+                                    is SmartCandidateResult.Success -> {
+                                        if (!isCancelled()) {
+                                            return handleSingleRouteSuccess(
+                                                res = freshRes,
+                                                attemptProfile = retryProfile,
+                                                step = retryStep,
+                                                usesLadder = usesLadder,
+                                                networkKey = networkKey,
+                                                networkOperatorKey = networkOperatorKey,
+                                                modeLabel = modeLabel,
+                                                sniLabel = sniLabel,
+                                                carrierTag = carrierTag,
+                                                startOverallMs = startOverallMs,
+                                                compiledGeo = compiledGeo,
+                                                fxSettings = fxSettings,
+                                                h3BlockedAppliedViaPsiphon = false
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
                             var updatedHandshakeMap = settings.learnedMasqueCombos
                             runCatching {
                                 settingsRepo.updateSettings { s ->
@@ -1931,6 +1970,68 @@ class TunnelStartOrchestrator(
 
                         if (res.isHandshakeViaFailed && !isCancelled()) {
                             val nowBlockMs = nowMsProvider()
+                            val isHandoffTimeout = res.reason.contains("did not carry over to this line in time", ignoreCase = true)
+                            val activeVia = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+                            if (isHandoffTimeout && activeVia.isNotEmpty()) {
+                                LearnedComboPolicy.markHandoffGatewayFailed(networkOperatorKey, activeVia, nowBlockMs)
+                                val nextVia = LearnedComboPolicy.nextHandshakeViaCountry(
+                                    requestedExitCountry = activeProfileForRun.exitCountryH3,
+                                    currentVia = activeVia,
+                                    networkOperatorKey = networkOperatorKey,
+                                    nowMs = nowBlockMs
+                                )
+                                LogRepository.w(
+                                    "SmartAuto",
+                                    "J3 handoff failed on $networkOperatorKey via=$activeVia (marked 10m); retrying fresh scan with via=$nextVia"
+                                )
+                                val retryProfile = attemptProfile.copy(exitCountryH3 = nextVia)
+                                when (
+                                    val freshRes = runCandidateWithTraffic(
+                                        candidate = candidate.copy(handshakeVia = nextVia),
+                                        attemptProfile = retryProfile,
+                                        useQuickCache = false,
+                                        readinessTimeoutOverrideMs = candidateCapMs
+                                    )
+                                ) {
+                                    is SmartCandidateResult.Success -> {
+                                        if (!isCancelled()) {
+                                            val elapsedSec = String.format(Locale.US, "%.1f", freshRes.connectElapsedMs / 1000.0)
+                                            networkScores = SmartAutoScorer.recordSuccess(
+                                                existing = networkScores,
+                                                candidate = candidate.copy(handshakeVia = nextVia),
+                                                connectTimeMs = freshRes.connectElapsedMs,
+                                                probeLatencyMs = freshRes.pingMs ?: 120,
+                                                nowMs = nowMs
+                                            )
+                                            val scoreVal = SmartAutoScorer.computeScore(
+                                                networkScores.firstOrNull { candidate.matches(it) },
+                                                nowMs
+                                            )
+                                            val why = SmartAutoScorer.formatDecisionReason(
+                                                winner = candidate.copy(handshakeVia = nextVia),
+                                                modeLabel = "H3+via($nextVia) ${elapsedSec}s",
+                                                score = scoreVal,
+                                                alternativesTried = alternativesTried
+                                            )
+                                            return finalizeSuccess(
+                                                result = freshRes,
+                                                profile = retryProfile,
+                                                attemptSpec = step.copy(handshakeVia = nextVia, suppressExitCountryH3 = false),
+                                                networkKey = networkKey,
+                                                networkOperatorKey = networkOperatorKey,
+                                                updatedNetworkScores = networkScores,
+                                                compiledGeo = compiledGeo,
+                                                smartAutoDecisionReason = why,
+                                                smartAutoScore = scoreVal,
+                                                startOverallMs = startOverallMs,
+                                                winnerSource = "h3_handoff_retry",
+                                                h3BlockedAppliedViaPsiphon = false
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
                             var updatedHandshakeMap = settings.learnedMasqueCombos
                             runCatching {
                                 settingsRepo.updateSettings { s ->

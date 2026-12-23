@@ -160,7 +160,22 @@ enum class GlassMaterial {
 }
 
 @Serializable
+enum class AdvancedGlassMode {
+    AUTO,
+    ON,
+    OFF
+}
+
+@Serializable
 enum class GlassWallpaper {
+    BLACK,
+    MIDNIGHT,
+    EMERALD,
+    VIOLET_NIGHT,
+    CRIMSON,
+    AURORA,
+    SUNSET,
+    OCEAN,
     MIST,
     LAGOON,
     DUSK,
@@ -197,7 +212,7 @@ enum class GlassConnectControl {
 @Serializable
 data class GlassPrefs(
     val material: GlassMaterial = GlassMaterial.CLEAR,
-    val wallpaper: GlassWallpaper = GlassWallpaper.LAGOON,
+    val wallpaper: GlassWallpaper = GlassWallpaper.MIDNIGHT,
     val wallpaperImage: String = "",
     val wallpaperSyncTheme: Boolean = true,
     val tint: GlassTint = GlassTint.TEAL,
@@ -206,6 +221,7 @@ data class GlassPrefs(
     val shrinkTabBar: Boolean = true,
     val motionHighlights: Boolean = false,
     val reduceTransparency: Boolean = false,
+    val advancedGlassMode: AdvancedGlassMode = AdvancedGlassMode.AUTO,
     val homeSpeed: Boolean = true,
     val homeTimer: Boolean = true,
     val homeCard: Boolean = true
@@ -454,7 +470,10 @@ data class AppSettings(
     val notificationDenialCount: Int = 0,
     val advancedMode: Boolean = false,
     val antiFilterAutoRun: Boolean = true,
-    val h3Opener: String = ""
+    val h3Opener: String = "",
+    val fastConnectKeepAliveMinutes: Int = 5,
+    val fastConnectKeepAliveExplicit: Boolean = false,
+    val lastSeenWhatsNewVersion: String = ""
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16
@@ -532,7 +551,8 @@ data class VpnRuntimeStatus(
     val unstableRouteNetworkOpKey: String? = null,
     val canRetryPreferredRoute: Boolean = false,
     val activeMasqueOverH2: Boolean? = null,
-    val autoSwitchedCarrier: Boolean = false
+    val autoSwitchedCarrier: Boolean = false,
+    val fastConnectReady: Boolean = false
 )
 
 @Serializable

@@ -846,6 +846,51 @@ object LearnedComboPolicy {
         return existing + (networkOperatorKey to nextCombo)
     }
 
+    /** J3: Cooldown (10 min) for a (network, handshakeVia) gateway whose handoff failed. */
+    const val HANDOFF_GATEWAY_COOLDOWN_MS = 10L * 60_000L
+    val PSIPHON_VIA_ROTATION_COUNTRIES = listOf("US", "DE", "NL", "GB", "FR", "CA")
+    private val inMemoryHandoffGatewayBlocks = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun handoffGatewayKey(networkOperatorKey: String, handshakeVia: String): String =
+        "${networkOperatorKey.trim().lowercase(Locale.US)}|${handshakeVia.trim().uppercase(Locale.US)}"
+
+    fun markHandoffGatewayFailed(networkOperatorKey: String, handshakeVia: String, nowMs: Long) {
+        if (networkOperatorKey.isBlank()) return
+        inMemoryHandoffGatewayBlocks[handoffGatewayKey(networkOperatorKey, handshakeVia)] =
+            nowMs + HANDOFF_GATEWAY_COOLDOWN_MS
+    }
+
+    fun isHandoffGatewayFailed(networkOperatorKey: String, handshakeVia: String, nowMs: Long): Boolean {
+        if (networkOperatorKey.isBlank()) return false
+        val until = inMemoryHandoffGatewayBlocks[handoffGatewayKey(networkOperatorKey, handshakeVia)] ?: return false
+        return until > nowMs
+    }
+
+    /**
+     * J3: Rotates through [PSIPHON_VIA_ROTATION_COUNTRIES] only when exit country is auto.
+     * If the user pinned a specific country (e.g. "US"), never rotate.
+     */
+    fun nextHandshakeViaCountry(
+        requestedExitCountry: String,
+        currentVia: String,
+        networkOperatorKey: String,
+        nowMs: Long
+    ): String {
+        val normReq = InputValidators.normalizeExitCountry(requestedExitCountry)
+        if (normReq.isNotEmpty() && !normReq.equals("AUTO", ignoreCase = true)) {
+            return normReq
+        }
+        val normCur = InputValidators.normalizeExitCountry(currentVia)
+        val startIdx = PSIPHON_VIA_ROTATION_COUNTRIES.indexOfFirst { it.equals(normCur, ignoreCase = true) }
+        for (offset in 1..PSIPHON_VIA_ROTATION_COUNTRIES.size) {
+            val cand = PSIPHON_VIA_ROTATION_COUNTRIES[(startIdx + offset).mod(PSIPHON_VIA_ROTATION_COUNTRIES.size)]
+            if (!isHandoffGatewayFailed(networkOperatorKey, cand, nowMs)) {
+                return cand
+            }
+        }
+        return PSIPHON_VIA_ROTATION_COUNTRIES.first()
+    }
+
     fun isPlainH3Blocked(combo: LearnedMasqueCombo?, nowMs: Long): Boolean =
         combo != null && (combo.plainH3BlockedUntilMs > nowMs || combo.h3BlockedUntilMs > nowMs)
 

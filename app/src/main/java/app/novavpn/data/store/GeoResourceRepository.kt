@@ -573,9 +573,10 @@ class GeoResourceRepository(private val context: Context) {
                 }
 
             var finalItem = snapshot
+            val contentChanged = !(targetFile.isFile && targetFile.length() == byteCount && snapshot.sha256 == sha256)
             withContext(NonCancellable) {
                 // Preserve identical content without redundant rewrite if sha256 matches and healthy file exists
-                if (targetFile.isFile && targetFile.length() == byteCount && snapshot.sha256 == sha256) {
+                if (!contentChanged) {
                     partFile.delete()
                 } else {
                     atomicReplaceFile(partFile, targetFile)
@@ -601,10 +602,16 @@ class GeoResourceRepository(private val context: Context) {
                     }
                     writeIndexToDisk(updatedList)
                     _resources.value = updatedList
-                    compiledProfileCache.clear()
+                    if (contentChanged) {
+                        compiledProfileCache.clear()
+                    }
                 }
             }
-            LogRepository.i("GeoResources", "Updated '${finalItem.name}' ($byteCount bytes, entries=${inspected.entryCount})")
+            if (contentChanged) {
+                LogRepository.i("GeoResources", "Updated '${finalItem.name}' ($byteCount bytes, entries=${inspected.entryCount}, sha256=${sha256.take(12)})")
+            } else {
+                LogRepository.d("GeoResources", "Unchanged '${finalItem.name}' ($byteCount bytes, sha256=${sha256.take(12)})")
+            }
             Result.success(finalItem)
         } finally {
             releaseInFlight(lockKey)

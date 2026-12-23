@@ -136,6 +136,13 @@ fun wallpaperStops(
     dynamicColor: Boolean = false,
     colorScheme: ColorScheme? = null
 ): List<Color> {
+    if (wallpaper == GlassWallpaper.BLACK) {
+        return if (isDark) {
+            listOf(Color(0xFF000000), Color(0xFF000000))
+        } else {
+            listOf(Color(0xFFECEEF4), Color(0xFFF4F6FA))
+        }
+    }
     if (dynamicColor && colorScheme != null) {
         if (wallpaper == GlassWallpaper.PLAIN) {
             return if (isDark) {
@@ -161,6 +168,14 @@ fun wallpaperStops(
 
     return if (isDark) {
         when (wallpaper) {
+            GlassWallpaper.BLACK -> listOf(Color(0xFF000000), Color(0xFF000000))
+            GlassWallpaper.MIDNIGHT -> listOf(Color(0xFF050B1A), Color(0xFF0A142D), Color(0xFF02060E))
+            GlassWallpaper.EMERALD -> listOf(Color(0xFF031712), Color(0xFF06261E), Color(0xFF010B08))
+            GlassWallpaper.VIOLET_NIGHT -> listOf(Color(0xFF120824), Color(0xFF1C0E36), Color(0xFF070310))
+            GlassWallpaper.CRIMSON -> listOf(Color(0xFF1A060B), Color(0xFF280B14), Color(0xFF0A0205))
+            GlassWallpaper.AURORA -> listOf(Color(0xFF041C24), Color(0xFF131336), Color(0xFF060514))
+            GlassWallpaper.SUNSET -> listOf(Color(0xFF220E08), Color(0xFF260F2A), Color(0xFF0C0514))
+            GlassWallpaper.OCEAN -> listOf(Color(0xFF021626), Color(0xFF04253B), Color(0xFF010A14))
             GlassWallpaper.LAGOON -> listOf(Color(0xFF031327), Color(0xFF051C36), Color(0xFF010812))
             GlassWallpaper.MIST -> listOf(Color(0xFF141820), Color(0xFF0B0D13), Color(0xFF040508))
             GlassWallpaper.DUSK -> listOf(Color(0xFF1A0712), Color(0xFF1A0D2E), Color(0xFF0A0410))
@@ -169,6 +184,14 @@ fun wallpaperStops(
         }
     } else {
         when (wallpaper) {
+            GlassWallpaper.BLACK -> listOf(Color(0xFFECEEF4), Color(0xFFF4F6FA))
+            GlassWallpaper.MIDNIGHT -> listOf(Color(0xFFD7E1F5), Color(0xFFE2E9F7), Color(0xFFECF1FA))
+            GlassWallpaper.EMERALD -> listOf(Color(0xFFD4F2E7), Color(0xFFE1F6EE), Color(0xFFECF9F4))
+            GlassWallpaper.VIOLET_NIGHT -> listOf(Color(0xFFE6DCF8), Color(0xFFEDE6FA), Color(0xFFF3EFFC))
+            GlassWallpaper.CRIMSON -> listOf(Color(0xFFF9DCE2), Color(0xFFFBE6EA), Color(0xFFFDF0F2))
+            GlassWallpaper.AURORA -> listOf(Color(0xFFD2F0F2), Color(0xFFE2E0F9), Color(0xFFEFEAFB))
+            GlassWallpaper.SUNSET -> listOf(Color(0xFFFDE4D3), Color(0xFFF5DDF0), Color(0xFFEFE3F8))
+            GlassWallpaper.OCEAN -> listOf(Color(0xFFCEEAF7), Color(0xFFDDF0FA), Color(0xFFEAF5FC))
             GlassWallpaper.LAGOON -> listOf(Color(0xFFD5E9FF), Color(0xFFE1F0FC), Color(0xFFE8F3FA))
             GlassWallpaper.MIST -> listOf(Color(0xFFDCE3EE), Color(0xFFE5EAF2), Color(0xFFECEFF5))
             GlassWallpaper.DUSK -> listOf(Color(0xFFFBE6D8), Color(0xFFF5E0F0), Color(0xFFEFE4F8))
@@ -183,12 +206,54 @@ fun wallpaperGlowPair(
     isDark: Boolean,
     dynamicColor: Boolean,
     accent: Color,
-    secondaryAccent: Color
+    secondaryAccent: Color,
+    batterySaver: Boolean = false
 ): Pair<Color, Color> = when {
     wallpaper == GlassWallpaper.PLAIN -> Color.Transparent to Color.Transparent
+    wallpaper == GlassWallpaper.BLACK && batterySaver -> Color.Transparent to Color.Transparent
+    wallpaper == GlassWallpaper.BLACK -> {
+        val a = accent.copy(alpha = if (isDark) 0.10f else 0.08f)
+        val b = secondaryAccent.copy(alpha = if (isDark) 0.08f else 0.06f)
+        a to b
+    }
     dynamicColor -> {
         val a = accent.copy(alpha = if (isDark) 0.42f else 0.34f)
         val b = secondaryAccent.copy(alpha = if (isDark) 0.36f else 0.28f)
+        a to b
+    }
+    wallpaper == GlassWallpaper.MIDNIGHT -> {
+        val a = if (isDark) Color(0x612A6BFF) else Color(0x474B7EFF)
+        val b = if (isDark) Color(0x4200D2E0) else Color(0x3800B4D8)
+        a to b
+    }
+    wallpaper == GlassWallpaper.EMERALD -> {
+        val a = if (isDark) Color(0x6100C896) else Color(0x4700B386)
+        val b = if (isDark) Color(0x4230D158) else Color(0x3828A745)
+        a to b
+    }
+    wallpaper == GlassWallpaper.VIOLET_NIGHT -> {
+        val a = if (isDark) Color(0x668E5CFF) else Color(0x4A7C4DFF)
+        val b = if (isDark) Color(0x47DB34F2) else Color(0x33CB30E0)
+        a to b
+    }
+    wallpaper == GlassWallpaper.CRIMSON -> {
+        val a = if (isDark) Color(0x61FF375F) else Color(0x47E63956)
+        val b = if (isDark) Color(0x42FF9F0A) else Color(0x33FF8D28)
+        a to b
+    }
+    wallpaper == GlassWallpaper.AURORA -> {
+        val a = if (isDark) Color(0x6B00DAC3) else Color(0x4A00B8A9)
+        val b = if (isDark) Color(0x5C8E5CFF) else Color(0x407C4DFF)
+        a to b
+    }
+    wallpaper == GlassWallpaper.SUNSET -> {
+        val a = if (isDark) Color(0x6BFF8A3D) else Color(0x52FF7B2E)
+        val b = if (isDark) Color(0x5C9E4BFF) else Color(0x408E3CE6)
+        a to b
+    }
+    wallpaper == GlassWallpaper.OCEAN -> {
+        val a = if (isDark) Color(0x660099FF) else Color(0x4A0088E6)
+        val b = if (isDark) Color(0x5200E0C6) else Color(0x3D00B8A9)
         a to b
     }
     wallpaper == GlassWallpaper.LAGOON -> {
@@ -399,11 +464,15 @@ fun GlassThemeProvider(
             pm?.isPowerSaveMode == true ||
             am?.isLowRamDevice == true
     }
+    val (advancedGlassEnabled, batterySaver) = rememberAdvancedGlassState(
+        mode = glassPrefs.advancedGlassMode,
+        reduceTransparency = glassPrefs.reduceTransparency
+    )
     val effectivePrefs = remember(glassPrefs, lowPowerOrWeak) {
-        if (lowPowerOrWeak && !glassPrefs.reduceTransparency) {
-            glassPrefs.copy(reduceTransparency = true)
-        } else {
-            glassPrefs
+        when {
+            glassPrefs.advancedGlassMode == app.novavpn.domain.model.AdvancedGlassMode.OFF -> glassPrefs
+            lowPowerOrWeak && !glassPrefs.reduceTransparency -> glassPrefs.copy(reduceTransparency = true)
+            else -> glassPrefs
         }
     }
     val look = remember(isDark, effectivePrefs, dynamicColor, colorScheme, latin, wallpaperTheme) {
@@ -417,5 +486,9 @@ fun GlassThemeProvider(
         )
     }
 
-    CompositionLocalProvider(LocalGlassLook provides look, content = content)
+    CompositionLocalProvider(
+        LocalGlassLook provides look,
+        LocalAdvancedGlassEnabled provides (advancedGlassEnabled && !batterySaver),
+        content = content
+    )
 }

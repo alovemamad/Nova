@@ -250,6 +250,7 @@ class VpnController(
     private var proxyAetherUpstreamPort: Int? = null
     @Volatile
     private var lastProxyFirefoxChainRestartElapsedMs: Long = 0L
+    private val proxy502RestartTimestampsMs = ArrayDeque<Long>()
     private val fxcoreProxyRecoveryMutex = Mutex()
     private var fxProxyNetRecoveryJob: Job? = null
     private var fxcoreProxyExpiryJob: Job? = null
@@ -329,16 +330,42 @@ class VpnController(
 
     fun toggleConnect(useFreshScan: Boolean = false) {
         scope.launch {
+            if (_status.value.state == VpnState.PAUSED && _status.value.fastConnectReady) {
+                LogRepository.i("VpnController", "Fast connect resume requested")
+                sendServiceAction(NovaVpnService.ACTION_RESUME)
+                return@launch
+            }
             when (decideToggleAction(_status.value.state)) {
                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
                 ToggleAction.DISCONNECT -> {
-                    markUserStopped()
-                    proxyUserCancelled = true
-                    NovaVpnService.markActiveStopRequested()
-                    proxyProcessManager.markIntentionalStop()
-                    proxyProcessManager.forceAbort()
-                    proxyConnectJob?.cancel()
-                    disconnectInternal(DropReason.USER_DISCONNECTED)
+                    val settings = settingsRepo.getSettings()
+                    val activeProf = runCatching { settingsRepo.getActiveProfile() }.getOrNull()
+                    val isSlowViaRoute = activeProf != null &&
+                        !activeProf.masqueOverH2 &&
+                        activeProf.exitCountryH3.isNotBlank()
+                    val fastMin = when {
+                        settings.fastConnectKeepAliveExplicit -> settings.fastConnectKeepAliveMinutes
+                        isSlowViaRoute -> 5
+                        else -> 0
+                    }
+                    val pm = runCatching { context.getSystemService(android.os.PowerManager::class.java) }.getOrNull()
+                    val useFastPause = fastMin > 0 &&
+                        settings.vpnMode == VpnMode.VPN &&
+                        _status.value.state == VpnState.CONNECTED &&
+                        !_status.value.isFirefoxSession &&
+                        pm?.isPowerSaveMode != true
+                    if (useFastPause) {
+                        LogRepository.i("VpnController", "Fast connect enabled (${fastMin}m): pausing TUN and keeping core alive")
+                        sendServiceAction(NovaVpnService.ACTION_PAUSE)
+                    } else {
+                        markUserStopped()
+                        proxyUserCancelled = true
+                        NovaVpnService.markActiveStopRequested()
+                        proxyProcessManager.markIntentionalStop()
+                        proxyProcessManager.forceAbort()
+                        proxyConnectJob?.cancel()
+                        disconnectInternal(DropReason.USER_DISCONNECTED)
+                    }
                 }
             }
         }
@@ -1634,9 +1661,30 @@ class VpnController(
         }
         sess.on502Burst = {
             if (proxyIsFirefoxSession && !proxyUserCancelled && fxSettings != null) {
-                LogRepository.w("FirefoxNet", "Proxy fxcore received 3x '502 Bad Gateway' within 20s -> restarting only fxcore")
-                scope.launch {
-                    restartFxcoreOnlyProxy(trigger = "502_burst", fxSettings = fxSettings)
+                if (sess.hasConnectionTestPassed) {
+                    LogRepository.d("FirefoxNet", "Proxy ignoring 502_burst because connection test is passing")
+                } else {
+                    val now = SystemClock.elapsedRealtime()
+                    val allowed = synchronized(proxy502RestartTimestampsMs) {
+                        while (proxy502RestartTimestampsMs.isNotEmpty() && now - proxy502RestartTimestampsMs.first() > 10 * 60_000L) {
+                            proxy502RestartTimestampsMs.removeFirst()
+                        }
+                        val last = proxy502RestartTimestampsMs.lastOrNull() ?: 0L
+                        if (proxy502RestartTimestampsMs.size >= 2 || (last > 0L && now - last < 2 * 60_000L)) {
+                            false
+                        } else {
+                            proxy502RestartTimestampsMs.addLast(now)
+                            true
+                        }
+                    }
+                    if (!allowed) {
+                        LogRepository.w("FirefoxNet", "Proxy 502_burst restart suppressed (cooldown 2m or max 2 per 10m)")
+                    } else {
+                        LogRepository.w("FirefoxNet", "Proxy fxcore 502_burst (>=10 in 30s, >=3 dests, connection test failed) -> restarting only fxcore")
+                        scope.launch {
+                            restartFxcoreOnlyProxy(trigger = "502_burst", fxSettings = fxSettings)
+                        }
+                    }
                 }
             }
         }

@@ -108,10 +108,12 @@ import app.novavpn.domain.model.ExtensionCatalog
 import app.novavpn.domain.model.GeoBatchUpdateProgress
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
+import app.novavpn.domain.model.AdvancedGlassMode
 import app.novavpn.domain.model.GlassConnectControl
 import app.novavpn.domain.model.GlassMaterial
 import app.novavpn.domain.model.GlassTint
 import app.novavpn.domain.model.GlassWallpaper
+import app.novavpn.ui.about.WhatsNew
 import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.LogEntry
 import app.novavpn.domain.model.TunEnginePreference
@@ -567,6 +569,43 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_tun_hev_tcp_row")
                         )
                     }
+                }
+                GlassDivider()
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_fast_connect_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = look.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_fast_connect_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textMuted
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val fastOptions = listOf(0, 2, 5, 15)
+                    val selectedFast = if (settings.fastConnectKeepAliveMinutes in fastOptions) settings.fastConnectKeepAliveMinutes else 5
+                    GlassSegmented(
+                        options = fastOptions.map { mins ->
+                            val label = if (mins == 0) {
+                                stringResource(R.string.settings_fast_connect_off)
+                            } else {
+                                fmtDigits(stringResource(R.string.settings_fast_connect_min, mins))
+                            }
+                            mins to label
+                        },
+                        selected = selectedFast,
+                        onSelect = { mins ->
+                            onUpdateSettings {
+                                it.copy(
+                                    fastConnectKeepAliveMinutes = mins,
+                                    fastConnectKeepAliveExplicit = true
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_fast_connect_segmented")
+                    )
                 }
                 GlassDivider()
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
@@ -1130,9 +1169,30 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        GlassWallpaper.entries.forEach { wp ->
+                        val orderedWallpapers = remember {
+                            buildList {
+                                add(GlassWallpaper.BLACK)
+                                GlassWallpaper.entries.forEach { if (it != GlassWallpaper.BLACK) add(it) }
+                            }
+                        }
+                        orderedWallpapers.forEach { wp ->
+                            val wpLabel = when (wp) {
+                                GlassWallpaper.BLACK -> stringResource(R.string.wallpaper_black)
+                                GlassWallpaper.MIDNIGHT -> stringResource(R.string.wallpaper_midnight)
+                                GlassWallpaper.EMERALD -> stringResource(R.string.wallpaper_emerald)
+                                GlassWallpaper.VIOLET_NIGHT -> stringResource(R.string.wallpaper_violet_night)
+                                GlassWallpaper.CRIMSON -> stringResource(R.string.wallpaper_crimson)
+                                GlassWallpaper.AURORA -> stringResource(R.string.wallpaper_aurora)
+                                GlassWallpaper.SUNSET -> stringResource(R.string.wallpaper_sunset)
+                                GlassWallpaper.OCEAN -> stringResource(R.string.wallpaper_ocean)
+                                GlassWallpaper.MIST -> stringResource(R.string.wallpaper_mist)
+                                GlassWallpaper.LAGOON -> stringResource(R.string.wallpaper_lagoon)
+                                GlassWallpaper.DUSK -> stringResource(R.string.wallpaper_dusk)
+                                GlassWallpaper.GRAPHITE -> stringResource(R.string.wallpaper_graphite)
+                                GlassWallpaper.PLAIN -> stringResource(R.string.wallpaper_plain)
+                            }
                             SettingsOptionPill(
-                                label = wp.name.lowercase().replaceFirstChar(Char::uppercase),
+                                label = wpLabel,
                                 selected = settings.glass.wallpaper == wp,
                                 onClick = { onUpdateSettings { it.copy(glass = it.glass.copy(wallpaper = wp)) } }
                             )
@@ -1557,6 +1617,27 @@ fun SettingsScreen(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(reduceTransparency = checked)) } }
                 )
                 GlassDivider()
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_advanced_glass_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = look.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    GlassSegmented(
+                        options = listOf(
+                            AdvancedGlassMode.AUTO to stringResource(R.string.settings_advanced_glass_auto),
+                            AdvancedGlassMode.ON to stringResource(R.string.settings_advanced_glass_on),
+                            AdvancedGlassMode.OFF to stringResource(R.string.settings_advanced_glass_off)
+                        ),
+                        selected = settings.glass.advancedGlassMode,
+                        onSelect = { mode ->
+                            onUpdateSettings { it.copy(glass = it.glass.copy(advancedGlassMode = mode)) }
+                        },
+                        modifier = Modifier.testTag("settings_advanced_glass_segmented")
+                    )
+                }
+                GlassDivider()
                 GlassSwitchRow(
                     title = stringResource(R.string.settings_home_speed),
                     icon = GlassIcons.Speed,
@@ -1922,6 +2003,29 @@ fun SettingsScreen(
                     icon = GlassIcons.Info,
                     modifier = Modifier.tvReadOnlyFocusable(RoundedCornerShape(14.dp))
                 )
+                val whatsNewIds = remember { WhatsNew.notesForVersion(BuildConfig.VERSION_NAME) }
+                if (whatsNewIds.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = fmtDigits(stringResource(R.string.whats_new_title, BuildConfig.VERSION_NAME)),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.accent,
+                            modifier = Modifier.testTag("about_whats_new_title")
+                        )
+                        whatsNewIds.forEach { resId ->
+                            Text(
+                                text = "• ${stringResource(resId)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                        }
+                    }
+                }
                 GlassDivider()
                 GlassRow(
                     title = stringResource(R.string.about_abi),
@@ -1952,17 +2056,78 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.about_notice_text),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = look.textPrimary,
-                        modifier = Modifier
-                            .tvReadOnlyFocusable(RoundedCornerShape(12.dp))
-                            .testTag("about_notice_text")
+                    val heartCd = stringResource(R.string.about_made_with_heart_cd)
+                    val heartAccent = look.accent
+                    var heartPressed by remember { mutableStateOf(false) }
+                    val heartScale by animateFloatAsState(
+                        targetValue = if (heartPressed) 1.24f else 1f,
+                        animationSpec = tween(durationMillis = 160),
+                        finishedListener = { if (heartPressed) heartPressed = false },
+                        label = "about_heart_scale"
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button) {
+                                heartPressed = true
+                                try {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/alovemamad/Nova"))
+                                    if (!DevicePlatform.safeStartActivity(context, intent)) {
+                                        onPostMessage(context.getString(R.string.msg_no_app_available))
+                                    }
+                                } catch (_: Throwable) {
+                                    onPostMessage(context.getString(R.string.msg_no_app_available))
+                                }
+                            }
+                            .semantics { contentDescription = heartCd }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .testTag("about_made_with_heart")
+                    ) {
+                        Text(
+                            text = "${stringResource(R.string.about_made_with_prefix)} ",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = look.textPrimary
+                        )
+                        androidx.compose.foundation.Canvas(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = heartScale
+                                    scaleY = heartScale
+                                }
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            val heartPath = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(w * 0.5f, h * 0.86f)
+                                cubicTo(w * 0.08f, h * 0.58f, w * 0.02f, h * 0.24f, w * 0.27f, h * 0.16f)
+                                cubicTo(w * 0.40f, h * 0.12f, w * 0.48f, h * 0.22f, w * 0.5f, h * 0.30f)
+                                cubicTo(w * 0.52f, h * 0.22f, w * 0.60f, h * 0.12f, w * 0.73f, h * 0.16f)
+                                cubicTo(w * 0.98f, h * 0.24f, w * 0.92f, h * 0.58f, w * 0.5f, h * 0.86f)
+                                close()
+                            }
+                            drawPath(
+                                path = heartPath,
+                                color = heartAccent.copy(alpha = 0.26f),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4.dp.toPx())
+                            )
+                            drawPath(path = heartPath, color = heartAccent)
+                        }
+                        Text(
+                            text = " .",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = look.textPrimary
+                        )
+                    }
                     val telegramUrl = stringResource(R.string.about_telegram_url)
                     GlassCapsuleButton(
                         text = stringResource(R.string.about_telegram_support),

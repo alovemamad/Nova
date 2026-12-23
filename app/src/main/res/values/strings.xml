@@ -1116,16 +1116,6 @@
     <string name="auto_connect_grant_btn">Grant</string>
     <string name="auto_connect_vpn_perm_required">VPN permission is required before enabling this rule.</string>
     <string name="auto_connect_notif_perm_hint">Notification permission helps keep the background watcher reliable.</string>
-    <string name="udiag_verify_card_title">Profile for %1$s</string>
-    <string name="udiag_verify_btn">Verify this network profile</string>
-    <string name="udiag_reverify_btn">Re-verify</string>
-    <string name="udiag_verify_cancel_btn">Cancel</string>
-    <string name="udiag_verify_save_btn">Save as this operator profile</string>
-    <string name="udiag_verify_delete_btn">Delete</string>
-    <string name="udiag_verify_needs_reverify">Needs re-verification</string>
-    <string name="udiag_verify_last_checked">Last verified: %1$s</string>
-    <string name="udiag_verify_empty">No verified profile saved for this network yet. All data stays local on device.</string>
-    <string name="udiag_verify_local_note">Local learning only; nothing is sent to any server.</string>
     <string name="udiag_summary_header">Quick summary</string>
     <string name="udiag_throttle_hint">Possible momentary throttling detected</string>
     <string name="diag_h3_dataplane_via_warning">QUIC responds, but direct H3 data does not pass; it works with handshake via Psiphon.</string>

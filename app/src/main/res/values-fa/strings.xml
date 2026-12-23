@@ -1116,16 +1116,6 @@
     <string name="auto_connect_grant_btn">اعطا</string>
     <string name="auto_connect_vpn_perm_required">برای فعال‌سازی این قانون، مجوز VPN لازم است.</string>
     <string name="auto_connect_notif_perm_hint">مجوز اعلان برای پایداری پایش پس‌زمینه توصیه می‌شود.</string>
-    <string name="udiag_verify_card_title">پروفایل مناسب برای %1$s</string>
-    <string name="udiag_verify_btn">تأیید پروفایل این شبکه</string>
-    <string name="udiag_reverify_btn">تأیید دوباره</string>
-    <string name="udiag_verify_cancel_btn">توقف</string>
-    <string name="udiag_verify_save_btn">ذخیره به‌عنوان پروفایل این اپراتور</string>
-    <string name="udiag_verify_delete_btn">حذف</string>
-    <string name="udiag_verify_needs_reverify">نیاز به تأیید مجدد</string>
-    <string name="udiag_verify_last_checked">آخرین تأیید: %1$s</string>
-    <string name="udiag_verify_empty">هنوز پروفایل تأییدشده‌ای برای این شبکه ذخیره نشده است. داده فقط محلی است.</string>
-    <string name="udiag_verify_local_note">یادگیری سبک و فقط محلی؛ چیزی به سرور فرستاده نمی‌شود.</string>
     <string name="udiag_summary_header">جمع‌بندی ۳ خطی</string>
     <string name="udiag_throttle_hint">احتمال throttle لحظه‌ای</string>
     <string name="diag_h3_dataplane_via_warning">QUIC پاسخ می‌دهد ولی دادهٔ H3 مستقیم عبور نمی‌کند؛ با handshake از طریق Psiphon کار می‌کند</string>

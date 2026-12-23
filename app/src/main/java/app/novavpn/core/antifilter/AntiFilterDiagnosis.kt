@@ -18,7 +18,9 @@ data class RemedyContext(
     ),
     val allAetherCandidatesFailed: Boolean = false,
     val wireGuardDead: Boolean = false,
-    val torBridgesConfigured: Boolean = false
+    val torBridgesConfigured: Boolean = false,
+    val lastHandshakeViaCountry: String = "",
+    val h2Suspicious: Boolean = false
 )
 
 /**
@@ -40,8 +42,25 @@ object AntiFilterDiagnosis {
     ): List<Remedy> {
         val remedies = mutableListOf<Remedy>()
 
-        // Rule 1: H3 blocked -> carrier H2 (+Psiphon if country is set); mark H3 skip 6h
-        if (scan.quicReachable == false || scan.h3StunOpenerOk == false) {
+        // Rule 1 (H6): If QUIC responds, NEVER emit H3_BLOCKED / SWITCH_H2_PSIPHON.
+        // Emit H3_DATAPLANE_BLOCKED with ENABLE_HANDSHAKE_VIA first instead.
+        // Only emit SWITCH_H2_PSIPHON when QUIC actually failed AND H2 is not suspicious on this network.
+        val quicOpen = scan.quicReachable == true || scan.h3StunOpenerOk == true
+        if (quicOpen) {
+            val viaCountry = ctx.lastHandshakeViaCountry.trim().uppercase().ifBlank { "US" }
+            remedies.add(
+                Remedy(
+                    kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
+                    cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
+                    params = mapOf(
+                        "country" to viaCountry,
+                        "sni" to "auto"
+                    ),
+                    evidence = "quic=${scan.quicReachable}, stunOpener=${scan.h3StunOpenerOk}",
+                    confidence = 0.96
+                )
+            )
+        } else if (scan.quicReachable == false && !ctx.h2Suspicious) {
             val params = buildMap {
                 put("carrier", "H2")
                 if (ctx.hasCountry) put("usePsiphon", "true")
@@ -52,7 +71,7 @@ object AntiFilterDiagnosis {
                     kind = RemedyKind.SWITCH_H2_PSIPHON,
                     cause = AntiFilterCause.H3_BLOCKED,
                     params = params,
-                    evidence = "quic=${scan.quicReachable}, stunOpener=${scan.h3StunOpenerOk}",
+                    evidence = "quic=${scan.quicReachable}, stunOpener=${scan.h3StunOpenerOk}, h2Suspicious=${ctx.h2Suspicious}",
                     confidence = 0.92,
                     ttlMs = Remedy.H3_BLOCK_TTL_MS
                 )

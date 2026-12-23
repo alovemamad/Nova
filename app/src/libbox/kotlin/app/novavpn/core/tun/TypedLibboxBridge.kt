@@ -475,7 +475,7 @@ class TypedLibboxBridge : LibboxBridge {
         if (finishedInTime && err == null) {
             val closedLeaked = closeLeakedDupFd()
             if (closedLeaked) {
-                LogRepository.w("LibboxTun", "libbox close returned cleanly but left dupFd open; force-closed")
+                LogRepository.d("LibboxTun", "libbox close returned cleanly but left dupFd open; force-closed")
             }
         } else {
             val errMsg = err?.message.orEmpty()

@@ -1636,7 +1636,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         currentGateway = prof.customEndpoint,
                         currentSni = prof.masqueSni,
                         currentMtu = prof.mtu,
-                        torBridgesConfigured = prof.torUseBridges && prof.torBridges.isNotEmpty()
+                        torBridgesConfigured = prof.torUseBridges && prof.torBridges.isNotEmpty(),
+                        lastHandshakeViaCountry = loadedSettings.value?.learnedMasqueCombos?.get(scope.operatorKey)?.lastHandshakeVia.orEmpty(),
+                        h2Suspicious = LearnedComboPolicy.isH2Suspicious(scope.operatorKey, System.currentTimeMillis())
                     )
                 )
                 val topRemedy = remedies.firstOrNull()
@@ -1797,7 +1799,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             currentGateway = prof.customEndpoint,
                             currentSni = prof.masqueSni,
                             currentMtu = prof.mtu,
-                            torBridgesConfigured = prof.torUseBridges && prof.torBridges.isNotEmpty()
+                            torBridgesConfigured = prof.torUseBridges && prof.torBridges.isNotEmpty(),
+                            lastHandshakeViaCountry = currentSettings.learnedMasqueCombos[opKey]?.lastHandshakeVia.orEmpty(),
+                            h2Suspicious = LearnedComboPolicy.isH2Suspicious(opKey, System.currentTimeMillis())
                         )
                     )
                 } else emptyList()
@@ -2304,14 +2308,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun autoFixUnifiedDiagnostics() {
-        val remedies = latestUnifiedRemedies.ifEmpty {
+        val rawRemedies = latestUnifiedRemedies.ifEmpty {
             _unifiedDiagState.value.findings.mapNotNull { it.remedy }
-        }
-        if (remedies.isEmpty()) {
-            _unifiedDiagState.value = _unifiedDiagState.value.copy(
-                autoFixMessage = "راهکار خودکاری برای اعمال یافت نشد."
-            )
-            return
         }
         unifiedAutoFixJob?.cancel()
         unifiedAutoFixJob = viewModelScope.launch {
@@ -2322,6 +2320,98 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 )
                 return@launch
             }
+
+            // H4(b): Resolve active SOCKS port with fallbacks so TrafficCheck never fails spuriously
+            suspend fun resolveActiveSocksProxy(): Pair<Int?, SessionProxyAuth?> {
+                val st = runtimeStatus.value
+                val fxPort = if (st.isFirefoxSession || RouteChain.isFirefoxRoute(st.activeRoute)) {
+                    Fx.session?.let { app.novavpn.core.firefox.FirefoxCore.parseUpstreamPort(it.listenAddress) }
+                } else null
+                val resolved = resolveSpeedTestTunnelProxy(st, vpnController.currentProxyAuth(), firefoxProxyPort = fxPort)
+                if (resolved.first != null) return resolved
+                val fallbackPort = st.tunnelSocksPort.takeIf { it in 1..65535 }
+                    ?: st.socksPort.takeIf { it in 1..65535 }
+                    ?: fxPort?.takeIf { it in 1..65535 }
+                return fallbackPort to resolved.second
+            }
+
+            val wasConnectedAtStart = runtimeStatus.value.state == VpnState.CONNECTED ||
+                runtimeStatus.value.state == VpnState.DEGRADED
+
+            // H4(c) & H6(d): When already connected, verify current tunnel FIRST before any destructive change.
+            if (wasConnectedAtStart) {
+                val (curPort, curAuth) = resolveActiveSocksProxy()
+                if (curPort != null) {
+                    val curCheck = diagnosticsEngine.verifyRealHttpsConnectivity(curPort, curAuth, timeoutMs = 8_000L)
+                    if (curCheck.isSuccess) {
+                        val ms = curCheck.getOrNull() ?: 0
+                        _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                            autoFixRunning = false,
+                            autoFixMessage = "اتصال فعلی سالم است (${ms}ms)؛ نیازی به تغییر یا قطع تونل نیست.",
+                            canRevert = false,
+                            canSaveForNetwork = false
+                        )
+                        return@launch
+                    }
+                }
+            }
+
+            val settingsNow = loadedSettings.value ?: settingsRepo.getSettings()
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, settingsNow.manualOperatorOverride)
+            }
+            val nowMs = System.currentTimeMillis()
+            val h2Suspicious = LearnedComboPolicy.isH2Suspicious(opKey, nowMs)
+            val learnedViaCountry = LearnedComboPolicy.effectiveHandshakeViaForRetry(
+                profile = baseProf,
+                learnedCombo = settingsNow.learnedMasqueCombos[opKey],
+                defaultCountry = "US"
+            )
+            val quicOpen = networkProfile.value?.quicReachable == true
+
+            // H4(a) & H6(e): Build ordered remedy list:
+            // (1) H3+via US, (2) H3 plain, (3) alt SNI, (4) DNS in-tunnel, (5) H2, (6) H2+psiphon (unless h2Suspicious), (7) WG
+            val orderedRemedies = buildList {
+                val existingVia = rawRemedies.firstOrNull { it.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA }
+                if (existingVia != null) {
+                    add(existingVia)
+                } else if (quicOpen || !h2Suspicious) {
+                    add(
+                        app.novavpn.core.antifilter.Remedy(
+                            kind = app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA,
+                            cause = app.novavpn.core.antifilter.AntiFilterCause.H3_DATAPLANE_BLOCKED,
+                            params = mapOf("country" to learnedViaCountry, "sni" to "auto"),
+                            evidence = "autofix_quic_open=$quicOpen",
+                            confidence = 0.96
+                        )
+                    )
+                }
+                val filtered = rawRemedies.filterNot { r ->
+                    r.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA ||
+                        (r.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON && (quicOpen || h2Suspicious))
+                }
+                fun orderRank(r: app.novavpn.core.antifilter.Remedy): Int = when (r.kind) {
+                    app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA -> 1
+                    app.novavpn.core.antifilter.RemedyKind.SWITCH_GATEWAY -> 2
+                    app.novavpn.core.antifilter.RemedyKind.SWITCH_SNI -> 3
+                    app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS -> 4
+                    app.novavpn.core.antifilter.RemedyKind.SET_MTU -> 5
+                    app.novavpn.core.antifilter.RemedyKind.DISABLE_IPV6 -> 6
+                    app.novavpn.core.antifilter.RemedyKind.PREFER_H2_V6 -> 7
+                    app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON -> 8
+                    app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE -> 9
+                    app.novavpn.core.antifilter.RemedyKind.SKIP_WIREGUARD -> 10
+                }
+                addAll(filtered.sortedBy { orderRank(it) })
+            }
+
+            if (orderedRemedies.isEmpty()) {
+                _unifiedDiagState.value = _unifiedDiagState.value.copy(
+                    autoFixMessage = "راهکار خودکاری برای اعمال یافت نشد."
+                )
+                return@launch
+            }
+
             if (antiFilterSavedBackupProfile == null) {
                 antiFilterSavedBackupProfile = baseProf
             }
@@ -2341,8 +2431,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 ipv6Enabled = baseProf.ipv6Enabled,
                 exitCountryH3 = baseProf.exitCountryH3
             )
-            val wasConnectedAtStart = runtimeStatus.value.state == VpnState.CONNECTED ||
-                runtimeStatus.value.state == VpnState.DEGRADED
             val executor = object : app.novavpn.core.antifilter.RemedyExecutor {
                 override suspend fun applyAndReconnect(candidateState: app.novavpn.core.antifilter.AttemptState): Boolean {
                     val patched = applyAttemptStateToProfile(baseProf, candidateState)
@@ -2361,7 +2449,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         delay(300L)
                     }
                     vpnController.connect(useFreshScan = false)
-                    val deadline = SystemClock.elapsedRealtime() + 25_000L
+                    // H4(d) & H6(c): Per-remedy connect wait timeout
+                    val connectTimeoutMs = when {
+                        !candidateState.masqueOverH2 && candidateState.exitCountryH3.isNotBlank() -> 40_000L
+                        candidateState.masqueOverH2 && candidateState.usePsiphon -> 70_000L
+                        else -> 25_000L
+                    }
+                    val deadline = SystemClock.elapsedRealtime() + connectTimeoutMs
                     while (SystemClock.elapsedRealtime() < deadline) {
                         val st = runtimeStatus.value.state
                         if (st == VpnState.CONNECTED || st == VpnState.DEGRADED) return true
@@ -2372,8 +2466,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 override suspend fun verifyTunnelTraffic(): Result<Int> {
-                    val st = runtimeStatus.value
-                    val (port, auth) = resolveSpeedTestTunnelProxy(st, vpnController.currentProxyAuth())
+                    val (port, auth) = resolveActiveSocksProxy()
                     if (port == null) return Result.failure(IllegalStateException("tunnel socks port unavailable"))
                     return diagnosticsEngine.verifyRealHttpsConnectivity(port, auth, timeoutMs = 8_000L)
                 }
@@ -2387,12 +2480,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
-            val applier = app.novavpn.core.antifilter.RemedyApplier(ServiceLocator.antiFilterStore, executor)
+            val applier = app.novavpn.core.antifilter.RemedyApplier(
+                store = ServiceLocator.antiFilterStore,
+                executor = executor,
+                totalBudgetMs = 150_000L
+            )
             try {
                 val runResult = applier.applyFirstWorking(
                     scope = scope,
                     initialState = initialState,
-                    remedies = remedies,
+                    remedies = orderedRemedies,
                     routeConfigKey = baseProf.routeChain.name
                 )
                 val applied = runResult.appliedRemedy
@@ -2408,9 +2505,15 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         canSaveForNetwork = true
                     )
                 } else {
+                    // H4(e): Report actual per-candidate failure reasons instead of generic message
+                    val details = runResult.attempts.joinToString(" · ") { a ->
+                        val why = a.detail.ifBlank { a.result }
+                        "${a.remedy.name}: $why"
+                    }
+                    val suffix = if (details.isNotBlank()) " ($details)" else ""
                     _unifiedDiagState.value = _unifiedDiagState.value.copy(
                         autoFixRunning = false,
-                        autoFixMessage = "هیچ راه‌حلی ترافیک واقعی را برقرار نکرد؛ تنظیمات قبلی بازگردانده شد.",
+                        autoFixMessage = "هیچ راه‌حلی ترافیک واقعی را برقرار نکرد؛ تنظیمات قبلی بازگردانده شد.$suffix",
                         canRevert = false,
                         canSaveForNetwork = false
                     )

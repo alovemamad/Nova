@@ -750,9 +750,26 @@ object LearnedComboPolicy {
     const val H3_FRESH_HISTORY_MS = 24L * 60L * 60L * 1000L // 24 hours
     const val HANDSHAKE_VIA_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
     const val WG_SESSION_BLOCK_TTL_MS = 30L * 60L * 1000L // 30 minutes
+    const val H2_SUSPICIOUS_TTL_MS = 30L * 60L * 1000L // 30 minutes
     private const val MAX_STORED_KEYS = 24
     private val inMemoryHandshakeViaBlocks = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val inMemoryWgFailures = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+    private val inMemoryH2Suspicious = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun markH2Suspicious(networkOperatorKey: String, nowMs: Long) {
+        if (networkOperatorKey.isBlank()) return
+        inMemoryH2Suspicious[networkOperatorKey] = nowMs + H2_SUSPICIOUS_TTL_MS
+    }
+
+    fun isH2Suspicious(networkOperatorKey: String, nowMs: Long): Boolean {
+        if (networkOperatorKey.isBlank()) return false
+        val until = inMemoryH2Suspicious[networkOperatorKey] ?: return false
+        return until > nowMs
+    }
+
+    fun clearH2Suspicious(networkOperatorKey: String) {
+        if (networkOperatorKey.isNotBlank()) inMemoryH2Suspicious.remove(networkOperatorKey)
+    }
 
     fun markWgFailedInSession(networkOperatorKey: String, nowMs: Long): Int {
         if (networkOperatorKey.isBlank()) return 0
@@ -778,6 +795,7 @@ object LearnedComboPolicy {
     internal fun clearInMemoryBlocks() {
         inMemoryHandshakeViaBlocks.clear()
         inMemoryWgFailures.clear()
+        inMemoryH2Suspicious.clear()
     }
 
     fun effectiveHandshakeViaForRetry(

@@ -96,7 +96,9 @@ object UnifiedDiagnosticsSummaryBuilder {
         findings: List<UnifiedDiagFinding>
     ): UnifiedDiagSummary {
         val rankedFindings = findings.sortedByDescending { severityRank(it.severity) }
-        val topFailFinding = rankedFindings.firstOrNull { it.severity == UnifiedDiagStepStatus.FAIL }
+        val topFailFinding = rankedFindings.firstOrNull {
+            it.severity == UnifiedDiagStepStatus.FAIL && !isInformationalDnsFinding(it)
+        }
         if (topFailFinding != null) {
             return UnifiedDiagSummary(
                 mainProblemFa = topFailFinding.causeFa.ifBlank { topFailFinding.titleFa },
@@ -112,7 +114,9 @@ object UnifiedDiagnosticsSummaryBuilder {
                 severity = UnifiedDiagStepStatus.FAIL
             )
         }
-        val topWarnFinding = rankedFindings.firstOrNull { it.severity == UnifiedDiagStepStatus.WARN }
+        val topWarnFinding = rankedFindings.firstOrNull {
+            it.severity == UnifiedDiagStepStatus.WARN && !isInformationalDnsFinding(it)
+        }
         if (topWarnFinding != null) {
             return UnifiedDiagSummary(
                 mainProblemFa = topWarnFinding.causeFa.ifBlank { topWarnFinding.titleFa },
@@ -136,12 +140,22 @@ object UnifiedDiagnosticsSummaryBuilder {
                 severity = UnifiedDiagStepStatus.CANCELLED
             )
         }
+        val hasDnsInfoNote = findings.any { isInformationalDnsFinding(it) }
         return UnifiedDiagSummary(
             mainProblemFa = "مشکل جدی در شبکه پیدا نشد",
-            suggestedFixFa = "اتصال و دسترسی سرویس‌ها در وضعیت عادی است.",
+            suggestedFixFa = if (hasDnsInfoNote) {
+                "اتصال عادی است (یادداشت: DNS سیستم پاسخ جعلی برمی‌گرداند؛ درون تونل از DNS امن استفاده می‌شود)."
+            } else {
+                "اتصال و دسترسی سرویس‌ها در وضعیت عادی است."
+            },
             severity = UnifiedDiagStepStatus.PASS
         )
     }
+
+    private fun isInformationalDnsFinding(finding: UnifiedDiagFinding): Boolean =
+        finding.id == "dns_poisoned" ||
+            finding.id == "prof_dns_poisoned" ||
+            finding.remedy?.cause == app.novavpn.core.antifilter.AntiFilterCause.DNS_POISONED
 
     private fun severityRank(status: UnifiedDiagStepStatus): Int = when (status) {
         UnifiedDiagStepStatus.FAIL -> 4

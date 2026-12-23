@@ -857,7 +857,8 @@ class TunnelStartOrchestrator(
         result: SmartCandidateResult.Success,
         enabled: Boolean,
         isCancelled: () -> Boolean,
-        stopAttempt: suspend () -> Unit
+        stopAttempt: suspend () -> Unit,
+        networkOperatorKey: String = ""
     ): SmartCandidateResult {
         if (!enabled || isCancelled()) return result
         val check = diagnostics.verifyTunnelTraffic(
@@ -873,9 +874,10 @@ class TunnelStartOrchestrator(
         }
         val reason = check.exceptionOrNull()?.message ?: "TrafficCheck failed: no expected HTTP response"
         if (result.candidate.masqueOverH2) {
+            LearnedComboPolicy.markH2Suspicious(networkOperatorKey, nowMsProvider())
             LogRepository.w(
                 "TrafficCheck",
-                "H2 data-plane suspicious (aether validated but TrafficCheck failed) route=${result.route} reason=$reason"
+                "H2 data-plane suspicious (aether validated but TrafficCheck failed; marked 30m) route=${result.route} op=$networkOperatorKey reason=$reason"
             )
         } else {
             LogRepository.w("TrafficCheck", "attempt rejected route=${result.route} reason=$reason")
@@ -1709,7 +1711,8 @@ class TunnelStartOrchestrator(
                 result = result,
                 enabled = verifyHttpsAfterCoreStart,
                 isCancelled = isCancelled,
-                stopAttempt = { backend.stopAll(killOrphans = true) }
+                stopAttempt = { backend.stopAll(killOrphans = true) },
+                networkOperatorKey = networkOperatorKey
             )
         }
 
@@ -1767,10 +1770,26 @@ class TunnelStartOrchestrator(
             } else {
                 SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS + if (usesExitHelper) AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS else 0L
             }
-            val candidateCapMs = minOf(
+            val isLearnedStep = usableLearnedForSmartAuto != null &&
+                step.masqueOverH2 == usableLearnedForSmartAuto.masqueOverH2 &&
+                step.sni == usableLearnedForSmartAuto.sni
+            val h3NotViableByProfile = !candidate.masqueOverH2 &&
+                (isH3NotViable || cachedProf?.quicReachable == false)
+            val sniProbeCapApplies = cachedProf != null &&
+                !candidate.masqueOverH2 &&
+                !usesExitHelper &&
+                !isLearnedStep &&
+                step.sni.isNotBlank() &&
+                totalPlanned > 1
+            val rawCandidateCapMs = minOf(
                 AetherCommandBuilder.effectiveReadinessTimeoutMs(candidate.route, attemptProfile),
                 capBase
             )
+            val candidateCapMs = when {
+                h3NotViableByProfile && !usesExitHelper -> minOf(rawCandidateCapMs, H3_NOT_VIABLE_CAP_MS)
+                sniProbeCapApplies -> minOf(rawCandidateCapMs, SNI_SCAN_NO_GATEWAY_TIMEOUT_MS)
+                else -> rawCandidateCapMs
+            }
             val tryQuickFirst = !forceFreshAll &&
                 !step.useFreshScan &&
                 step.endpointOverride == null &&
@@ -2486,6 +2505,9 @@ class TunnelStartOrchestrator(
                 } else {
                     s.learnedMasqueCombos
                 }
+                if (candidateProfile.masqueOverH2) {
+                    LearnedComboPolicy.clearH2Suspicious(networkOperatorKey)
+                }
                 if (candidateProfile.aetherProtocol == AetherProtocol.WIREGUARD ||
                     candidateProfile.aetherProtocol == AetherProtocol.WARP_IN_WARP
                 ) {
@@ -3058,6 +3080,8 @@ class TunnelStartOrchestrator(
         const val RETRY_PAUSE_MS = 1_000L
         const val KEEP_TRYING_WAIT_MS = 20_000L
         const val SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS = 90_000L
+        const val H3_NOT_VIABLE_CAP_MS = 10_000L
+        const val SNI_SCAN_NO_GATEWAY_TIMEOUT_MS = 12_000L
         const val PRE_PROFILE_LINK_WAIT_MS = 10_000L
         const val PRE_PROFILE_TIMEOUT_MS = 4_000L
         private val portRng = SecureRandom()

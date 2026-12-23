@@ -1507,10 +1507,27 @@ class NovaVpnService : VpnService() {
                     activeSessionProfile ?: settingsRepo.getActiveProfile()
                 }
 
+                val finalizedRoute = latestProbeReady?.route ?: profile.routeChain
+                val finalizedProto = latestProbeReady?.sessionProfile?.aetherProtocol ?: profile.aetherProtocol
+                val finalizedH2 = latestProbeReady?.activeMasqueOverH2
+                    ?: activeSessionMasqueOverH2
+                    ?: profile.masqueOverH2
+                val effectiveTunMtu = resolveFinalizedTunMtu(
+                    route = finalizedRoute,
+                    protocol = finalizedProto,
+                    masqueOverH2 = finalizedH2
+                )
+                val finalizedProfile = profile.copy(
+                    routeChain = finalizedRoute,
+                    aetherProtocol = finalizedProto,
+                    masqueOverH2 = finalizedH2,
+                    mtu = effectiveTunMtu
+                )
+
                 var pfd = tunInterface
                 var createdHere = false
                 if (pfd == null) {
-                    val builtResult = buildVpnInterface(settings, profile)
+                    val builtResult = buildVpnInterface(settings, finalizedProfile)
                     if (builtResult.isFailure) {
                         val err = builtResult.exceptionOrNull()
                         val reason = if (err is IllegalArgumentException) DropReason.INVALID_CONFIG else DropReason.TUN_START_FAILED
@@ -1530,7 +1547,7 @@ class NovaVpnService : VpnService() {
 
                 val tunStartMs = SystemClock.elapsedRealtime()
                 val geo = latestCompiledGeo
-                val effectiveRoute = latestProbeReady?.route ?: profile.routeChain
+                val effectiveRoute = finalizedRoute
                 val externalHevPath = if (activeSessionIsFirefox && RouteChain.isFirefoxRoute(effectiveRoute)) {
                     activeExternalHevConfigPath
                 } else {
@@ -1559,7 +1576,7 @@ class NovaVpnService : VpnService() {
                         tunInterface = pfd,
                         socksPort = socksPort,
                         auth = auth,
-                        profile = profile,
+                        profile = finalizedProfile,
                         preference = effectivePref,
                         extraDirectCidrs = geo.directCidrs,
                         extraDirectDomains = geo.directDomains,
@@ -1789,12 +1806,17 @@ class NovaVpnService : VpnService() {
                     detectedCarrier = operatorInfo.carrierName,
                     isFa = settings.language.name == "FA"
                 )
+                val headerTunMtu = resolveFinalizedTunMtu(
+                    route = route,
+                    protocol = profile.aetherProtocol,
+                    masqueOverH2 = activeSessionMasqueOverH2 ?: profile.masqueOverH2
+                )
                 LogRepository.i(
                     "SessionHeader",
                     InputValidators.redactSensitiveForLog(
                         "operator=${operatorInfo.operatorId.name} carrier=${operatorInfo.carrierName.ifBlank { "none" }} " +
                             "transport=${operatorInfo.transport} route=${route.name} engine=${tunEngine.shortTag()} " +
-                            "mtu=${profile.mtu} ech=off connect_ms=$elapsedMs resumed=$resumed"
+                            "mtu=$headerTunMtu ech=off connect_ms=$elapsedMs resumed=$resumed"
                     )
                 )
 
@@ -2708,7 +2730,9 @@ class NovaVpnService : VpnService() {
                                             hasCountry = profile.psiphonRegion.isNotBlank() && profile.psiphonRegion != "AUTO",
                                             currentGateway = profile.customEndpoint,
                                             currentSni = profile.masqueSni,
-                                            currentMtu = profile.mtu
+                                            currentMtu = profile.mtu,
+                                            lastHandshakeViaCountry = settings.learnedMasqueCombos[opKey]?.lastHandshakeVia.orEmpty(),
+                                            h2Suspicious = LearnedComboPolicy.isH2Suspicious(opKey, System.currentTimeMillis())
                                         )
                                     )
                                     val summaryTag = remedies.firstOrNull()?.cause?.name ?: "clean"
@@ -3053,16 +3077,20 @@ class NovaVpnService : VpnService() {
         }
         val plan = planResult.getOrThrow()
 
-        val isMasqueQuicH3 = !profile.masqueOverH2 && (
-            profile.aetherProtocol == AetherProtocol.MASQUE ||
-                profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
-                profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
-            )
-        val effectiveTunMtu = if (isMasqueQuicH3) {
-            minOf(profile.mtu.coerceIn(576, 1500), 1280)
-        } else {
-            profile.mtu.coerceIn(576, 1500)
-        }
+        val finalizedRoute = latestProbeReady?.route ?: profile.routeChain
+        val finalizedProto = latestProbeReady?.sessionProfile?.aetherProtocol ?: profile.aetherProtocol
+        val finalizedH2 = latestProbeReady?.activeMasqueOverH2
+            ?: activeSessionMasqueOverH2
+            ?: profile.masqueOverH2
+        val effectiveTunMtu = resolveFinalizedTunMtu(
+            route = finalizedRoute,
+            protocol = finalizedProto,
+            masqueOverH2 = finalizedH2
+        )
+        LogRepository.i(
+            "NovaVpnService",
+            "TUN MTU finalized from carrier: route=${finalizedRoute.name} proto=${finalizedProto.name} h2=$finalizedH2 mtu=$effectiveTunMtu"
+        )
 
         return runCatching {
             val builder = Builder()
@@ -4325,6 +4353,25 @@ class NovaVpnService : VpnService() {
 
         fun markActiveStopRequested() {
             activeInstance?.markIntentionalStopImmediate()
+        }
+
+        internal fun resolveFinalizedTunMtu(
+            route: RouteChain,
+            protocol: AetherProtocol,
+            masqueOverH2: Boolean
+        ): Int {
+            val isNonQuicRoute = route == RouteChain.PSIPHON_ONLY ||
+                route == RouteChain.TOR_ONLY ||
+                route == RouteChain.PSIPHON_REVERSE ||
+                route == RouteChain.TOR_REVERSE ||
+                route == RouteChain.FIREFOX ||
+                route == RouteChain.AETHER_FIREFOX
+            val isMasqueQuicH3 = !isNonQuicRoute && !masqueOverH2 && (
+                protocol == AetherProtocol.MASQUE ||
+                    protocol == AetherProtocol.WARP_IN_MASQUE ||
+                    protocol == AetherProtocol.MASQUE_IN_MASQUE
+                )
+            return if (isMasqueQuicH3) 1280 else 1500
         }
     }
 }

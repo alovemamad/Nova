@@ -96,4 +96,84 @@ class SmartAutoOrderTest {
         assertTrue(candidates.any { it.handshakeVia == "US" && !it.masqueOverH2 })
         assertTrue(candidates.any { it.handshakeVia.isBlank() && !it.masqueOverH2 && it.id == "aether_h3" })
     }
+
+    @Test
+    fun h6_quicOpenNeverEmitsH3BlockedAndH2SuspiciousSuppressesSwitchH2() {
+        val scope = app.novavpn.core.antifilter.AntiFilterScopeKey.from("mci", 1, "cellular")
+        val quicOpenScan = app.novavpn.core.antifilter.AntiFilterScanResult(
+            scope = scope,
+            scannedAtMs = 1_000L,
+            durationMs = 200L,
+            viaTunnel = false,
+            quicReachable = true,
+            h3StunOpenerOk = false
+        )
+        val openRemedies = app.novavpn.core.antifilter.AntiFilterDiagnosis.diagnoseRemedies(
+            scan = quicOpenScan,
+            ctx = app.novavpn.core.antifilter.RemedyContext(lastHandshakeViaCountry = "NL")
+        )
+        assertFalse(openRemedies.any { it.cause == app.novavpn.core.antifilter.AntiFilterCause.H3_BLOCKED })
+        assertFalse(openRemedies.any { it.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON })
+        val first = openRemedies.first()
+        assertEquals(app.novavpn.core.antifilter.AntiFilterCause.H3_DATAPLANE_BLOCKED, first.cause)
+        assertEquals(app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA, first.kind)
+        assertEquals("NL", first.params["country"])
+
+        val quicClosedScan = quicOpenScan.copy(quicReachable = false, h3StunOpenerOk = false)
+        val now = 200_000L
+        val netKey = "mobile|mci_h2_susp"
+        LearnedComboPolicy.clearH2Suspicious(netKey)
+        LearnedComboPolicy.markH2Suspicious(netKey, now)
+        assertTrue(LearnedComboPolicy.isH2Suspicious(netKey, now + 10_000L))
+        assertFalse(LearnedComboPolicy.isH2Suspicious(netKey, now + LearnedComboPolicy.H2_SUSPICIOUS_TTL_MS + 1L))
+
+        val suppressed = app.novavpn.core.antifilter.AntiFilterDiagnosis.diagnoseRemedies(
+            scan = quicClosedScan,
+            ctx = app.novavpn.core.antifilter.RemedyContext(
+                h2Suspicious = LearnedComboPolicy.isH2Suspicious(netKey, now + 10_000L)
+            )
+        )
+        assertFalse(suppressed.any { it.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON })
+        LearnedComboPolicy.clearH2Suspicious(netKey)
+    }
+
+    @Test
+    fun a8_resolveFinalizedTunMtuUsesFinalizedCarrier() {
+        assertEquals(1280, app.novavpn.service.NovaVpnService.resolveFinalizedTunMtu(RouteChain.AETHER, AetherProtocol.MASQUE, false))
+        assertEquals(1500, app.novavpn.service.NovaVpnService.resolveFinalizedTunMtu(RouteChain.AETHER, AetherProtocol.MASQUE, true))
+        assertEquals(1500, app.novavpn.service.NovaVpnService.resolveFinalizedTunMtu(RouteChain.PSIPHON_ONLY, AetherProtocol.MASQUE, false))
+        assertEquals(1500, app.novavpn.service.NovaVpnService.resolveFinalizedTunMtu(RouteChain.AETHER_PSIPHON, AetherProtocol.MASQUE, true))
+    }
+
+    @Test
+    fun h5_dnsPoisonedNeverOverridesMainProblemSummary() {
+        val dnsOnly = listOf(
+            app.novavpn.core.net.diag.UnifiedDiagFinding(
+                id = "prof_dns_poisoned",
+                stepId = app.novavpn.core.net.diag.UnifiedDiagStepId.NETWORK_PROFILE,
+                titleFa = "DNS جعلی",
+                causeFa = "DNS سیستم پاسخ جعلی برمی‌گرداند",
+                evidence = "10.10.34.35",
+                measuredValue = "poisoned=true",
+                severity = app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN,
+                suggestedFixFa = "DNS درون تونل"
+            )
+        )
+        val summaryOnlyDns = app.novavpn.core.net.diag.UnifiedDiagnosticsSummaryBuilder.build(emptyList(), dnsOnly)
+        assertEquals(app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS, summaryOnlyDns.severity)
+        assertTrue(summaryOnlyDns.suggestedFixFa.contains("یادداشت"))
+
+        val withRealWarn = dnsOnly + app.novavpn.core.net.diag.UnifiedDiagFinding(
+            id = "h3_dataplane_blocked",
+            stepId = app.novavpn.core.net.diag.UnifiedDiagStepId.NETWORK_PROFILE,
+            titleFa = "H3 با handshake از طریق Psiphon",
+            causeFa = "داده مستقیم H3 عبور نمی‌کند",
+            evidence = "quic=true",
+            measuredValue = "via=US",
+            severity = app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN,
+            suggestedFixFa = "اعمال"
+        )
+        val summaryWithReal = app.novavpn.core.net.diag.UnifiedDiagnosticsSummaryBuilder.build(emptyList(), withRealWarn)
+        assertEquals("داده مستقیم H3 عبور نمی‌کند", summaryWithReal.mainProblemFa)
+    }
 }

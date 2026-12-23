@@ -61,6 +61,7 @@ object DnsProviderAnalyzer {
         DnsProviderSpec("cf_1111", "Cloudflare 1.1.1.1", DnsProviderKind.PLAIN_TCP, "1.1.1.1", 53),
         DnsProviderSpec("google_8888", "Google 8.8.8.8", DnsProviderKind.PLAIN_TCP, "8.8.8.8", 53),
         DnsProviderSpec("quad9_9999", "Quad9 9.9.9.9", DnsProviderKind.PLAIN_TCP, "9.9.9.9", 53),
+        DnsProviderSpec("opendns_208", "OpenDNS 208.67.222.222", DnsProviderKind.PLAIN_TCP, "208.67.222.222", 53),
         DnsProviderSpec("quad9_doh", "Quad9 DoH", DnsProviderKind.DOH, "dns.quad9.net", 443),
         DnsProviderSpec("cf_dot", "Cloudflare DoT", DnsProviderKind.DOT, "1.1.1.1", 853)
     )

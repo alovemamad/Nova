@@ -87,7 +87,21 @@ data class AntiFilterScanConfig(
     val sniProbeTimeoutMs: Int = 4_000,
     val reachabilityTimeoutMs: Int = 2_500,
     val mtuSteps: List<Int> = listOf(1500, 1400, 1280)
-)
+) {
+    companion object {
+        const val DEFAULT_MIN_UPLOAD_KBPS_MOBILE = 20.0
+        const val DEFAULT_MIN_UPLOAD_KBPS_WIFI = 50.0
+
+        fun defaultMinUploadKbpsForTransport(transport: String): Double {
+            val t = transport.trim().lowercase()
+            return if (t.contains("cell") || t.contains("mobile") || t.contains("lte") || t.contains("4g") || t.contains("5g") || t.contains("3g")) {
+                DEFAULT_MIN_UPLOAD_KBPS_MOBILE
+            } else {
+                DEFAULT_MIN_UPLOAD_KBPS_WIFI
+            }
+        }
+    }
+}
 
 /**
  * Bounded, cancellable X1.1 anti-filtering scanner.
@@ -182,12 +196,20 @@ class AntiFilterScanner(
             val sniRemaining = (deadlineMs - nowMs()).coerceAtMost(10_000L)
             if (bestGw != null && sniCandidates.isNotEmpty() && sniRemaining > 300L) {
                 sniEntries = scanSnis(bestGw, sniCandidates, sniRemaining)
+                val okCount = sniEntries.count { it.ok }
+                val throttledCount = sniEntries.count { it.isThrottled }
+                if (okCount == 0 && existingProfile?.quicReachable == true) {
+                    val h3Candidates = sniCandidates.take(5).joinToString(",")
+                    notes.add("h2_sni_empty_quic_open(throttled=$throttledCount):$h3Candidates")
+                } else if (okCount == 0 && throttledCount > 0) {
+                    notes.add("h2_sni_throttled=$throttledCount")
+                }
                 trySend(
                     AntiFilterProgress(
                         stage = AntiFilterStage.SNI_SCAN,
                         completed = sniEntries.size,
                         total = sniCandidates.size,
-                        detail = "sni_ok=${sniEntries.count { it.ok }}",
+                        detail = "sni_ok=$okCount,throttled=$throttledCount",
                         partialResult = snapshotResult()
                     )
                 )

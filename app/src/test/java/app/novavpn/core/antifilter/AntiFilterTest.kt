@@ -214,4 +214,48 @@ class AntiFilterTest {
         assertEquals(1400, result.probedMtu)
         assertTrue(result.blockedServices.any { it.serviceId == "telegram" })
     }
+
+    @Test
+    fun `i0 throttled classification mobile upload threshold and i2 opendns`() = runBlocking {
+        assertEquals(20.0, AntiFilterScanConfig.defaultMinUploadKbpsForTransport("cellular"), 0.01)
+        assertEquals(50.0, AntiFilterScanConfig.defaultMinUploadKbpsForTransport("wifi"), 0.01)
+        assertTrue(
+            app.novavpn.core.net.diag.DnsProviderAnalyzer.DEFAULT_PROVIDERS.any { it.server == "208.67.222.222" }
+        )
+
+        val throttledBackend = object : AntiFilterProbeBackend {
+            override suspend fun probeGateway(host: String, port: Int, sni: String, timeoutMs: Int): GatewayProbeEntry? =
+                if (host == "162.159.198.1" && port == 443) GatewayProbeEntry(host, port, 35L, probeSni = sni) else null
+
+            override suspend fun probeSni(gatewayHost: String, gatewayPort: Int, sni: String, uploadBytes: Int, minUploadKbps: Double, timeoutMs: Int): SniScanEntry =
+                SniScanEntry(sni, "$gatewayHost:$gatewayPort", ok = false, connected = true, isCloudflare = true, uploadKbps = 8.0, rejectReason = SniRejectReason.THROTTLED)
+
+            override suspend fun probeReachability(target: MasquePresets.ReachabilityTarget, socksHost: String?, socksPort: Int?, timeoutMs: Int): ReachabilityEntry =
+                ReachabilityEntry(target.id, target.host, reachable = false, viaTunnel = false)
+
+            override suspend fun probeInTunnelDns(socksHost: String, socksPort: Int, timeoutMs: Int): Boolean = false
+            override suspend fun probeMtuStep(targetHost: String, mtu: Int, timeoutMs: Int): Boolean = true
+        }
+        val netProf = app.novavpn.core.net.NetworkProfile(
+            operatorKey = "mci",
+            atMs = 1L,
+            udpOpen = true,
+            udpScore = 4,
+            quicReachable = true,
+            h2Port = 443,
+            h2LatencyMs = 80L,
+            dnsPoisoned = true,
+            tcp443 = true,
+            notes = emptyList()
+        )
+        val result = AntiFilterScanner(
+            backend = throttledBackend,
+            config = AntiFilterScanConfig(minUploadKbps = AntiFilterScanConfig.defaultMinUploadKbpsForTransport("cellular"))
+        ).scan(scope = defaultScope, userSnis = listOf("grok.com", "chatgpt.com"), existingProfile = netProf)
+
+        assertTrue(result.bestSni == null)
+        assertTrue(result.throttledSnis.isNotEmpty())
+        assertTrue(result.throttledSnis.all { it.isThrottled })
+        assertTrue(result.notes.any { it.startsWith("h2_sni_empty_quic_open(") })
+    }
 }

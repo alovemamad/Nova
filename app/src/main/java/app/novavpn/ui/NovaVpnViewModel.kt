@@ -1822,7 +1822,27 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     else -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS
                 }
                 val bestGw = scan?.bestGateway?.let { "${it.endpoint} (${it.rttMs}ms)" } ?: "یافت نشد"
-                val bestSniStr = scan?.bestSni?.let { "${it.sni} (${it.uploadKbps.toInt()}KB/s)" } ?: "یافت نشد"
+                val learnedComboNow = currentSettings.learnedMasqueCombos[opKey]
+                val learnedH3Sni = learnedComboNow?.takeIf { !it.masqueOverH2 && it.sni.isNotBlank() }?.sni
+                val learnedViaTag = learnedComboNow?.lastHandshakeVia?.takeIf { it.isNotBlank() }?.let { "H3+via:$it" } ?: "H3"
+                val quicIsOpen = scan?.quicReachable == true || networkProfile.value?.quicReachable == true
+                val throttledCount = scan?.throttledSnis?.size ?: 0
+                val bestSniObj = scan?.bestSni
+                val bestSniStr = when {
+                    bestSniObj != null -> "${bestSniObj.sni} (${bestSniObj.uploadKbps.toInt()}KB/s)"
+                    scan?.gateways?.isNotEmpty() == true && quicIsOpen && learnedH3Sni != null ->
+                        "$learnedH3Sni [$learnedViaTag]"
+                    scan?.gateways?.isNotEmpty() == true && quicIsOpen ->
+                        "دروازه سالم ولی H2 این شبکه کند/محدود است (SNI برای H2 معتبر نیست)"
+                    throttledCount > 0 ->
+                        "$throttledCount SNI وصل شد ولی H2 محدود (throttled) است"
+                    else -> "هیچ SNI جواب نداد"
+                }
+                val reportBestSni = when {
+                    bestSniObj != null -> bestSniObj.sni
+                    quicIsOpen && learnedH3Sni != null -> "$learnedH3Sni[$learnedViaTag]"
+                    else -> "none"
+                }
                 val detail = if (isPartial) {
                     "اسکن ناقص (داده جزئی) · دروازه: $bestGw · SNI: $bestSniStr"
                 } else {
@@ -1832,7 +1852,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     status = stepStatus,
                     detail = detail,
                     findings = findings,
-                    reportSection = "partial=$isPartial best_gw=${scan?.bestGateway?.endpoint ?: "none"} best_sni=${scan?.bestSni?.sni ?: "none"} remedies=${remedies.size}"
+                    reportSection = "partial=$isPartial best_gw=${scan?.bestGateway?.endpoint ?: "none"} best_sni=$reportBestSni h2_throttled=$throttledCount remedies=${remedies.size}"
                 )
             }
 
@@ -2070,7 +2090,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         addAll(currentSettings.sniFallbackList)
                     }.distinct()
                     val diagScanner = app.novavpn.core.antifilter.AntiFilterScanner(
-                        config = app.novavpn.core.antifilter.AntiFilterScanConfig(totalTimeoutMs = diagScanTimeoutMs)
+                        config = app.novavpn.core.antifilter.AntiFilterScanConfig(
+                            totalTimeoutMs = diagScanTimeoutMs,
+                            minUploadKbps = app.novavpn.core.antifilter.AntiFilterScanConfig.defaultMinUploadKbpsForTransport(transportNow)
+                        )
                     )
                     var finalScan: app.novavpn.core.antifilter.AntiFilterScanResult? = null
                     diagScanner.scanStream(

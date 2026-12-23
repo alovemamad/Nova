@@ -114,7 +114,11 @@ data class SniScanEntry(
     val uploadedBytes: Int = 0,
     val rejectReason: SniRejectReason? = null,
     val error: String? = null
-)
+) {
+    /** True when TLS reached Cloudflare/origin but H2 upload fell below threshold. */
+    val isThrottled: Boolean
+        get() = connected && !ok && rejectReason == SniRejectReason.THROTTLED
+}
 
 @Serializable
 data class DnsScanSummary(
@@ -162,6 +166,9 @@ data class AntiFilterScanResult(
 
     val bestSni: SniScanEntry?
         get() = sniResults.filter { it.ok }.maxByOrNull { it.uploadKbps }
+
+    val throttledSnis: List<SniScanEntry>
+        get() = sniResults.filter { it.isThrottled }
 
     val blockedServices: List<ReachabilityEntry>
         get() = reachability.filter { !it.reachable }

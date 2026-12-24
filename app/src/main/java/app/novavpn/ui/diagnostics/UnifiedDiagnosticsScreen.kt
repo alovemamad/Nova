@@ -79,7 +79,16 @@ fun UnifiedDiagnosticsScreen(
     onSaveVerifiedProfile: () -> Unit = {},
     onDeleteVerifiedProfile: () -> Unit = {},
     onCopyReportToast: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    dnsScanState: DnsScanUiState = DnsScanUiState(),
+    onRunDnsScan: () -> Unit = {},
+    onCancelDnsScan: () -> Unit = {},
+    onApplyBestDns: (String) -> Unit = {},
+    mtuFinderState: MtuFinderUiState = MtuFinderUiState(),
+    onStartMtuFinder: () -> Unit = {},
+    onCancelMtuFinder: () -> Unit = {},
+    onApplyMtu: (Int) -> Unit = {},
+    onResetMtu: () -> Unit = {}
 ) {
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
@@ -526,6 +535,31 @@ fun UnifiedDiagnosticsScreen(
                         }
                     }
                 }
+            }
+
+            item(key = "udiag_dns_scanner") {
+                DnsScannerCard(
+                    state = dnsScanState,
+                    onRunScan = onRunDnsScan,
+                    onCancelScan = onCancelDnsScan,
+                    onApplyBestDns = onApplyBestDns,
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                )
+            }
+
+            item(key = "udiag_mtu_finder") {
+                MtuFinderCard(
+                    state = mtuFinderState,
+                    onStartFinder = onStartMtuFinder,
+                    onCancelFinder = onCancelMtuFinder,
+                    onApplyMtu = onApplyMtu,
+                    onResetMtu = onResetMtu,
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                )
             }
         }
     }

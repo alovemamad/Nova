@@ -1,0 +1,37 @@
+=== NOVA GLASS SPEC (AI Studio) — بازسازی دقیق افکت‌های دموی Liquid-Glass-Android در Nova ===
+پیوست‌ها که کاربر همراه این فایل می‌دهد: AISTUDIO-LIQUIDGLASS-BUNDLE.txt (shader AGSL + راهنمای V2 + LightSource) و دو تصویر demo-sheet-1.png / demo-sheet-2.png (فریم‌های ویدیوی دمو). تصاویر را ببین و مرجع ظاهر بدان.
+قوانین ثابت همان NOVA-ROUND5-PROMPT.txt (فارسی UI، بدون دست‌زدن به Gradle/CI/updater، grep قبل از declaration، رشتهٔ جدید در values و values-fa، ONE فایل در هر چت با پروتکل continue، COMPLETION GATE).
+هدر برای کد پورت‌شده: // Adapted from QWEA0/Liquid-Glass-Android (MIT), <path>
+
+۰) هدف: ظاهر و حس دمو (لنز شیشه‌ای با شکست نور در لبه، رنگ‌پراکنی کم، highlight لبه که با شیب گوشی حرکت می‌کند، لبه‌های liquid که به هم می‌چسبند) داخل Compose و روی همهٔ صفحه‌های Nova؛ بدون View، بدون AAR/.so/JitPack.
+
+۱) معماری (ui/glass، فایل‌های جدید؛ قبل از ساخت grep):
+ - LiquidBackdropHost(content): پس‌زمینه/محتوای زیر شیشه را در یک GraphicsLayer (rememberGraphicsLayer؛ نسخهٔ Compose را از libs/Gradle بخوان؛ اگر <1.7 نبود، از drawWithCache+Picture یا fallback استفاده کن) ضبط می‌کند و در CompositionLocal (LocalLiquidBackdrop) می‌گذارد. فقط یک ضبط برای هر صفحه؛ ضبط مجدد فقط وقتی محتوای زیر در حال scroll/animation است ("dynamic")؛ در حالت ایستا یک‌بار.
+ - Modifier.liquidGlass(shape, params): داخل یک graphicsLayer که renderEffect = chain(blur → RuntimeShader AGSL لنز) (API 33+، Build.VERSION_CODES.TIRAMISU). لایهٔ ضبط‌شده با offset موقعیت عنصر رسم می‌شود (ضبط با margin اضافه برابر refractPx تا نمونه‌برداری لبه‌ها خالی/شفاف سیاه نشود؛ sampleLo/Hi را مثل مرجع clamp کن).
+ - shader: AGSL داخل GlassLensRenderer.kt (LENS_AGSL) را دقیقاً پورت کن: SDF مستطیل گرد با شعاع هر گوشه، پروفایل ضخامت (bevel)، نرمال از گرادیان SDF، شکست با falloff معکوس‌توانی (inverse-power)، refractDir = -1 (نمونه‌برداری به داخل مثل iOS)، dispersion سه‌کانالی، rim/specular با lightDir، adaptive tint، dim/saturation، smooth-min برای ادغام دو شکل (sminPoly)، و press/touch bump. uniformها همان نام‌ها.
+ - lightDir از GlassTilt موجود (جاذبه) بیاید؛ سنسور جدید نساز؛ هنگام مرئی‌نبودن صفحه/پس‌زمینه سنسور قطع شود.
+ - tint تطبیقی: روشنایی پس‌زمینه از WallpaperLegibility/نمونه‌گیری 8×8 ضبط‌شده؛ رنگ متن/آیکون روی شیشه را از آن بگیر.
+ - API < 33 یا گیت عملکرد (بند ۵): کیت فعلی (GlassKit/GlassBackdrop: blur ساده + گرادیان rim + سایه) بدون لنز.
+
+۲) پارامترهای پایه (از HUD دمو: size=125dp blur=20 bevel=0.02 refr=0.45 disp=0.14 spec=2.49 shadow=1.47 sat=130 tint=#FFFFFF@58) — واحد "em" یعنی ضریب کوتاه‌ترین ضلع کنترل؛ سه پریست:
+   CLEAR: blur 12–16dp، refraction 0.45، dispersion 0.10، specular 1.8، tint سفید@18%، sat 120
+   REGULAR: blur 20dp، refraction 0.45، dispersion 0.14، specular 2.49، shadow 1.47، sat 130، tint سفید@58% (ظاهر دمو)
+   THICK: blur 28dp، refraction 0.60، dispersion 0.18، tint@70%
+ این‌ها در GlassMaterial موجود (CLEAR…) مپ شوند؛ مقدارها قابل تنظیم در یک data class GlassLensParams.
+
+۳) کامپوننت‌ها و مرجع تصویری (هر کدام را مطابق فریم‌های sheet بساز یا به‌روز کن):
+ a) Tab bar شناور (تصویر: Home/Explore/Library و نوار پایین Merge/Backdrop/List/Overlays/Widgets): کپسول شیشه‌ای؛ آیتم انتخاب‌شده یک کپسول لنز مجزاست با کشیده‌شدن هنگام لمس (press: refraction×(1+0.6·press) و کمی scale) و دنبال‌کردن انگشت با LiquidDampedDrag/LiquidDragGestures موجود؛ هنگام drag لبه‌های کپسول با نوار اصلی liquid-merge شود (smin، blendK).
+ b) دکمه‌ها (Glass Button، Clear Material)، Chip (انتخاب‌شده با تیک و رنگ تینت، حذف‌شونده با ✕)، FAB گرد رنگی، دکمهٔ + : همه Modifier.liquidGlass با پریست؛ press = برجستگی لنز زیر انگشت (touchPos/touchAmp).
+ c) لیست «مرکز کنترل» (Wi‑Fi/Bluetooth/…): ردیف‌های گروهی با لبه‌های مسطح مشترک و گوشهٔ گرد فقط بیرون گروه (radii1 هر گوشه جدا)، ردیف قابل‌گسترش با فلش، Toggle و Slider که thumb‌شان لنز شیشه‌ای است؛ در Nova: تنظیمات (Settings)، لیست پروفایل‌ها، کارت‌های Stats/Diagnostics.
+ d) دیالوگ/Bottom sheet/Toast شیشه‌ای: پنل با لنز روی محتوای زیرین (بدون scrim سنگین). نکته: Dialog/ModalBottomSheet پنجرهٔ جدا دارند و backdrop را نمی‌بینند؛ پس overlay را داخل همان درخت Compose (Box بالای LiquidBackdropHost) رسم کن، یا backdrop را به پنجره منتقل کن. دکمه‌های OK/Cancel متن‌دار.
+ e) Scroll-edge blur: بالای لیست‌های بلند زیر status bar و پایین زیر tab bar، blur تدریجی (progressive، تا 16dp) — فقط روی لیست‌های بلند (Profiles/Settings/Diagnostics).
+ f) حباب/کپسول کشیدنی «edges merge like liquid» فقط به‌عنوان انیمیشن انتخاب در tab bar/segmented (a) استفاده شود؛ صفحهٔ دمو جدا نمی‌خواهیم.
+ g) هیچ HUD/اشکال‌زدایی شیشه‌ای اضافه نشود (حذف شد).
+
+۴) نگاشت به صفحه‌های Nova: Home (orb/کنترل اتصال، چیپ‌های وضعیت)، Profiles (کارت‌ها = لیست گروهی c)، Stats، Settings (ردیف‌های c)، Firefox، Diagnostics (کارت‌ها/دکمه‌ها)، tab bar اصلی (a)، دیالوگ‌ها (d). مورد TV: بخش ۵.
+
+۵) گیت عملکرد/باتری (الزامی): لنز/dispersion خاموش (fallback ساده) در بیلد TV، Battery Saver، Reduce animations، RAM کم، بک‌گراند/صفحه خاموش؛ حداکثر 6 لایهٔ لنز همزمان روی صفحه (بقیه fallback)؛ ضبط backdrop با ضریب 0.5 وقتی ایستا؛ shader فقط یک‌بار compile و cache؛ هیچ انیمیشن پیوسته در idle؛ سوییچ تنظیمات «افکت‌های شیشه‌ای پیشرفته: خودکار/روشن/خاموش».
+
+۶) اگر Kyant backdrop (io.github.kyant0:backdrop) در Gradle هست، می‌توانی به‌جای ۱) از rememberLayerBackdrop/drawBackdrop/lens استفاده کنی ولی همان پارامترهای بند ۲ و رفتار بند ۳؛ هر دو مسیر هم‌زمان ممنوع.
+
+۷) تأیید نهایی (یک‌بار): grep declaration تکراری؛ همهٔ صفحه‌های بند ۴ از liquidGlass یا fallback استفاده کنند؛ گیت‌های بند ۵ پیاده؛ COMPLETION GATE: برای هر یک از a..g و ۱..۶ فایل+تابع و DONE/NOT DONE.

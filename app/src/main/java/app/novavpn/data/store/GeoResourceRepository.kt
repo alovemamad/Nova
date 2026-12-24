@@ -727,6 +727,15 @@ class GeoResourceRepository(private val context: Context) {
             compiledTagCache = compiledTagCache,
             connectInProgress = connectInProgress,
             missingTagLogGate = missingTagLogGate,
+            hasGeoFilesOnDisk = {
+                runCatching {
+                    storageDir.listFiles()?.any { f ->
+                        f.isFile && f.length() > 0L &&
+                            (f.name.endsWith(".dat", ignoreCase = true) ||
+                                f.name.endsWith(".txt", ignoreCase = true))
+                    } == true
+                }.getOrDefault(false)
+            },
             logSink = { isWarn, tag, message ->
                 if (isWarn) LogRepository.w(tag, message) else LogRepository.i(tag, message)
             }
@@ -1335,6 +1344,7 @@ class GeoResourceRepository(private val context: Context) {
             compiledTagCache: ConcurrentHashMap<String, GeoDatParser.ExtractedGeoRules>? = null,
             connectInProgress: Boolean = false,
             missingTagLogGate: MissingGeoTagLogGate? = null,
+            hasGeoFilesOnDisk: () -> Boolean = { false },
             logSink: (isWarn: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> }
         ): GeoDatParser.CompiledProfileGeoRules {
             val compileStartNs = System.nanoTime()
@@ -1653,9 +1663,14 @@ class GeoResourceRepository(private val context: Context) {
                         val isOptionalAds = token.equals("geosite:category-ads-all", ignoreCase = true)
                         val noGeoFiles = readyItems.isEmpty()
                         if (noGeoFiles) {
+                            val hasFilesOnDisk = hasGeoFilesOnDisk()
                             val shouldLogInfo = missingTagLogGate?.shouldLog("empty-geo-$token", filesSignature, connectInProgress) ?: true
                             if (shouldLogInfo) {
-                                logSink(false, "GeoResources", "$token not found, available: none (geo empty — optional)")
+                                if (hasFilesOnDisk) {
+                                    logSink(true, "GeoResources", "$token pending reload — geo files exist on disk")
+                                } else {
+                                    logSink(false, "GeoResources", "$token not found, available: none (geo empty — optional)")
+                                }
                             }
                         } else if (isOptionalAds) {
                             val shouldLogMissing = missingTagLogGate?.shouldLog(token, filesSignature, connectInProgress)

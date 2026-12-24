@@ -5,21 +5,12 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CornerBasedShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,12 +19,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -45,11 +32,8 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.shadow.Shadow
-import kotlinx.coroutines.delay
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lens tuning parameters aligned with NOVA-GLASS-SPEC §2 (demo HUD baseline:
@@ -131,19 +115,12 @@ object GlassPerfGate {
     private val lensAllowedFlag = AtomicBoolean(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
     private val batterySaverFlag = AtomicBoolean(false)
     private val activeLensCount = AtomicInteger(0)
-    private val lastLensBuildMicros = AtomicLong(0L)
 
     fun isLensAllowed(): Boolean = lensAllowedFlag.get()
 
     fun isBatterySaverActive(): Boolean = batterySaverFlag.get()
 
-    fun activeLensLayerCount(): Int = activeLensCount.get()
-
-    fun lastLensBuildMicros(): Long = lastLensBuildMicros.get()
-
-    internal fun recordLensBuildMicros(micros: Long) {
-        lastLensBuildMicros.set(micros.coerceAtLeast(0L))
-    }
+    fun activeLensCountSnapshot(): Int = activeLensCount.get()
 
     fun update(allowed: Boolean, batterySaver: Boolean) {
         lensAllowedFlag.set(allowed)
@@ -319,7 +296,6 @@ fun Modifier.novaGlass(
     )
 
     if (backdrop != null && !look.reduced && isGlassRenderEffectSupported()) {
-        val trackDebug = look.prefs.glassDebugHud
         val tiltState = LocalGlassTiltState.current
         val tiltOffset = LocalGlassTiltOffset.current
         val sheenTopAlpha = ((if (look.isDark) 0.10f else 0.22f) * (params.specular / 2.49f)).coerceIn(0.04f, 0.34f)
@@ -330,7 +306,6 @@ fun Modifier.novaGlass(
                 backdrop = backdrop,
                 shape = { shape },
                 effects = {
-                    val startNs = if (trackDebug) System.nanoTime() else 0L
                     vibrancy()
                     blur(params.blurRadius.toPx())
                     if (hasLensSlot) {
@@ -340,9 +315,6 @@ fun Modifier.novaGlass(
                             refractionAmount = params.lensAmountPx(minSide, pressProgress),
                             chromaticAberration = params.dispersion > 0.01f
                         )
-                    }
-                    if (trackDebug) {
-                        GlassPerfGate.recordLensBuildMicros((System.nanoTime() - startNs) / 1000L)
                     }
                 },
                 highlight = {
@@ -367,42 +339,4 @@ fun Modifier.novaGlass(
             )
     }
     return this.liquidGlass(shape = shape, elevated = elevated, tintOverride = tintOverride)
-}
-
-/**
- * Optional diagnostic HUD shown only when Settings -> Glass debug HUD is enabled.
- */
-@Composable
-fun GlassDebugHud(modifier: Modifier = Modifier) {
-    val look = LocalGlassLook.current
-    var activeCount by remember { mutableIntStateOf(GlassPerfGate.activeLensLayerCount()) }
-    var buildMicros by remember { mutableLongStateOf(GlassPerfGate.lastLensBuildMicros()) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            activeCount = GlassPerfGate.activeLensLayerCount()
-            buildMicros = GlassPerfGate.lastLensBuildMicros()
-            delay(400L)
-        }
-    }
-
-    val msText = String.format(Locale.US, "%.2f", buildMicros / 1000.0)
-    val lensStatus = if (LocalAdvancedGlassEnabled.current) "ON" else "OFF"
-    val hudShape = RoundedCornerShape(10.dp)
-    Text(
-        text = "GPU Lens ${msText}ms\nSlots $activeCount/${GlassPerfGate.MAX_ACTIVE_LENS_LAYERS} · $lensStatus · ${look.prefs.material.name}\nAPI ${Build.VERSION.SDK_INT}",
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            lineHeight = 13.sp,
-            fontWeight = FontWeight.Medium
-        ),
-        color = Color(0xFF8CFF98),
-        modifier = modifier
-            .clip(hudShape)
-            .background(Color(0xC80A0C10))
-            .border(0.75.dp, Color(0x558CFF98), hudShape)
-            .padding(horizontal = 8.dp, vertical = 5.dp)
-            .testTag("glass_debug_hud")
-    )
 }

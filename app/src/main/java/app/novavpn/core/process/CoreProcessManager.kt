@@ -459,7 +459,11 @@ class CoreProcessManager(
                         var line: String?
                         while (isActive) {
                             line = reader.readLine() ?: break
-                            LogRepository.i(stageName, line)
+                            if (line.contains("unable to determine ipv6 route", ignoreCase = true)) {
+                                LogRepository.d(stageName, line)
+                            } else {
+                                LogRepository.i(stageName, line)
+                            }
                             when (handshakeWatchdog.onLine(line, elapsedMsFn())) {
                                 HandshakeWatchdogAction.START_TIMER -> {
                                     handshakeTimerJob?.cancel()

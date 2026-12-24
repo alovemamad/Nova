@@ -1,0 +1,79 @@
+NOVA ROUND 6 — UI cleanup (برای Google AI Studio). یک فایل در هر چت؛ بعد از هر آیتم build/test نزن؛ فقط یک بررسی نهایی.
+قواعد ثابت: UI فارسی (values-fa) + انگلیسی (values)؛ اصطلاح فنی انگلیسی؛ بدون تکرار declaration (اول grep)؛ فایل جدید به repo root یا public/assets/aistudio اضافه نکن؛ .github/workflows، Gradle، version.properties، نسخه‌ی aether/fxcore/libbox، GitHubUpdater.kt را دست نزن. آخرِ کار COMPLETION GATE: برای هر آیتم فایل+تابع و DONE/NOT DONE (بدون مدرک = NOT DONE).
+
+=== R1. حذف کامل «اشکال‌زدایی شیشه» (Glass debug HUD) ===
+(یک HUD سبزرنگ گوشه‌ی صفحه بود با «GPU Lens ms / Slots / API»؛ اضافی است.)
+حذف از:
+- ui/glass/KyantGlass.kt: تابع GlassDebugHud (~خط 376) و KDoc آن.
+- ui/NovaVpnRoot.kt: import (~92) و بلوک `if (settings.glass.glassDebugHud) { GlassDebugHud(...) }` (~944).
+- domain/model/VpnModels.kt: فیلد glassDebugHud (~226) از data class (اگر در DataStore/serialization خوانده می‌شود، کلید قدیمی را نادیده بگیر تا crash نشود).
+- ui/settings/SettingsScreen.kt (~1606): سوییچ settings_glass_debug_hud_switch.
+- strings: settings_glass_debug_hud_title/desc در values و values-fa.
+- GlassKit.kt (~289)، GlassTabBar.kt (~355)، KyantGlass.kt (~322): هر `trackDebug = look.prefs.glassDebugHud` و کد وابسته. اگر GlassPerfGate.lastLensBuildMicros/activeLensLayerCount فقط برای HUD بود حذف کن؛ ولی خودِ سقف MAX_ACTIVE_LENS_LAYERS و perf gate بماند.
+- grep نهایی: `glassDebugHud|GlassDebug|glass_debug` باید صفر نتیجه بدهد.
+
+=== R2. About: «ساخته‌شده با ♥ .» ===
+فایل: ui/settings/SettingsScreen.kt حدود 2030–2100 (Row با Text prefix + Canvas قلب + Text " .").
+مشکل: در RTL فارسی اولین child سمت راست می‌افتد پس قلب چپِ متن می‌رود. می‌خواهیم قلب سمت راستِ متن باشد.
+- کل Row را داخل `CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr)` بگذار و ترتیب را صریح کن: [Text(جمله بدون قلب)] [قلب] [Text(" .")] طوری که روی صفحه قلب سمت راست متن بیاید؛ یعنی در LTR ترتیب = متن ، قلب. (روی دو زبان fa/en تست ظاهری با Preview.) متن فارسی داخل Text همچنان RTL درست رندر شود (TextStyle با textDirection = TextDirection.Content).
+- متن بزرگ‌تر: titleMedium → headlineSmall (≈24sp)، SemiBold. قلب 22dp → 34dp.
+- قلب شبیه اِموجی iPhone: قرمز براق، با Compose Canvas (نه emoji/نه تصویر): 
+  • بدنه: Brush.radialGradient (مرکز بالا-چپ؛ رنگ‌ها 0xFFFF6B6B → 0xFFFF2D3F → 0xFFC4001A) 
+  • سایه‌ی پایین/داخلی: لایه‌ی دوم با gradient تیره‌تر در 30٪ پایین 
+  • هایلایت: یک بیضی سفید نیمه‌شفاف (alpha 0.55→0) بالا-چپ + یک نقطه‌ی کوچک براق 
+  • glow بیرونی نرم قرمز (alpha ~0.25) و drop shadow زیرش. 
+  • path قلب فعلی را نگه دار یا کمی گرد/چاق‌تر کن.
+- رفتار: کلیک → https://github.com/alovemamad/Nova (مثل قبل)، انیمیشن scale موقع لمس، testTag about_made_with_heart بماند.
+- زیرش دکمه‌ی «پشتیبانی تلگرام» فقط متن، وسط‌چین (مثل قبل).
+
+=== R3. کم کردن فاصله‌های بیهوده در کل برنامه ===
+- یک آبجکت `NovaSpacing` (ui/theme یا ui/glass) بساز: xs=4, s=8, m=12, l=16 dp؛ padding افقی صفحه 16 (نه 20/24)، فاصله‌ی بین کارت‌ها 8–10dp، padding داخلی کارت‌ها 12–14dp، فاصله‌ی ردیف‌های تنظیمات vertical 10–12dp (حداقل ارتفاع touch 48dp حفظ شود).
+- هات‌اسپات‌ها: SettingsScreen (ردیف‌ها و GlassSection header ها)، ProfilesScreen (کارت‌ها: Spacer 3/6dp و FlowRow ها)، Stats، Home (فضای بالا/پایین دکمه‌ی اتصال و کارت‌ها)، UnifiedDiagnosticsScreen، About (Column با vertical 18dp → 12dp، spacedBy 12 → 8).
+- Spacer(height ≥ 24dp) و padding(vertical ≥ 20dp) را grep کن و کوچک کن مگر دلیل واضح داشته باشد؛ bottom padding برای tab bar باقی بماند.
+- روی TV کاهش نده (TV فاصله‌ی بیشتر لازم دارد).
+
+=== R4. پس‌زمینه‌ها: همه در «یک» گزینه ===
+الان در SettingsScreen (~1130–1440) چند لیست: چیپ‌های GlassWallpaper (BLACK, MIDNIGHT, EMERALD, … PLAIN)، دکمه‌ی گالری، LazyRow عکس‌های bundled + none + حذف، سوییچ sync theme، hint؛ جای زیادی می‌گیرد.
+هدف: فقط یک ردیف در تنظیمات: عنوان «پس‌زمینه» + پیش‌نمایش کوچک گرد (thumbnail از انتخاب فعلی) + اسم انتخاب فعلی + chevron. کلیک → ModalBottomSheet (روی TV: Dialog) با:
+ 1) تب/سکشن «رنگ و گرادیان» → گرید 3-ستونه از پیش‌نمایش‌های procedural (همه‌ی enum ها) 
+ 2) «عکس‌ها» → گرید عکس‌های bundled + «بدون عکس» 
+ 3) «از گالری» (همان launcher موجود و منطق import/خطا) و «حذف عکس انتخابی» 
+ 4) سوییچ «همگام‌سازی رنگ‌ها با پس‌زمینه» (sync theme) و hint reduce transparency داخل sheet.
+انتخاب = اعمال فوری + چک‌مارک روی آیتم؛ بستن sheet با drag/back. منطق GlassPrefs.wallpaper / wallpaperImage دست نخورد؛ فقط UI عوض شود. تمام testTag های موجود را حفظ یا به معادل داخل sheet منتقل کن. strings جدید در هر دو values.
+
+=== R5. Profiles: اسم و توضیح واضح ===
+فایل: ui/profiles/ProfilesScreen.kt (~300–340): `plainTitle` الان از route_plain_* گرفته می‌شود («پایدار»، «سریع»…) و profile.name اصلاً نمایش داده نمی‌شود؛ کاربر نمی‌داند چه چیزی استفاده می‌شود.
+تغییر:
+- عنوان کارت = profile.name (اسم واقعی). اگر خالی/عمومی بود، نام خودکار بساز با تابع `ProfileNaming.autoName(profile)` (فایل جدید، pure Kotlin + unit test): قالب «ROUTE · پروتکل · SNI/کشور»، مثال: «Aether · H3 · via DE · chess.com»، «Aether · H2 · chatgpt.com»، «Aether+Psiphon · H2»، «Firefox · H2»، «Smart Auto». فقط برای مقدارهایی که واقعاً در profile هست (حدس نزن).
+- زیرعنوان یک‌خطی: خلاصه‌ی واقعی = زنجیره‌ی مسیر + carrier (H3/H2/WG) + SNI (auto یا مقدار) + handshake-via/کشور خروج + MTU/DNS اگر تنظیم شده. توضیح قبلی route_plain_*_desc را به عنوان خط دوم کم‌رنگ نگه دار.
+- badge ها (FlowRow موجود): نوع مسیر، پروتکل، «توصیه‌ی Nova»، «فعال».
+- اگر دو پروفایل اسم یکسان دارند، پسوند « (2)» خودکار؛ ویرایش اسم در دیالوگ edit موجود امکان‌پذیر باشد.
+- پروفایل‌هایی که ProfileBuilder (E) می‌سازد: «مناسب {اپراتور} · H3 via DE» و غیره با همین autoName.
+- پروفایل‌های پیش‌فرض قدیمی را migrate کن: فقط اگر name برابر یکی از برچسب‌های عمومی (پایدار/سریع/…) بود، با autoName جایگزین شود؛ نام‌های سفارشی کاربر دست نخورد.
+
+=== R6. ایده‌ها از ZedSecure (CluvexStudio/ZedSecure) ===
+فقط آنچه در Nova نیست و واقعاً کار می‌کند؛ قبل از هر مورد grep کن که تکراری نباشد:
+ a) «تست همه‌ی پروفایل‌ها با یک ضربه» + «سوییچ به سریع‌ترین»: در Profiles یک دکمه که برای هر پروفایل یک probe کوتاه (همان مکانیزم diagnostics/short tunnel start؛ سقف زمان هر پروفایل ~15s، پشت‌سرهم نه موازی) انجام دهد، latency/وضعیت (✓/✗/زمان) روی کارت نشان دهد و دکمه‌ی «اتصال به بهترین». لغو = شکست نیست.
+ b) Auto-select با failover: وقتی اتصال فعلی مرده است (keepalive stall/TrafficCheck fail) به پروفایل بعدیِ تست‌شده‌ی سالم برو (ترتیب از a)؛ با سقف تعداد تلاش و بدون loop؛ از LastGoodConnection (J2) استفاده کن.
+ c) DNS resolver scanner + pool: در Diagnostics ابزار «اسکن DNS»: لیست resolver های شناخته‌شده را (UDP 53 + اگر در تونل ممکن است) تست و بر اساس تاخیر رتبه‌بندی کند؛ بهترین‌ها در pool ذخیره شوند و در هر اتصال رتبه‌بندی دوباره/کش شود. مرتبط با I2 در ROUND5؛ اگر آنجا ساخته شده بود فقط UI/اتصال را کامل کن.
+ d) MTU finder: در Diagnostics دکمه‌ی «یافتن MTU مناسب» (binary search بین 1200..1500 با probe واقعی روی همین شبکه؛ نتیجه را به‌عنوان پیشنهاد/ذخیره per-network اعمال کن؛ H3/QUIC حداکثر 1280).
+ e) per-app routing و geoip/geosite rule editor: اگر وجود دارد فقط در UI قابل‌دسترس‌تر کن؛ اگر ندارد، NOT DONE گزارش بده (کار جدا).
+ f) Vault/engine-chaining/SNI spoofing/DNSTT: انجام نده.
+
+=== R7. ایرادهای واقعی لاگ جدید (Dec 24، شبکه MCI/Rightel) ===
+1) `AntiFilter cause=H3_BLOCKED remedy=SWITCH_H2_PSIPHON` فقط وقتی مجاز است که QUIC روی همین شبکه واقعاً fail شده باشد (NetProfile quicReachable=false)؛ در MCI به‌جای آن H3+via (H3_DATAPLANE_NEEDS_HANDSHAKE_VIA) اولویت دارد. بررسی کن علت چطور انتخاب شد و بعد از remedy نتیجه‌ی ok=7.8s با H2+psiphon در عمل پایدار نبود.
+2) بعد از «h2 keepalive timeout» چندبار پشت‌سرهم: gateway ناموفق دو بار → 300s کنار گذاشته می‌شود (آیدی aether)، ولی Nova باید بعد از 2 stall در ۵ دقیقه روی همان شبکه خودش carrier را از H2 به ladder بعدی (H3+via یا SNI دیگر) ببرد، نه فقط منتظر reconnect داخلی aether (دیده شد: 20:17→20:20 بیش از ۳ دقیقه بدون اتصال).
+3) «MASQUE tunnel ended: Network is unreachable; reconnecting» در تغییر شبکه: Nova با callback شبکه (NetworkCallback onLost/onAvailable) باید تونل را فوراً rebind/restart کند و NetProfile را invalid کند؛ منتظر scan 30-45s نماند.
+4) 20:12:23 «geo empty — optional, direct=0 block=0» بعد از تغییر شبکه: مطمئن شو rulesetهای geo بعد از restart بلافاصله لود می‌شوند (دیده شد geoEmpty=true برای یک اتصال)؛ اگر فایل‌ها موجودند هرگز «empty» لاگ/اعمال نشود.
+5) لاگ‌های psiphon «unable to determine IPv6 route» WARN را در Nova به DEBUG ببر (نویز).
+6) FIREFOX connect 21:53 با H2 OK بود؛ تغییری لازم نیست.
+
+=== نهایی ===
+یک بررسی یکجا: grep آیتم R1، یک بار Preview/compile mental check برای R2/R4/R5، سپس COMPLETION GATE.
+
+=== R8. الگوهای واقعیِ کدِ ZedSecure (از خواندن سورس main؛ فقط ایده، کپی خط‌به‌خط نه) ===
+مسیرها در CluvexStudio/ZedSecure: shared/src/commonMain/kotlin/dev/cluvex/zedsecure/{ui/servers/ServersScreen.kt (ServerCard ~2467), ui/servers/AutoSelectUi.kt, domain/config/AutoSelectConfig.kt, scan/DnsScan.kt, ui/settings/DnsScannerPage.kt, data/net/MtuOverhead.kt}
+1) کارت پروفایل (به R5 اضافه): سطر اول = name بولد (۱ خط، ellipsis)؛ سطر دوم کوچک = «نوع/transport • address:port • نام گروه/subscription» (monospace اختیاری برای آدرس)؛ سمت راست = ping به‌صورت «123 ms» با رنگ بر اساس سرعت (سبز/زرد/قرمز) و اگر ping منفی/خطا بود عدد خطا؛ آیکن ✓ برای فعال؛ منوی ⋮ با: تغییر نام، ویرایش، ping سریع (TCP)، ping واقعی (از تونل)، اشتراک/QR، حذف. در Nova این‌ها را با فیلدهای واقعی VpnProfile بساز (carrier/SNI/via به‌جای address:port برای مسیرهای Aether) و lastPingMs را روی VpnProfile ذخیره کن اگر نیست.
+2) Auto-select (به R6-a/b): پارامترهای قابل‌تنظیم مثل ZedSecure: probe timeout 5s، بررسی عضو فعال هر 30s، sweep کامل هر 10 دقیقه، «حاشیه‌ی سوییچ ۳۰٪» (فقط وقتی عضو جدید حداقل ۳۰٪ سریع‌تر است سوییچ کن تا flapping نشود)، امکان exclude کشورها، و «گروه» (همه / دستی / هر subscription). یعنی در Nova: Auto گروه = همه‌ی پروفایل‌ها یا انتخابی؛ سوییچ فقط با hysteresis؛ هرگز وسط دانلود فعال بدون خطا سوییچ نکن.
+3) DNS Scanner (R6-c): صفحه‌ی جدا با ورودی transport (udp/tcp)، port، domain تست، rate، limit، ترتیب «smart»، و حذف IPهای special؛ نتیجه رتبه‌بندی‌شده بر اساس تاخیر؛ یک مرحله‌ی اختیاری «E2E» که بهترین‌ها را از داخل تونل واقعاً تست می‌کند. در Nova نسخه‌ی کوچک‌شده (۲۰–۵۰ resolver شناخته‌شده، نه اسکن CIDR) کافی است.
+4) MTU: ZedSecure MtuOverhead را per-transport حساب می‌کند (هدر هر پروتکل کم می‌شود). در Nova هم MTU تونل = MTU پایه‌ی شبکه منهای overhead هر carrier (H3/QUIC کوچک‌تر)، نه یک عدد ثابت؛ این همان قانون ۱۲۸۰ برای H3 را تعمیم می‌دهد.

@@ -264,6 +264,19 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private var profileBuilderJob: Job? = null
     private val _profileBuilderState = MutableStateFlow(app.novavpn.core.profilebuilder.ProfileBuilderState())
     val profileBuilderState: StateFlow<app.novavpn.core.profilebuilder.ProfileBuilderState> = _profileBuilderState.asStateFlow()
+
+    private var batchProfileTestJob: Job? = null
+    private val _profileBatchTestState = MutableStateFlow(app.novavpn.ui.diagnostics.ProfileBatchTestState())
+    val profileBatchTestState: StateFlow<app.novavpn.ui.diagnostics.ProfileBatchTestState> = _profileBatchTestState.asStateFlow()
+
+    private var dnsScanJob: Job? = null
+    private val _dnsScanState = MutableStateFlow(app.novavpn.ui.diagnostics.DnsScanUiState())
+    val dnsScanState: StateFlow<app.novavpn.ui.diagnostics.DnsScanUiState> = _dnsScanState.asStateFlow()
+
+    private var mtuFinderJob: Job? = null
+    private val _mtuFinderState = MutableStateFlow(app.novavpn.ui.diagnostics.MtuFinderUiState())
+    val mtuFinderState: StateFlow<app.novavpn.ui.diagnostics.MtuFinderUiState> = _mtuFinderState.asStateFlow()
+
     private var latestUnifiedRemedies: List<app.novavpn.core.antifilter.Remedy> = emptyList()
 
     private val _domainTestResult = MutableStateFlow<DomainTestResult?>(null)
@@ -2920,7 +2933,11 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 val winner = app.novavpn.core.profilebuilder.ProfileBuilder.chooseBestCandidate(outcomes)
                 if (winner != null) {
                     val existingNames = settingsRepo.getProfiles().map { it.name }
-                    val newName = app.novavpn.core.profilebuilder.ProfileBuilder.nextProfileName(opLabelFa, existingNames)
+                    val newName = app.novavpn.core.profilebuilder.ProfileBuilder.nextProfileName(
+                        operatorLabelFa = opLabelFa,
+                        existingNames = existingNames,
+                        winner = winner.candidate
+                    )
                     val newProfile = app.novavpn.core.profilebuilder.ProfileBuilder.toVpnProfile(
                         name = newName,
                         winner = winner.candidate,
@@ -2972,6 +2989,420 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             cancelled = true,
             summaryFa = appCtx.getString(R.string.profile_builder_cancelled)
         )
+    }
+
+    /**
+     * S1: Sequential cancellable probe across all profiles (max 15s each).
+     * Never breaks an active VPN session unless [disconnectIfConnected] is confirmed.
+     */
+    fun testAllProfiles(disconnectIfConnected: Boolean = false) {
+        if (batchProfileTestJob?.isActive == true) return
+        val wasConnected = runtimeStatus.value.state == VpnState.CONNECTED ||
+            runtimeStatus.value.state == VpnState.CONNECTING ||
+            runtimeStatus.value.state == VpnState.VALIDATING
+        val prevActiveId = (loadedSettings.value ?: return).activeProfileId
+        if (wasConnected && !disconnectIfConnected) return
+
+        batchProfileTestJob = viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val allProfiles = profiles.value.ifEmpty { settingsRepo.getProfiles() }
+            if (allProfiles.isEmpty()) return@launch
+
+            if (wasConnected) {
+                vpnController.disconnect()
+                kotlinx.coroutines.delay(800L)
+            }
+
+            val netProf = networkProfile.value
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            val lastGood = currentSettings.lastGoodConnections[opKey]
+            val unsuitable = mutableSetOf<String>()
+            val errors = mutableMapOf<String, String>()
+            val successLatencies = mutableMapOf<String, Long>()
+
+            _profileBatchTestState.value = app.novavpn.ui.diagnostics.ProfileBatchTestState(
+                running = true,
+                completed = 0,
+                total = allProfiles.size,
+                previousProfileId = prevActiveId,
+                wasConnectedBeforeTest = wasConnected
+            )
+
+            try {
+                allProfiles.forEachIndexed { idx, profile ->
+                    val displayName = app.novavpn.domain.model.ProfileNaming.displayTitle(profile)
+                    _profileBatchTestState.value = _profileBatchTestState.value.copy(
+                        completed = idx,
+                        currentProfileName = displayName
+                    )
+
+                    val isH3 = profile.routeChain == RouteChain.AETHER &&
+                        (profile.aetherProtocol == AetherProtocol.MASQUE ||
+                            profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+                            profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE) &&
+                        !profile.masqueOverH2
+
+                    if (isH3 && netProf?.quicReachable == false) {
+                        unsuitable += profile.id
+                        settingsRepo.saveProfile(
+                            profile.copy(
+                                lastPingMs = null,
+                                lastTestAtEpochMs = System.currentTimeMillis(),
+                                lastTestError = ""
+                            ),
+                            setActive = false
+                        )
+                    } else {
+                        val outcome = withContext(Dispatchers.IO) {
+                            kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                                val t0 = System.currentTimeMillis()
+                                val host = profile.customEndpoint.substringBefore(":").takeIf { it.isNotBlank() }
+                                    ?: "cp.cloudflare.com"
+                                val port = profile.customEndpoint.substringAfter(":", "").toIntOrNull() ?: 443
+                                val sni = profile.masqueSni
+                                    .takeIf { it.isNotBlank() && !it.equals("auto", true) && !it.equals("base", true) }
+                                    ?: "www.cloudflare.com"
+                                try {
+                                    java.net.Socket().use { sock ->
+                                        sock.connect(java.net.InetSocketAddress(host, port), 5_000)
+                                        sock.soTimeout = 5_000
+                                        if (profile.aetherProtocol != AetherProtocol.WIREGUARD) {
+                                            val sf = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+                                            (sf.createSocket(sock, sni, port, true) as javax.net.ssl.SSLSocket).use { ssl ->
+                                                ssl.startHandshake()
+                                            }
+                                        }
+                                    }
+                                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                    elapsed to ""
+                                } catch (t: Throwable) {
+                                    null to (t.javaClass.simpleName.ifBlank { "error" })
+                                }
+                            } ?: (null to "timeout")
+                        }
+                        val (ms, err) = outcome
+                        if (ms != null && ms > 0L) {
+                            successLatencies[profile.id] = ms
+                            settingsRepo.saveProfile(
+                                profile.copy(
+                                    lastPingMs = ms,
+                                    lastTestAtEpochMs = System.currentTimeMillis(),
+                                    lastTestError = ""
+                                ),
+                                setActive = false
+                            )
+                        } else {
+                            errors[profile.id] = err.ifBlank { "unreachable" }
+                            settingsRepo.saveProfile(
+                                profile.copy(
+                                    lastPingMs = -1L,
+                                    lastTestAtEpochMs = System.currentTimeMillis(),
+                                    lastTestError = err.ifBlank { "unreachable" }
+                                ),
+                                setActive = false
+                            )
+                        }
+                    }
+
+                    _profileBatchTestState.value = _profileBatchTestState.value.copy(
+                        completed = idx + 1,
+                        unsuitableIds = unsuitable.toSet(),
+                        errorsById = errors.toMap()
+                    )
+                }
+
+                // Best picker: lowest latency; ties within +/-15% prefer LastGoodConnection profile.
+                val bestEntry = successLatencies.entries.minByOrNull { it.value }
+                val winnerEntry = if (bestEntry != null && lastGood != null) {
+                    val threshold = bestEntry.value * 1.15
+                    val lastGoodProf = allProfiles.firstOrNull {
+                        it.routeChain == lastGood.route &&
+                            it.aetherProtocol == lastGood.protocol &&
+                            it.masqueOverH2 == lastGood.masqueOverH2 &&
+                            (successLatencies[it.id] ?: Long.MAX_VALUE) <= threshold
+                    }
+                    if (lastGoodProf != null) {
+                        val lgMs = successLatencies[lastGoodProf.id]!!
+                        allProfiles.first { it.id == lastGoodProf.id } to lgMs
+                    } else {
+                        allProfiles.first { it.id == bestEntry.key } to bestEntry.value
+                    }
+                } else if (bestEntry != null) {
+                    allProfiles.first { it.id == bestEntry.key } to bestEntry.value
+                } else null
+
+                if (winnerEntry != null) {
+                    val (prof, ms) = winnerEntry
+                    val name = app.novavpn.domain.model.ProfileNaming.displayTitle(prof)
+                    _profileBatchTestState.value = app.novavpn.ui.diagnostics.ProfileBatchTestState(
+                        running = false,
+                        completed = allProfiles.size,
+                        total = allProfiles.size,
+                        bestProfileId = prof.id,
+                        bestProfileName = name,
+                        bestPingMs = ms,
+                        previousProfileId = prevActiveId,
+                        wasConnectedBeforeTest = wasConnected,
+                        unsuitableIds = unsuitable.toSet(),
+                        errorsById = errors.toMap()
+                    )
+                } else {
+                    val msg = appCtx.getString(R.string.profiles_test_all_no_winner)
+                    _profileBatchTestState.value = app.novavpn.ui.diagnostics.ProfileBatchTestState(
+                        running = false,
+                        completed = allProfiles.size,
+                        total = allProfiles.size,
+                        previousProfileId = prevActiveId,
+                        wasConnectedBeforeTest = wasConnected,
+                        summaryMessage = msg,
+                        unsuitableIds = unsuitable.toSet(),
+                        errorsById = errors.toMap()
+                    )
+                    postMessage(msg)
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                val msg = appCtx.getString(R.string.profiles_test_all_cancelled)
+                _profileBatchTestState.value = _profileBatchTestState.value.copy(
+                    running = false,
+                    summaryMessage = msg
+                )
+            }
+        }
+    }
+
+    fun cancelProfileBatchTest() {
+        batchProfileTestJob?.cancel()
+        batchProfileTestJob = null
+        _profileBatchTestState.value = _profileBatchTestState.value.copy(
+            running = false,
+            summaryMessage = appCtx.getString(R.string.profiles_test_all_cancelled)
+        )
+    }
+
+    fun connectBestProfile() {
+        val bestId = _profileBatchTestState.value.bestProfileId ?: return
+        viewModelScope.launch {
+            selectProfile(bestId)
+            kotlinx.coroutines.delay(150L)
+            vpnController.connect(useFreshScan = false)
+        }
+    }
+
+    /**
+     * S3: Bounded-parallel (max 6) DNS resolver scanner over DnsResolverCatalog.PUBLIC_RESOLVERS.
+     * Detects 10.10.x.x poisoning on current network DNS and caches top 3 resolvers for 24h.
+     */
+    fun runDnsScanner() {
+        if (dnsScanJob?.isActive == true) return
+        dnsScanJob = viewModelScope.launch {
+            val resolvers = app.novavpn.core.net.DnsResolverCatalog.PUBLIC_RESOLVERS
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            val poisoned = withContext(Dispatchers.IO) {
+                val cm = appCtx.getSystemService(android.net.ConnectivityManager::class.java)
+                val net = cm?.activeNetwork
+                val dnsIps = if (net != null) cm.getLinkProperties(net)?.dnsServers.orEmpty().mapNotNull { it.hostAddress } else emptyList()
+                dnsIps.any { it.startsWith("10.10.") && app.novavpn.core.net.DnsResolverCatalog.isSpecialIp(it) }
+            }
+            _dnsScanState.value = app.novavpn.ui.diagnostics.DnsScanUiState(
+                running = true,
+                completed = 0,
+                total = resolvers.size,
+                poisonedWarning = poisoned,
+                cachedPool = currentSettings.dnsResolverPoolPerNetwork[opKey]?.takeIf { it.isFresh(System.currentTimeMillis()) }?.resolvers.orEmpty()
+            )
+            try {
+                val sem = kotlinx.coroutines.sync.Semaphore(6)
+                val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val rawResults = withContext(Dispatchers.IO) {
+                    kotlinx.coroutines.coroutineScope {
+                        resolvers.map { (ip, label) ->
+                            async {
+                                sem.acquire()
+                                try {
+                                    val udpRes = app.novavpn.core.net.DnsResolverCatalog.probeUdp(ip, label, timeoutMs = 2_000)
+                                    val finalRes = if (udpRes.reachable) udpRes else app.novavpn.core.net.DnsResolverCatalog.probeTcp(ip, label, timeoutMs = 2_000)
+                                    val c = doneCount.incrementAndGet()
+                                    _dnsScanState.value = _dnsScanState.value.copy(completed = c)
+                                    finalRes
+                                } finally {
+                                    sem.release()
+                                }
+                            }
+                        }.map { it.await() }
+                    }
+                }
+                val ranked = app.novavpn.core.net.DnsResolverCatalog.rankResults(rawResults, limit = 20)
+                val top3 = ranked.filter { it.reachable }.take(3).map { it.ip }
+                if (top3.isNotEmpty()) {
+                    settingsRepo.updateSettings { cur ->
+                        val nextPool = cur.dnsResolverPoolPerNetwork.toMutableMap()
+                        nextPool[opKey] = app.novavpn.domain.model.CachedDnsPoolEntry(
+                            resolvers = top3,
+                            savedAtMs = System.currentTimeMillis()
+                        )
+                        cur.copy(dnsResolverPoolPerNetwork = nextPool)
+                    }
+                }
+                val msg = if (top3.isEmpty()) appCtx.getString(R.string.udiag_dns_scan_unreachable) else null
+                _dnsScanState.value = app.novavpn.ui.diagnostics.DnsScanUiState(
+                    running = false,
+                    completed = resolvers.size,
+                    total = resolvers.size,
+                    results = ranked,
+                    poisonedWarning = poisoned,
+                    cachedPool = top3,
+                    message = msg
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _dnsScanState.value = _dnsScanState.value.copy(running = false)
+            }
+        }
+    }
+
+    fun cancelDnsScanner() {
+        dnsScanJob?.cancel()
+        dnsScanJob = null
+        _dnsScanState.value = _dnsScanState.value.copy(running = false)
+    }
+
+    fun applyBestDnsResolver(resolverIp: String) {
+        viewModelScope.launch {
+            if (app.novavpn.core.net.DnsResolverCatalog.isSpecialIp(resolverIp)) return@launch
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val prof = activeProfile.value ?: settingsRepo.getActiveProfile()
+            val backup = prof
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            val updated = prof.copy(
+                dnsMode = DnsMode.PLAIN,
+                customDnsPrimary = resolverIp,
+                customDnsSecondary = _dnsScanState.value.cachedPool.getOrNull(1) ?: prof.customDnsSecondary
+            )
+            val savedOk = runCatching { settingsRepo.saveProfile(updated, setActive = true) }.isSuccess
+            if (!savedOk) {
+                runCatching { settingsRepo.saveProfile(backup, setActive = true) }
+                return@launch
+            }
+            val cachedCount = (loadedSettings.value ?: currentSettings).dnsResolverPoolPerNetwork[opKey]?.resolvers?.size ?: 1
+            val msg = appCtx.getString(R.string.udiag_dns_scan_applied, resolverIp, cachedCount)
+            _dnsScanState.value = _dnsScanState.value.copy(message = msg)
+            postMessage(msg)
+        }
+    }
+
+    /**
+     * S4: Binary search Path MTU finder using MtuOverhead.findBestPathMtu & effectiveTunnelMtu.
+     * Saves per-network override respected by NovaVpnService.resolveFinalizedTunMtu without breaking H3 1280 cap.
+     */
+    fun runMtuFinder() {
+        if (mtuFinderJob?.isActive == true) return
+        mtuFinderJob = viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val prof = activeProfile.value ?: settingsRepo.getActiveProfile()
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            val carrier = app.novavpn.domain.model.ProfileNaming.carrierLabel(prof) ?: "AUTO"
+            val cap = if (!prof.masqueOverH2 && (
+                    prof.aetherProtocol == AetherProtocol.MASQUE ||
+                        prof.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+                        prof.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+                    )
+            ) {
+                app.novavpn.core.net.MtuOverhead.QUIC_H3_CAP_MTU
+            } else {
+                app.novavpn.core.net.MtuOverhead.MAX_MTU
+            }
+            _mtuFinderState.value = app.novavpn.ui.diagnostics.MtuFinderUiState(
+                running = true,
+                carrierLabel = carrier,
+                savedNetworkMtu = currentSettings.customMtuPerNetwork[opKey]
+            )
+            try {
+                val baseBest = withContext(Dispatchers.IO) {
+                    app.novavpn.core.net.MtuOverhead.findBestPathMtu(
+                        low = app.novavpn.core.net.MtuOverhead.MIN_MTU,
+                        high = cap
+                    ) { candidateMtu ->
+                        _mtuFinderState.value = _mtuFinderState.value.copy(currentProbeMtu = candidateMtu)
+                        // Real UDP payload probe sized for candidate MTU minus IPv4(20)+UDP(8) headers
+                        val payloadSize = (candidateMtu - 28).coerceAtLeast(548)
+                        runCatching {
+                            val packet = ByteArray(payloadSize)
+                            java.net.DatagramSocket().use { sock ->
+                                sock.soTimeout = 1_200
+                                val addr = java.net.InetAddress.getByName("1.1.1.1")
+                                sock.send(java.net.DatagramPacket(packet, packet.size, addr, 53))
+                                true
+                            }
+                        }.getOrDefault(false)
+                    }
+                }
+                val suggested = app.novavpn.core.net.MtuOverhead.effectiveTunnelMtu(
+                    baseMtu = baseBest,
+                    protocol = prof.aetherProtocol,
+                    masqueOverH2 = prof.masqueOverH2
+                ).coerceIn(app.novavpn.core.net.MtuOverhead.MIN_MTU, cap)
+                _mtuFinderState.value = app.novavpn.ui.diagnostics.MtuFinderUiState(
+                    running = false,
+                    suggestedMtu = suggested,
+                    carrierLabel = carrier,
+                    savedNetworkMtu = currentSettings.customMtuPerNetwork[opKey]
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _mtuFinderState.value = _mtuFinderState.value.copy(running = false)
+            }
+        }
+    }
+
+    fun cancelMtuFinder() {
+        mtuFinderJob?.cancel()
+        mtuFinderJob = null
+        _mtuFinderState.value = _mtuFinderState.value.copy(running = false)
+    }
+
+    fun applyFoundMtu(mtu: Int) {
+        viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            val safe = mtu.coerceIn(
+                app.novavpn.core.net.MtuOverhead.MIN_MTU,
+                app.novavpn.core.net.MtuOverhead.MAX_MTU
+            )
+            settingsRepo.updateSettings { cur ->
+                val next = cur.customMtuPerNetwork.toMutableMap()
+                next[opKey] = safe
+                cur.copy(customMtuPerNetwork = next)
+            }
+            val msg = appCtx.getString(R.string.udiag_mtu_finder_applied, safe)
+            _mtuFinderState.value = _mtuFinderState.value.copy(savedNetworkMtu = safe, message = msg)
+            postMessage(msg)
+        }
+    }
+
+    fun resetNetworkMtu() {
+        viewModelScope.launch {
+            val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
+            val opKey = withContext(Dispatchers.IO) {
+                ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
+            }
+            settingsRepo.updateSettings { cur ->
+                val next = cur.customMtuPerNetwork.toMutableMap()
+                next.remove(opKey)
+                cur.copy(customMtuPerNetwork = next)
+            }
+            val msg = appCtx.getString(R.string.udiag_mtu_finder_reset_done)
+            _mtuFinderState.value = _mtuFinderState.value.copy(savedNetworkMtu = null, message = msg)
+            postMessage(msg)
+        }
     }
 
     private fun probeCandidateLightweight(

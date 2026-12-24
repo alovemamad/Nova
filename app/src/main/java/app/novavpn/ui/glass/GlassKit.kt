@@ -286,7 +286,6 @@ fun Modifier.liquidGlass(
         val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
         val blurRadius = if (elevated) lensParams.blurRadius else (lensParams.blurRadius * 0.72f)
         val isTintedMat = look.prefs.material == app.novavpn.domain.model.GlassMaterial.TINTED
-        val trackDebug = look.prefs.glassDebugHud
         val shadowRadius = (12.dp * lensParams.shadowStrength).coerceIn(6.dp, 26.dp)
         return this
             .clip(shape)
@@ -294,7 +293,6 @@ fun Modifier.liquidGlass(
                 backdrop = backdrop,
                 shape = { shape },
                 effects = {
-                    val startNs = if (trackDebug) System.nanoTime() else 0L
                     vibrancy()
                     blur(blurRadius.toPx())
                     if (hasLensSlot) {
@@ -312,9 +310,6 @@ fun Modifier.liquidGlass(
                                 chromaticAberration = lensParams.dispersion > 0.01f
                             )
                         }
-                    }
-                    if (trackDebug) {
-                        GlassPerfGate.recordLensBuildMicros((System.nanoTime() - startNs) / 1000L)
                     }
                 },
                 highlight = {

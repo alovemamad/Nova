@@ -61,6 +61,21 @@ object AntiFilterDiagnosis {
                 )
             )
         } else if (scan.quicReachable == false && !ctx.h2Suspicious) {
+            val viaCandidate = ctx.lastHandshakeViaCountry.trim().uppercase()
+            if (viaCandidate.isNotEmpty() && scan.h3StunOpenerOk != false) {
+                remedies.add(
+                    Remedy(
+                        kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
+                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
+                        params = mapOf(
+                            "country" to viaCandidate,
+                            "sni" to "auto"
+                        ),
+                        evidence = "quic=${scan.quicReachable}, stunOpener=${scan.h3StunOpenerOk}, lastVia=$viaCandidate",
+                        confidence = 0.94
+                    )
+                )
+            }
             val params = buildMap {
                 put("carrier", "H2")
                 if (ctx.hasCountry) put("usePsiphon", "true")
@@ -72,7 +87,7 @@ object AntiFilterDiagnosis {
                     cause = AntiFilterCause.H3_BLOCKED,
                     params = params,
                     evidence = "quic=${scan.quicReachable}, stunOpener=${scan.h3StunOpenerOk}, h2Suspicious=${ctx.h2Suspicious}",
-                    confidence = 0.92,
+                    confidence = 0.88,
                     ttlMs = Remedy.H3_BLOCK_TTL_MS
                 )
             )

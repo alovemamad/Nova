@@ -223,7 +223,6 @@ data class GlassPrefs(
     val motionHighlights: Boolean = false,
     val reduceTransparency: Boolean = false,
     val advancedGlassMode: AdvancedGlassMode = AdvancedGlassMode.AUTO,
-    val glassDebugHud: Boolean = false,
     val homeSpeed: Boolean = true,
     val homeTimer: Boolean = true,
     val homeCard: Boolean = true
@@ -339,6 +338,9 @@ data class VpnProfile(
     val directRules: String = "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir",
     val blockRules: String = "geosite:category-ads-all",
     val firefoxFastRejectPorts: Boolean = true,
+    val lastPingMs: Long? = null,
+    val lastTestAtEpochMs: Long = 0L,
+    val lastTestError: String = "",
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 ) {
     val isCountryIndependent: Boolean
@@ -474,12 +476,34 @@ data class AppSettings(
     val antiFilterAutoRun: Boolean = true,
     val h3Opener: String = "",
     val lastGoodConnections: Map<String, LastGoodConnection> = emptyMap(),
+    val autoSelect: AutoSelectPrefs = AutoSelectPrefs(),
+    val dnsResolverPoolPerNetwork: Map<String, CachedDnsPoolEntry> = emptyMap(),
+    val customMtuPerNetwork: Map<String, Int> = emptyMap(),
     val lastSeenWhatsNewVersion: String = ""
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16
         const val DEFAULT_PROFILE_ID = "default-smart-auto"
     }
+}
+
+@Serializable
+data class AutoSelectPrefs(
+    val enabled: Boolean = false,
+    val groupMode: String = "ALL", // "ALL" or "SELECTED"
+    val selectedProfileIds: Set<String> = emptySet(),
+    val sweepIntervalMinutes: Int = 10, // 5, 10, or 30
+    val switchMarginPercent: Int = 30, // 10..50
+    val excludedCountries: Set<String> = emptySet()
+)
+
+@Serializable
+data class CachedDnsPoolEntry(
+    val resolvers: List<String> = emptyList(),
+    val savedAtMs: Long = 0L
+) {
+    fun isFresh(nowMs: Long, ttlMs: Long = 24L * 60L * 60L * 1_000L): Boolean =
+        resolvers.isNotEmpty() && savedAtMs > 0L && (nowMs - savedAtMs) in 0L..ttlMs
 }
 
 @Serializable

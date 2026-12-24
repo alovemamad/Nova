@@ -415,7 +415,13 @@ object SettingsMigrator {
                 VpnProfile.DEFAULT_MASQUE_SNI
             else -> profile.masqueSni.trim()
         }
+        val migratedName = if (app.novavpn.domain.model.ProfileNaming.isGenericLabel(profile.name)) {
+            app.novavpn.domain.model.ProfileNaming.autoName(profile)
+        } else {
+            profile.name
+        }
         profile.copy(
+            name = migratedName,
             validateSecs = migratedValidate,
             mtu = migratedMtu,
             tcpBufferKb = migratedTcpBuffer,

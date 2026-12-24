@@ -225,8 +225,22 @@ object ProfileBuilder {
     /**
      * Produces `"مناسب {اپراتور}"`, or `"مناسب {اپراتور} 2"`, `"مناسب {اپراتور} 3"`, ... if taken.
      */
-    fun nextProfileName(operatorLabelFa: String, existingNames: Collection<String>): String {
-        val base = "مناسب ${operatorLabelFa.trim().ifBlank { "این شبکه" }}"
+    fun nextProfileName(
+        operatorLabelFa: String,
+        existingNames: Collection<String>,
+        winner: ProfileBuilderCandidate? = null
+    ): String {
+        val op = operatorLabelFa.trim().ifBlank { "این شبکه" }
+        val suffix = winner?.let { cand ->
+            val preview = toVpnProfile(name = "", winner = cand)
+            val carrier = app.novavpn.domain.model.ProfileNaming.carrierLabel(preview)
+            val via = cand.handshakeVia.trim().uppercase().takeIf { it.isNotEmpty() && it != "AUTO" }
+            buildList {
+                carrier?.let { add(it) }
+                via?.let { add("via $it") }
+            }.joinToString(" ").takeIf { it.isNotBlank() }
+        }
+        val base = if (suffix != null) "مناسب $op · $suffix" else "مناسب $op"
         val taken = existingNames.map { it.trim() }.toSet()
         if (base !in taken) return base
         var idx = 2
@@ -247,9 +261,9 @@ object ProfileBuilder {
                     winner.protocol == AetherProtocol.MASQUE_IN_MASQUE
                 )
         ) {
-            minOf(winner.mtu, 1280)
+            minOf(winner.mtu, app.novavpn.core.net.MtuOverhead.QUIC_H3_CAP_MTU)
         } else {
-            winner.mtu.coerceIn(576, 1500)
+            winner.mtu.coerceIn(576, app.novavpn.core.net.MtuOverhead.MAX_MTU)
         }
         return baseProfile.copy(
             id = "pb_${UUID.randomUUID().toString().take(8)}",

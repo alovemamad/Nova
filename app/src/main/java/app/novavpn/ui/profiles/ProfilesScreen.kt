@@ -107,7 +107,12 @@ fun ProfilesScreen(
     operatorLabel: String = "",
     profileBuilderState: app.novavpn.core.profilebuilder.ProfileBuilderState = app.novavpn.core.profilebuilder.ProfileBuilderState(),
     onBuildBestProfile: () -> Unit = {},
-    onCancelBuildBestProfile: () -> Unit = {}
+    onCancelBuildBestProfile: () -> Unit = {},
+    batchTestState: app.novavpn.ui.diagnostics.ProfileBatchTestState = app.novavpn.ui.diagnostics.ProfileBatchTestState(),
+    isVpnConnected: Boolean = false,
+    onTestAllProfiles: (Boolean) -> Unit = {},
+    onCancelTestAllProfiles: () -> Unit = {},
+    onConnectBestProfile: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val look = LocalGlassLook.current
@@ -128,6 +133,7 @@ fun ProfilesScreen(
     var routeOptionsProfile by remember { mutableStateOf<VpnProfile?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showImportTextDialog by remember { mutableStateOf(false) }
+    var showTestAllDisconnectDialog by remember { mutableStateOf(false) }
     var importInputText by remember { mutableStateOf("") }
     var qrPreview by remember { mutableStateOf<Triple<String, String, android.graphics.Bitmap?>?>(null) }
 
@@ -183,6 +189,22 @@ fun ProfilesScreen(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassCircleButton(
+                        icon = GlassIcons.Bolt,
+                        contentDescription = stringResource(R.string.profiles_test_all_btn),
+                        onClick = {
+                            if (batchTestState.running) {
+                                onCancelTestAllProfiles()
+                            } else if (isVpnConnected) {
+                                showTestAllDisconnectDialog = true
+                            } else {
+                                onTestAllProfiles(false)
+                            }
+                        },
+                        tint = if (batchTestState.running) look.warning else look.accent,
+                        backdrop = LocalGlassChrome.current?.wall,
+                        modifier = Modifier.testTag("test_all_profiles_button")
+                    )
                     if (!isTv) {
                         GlassCircleButton(
                             icon = GlassIcons.Qr,
@@ -282,6 +304,62 @@ fun ProfilesScreen(
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
+                if (batchTestState.running) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.profiles_test_all_cancel),
+                            icon = GlassIcons.Stop,
+                            tint = look.danger,
+                            onClick = onCancelTestAllProfiles,
+                            modifier = Modifier.testTag("cancel_test_all_profiles_button")
+                        )
+                        Text(
+                            text = fmtDigits(
+                                stringResource(
+                                    R.string.profiles_test_all_progress,
+                                    batchTestState.completed,
+                                    batchTestState.total,
+                                    batchTestState.currentProfileName
+                                )
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else if (batchTestState.bestProfileId != null && batchTestState.bestPingMs != null) {
+                    val bestName = batchTestState.bestProfileName
+                        ?: profiles.firstOrNull { it.id == batchTestState.bestProfileId }?.name.orEmpty()
+                    GlassCapsuleButton(
+                        text = fmtDigits(
+                            stringResource(
+                                R.string.profiles_connect_best_btn,
+                                bestName,
+                                batchTestState.bestPingMs.toInt()
+                            )
+                        ),
+                        icon = GlassIcons.Bolt,
+                        prominent = true,
+                        onClick = onConnectBestProfile,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("connect_best_profile_button")
+                    )
+                }
+                batchTestState.summaryMessage?.takeIf { it.isNotBlank() && !batchTestState.running }?.let { msg ->
+                    Text(
+                        text = fmtDigits(msg),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (batchTestState.bestProfileId != null) look.success else look.textSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
             }
         }
 
@@ -296,6 +374,8 @@ fun ProfilesScreen(
                 (!isTor && !isAdvancedProto) || prof.id == activeProfileId
             }
         }
+
+        val deduplicatedTitles = app.novavpn.domain.model.ProfileNaming.deduplicateTitles(visibleProfiles)
 
         items(visibleProfiles, key = { it.id }) { profile ->
             val isActive = profile.id == activeProfileId
@@ -313,16 +393,10 @@ fun ProfilesScreen(
                 profile.routeChain == RouteChain.AETHER_TOR || profile.routeChain == RouteChain.TOR_ONLY || profile.routeChain == RouteChain.TOR_REVERSE -> Color(0xFFBF5AF2)
                 else -> look.accent
             }
-            val plainTitle = when {
-                profile.routeChain == RouteChain.SMART_AUTO -> stringResource(R.string.route_plain_auto)
-                isH3Route -> stringResource(R.string.route_plain_h3)
-                profile.routeChain == RouteChain.AETHER && profile.masqueOverH2 -> stringResource(R.string.route_plain_h2)
-                profile.routeChain == RouteChain.AETHER_PSIPHON -> stringResource(R.string.route_plain_hard_net)
-                profile.routeChain == RouteChain.FIREFOX -> stringResource(R.string.route_plain_firefox)
-                profile.routeChain == RouteChain.AETHER_FIREFOX -> stringResource(R.string.route_plain_aether_firefox)
-                profile.routeChain == RouteChain.TOR_ONLY || profile.routeChain == RouteChain.AETHER_TOR || profile.routeChain == RouteChain.TOR_REVERSE ->
-                    stringResource(R.string.route_plain_tor)
-                else -> profile.name
+            val displayTitle = deduplicatedTitles[profile.id]
+                ?: app.novavpn.domain.model.ProfileNaming.displayTitle(profile)
+            val summaryLine = remember(profile) {
+                app.novavpn.domain.model.ProfileNaming.summaryLine(profile)
             }
             val plainDesc = when {
                 h3Unavailable -> stringResource(R.string.profiles_h3_unavailable_reason)
@@ -334,7 +408,7 @@ fun ProfilesScreen(
                 profile.routeChain == RouteChain.AETHER_FIREFOX -> stringResource(R.string.route_plain_aether_firefox_desc)
                 profile.routeChain == RouteChain.TOR_ONLY || profile.routeChain == RouteChain.AETHER_TOR || profile.routeChain == RouteChain.TOR_REVERSE ->
                     stringResource(R.string.route_plain_tor_desc)
-                else -> profile.name
+                else -> ""
             }
             val iconShape = RoundedCornerShape(13.dp)
             val iconBrush = remember(routeTint) {
@@ -365,12 +439,12 @@ fun ProfilesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(42.dp)
                                 .clip(iconShape)
                                 .background(iconBrush)
                                 .glassHighlight(iconShape, Color.White.copy(alpha = 0.45f), 0.6.dp),
@@ -380,24 +454,69 @@ fun ProfilesScreen(
                                 imageVector = if (profile.routeChain == RouteChain.SMART_AUTO) GlassIcons.Shield else GlassIcons.Routing,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = plainTitle,
+                                    text = displayTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (h3Unavailable) look.textMuted else look.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    modifier = Modifier.weight(1f)
                                 )
+                                val batchErr = batchTestState.errorsById[profile.id]
+                                val isBatchUnsuitable = profile.id in batchTestState.unsuitableIds
+                                when {
+                                    isBatchUnsuitable -> {
+                                        Text(
+                                            text = stringResource(R.string.profiles_test_all_unsuitable),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = look.textMuted,
+                                            maxLines = 1,
+                                            modifier = Modifier.testTag("profile_ping_${profile.id}")
+                                        )
+                                    }
+                                    !batchErr.isNullOrBlank() -> {
+                                        Text(
+                                            text = "✗ $batchErr",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = look.danger,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("profile_ping_${profile.id}")
+                                        )
+                                    }
+                                    else -> {
+                                        profile.lastPingMs?.let { pingMs ->
+                                            val pingColor = when {
+                                                pingMs <= 0L -> look.danger
+                                                pingMs < 250L -> look.success
+                                                pingMs < 600L -> look.warning
+                                                else -> look.danger
+                                            }
+                                            val pingLabel = if (pingMs > 0L) fmtDigits("$pingMs ms") else "✗"
+                                            Text(
+                                                text = pingLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = pingColor,
+                                                maxLines = 1,
+                                                modifier = Modifier.testTag("profile_ping_${profile.id}")
+                                            )
+                                        }
+                                    }
+                                }
                                 if (isActive) {
                                     Icon(
                                         imageVector = GlassIcons.CheckCircle,
@@ -407,14 +526,24 @@ fun ProfilesScreen(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = plainDesc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (h3Unavailable) look.warning else look.textSecondary,
-                                maxLines = 2,
+                                text = summaryLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = look.textSecondary,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (plainDesc.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = plainDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (h3Unavailable) look.warning else look.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Spacer(modifier = Modifier.height(6.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -561,6 +690,39 @@ fun ProfilesScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showTestAllDisconnectDialog) {
+        GlassModalDialog(
+            onDismissRequest = { showTestAllDisconnectDialog = false },
+            title = stringResource(R.string.profiles_test_all_disconnect_title),
+            icon = GlassIcons.Bolt
+        ) {
+            Text(
+                text = stringResource(R.string.profiles_test_all_disconnect_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = look.textSecondary
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+            ) {
+                GlassCapsuleButton(
+                    text = stringResource(R.string.profiles_test_all_cancel),
+                    onClick = { showTestAllDisconnectDialog = false }
+                )
+                GlassCapsuleButton(
+                    text = stringResource(R.string.profiles_test_all_disconnect_confirm),
+                    prominent = true,
+                    onClick = {
+                        showTestAllDisconnectDialog = false
+                        onTestAllProfiles(true)
+                    },
+                    modifier = Modifier.testTag("confirm_disconnect_test_all_button")
+                )
             }
         }
     }

@@ -56,6 +56,9 @@ import app.novavpn.core.reconnect.PostRestartValidationPolicy
 import app.novavpn.core.reconnect.ZeroRxSafetyNet
 import app.novavpn.core.tun.TunnelHealthSampler
 import app.novavpn.core.runCatchingCancellable
+import app.novavpn.core.net.MtuOverhead
+import app.novavpn.core.tun.AutoSelectConfig
+import app.novavpn.core.tun.AutoSelectPolicy
 import app.novavpn.core.tun.CoreProbeOutcome
 import app.novavpn.core.tun.LearnedComboPolicy
 import app.novavpn.core.tun.MasqueAttemptSpec
@@ -246,6 +249,10 @@ class NovaVpnService : VpnService() {
     private var lastFirefoxChainRestartElapsedMs: Long = 0L
     private val fx502RestartTimestampsMs = ArrayDeque<Long>()
     private val exitLocationUnreadableCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val keepaliveStallTimestampsMs = ArrayDeque<Long>()
+    private val autoSelectTriedIds = mutableSetOf<String>()
+    private val autoSelectSweepMutex = Mutex()
+    private var autoSelectSweepJob: Job? = null
     private val fxcoreRecoveryMutex = Mutex()
     private var fxNetRecoveryJob: Job? = null
     private var fxcoreExpiryJob: Job? = null
@@ -437,7 +444,48 @@ class NovaVpnService : VpnService() {
                     }
                 }
             },
-            onFastWatchdogSignal = null,
+            onFastWatchdogSignal = { summary ->
+                if (!coordinator.isUserStopping &&
+                    !coordinator.isPaused &&
+                    !activeSessionIsFirefox &&
+                    (coordinator.state == VpnState.CONNECTED || coordinator.state == VpnState.DEGRADED)
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    val windowMs = 5L * 60L * 1_000L
+                    val hitLimit = synchronized(keepaliveStallTimestampsMs) {
+                        while (keepaliveStallTimestampsMs.isNotEmpty() && now - keepaliveStallTimestampsMs.first() > windowMs) {
+                            keepaliveStallTimestampsMs.removeFirst()
+                        }
+                        keepaliveStallTimestampsMs.addLast(now)
+                        keepaliveStallTimestampsMs.size >= 2
+                    }
+                    if (hitLimit) {
+                        synchronized(keepaliveStallTimestampsMs) { keepaliveStallTimestampsMs.clear() }
+                        serviceScope.launch {
+                            if (!isAutomaticRestartInFlight && !coordinator.isUserStopping && !coordinator.isPaused) {
+                                LogRepository.w(
+                                    "Watchdog",
+                                    "2x keepalive/watchdog stalls within 5m ($summary) -> advancing carrier ladder"
+                                )
+                                val switched = tryAutoSelectFailover("stall")
+                                if (!switched) {
+                                    recordDeadTunnelComboAndPrepareNext("keepalive_stall_2x_5m")
+                                    val curSettings = ServiceLocator.settingsRepository.getSettings()
+                                    requestSerializedAutoRestart(
+                                        trigger = "keepalive_stall_2x_5m",
+                                        useFreshScan = true,
+                                        keepTunOpen = curSettings.keepTunOnReconnect,
+                                        forceFreshStart = false,
+                                        enableStage2Escalation = true
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LogRepository.w("Watchdog", "Fast watchdog signal (1/2 in 5m): $summary")
+                    }
+                }
+            },
             onCoreTunnelEnded = { summary ->
                 if (!coordinator.isUserStopping &&
                     !coordinator.isPaused &&
@@ -470,14 +518,23 @@ class NovaVpnService : VpnService() {
                         exitLocationUnreadableCount.set(0)
                     }
                     if (!handledExitUnreadable) {
-                    LogRepository.w(
-                        "CoreEvent",
-                        "Tunnel ended notification from core ($summary); awaiting self-reconnect for ${CORE_TUNNEL_ENDED_WAIT_MS / 1000L}s"
-                    )
+                    val isNetUnreachable = summary.contains("network is unreachable", ignoreCase = true)
+                    val waitMs = if (isNetUnreachable) 0L else CORE_TUNNEL_ENDED_WAIT_MS
+                    if (isNetUnreachable) {
+                        LogRepository.w(
+                            "CoreEvent",
+                            "Tunnel ended due to network unreachable ($summary); restarting immediately without 25s wait"
+                        )
+                    } else {
+                        LogRepository.w(
+                            "CoreEvent",
+                            "Tunnel ended notification from core ($summary); awaiting self-reconnect for ${waitMs / 1000L}s"
+                        )
+                    }
                     val endedEpoch = coordinator.currentStopEpoch()
                     coreTunnelEndedJob?.cancel()
                     coreTunnelEndedJob = serviceScope.launch {
-                        delay(CORE_TUNNEL_ENDED_WAIT_MS)
+                        if (waitMs > 0L) delay(waitMs)
                         if (coordinator.isUserStopping ||
                             coordinator.isPaused ||
                             activeSessionIsFirefox ||
@@ -1318,6 +1375,9 @@ class NovaVpnService : VpnService() {
                     ?.take(180)
                     ?: "TrafficCheck failed: no expected HTTP response"
                 LogRepository.w("TrafficCheck", "TUN validation rejected route=$route reason=$reason")
+                serviceScope.launch {
+                    runCatching { tryAutoSelectFailover("trafficcheck", triggerRestart = false) }
+                }
                 return TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
                     reason = DropReason.CORE_EXITED,
                     errorMessage = reason,
@@ -1541,10 +1601,14 @@ class NovaVpnService : VpnService() {
                 val finalizedH2 = latestProbeReady?.activeMasqueOverH2
                     ?: activeSessionMasqueOverH2
                     ?: profile.masqueOverH2
+                val opKeyForMtu = activeSessionNetworkOperatorKey.ifBlank {
+                    ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
+                }
                 val effectiveTunMtu = resolveFinalizedTunMtu(
                     route = finalizedRoute,
                     protocol = finalizedProto,
-                    masqueOverH2 = finalizedH2
+                    masqueOverH2 = finalizedH2,
+                    customNetworkMtu = settings.customMtuPerNetwork[opKeyForMtu]
                 )
                 val finalizedProfile = profile.copy(
                     routeChain = finalizedRoute,
@@ -1835,11 +1899,17 @@ class NovaVpnService : VpnService() {
                     detectedCarrier = operatorInfo.carrierName,
                     isFa = settings.language.name == "FA"
                 )
+                val opKeyForHeaderMtu = activeSessionNetworkOperatorKey.ifBlank {
+                    ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
+                }
                 val headerTunMtu = resolveFinalizedTunMtu(
                     route = route,
                     protocol = profile.aetherProtocol,
-                    masqueOverH2 = activeSessionMasqueOverH2 ?: profile.masqueOverH2
+                    masqueOverH2 = activeSessionMasqueOverH2 ?: profile.masqueOverH2,
+                    customNetworkMtu = settings.customMtuPerNetwork[opKeyForHeaderMtu]
                 )
+                synchronized(autoSelectTriedIds) { autoSelectTriedIds.clear() }
+                startAutoSelectSweepLoopIfNeeded()
                 LogRepository.i(
                     "SessionHeader",
                     InputValidators.redactSensitiveForLog(
@@ -2081,6 +2151,9 @@ class NovaVpnService : VpnService() {
                 dropCachedGatewaySniNextAttempt = false
                 nextAttemptSpecOverride = null
                 isAutomaticRestartInFlight = false
+                autoSelectSweepJob?.cancel()
+                autoSelectSweepJob = null
+                synchronized(autoSelectTriedIds) { autoSelectTriedIds.clear() }
 
                 val finalState = if (errorMessage != null) VpnState.ERROR else VpnState.DISCONNECTED
                 val totalStopMs = if (stopStartedElapsedMs > 0L) {
@@ -3111,10 +3184,14 @@ class NovaVpnService : VpnService() {
         val finalizedH2 = latestProbeReady?.activeMasqueOverH2
             ?: activeSessionMasqueOverH2
             ?: profile.masqueOverH2
+        val opKeyForMtu = activeSessionNetworkOperatorKey.ifBlank {
+            ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
+        }
         val effectiveTunMtu = resolveFinalizedTunMtu(
             route = finalizedRoute,
             protocol = finalizedProto,
-            masqueOverH2 = finalizedH2
+            masqueOverH2 = finalizedH2,
+            customNetworkMtu = settings.customMtuPerNetwork[opKeyForMtu]
         )
         LogRepository.i(
             "NovaVpnService",
@@ -3852,6 +3929,116 @@ class NovaVpnService : VpnService() {
         return true
     }
 
+    private fun startAutoSelectSweepLoopIfNeeded() {
+        autoSelectSweepJob?.cancel()
+        autoSelectSweepJob = serviceScope.launch(Dispatchers.IO) {
+            while (true) {
+                val settings = runCatching { ServiceLocator.settingsRepository.getSettings() }.getOrNull() ?: break
+                val prefs = settings.autoSelect
+                if (!prefs.enabled || activeSessionIsFirefox || coordinator.isUserStopping) break
+                val intervalMs = prefs.sweepIntervalMinutes.coerceIn(5, 60) * 60_000L
+                delay(intervalMs)
+                if (coordinator.state == VpnState.CONNECTED && !coordinator.isPaused && !isAutomaticRestartInFlight) {
+                    runCatching { tryAutoSelectFailover("sweep") }
+                }
+            }
+        }
+    }
+
+    private suspend fun tryAutoSelectFailover(reason: String, triggerRestart: Boolean = true): Boolean {
+        if (activeSessionIsFirefox) return false
+        return autoSelectSweepMutex.lock().let {
+            try {
+                val settings = ServiceLocator.settingsRepository.getSettings()
+                val prefs = settings.autoSelect
+                if (!prefs.enabled) return false
+
+                val curStatus = ServiceLocator.vpnController.status.value
+                val hasActiveDownload = (curStatus.downSpeedBps + curStatus.upSpeedBps) >= 100_000L
+                if (hasActiveDownload) {
+                    LogRepository.d("AutoSelect", "skip reason=$reason detail=dl_active")
+                    return false
+                }
+
+                val allProfiles = ServiceLocator.settingsRepository.getProfiles()
+                val groupProfiles = if (prefs.groupMode.equals("SELECTED", ignoreCase = true) && prefs.selectedProfileIds.isNotEmpty()) {
+                    allProfiles.filter { it.id in prefs.selectedProfileIds }
+                } else {
+                    allProfiles
+                }
+                val config = AutoSelectConfig(
+                    fullSweepIntervalMs = prefs.sweepIntervalMinutes.coerceIn(5, 60) * 60_000L,
+                    switchMarginRatio = (prefs.switchMarginPercent.coerceIn(10, 50)) / 100.0,
+                    excludedCountries = prefs.excludedCountries.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
+                )
+                val eligible = AutoSelectPolicy.eligibleCandidates(groupProfiles, config)
+                if (eligible.isEmpty()) {
+                    LogRepository.d("AutoSelect", "skip reason=$reason detail=no_candidate")
+                    return false
+                }
+
+                val currentProfile = activeSessionProfile ?: ServiceLocator.settingsRepository.getActiveProfile()
+                val latencies = eligible.mapNotNull { p ->
+                    p.lastPingMs?.takeIf { it > 0L }?.let { p.id to it }
+                }.toMap()
+                val triedSnapshot = synchronized(autoSelectTriedIds) { autoSelectTriedIds.toSet() }
+                val candidate = AutoSelectPolicy.pickFailoverCandidate(
+                    profiles = eligible,
+                    probeLatenciesMs = latencies,
+                    failedProfileId = currentProfile.id,
+                    alreadyTriedIds = triedSnapshot,
+                    config = config
+                )
+                if (candidate == null) {
+                    LogRepository.d("AutoSelect", "skip reason=$reason detail=no_candidate")
+                    return false
+                }
+
+                val curMs = currentProfile.lastPingMs?.takeIf { it > 0L } ?: curStatus.pingMs?.toLong()?.takeIf { it > 0L }
+                val nextMs = latencies[candidate.id]
+                if (reason == "sweep") {
+                    val allowed = AutoSelectPolicy.shouldSwitchForSpeed(
+                        currentLatencyMs = curMs,
+                        candidateLatencyMs = nextMs,
+                        hasActiveDownload = hasActiveDownload,
+                        config = config
+                    )
+                    if (!allowed) {
+                        LogRepository.d("AutoSelect", "skip reason=$reason detail=hysteresis cur=$curMs next=$nextMs")
+                        return false
+                    }
+                }
+
+                val deltaPct = if (curMs != null && curMs > 0L && nextMs != null && nextMs > 0L) {
+                    (((curMs - nextMs).toDouble() / curMs.toDouble()) * 100.0).toInt()
+                } else {
+                    0
+                }
+
+                synchronized(autoSelectTriedIds) {
+                    autoSelectTriedIds.add(currentProfile.id)
+                }
+                ServiceLocator.settingsRepository.updateSettings { it.copy(activeProfileId = candidate.id) }
+                LogRepository.i(
+                    "AutoSelect",
+                    "AutoSelect switch from=${currentProfile.name} to=${candidate.name} reason=$reason deltaPct=$deltaPct"
+                )
+                if (triggerRestart && !coordinator.isUserStopping && !coordinator.isPaused) {
+                    requestSerializedAutoRestart(
+                        trigger = "autoselect_$reason",
+                        useFreshScan = false,
+                        keepTunOpen = settings.keepTunOnReconnect,
+                        forceFreshStart = true,
+                        enableStage2Escalation = true
+                    )
+                }
+                true
+            } finally {
+                autoSelectSweepMutex.unlock()
+            }
+        }
+    }
+
     private suspend fun recordDeadTunnelComboAndPrepareNext(reason: String) {
         val nowElapsed = SystemClock.elapsedRealtime()
         if (nowElapsed - lastUnstableComboEventElapsedMs < 5_000L) return
@@ -4408,7 +4595,8 @@ class NovaVpnService : VpnService() {
         internal fun resolveFinalizedTunMtu(
             route: RouteChain,
             protocol: AetherProtocol,
-            masqueOverH2: Boolean
+            masqueOverH2: Boolean,
+            customNetworkMtu: Int? = null
         ): Int {
             val isNonQuicRoute = route == RouteChain.PSIPHON_ONLY ||
                 route == RouteChain.TOR_ONLY ||
@@ -4421,7 +4609,9 @@ class NovaVpnService : VpnService() {
                     protocol == AetherProtocol.WARP_IN_MASQUE ||
                     protocol == AetherProtocol.MASQUE_IN_MASQUE
                 )
-            return if (isMasqueQuicH3) 1280 else 1500
+            val carrierCap = if (isMasqueQuicH3) MtuOverhead.QUIC_H3_CAP_MTU else MtuOverhead.MAX_MTU
+            val override = customNetworkMtu?.takeIf { it in MtuOverhead.MIN_MTU..carrierCap }
+            return override ?: carrierCap
         }
     }
 }

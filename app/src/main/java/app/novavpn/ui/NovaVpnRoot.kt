@@ -89,7 +89,6 @@ import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
 import app.novavpn.ui.glass.GlassBottomEdge
 import app.novavpn.ui.glass.GlassCapsuleButton
-import app.novavpn.ui.glass.GlassDebugHud
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
@@ -179,6 +178,9 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val antiFilterUiState by viewModel.antiFilterUiState.collectAsStateWithLifecycle()
         val unifiedDiagState by viewModel.unifiedDiagState.collectAsStateWithLifecycle()
         val profileBuilderState by viewModel.profileBuilderState.collectAsStateWithLifecycle()
+        val profileBatchTestState by viewModel.profileBatchTestState.collectAsStateWithLifecycle()
+        val dnsScanState by viewModel.dnsScanState.collectAsStateWithLifecycle()
+        val mtuFinderState by viewModel.mtuFinderState.collectAsStateWithLifecycle()
         val networkFindings by viewModel.networkFindings.collectAsStateWithLifecycle()
         val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
         val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
@@ -717,7 +719,12 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         operatorLabel = status.activeOperatorName,
                                                         profileBuilderState = profileBuilderState,
                                                         onBuildBestProfile = { viewModel.startProfileBuilder() },
-                                                        onCancelBuildBestProfile = { viewModel.cancelProfileBuilder() }
+                                                        onCancelBuildBestProfile = { viewModel.cancelProfileBuilder() },
+                                                        batchTestState = profileBatchTestState,
+                                                        isVpnConnected = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.CONNECTING,
+                                                        onTestAllProfiles = { disconnectIfConnected -> viewModel.testAllProfiles(disconnectIfConnected) },
+                                                        onCancelTestAllProfiles = { viewModel.cancelProfileBatchTest() },
+                                                        onConnectBestProfile = { viewModel.connectBestProfile() }
                                                     )
                                                 }
                                                 composable<NovaDestination.Firefox> {
@@ -889,7 +896,16 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onSaveVerifiedProfile = { viewModel.saveVerifiedNetworkProfile() },
                                                         onDeleteVerifiedProfile = { viewModel.deleteVerifiedNetworkProfile() },
                                                         onCopyReportToast = { viewModel.postMessage(context.getString(R.string.udiag_report_copied)) },
-                                                        onBack = { navController.popBackStack() }
+                                                        onBack = { navController.popBackStack() },
+                                                        dnsScanState = dnsScanState,
+                                                        onRunDnsScan = { viewModel.runDnsScanner() },
+                                                        onCancelDnsScan = { viewModel.cancelDnsScanner() },
+                                                        onApplyBestDns = { ip -> viewModel.applyBestDnsResolver(ip) },
+                                                        mtuFinderState = mtuFinderState,
+                                                        onStartMtuFinder = { viewModel.runMtuFinder() },
+                                                        onCancelMtuFinder = { viewModel.cancelMtuFinder() },
+                                                        onApplyMtu = { mtu -> viewModel.applyFoundMtu(mtu) },
+                                                        onResetMtu = { viewModel.resetNetworkMtu() }
                                                     )
                                                 }
                                                 composable<NovaDestination.Extensions> {
@@ -938,15 +954,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                 shrunk = tabBarShrunk && settings.glass.shrinkTabBar,
                                                 backdrop = chrome.combined,
                                                 modifier = Modifier.align(Alignment.BottomCenter)
-                                            )
-                                        }
-
-                                        if (settings.glass.glassDebugHud) {
-                                            GlassDebugHud(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .statusBarsPadding()
-                                                    .padding(top = 8.dp, end = 12.dp)
                                             )
                                         }
                                     }

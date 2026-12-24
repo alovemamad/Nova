@@ -352,7 +352,6 @@ private fun GlassBottomTabPill(
             look.chromeSolid.copy(alpha = 0.94f)
         }
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
-        val trackDebug = look.prefs.glassDebugHud
 
         Box(
             modifier = Modifier
@@ -370,7 +369,6 @@ private fun GlassBottomTabPill(
                                 backdrop = backdrop,
                                 shape = { shape },
                                 effects = {
-                                    val startNs = if (trackDebug) System.nanoTime() else 0L
                                     vibrancy()
                                     blur(lensParams.blurRadius.toPx() * 0.75f)
                                     if (hasBarLensSlot) {
@@ -380,9 +378,6 @@ private fun GlassBottomTabPill(
                                             refractionAmount = lensParams.lensAmountPx(minSide, pressProgress),
                                             chromaticAberration = lensParams.dispersion > 0.01f
                                         )
-                                    }
-                                    if (trackDebug) {
-                                        GlassPerfGate.recordLensBuildMicros((System.nanoTime() - startNs) / 1000L)
                                     }
                                 },
                                 highlight = {

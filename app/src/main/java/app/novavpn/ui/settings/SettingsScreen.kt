@@ -55,8 +55,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +72,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -87,6 +92,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -141,6 +147,7 @@ import app.novavpn.ui.glass.WallpaperImportFailure
 import app.novavpn.ui.glass.loadWallpaperThumbnail
 import app.novavpn.ui.glass.peekCachedWallpaperThumbnail
 import app.novavpn.ui.glass.resolveGlassTintColor
+import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.glass.selectOnAccentColor
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
@@ -316,6 +323,7 @@ fun SettingsScreen(
     var wallpaperIds by remember(context) { mutableStateOf(WallpaperCatalog.listIds(context)) }
     var isImportingWallpaper by remember { mutableStateOf(false) }
     var pendingDeleteWallpaperId by remember { mutableStateOf<String?>(null) }
+    var showWallpaperSheet by remember { mutableStateOf(false) }
 
     val hasVisualPicker = remember(context) {
         ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
@@ -624,6 +632,90 @@ fun SettingsScreen(
                             selected = settings.autoHealSensitivity,
                             onSelect = { mode -> onUpdateSettings { it.copy(autoHealSensitivity = mode) } },
                             modifier = Modifier.testTag("settings_auto_heal_sensitivity")
+                        )
+                    }
+                }
+                GlassDivider()
+                GlassSwitchRow(
+                    title = stringResource(R.string.settings_auto_select_title),
+                    subtitle = stringResource(R.string.settings_auto_select_desc),
+                    icon = GlassIcons.Bolt,
+                    checked = settings.autoSelect.enabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(autoSelect = it.autoSelect.copy(enabled = checked)) }
+                    },
+                    modifier = Modifier.testTag("settings_auto_select_switch")
+                )
+                AnimatedVisibility(visible = settings.autoSelect.enabled) {
+                    var excludedText by remember(settings.autoSelect.excludedCountries) {
+                        mutableStateOf(settings.autoSelect.excludedCountries.joinToString(","))
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_auto_select_group),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.textSecondary
+                        )
+                        GlassSegmented(
+                            options = listOf(
+                                "ALL" to stringResource(R.string.settings_auto_select_group_all),
+                                "SELECTED" to stringResource(R.string.settings_auto_select_group_selected)
+                            ),
+                            selected = settings.autoSelect.groupMode.uppercase(),
+                            onSelect = { mode ->
+                                onUpdateSettings { it.copy(autoSelect = it.autoSelect.copy(groupMode = mode)) }
+                            },
+                            modifier = Modifier.testTag("settings_auto_select_group_segmented")
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_auto_select_sweep),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.textSecondary
+                        )
+                        val sweepOptions = listOf(5, 10, 30)
+                        GlassSegmented(
+                            options = sweepOptions.map { mins ->
+                                mins to fmtDigits(stringResource(R.string.settings_auto_select_sweep_min, mins))
+                            },
+                            selected = if (settings.autoSelect.sweepIntervalMinutes in sweepOptions) settings.autoSelect.sweepIntervalMinutes else 10,
+                            onSelect = { mins ->
+                                onUpdateSettings { it.copy(autoSelect = it.autoSelect.copy(sweepIntervalMinutes = mins)) }
+                            },
+                            modifier = Modifier.testTag("settings_auto_select_sweep_segmented")
+                        )
+                        Text(
+                            text = fmtDigits(stringResource(R.string.settings_auto_select_margin, settings.autoSelect.switchMarginPercent)),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.textSecondary
+                        )
+                        val marginOptions = listOf(10, 20, 30, 40, 50)
+                        GlassSegmented(
+                            options = marginOptions.map { pct -> pct to fmtDigits("$pct%") },
+                            selected = if (settings.autoSelect.switchMarginPercent in marginOptions) settings.autoSelect.switchMarginPercent else 30,
+                            onSelect = { pct ->
+                                onUpdateSettings { it.copy(autoSelect = it.autoSelect.copy(switchMarginPercent = pct)) }
+                            },
+                            modifier = Modifier.testTag("settings_auto_select_margin_segmented")
+                        )
+                        OutlinedTextField(
+                            value = excludedText,
+                            onValueChange = { raw ->
+                                excludedText = raw
+                                val parsed = raw.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
+                                onUpdateSettings { it.copy(autoSelect = it.autoSelect.copy(excludedCountries = parsed)) }
+                            },
+                            label = { Text(stringResource(R.string.settings_auto_select_exclude)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = novaOutlinedTextFieldColors(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_auto_select_exclude_input")
                         )
                     }
                 }
@@ -1128,289 +1220,58 @@ fun SettingsScreen(
                         onSelect = { mat -> onUpdateSettings { it.copy(glass = it.glass.copy(material = mat)) } }
                     )
 
-                    Text(stringResource(R.string.settings_wallpaper), style = MaterialTheme.typography.labelLarge, color = look.textSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    val hasSelectedPhoto = settings.glass.wallpaperImage.isNotBlank() &&
+                        settings.glass.wallpaperImage in wallpaperIds
+                    val currentWallpaperLabel = if (hasSelectedPhoto) {
+                        val idx = wallpaperIds.indexOf(settings.glass.wallpaperImage).coerceAtLeast(0)
+                        stringResource(R.string.settings_wallpaper_item_desc, idx + 1)
+                    } else {
+                        wallpaperDisplayName(settings.glass.wallpaper)
+                    }
+                    val wpRowShape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(wpRowShape)
+                            .background(look.pillSurface)
+                            .border(0.8.dp, look.separator, wpRowShape)
+                            .tvFocusable(shape = wpRowShape, scaleOnFocus = 1.02f) {
+                                showWallpaperSheet = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("settings_wallpaper_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        val orderedWallpapers = remember {
-                            buildList {
-                                add(GlassWallpaper.BLACK)
-                                GlassWallpaper.entries.forEach { if (it != GlassWallpaper.BLACK) add(it) }
-                            }
-                        }
-                        orderedWallpapers.forEach { wp ->
-                            val wpLabel = when (wp) {
-                                GlassWallpaper.BLACK -> stringResource(R.string.wallpaper_black)
-                                GlassWallpaper.MIDNIGHT -> stringResource(R.string.wallpaper_midnight)
-                                GlassWallpaper.EMERALD -> stringResource(R.string.wallpaper_emerald)
-                                GlassWallpaper.VIOLET_NIGHT -> stringResource(R.string.wallpaper_violet_night)
-                                GlassWallpaper.CRIMSON -> stringResource(R.string.wallpaper_crimson)
-                                GlassWallpaper.AURORA -> stringResource(R.string.wallpaper_aurora)
-                                GlassWallpaper.SUNSET -> stringResource(R.string.wallpaper_sunset)
-                                GlassWallpaper.OCEAN -> stringResource(R.string.wallpaper_ocean)
-                                GlassWallpaper.MIST -> stringResource(R.string.wallpaper_mist)
-                                GlassWallpaper.LAGOON -> stringResource(R.string.wallpaper_lagoon)
-                                GlassWallpaper.DUSK -> stringResource(R.string.wallpaper_dusk)
-                                GlassWallpaper.GRAPHITE -> stringResource(R.string.wallpaper_graphite)
-                                GlassWallpaper.PLAIN -> stringResource(R.string.wallpaper_plain)
-                            }
-                            SettingsOptionPill(
-                                label = wpLabel,
-                                selected = settings.glass.wallpaper == wp,
-                                onClick = { onUpdateSettings { it.copy(glass = it.glass.copy(wallpaper = wp)) } }
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = stringResource(R.string.settings_wallpaper_photo),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = look.textSecondary
-                    )
-                    if (canPickWallpaper) {
-                        val pickerShape = RoundedCornerShape(14.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(pickerShape)
-                                .background(look.pillSurface)
-                                .border(1.dp, look.rimLo, pickerShape)
-                                .tvFocusable(
-                                    shape = pickerShape,
-                                    scaleOnFocus = 1.02f,
-                                    enabled = !isImportingWallpaper,
-                                    onClick = launchWallpaperPicker
-                                )
-                                .testTag("settings_wallpaper_pick_gallery")
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = GlassIcons.Photo,
-                                contentDescription = null,
-                                tint = look.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.settings_wallpaper_pick_gallery),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = look.textPrimary
-                                )
-                                Text(
-                                    text = stringResource(
-                                        if (isImportingWallpaper) R.string.settings_wallpaper_importing
-                                        else R.string.settings_wallpaper_pick_gallery_desc
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = look.textSecondary
-                                )
-                            }
-                            if (isImportingWallpaper) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = look.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (wallpaperIds.isNotEmpty() || settings.glass.wallpaperImage.isNotBlank()) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(vertical = 2.dp)
-                        ) {
-                            item(key = "wallpaper_none") {
-                                val selected = settings.glass.wallpaperImage.isBlank()
-                                val itemShape = RoundedCornerShape(14.dp)
-                                val noneDesc = stringResource(R.string.settings_wallpaper_none)
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 72.dp, height = 112.dp)
-                                        .clip(itemShape)
-                                        .background(look.pillSurface)
-                                        .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
-                                            color = if (selected) look.accent else look.rimLo,
-                                            shape = itemShape
-                                        )
-                                        .semantics {
-                                            contentDescription = noneDesc
-                                            this.selected = selected
-                                        }
-                                        .tvFocusable(shape = itemShape, scaleOnFocus = 1.04f) {
-                                            onUpdateSettings {
-                                                it.copy(glass = it.glass.copy(wallpaperImage = ""))
-                                            }
-                                        }
-                                        .testTag("settings_wallpaper_photo_none"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(horizontal = 6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = GlassIcons.Layers,
-                                            contentDescription = null,
-                                            tint = if (selected) look.accent else look.textSecondary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Text(
-                                            text = noneDesc,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) look.textPrimary else look.textSecondary,
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (selected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(6.dp)
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(look.accent),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = GlassIcons.Check,
-                                                contentDescription = null,
-                                                tint = selectOnAccentColor(look.accent),
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            itemsIndexed(wallpaperIds, key = { _, id -> id }) { index, id ->
-                                val selected = settings.glass.wallpaperImage == id
-                                val itemShape = RoundedCornerShape(14.dp)
-                                val itemDesc = stringResource(R.string.settings_wallpaper_item_desc, index + 1)
-                                var thumb by remember(id) {
-                                    mutableStateOf<ImageBitmap?>(peekCachedWallpaperThumbnail(id))
-                                }
-                                var loading by remember(id) { mutableStateOf(thumb == null) }
-
-                                LaunchedEffect(id) {
-                                    if (thumb == null) {
-                                        loading = true
-                                        thumb = loadWallpaperThumbnail(context, id)
-                                        loading = false
-                                    }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 72.dp, height = 112.dp)
-                                        .clip(itemShape)
-                                        .background(look.pillSurface)
-                                        .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
-                                            color = if (selected) look.accent else look.rimLo,
-                                            shape = itemShape
-                                        )
-                                        .semantics {
-                                            contentDescription = itemDesc
-                                            this.selected = selected
-                                        }
-                                        .tvFocusable(shape = itemShape, scaleOnFocus = 1.04f) {
-                                            onUpdateSettings {
-                                                it.copy(glass = it.glass.copy(wallpaperImage = id))
-                                            }
-                                        }
-                                        .testTag("settings_wallpaper_photo_$id"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val bitmap = thumb
-                                    if (bitmap != null) {
-                                        Image(
-                                            bitmap = bitmap,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else if (loading) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 2.dp,
-                                            color = look.accent,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    if (selected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(6.dp)
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(look.accent),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = GlassIcons.Check,
-                                                contentDescription = null,
-                                                tint = selectOnAccentColor(look.accent),
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
-                                        val deleteDesc = stringResource(R.string.settings_wallpaper_delete)
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .size(48.dp)
-                                                .clip(CircleShape)
-                                                .clickable(role = Role.Button) {
-                                                    pendingDeleteWallpaperId = id
-                                                }
-                                                .semantics { contentDescription = deleteDesc }
-                                                .testTag("settings_wallpaper_delete_selected"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(28.dp)
-                                                    .clip(CircleShape)
-                                                    .background(look.danger.copy(alpha = 0.90f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = GlassIcons.Trash,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (isTv && settings.glass.wallpaperImage in wallpaperIds) {
-                            val activePhotoId = settings.glass.wallpaperImage
-                            GlassCapsuleButton(
-                                text = stringResource(R.string.settings_wallpaper_delete),
-                                icon = GlassIcons.Trash,
-                                tint = look.danger,
-                                onClick = { pendingDeleteWallpaperId = activePhotoId },
-                                modifier = Modifier.testTag("settings_wallpaper_delete_tv_button")
-                            )
-                        }
-                        if (settings.glass.reduceTransparency && settings.glass.wallpaperImage in wallpaperIds) {
+                        WallpaperSwatch(
+                            wallpaper = settings.glass.wallpaper,
+                            photoId = if (hasSelectedPhoto) settings.glass.wallpaperImage else "",
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.settings_wallpaper_reduce_transparency_hint),
+                                text = stringResource(R.string.settings_wallpaper),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = look.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = currentWallpaperLabel,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = look.textMuted
+                                color = look.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Icon(
+                            imageVector = GlassIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = look.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
 
                     Text(stringResource(R.string.settings_connect_control), style = MaterialTheme.typography.labelLarge, color = look.textSecondary)
@@ -1435,20 +1296,6 @@ fun SettingsScreen(
                     settings.glass.wallpaperSyncTheme &&
                     look.wallpaperTheme?.isActive == true &&
                     look.wallpaperTheme.accent.isSpecified
-
-                if (hasSelectedPhoto) {
-                    GlassDivider()
-                    GlassSwitchRow(
-                        title = stringResource(R.string.settings_wallpaper_sync_theme),
-                        subtitle = stringResource(R.string.settings_wallpaper_sync_theme_desc),
-                        icon = GlassIcons.Palette,
-                        checked = settings.glass.wallpaperSyncTheme,
-                        onCheckedChange = { checked ->
-                            onUpdateSettings { it.copy(glass = it.glass.copy(wallpaperSyncTheme = checked)) }
-                        },
-                        modifier = Modifier.testTag("settings_wallpaper_sync_switch")
-                    )
-                }
 
                 GlassDivider()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1601,15 +1448,6 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_advanced_glass_segmented")
                     )
                 }
-                GlassDivider()
-                GlassSwitchRow(
-                    title = stringResource(R.string.settings_glass_debug_hud_title),
-                    subtitle = stringResource(R.string.settings_glass_debug_hud_desc),
-                    icon = GlassIcons.Gauge,
-                    checked = settings.glass.glassDebugHud,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(glassDebugHud = checked)) } },
-                    modifier = Modifier.testTag("settings_glass_debug_hud_switch")
-                )
                 GlassDivider()
                 GlassSwitchRow(
                     title = stringResource(R.string.settings_home_speed),
@@ -2029,12 +1867,11 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val heartCd = stringResource(R.string.about_made_with_heart_cd)
-                    val heartAccent = look.accent
                     var heartPressed by remember { mutableStateOf(false) }
                     val heartScale by animateFloatAsState(
                         targetValue = if (heartPressed) 1.24f else 1f,
@@ -2042,79 +1879,143 @@ fun SettingsScreen(
                         finishedListener = { if (heartPressed) heartPressed = false },
                         label = "about_heart_scale"
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(role = Role.Button) {
-                                heartPressed = true
-                                try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/alovemamad/Nova"))
-                                    if (!DevicePlatform.safeStartActivity(context, intent)) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button) {
+                                    heartPressed = true
+                                    try {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/alovemamad/Nova"))
+                                        if (!DevicePlatform.safeStartActivity(context, intent)) {
+                                            onPostMessage(context.getString(R.string.msg_no_app_available))
+                                        }
+                                    } catch (_: Throwable) {
                                         onPostMessage(context.getString(R.string.msg_no_app_available))
                                     }
-                                } catch (_: Throwable) {
+                                }
+                                .semantics { contentDescription = heartCd }
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("about_made_with_heart")
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.about_made_with_prefix)} ",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    textDirection = TextDirection.Content
+                                ),
+                                color = look.textPrimary
+                            )
+                            androidx.compose.foundation.Canvas(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .graphicsLayer {
+                                        scaleX = heartScale
+                                        scaleY = heartScale
+                                    }
+                            ) {
+                                val w = size.width
+                                val h = size.height
+                                fun makeHeartPath(ox: Float = 0f, oy: Float = 0f, scale: Float = 1f) =
+                                    androidx.compose.ui.graphics.Path().apply {
+                                        val cx = w * 0.5f + ox
+                                        val cy = h * 0.5f + oy
+                                        fun px(x: Float) = cx + (x - 0.5f) * w * scale
+                                        fun py(y: Float) = cy + (y - 0.5f) * h * scale
+                                        moveTo(px(0.50f), py(0.89f))
+                                        cubicTo(px(0.06f), py(0.61f), px(0.01f), py(0.24f), px(0.26f), py(0.14f))
+                                        cubicTo(px(0.39f), py(0.09f), px(0.47f), py(0.20f), px(0.50f), py(0.29f))
+                                        cubicTo(px(0.53f), py(0.20f), px(0.61f), py(0.09f), px(0.74f), py(0.14f))
+                                        cubicTo(px(0.99f), py(0.24f), px(0.94f), py(0.61f), px(0.50f), py(0.89f))
+                                        close()
+                                    }
+                                // Soft outer glow & drop shadow
+                                drawPath(
+                                    path = makeHeartPath(oy = h * 0.05f, scale = 1.04f),
+                                    color = Color(0x30000000)
+                                )
+                                drawPath(
+                                    path = makeHeartPath(scale = 1.07f),
+                                    color = Color(0x40FF2D3F)
+                                )
+                                val heartPath = makeHeartPath()
+                                // Glossy radial body
+                                drawPath(
+                                    path = heartPath,
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color(0xFFFF6B6B),
+                                            Color(0xFFFF2D3F),
+                                            Color(0xFFC4001A)
+                                        ),
+                                        center = Offset(w * 0.34f, h * 0.28f),
+                                        radius = w * 0.78f
+                                    )
+                                )
+                                // Inner bottom shading (30%)
+                                drawPath(
+                                    path = heartPath,
+                                    brush = Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.68f to Color.Transparent,
+                                        1.0f to Color(0x554D0008)
+                                    )
+                                )
+                                // Top-left glossy highlight oval + sparkle dot
+                                drawOval(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.55f),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(w * 0.31f, h * 0.28f),
+                                        radius = w * 0.16f
+                                    ),
+                                    topLeft = Offset(w * 0.19f, h * 0.19f),
+                                    size = Size(w * 0.24f, h * 0.16f)
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    radius = w * 0.042f,
+                                    center = Offset(w * 0.27f, h * 0.25f)
+                                )
+                            }
+                            Text(
+                                text = " .",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    textDirection = TextDirection.Content
+                                ),
+                                color = look.textPrimary
+                            )
+                        }
+                    }
+                    val telegramUrl = stringResource(R.string.about_telegram_url)
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(telegramUrl))
+                                if (!DevicePlatform.safeStartActivity(context, intent)) {
                                     onPostMessage(context.getString(R.string.msg_no_app_available))
                                 }
                             }
-                            .semantics { contentDescription = heartCd }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                            .testTag("about_made_with_heart")
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("about_telegram_button"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "${stringResource(R.string.about_made_with_prefix)} ",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = stringResource(R.string.about_telegram_support),
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = look.textPrimary
-                        )
-                        androidx.compose.foundation.Canvas(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .graphicsLayer {
-                                    scaleX = heartScale
-                                    scaleY = heartScale
-                                }
-                        ) {
-                            val w = size.width
-                            val h = size.height
-                            val heartPath = androidx.compose.ui.graphics.Path().apply {
-                                moveTo(w * 0.5f, h * 0.86f)
-                                cubicTo(w * 0.08f, h * 0.58f, w * 0.02f, h * 0.24f, w * 0.27f, h * 0.16f)
-                                cubicTo(w * 0.40f, h * 0.12f, w * 0.48f, h * 0.22f, w * 0.5f, h * 0.30f)
-                                cubicTo(w * 0.52f, h * 0.22f, w * 0.60f, h * 0.12f, w * 0.73f, h * 0.16f)
-                                cubicTo(w * 0.98f, h * 0.24f, w * 0.92f, h * 0.58f, w * 0.5f, h * 0.86f)
-                                close()
-                            }
-                            drawPath(
-                                path = heartPath,
-                                color = heartAccent.copy(alpha = 0.26f),
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4.dp.toPx())
-                            )
-                            drawPath(path = heartPath, color = heartAccent)
-                        }
-                        Text(
-                            text = " .",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = look.textPrimary
+                            color = look.accent,
+                            textAlign = TextAlign.Center
                         )
                     }
-                    val telegramUrl = stringResource(R.string.about_telegram_url)
-                    GlassCapsuleButton(
-                        text = stringResource(R.string.about_telegram_support),
-                        icon = GlassIcons.Telegram,
-                        prominent = true,
-                        tint = Color(0xFF2AABEE),
-                        onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(telegramUrl))
-                            if (!DevicePlatform.safeStartActivity(context, intent)) {
-                                onPostMessage(context.getString(R.string.msg_no_app_available))
-                            }
-                        },
-                        modifier = Modifier.testTag("about_telegram_button")
-                    )
                 }
             }
         }
@@ -2276,6 +2177,19 @@ fun SettingsScreen(
                 onClearGeoError()
                 showGeoResourcesDialog = false
             }
+        )
+    }
+
+    if (showWallpaperSheet) {
+        WallpaperPickerSheet(
+            settings = settings,
+            wallpaperIds = wallpaperIds,
+            canPickWallpaper = canPickWallpaper,
+            isImportingWallpaper = isImportingWallpaper,
+            onLaunchGalleryPicker = launchWallpaperPicker,
+            onRequestDeletePhoto = { id -> pendingDeleteWallpaperId = id },
+            onUpdateSettings = onUpdateSettings,
+            onDismiss = { showWallpaperSheet = false }
         )
     }
 

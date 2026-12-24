@@ -72,13 +72,13 @@ class GlassLensSpecTest {
         repeat(6) { idx ->
             assertTrue("Expected slot ${idx + 1} to succeed", GlassPerfGate.tryAcquireLensSlot())
         }
-        assertEquals(6, GlassPerfGate.activeLensLayerCount())
+        assertEquals(6, GlassPerfGate.activeLensCountSnapshot())
         assertFalse("Expected 7th slot to be rejected", GlassPerfGate.tryAcquireLensSlot())
 
         GlassPerfGate.releaseLensSlot()
-        assertEquals(5, GlassPerfGate.activeLensLayerCount())
+        assertEquals(5, GlassPerfGate.activeLensCountSnapshot())
         assertTrue("Expected acquiring after release to succeed", GlassPerfGate.tryAcquireLensSlot())
-        assertEquals(6, GlassPerfGate.activeLensLayerCount())
+        assertEquals(6, GlassPerfGate.activeLensCountSnapshot())
     }
 
     @Test

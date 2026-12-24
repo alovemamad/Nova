@@ -1,0 +1,31 @@
+NOVA ROUND 7 — وصل‌کردن ماژول‌های ROUND6 به UI (برای Google AI Studio). یک چت؛ بین آیتم‌ها build/test نزن؛ آخرش یک بررسی نهایی + COMPLETION GATE (هر آیتم: فایل+تابع، DONE/NOT DONE؛ بدون مدرک = NOT DONE).
+قواعد ثابت: UI فارسی (values-fa) + انگلیسی (values)، اصطلاح فنی انگلیسی؛ قبل از هر declaration جدید grep؛ فایل به repo root/public/assets/aistudio اضافه نکن؛ .github/workflows، Gradle، version.properties، نسخه‌ی aether/fxcore/libbox، GitHubUpdater.kt را دست نزن؛ شکست = فقط خطای واقعی (لغو/neutral شکست نیست)؛ هرگز flag حدسی برای aether؛ ادعای «بیلد سبز» نکن (نمی‌توانی Gradle اجرا کنی).
+اول این فایل‌های ROUND6 را بخوان و API واقعی‌شان را بردار (نام توابع را حدس نزن): AutoSelectPolicy.kt، DnsResolverCatalog.kt، MtuOverhead.kt، ProfileNaming.kt، فیلد VpnProfile.lastPingMs.
+
+=== S1. «تست همه‌ی پروفایل‌ها» + «اتصال به بهترین» (Profiles) ===
+- ProfilesScreen: یک دکمه‌ی سربرگ «تست همه» (آیکن ⚡). کلیک → ViewModel.testAllProfiles().
+- NovaVpnViewModel.testAllProfiles(): برای هر پروفایل، پشت‌سرهم (نه موازی)، یک probe کوتاه با همان مکانیزم موجود UnifiedDiagnosticsRunner / short tunnel start + TrafficCheck (از همان helper هایی که autoFixUnifiedDiagnostics استفاده می‌کند؛ کد probe جدید ننویس). سقف هر پروفایل 15s؛ پروفایل H3 وقتی NetProfile.quicReachable=false بدون تست «نامناسب برای این شبکه» علامت بخورد (نه خطا). نتیجه را در lastPingMs (و یک فیلد lastTestAt اگر لازم است) ذخیره کن؛ خطا = مقدار منفی/null + دلیل کوتاه.
+- نباید وقتی VPN وصل است اتصال کاربر را بشکند: اگر متصل است، تست فقط برای پروفایل‌ها با tunnel کوتاه جدا ممکن نیست → در این حالت دکمه «قطع کن و تست کن؟» با تأیید نشان بده؛ بعد از پایان به پروفایل قبلی (LastGoodConnection) برگرد.
+- UI: progress (n/N) با دکمه‌ی «لغو» (لغو شکست نیست)، روی هر کارت ping رنگی (قبلاً ساخته شده) یا «✗ دلیل»، بعد از پایان نوار «اتصال به بهترین (Name · 230 ms)» که پروفایل را active می‌کند و connect می‌زند.
+- انتخاب «بهترین»: کمترین latency بین موفق‌ها؛ تساوی (±15%) → اولویت با پروفایل LastGoodConnection.
+
+=== S2. Auto-select/failover واقعی (AutoSelectPolicy) ===
+- AutoSelectPolicy فعلاً فقط منطق خالص است؛ آن را به سرویس وصل کن: در NovaVpnService (همان جایی که onFastWatchdogSignal و TrafficCheck fail رسیدگی می‌شود) وقتی «Auto failover» روشن است و اتصال فعلی مرده است (keepalive stall ×2 در ۵ دقیقه یا TrafficCheck fail)، AutoSelectPolicy.pickNext(...) را صدا بزن (hysteresis 30%، قفل وقتی دانلود فعال است، exclude کشورها، سقف تعداد تلاش، بدون loop) و به پروفایل بعدیِ سالم برو؛ نتیجه‌ی S1 (lastPingMs) و LastGoodConnection منبع ترتیب باشند.
+- تنظیمات (Settings → اتصال → «انتخاب خودکار و failover»): سوییچ فعال/غیرفعال (پیش‌فرض خاموش)، گروه (همه/انتخابی)، فاصله‌ی sweep (۵/۱۰/۳۰ دقیقه)، حاشیه‌ی سوییچ (۱۰–۵۰٪، پیش‌فرض ۳۰)، حذف کشورها. مقادیر را در SettingsDataStore ذخیره کن.
+- لاگ: `AutoSelect switch from=<name> to=<name> reason=<stall|trafficcheck|sweep> deltaPct=<n>`؛ وقتی سوییچ نشد دلیلش (hysteresis/dl_active/no_candidate) در DEBUG.
+
+=== S3. اسکنر DNS (Diagnostics) ===
+- در UnifiedDiagnosticsScreen یک کارت/ردیف «اسکن DNS» (صفحه‌ی فرعی کوچک، نه صفحه‌ی مجزا در tab bar).
+- DnsResolverCatalog.probe* را برای resolverهای کاتالوگ (۲۰ تایی) اجرا کن (UDP 53، اگر کاتالوگ TCP هم دارد همان)، موازی با سقف ۶؛ هر probe timeout 2s. نمایش: لیست رتبه‌بندی بر اساس تاخیر، رنگ‌بندی، ✗ برای ناموفق.
+- ذخیره‌ی pool: ۳ resolver برتر per-network-key (همان کلید NetProfile) با TTL ۲۴ ساعت؛ دکمه «اعمال بهترین به عنوان DNS تونل» → از مسیر موجود تنظیم DNS تونل/Remedy استفاده کن (کد DNS جدید ننویس)؛ قبل از اعمال باید verify تونل انجام شود و در صورت شکست rollback (همان RemedyExecutor).
+- اگر در MCI DNS پیش‌فرض مسموم است (10.10.x.x) این ابزار باید همین را در خلاصه بگوید.
+
+=== S4. یافتن MTU (Diagnostics) ===
+- ردیف «یافتن MTU مناسب»: MtuOverhead.searchBest(...) (binary search 1200..1500، H3/QUIC سقف 1280 و کم‌کردن overhead هر carrier) را با probe واقعی از طریق همان مسیر short-tunnel/TrafficCheck اجرا کن؛ progress + لغو.
+- نتیجه: «MTU پیشنهادی N برای این شبکه (carrier X)». دکمه «اعمال» → ذخیره per-network (کلید NetProfile) و در openTun مصرف شود (مکانیسم mtu=1280-from-carrier قبلی را نشکن؛ مقدار ذخیره‌شده فقط وقتی کوچک‌تر یا مساوی سقف carrier است اعمال شود). دکمه «بازنشانی به خودکار».
+
+=== S5. بررسی‌های سبک (بدون build) ===
+- grep: هیچ تابع جدیدی نباید با نام موجود تداخل کند؛ هیچ ماژول ROUND6 بلااستفاده نماند (هر public تابع AutoSelectPolicy/DnsResolverCatalog/MtuOverhead حداقل یک call-site دارد؛ لیست call-siteها را در گزارش بیاور).
+- strings جدید در هر دو values؛ تعداد رشته‌ها برابر.
+- TV: این سه ابزار روی TV قابل focus با D-pad باشند (کلیک/OK)، بدون hover.
+- per-app routing و geo rule editor را در این مرحله انجام نده (NOT DONE گزارش بده).

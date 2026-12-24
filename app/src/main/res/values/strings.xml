@@ -1130,16 +1130,11 @@
     <string name="profile_builder_progress">Testing %1$d/%2$d: %3$s</string>
     <string name="whats_new_title">What’s New in %1$s</string>
     <string name="whats_new_got_it">Got it</string>
-    <string name="whats_new_2_0_41_1">Fast reconnect: optionally keep core alive on Disconnect for instant resume on slow handshake-via routes.</string>
+    <string name="whats_new_2_0_41_1">Fast reconnect: instantly reuses the last working connection per network (6h TTL, 15s/30s budget) before falling back to a fresh scan.</string>
     <string name="whats_new_2_0_41_2">Eliminated unnecessary geo-resource reconnect loops and noisy NetProfile logs.</string>
     <string name="whats_new_2_0_41_3">Smarter unified diagnostics and AntiFilter checks (skips already-active remedies and avoids premature timeouts).</string>
     <string name="whats_new_2_0_41_4">Performance-gated advanced glass effects with Auto / On / Off control and battery-safe defaults.</string>
     <string name="whats_new_2_0_41_5">New theme-matched procedural wallpapers including AMOLED Black and Midnight.</string>
-    <string name="settings_fast_connect_title">Fast connect (keep core alive)</string>
-    <string name="settings_fast_connect_desc">On Stop, pause TUN and keep the core warm until the timer ends (auto-enabled at 5 min for slow handshake-via routes).</string>
-    <string name="settings_fast_connect_off">Off</string>
-    <string name="settings_fast_connect_min">%1$d min</string>
-    <string name="status_disconnected_fast_ready">Disconnected (ready for fast connect)</string>
     <string name="settings_advanced_glass_title">Advanced glass effects</string>
     <string name="settings_advanced_glass_auto">Auto</string>
     <string name="settings_advanced_glass_on">On</string>

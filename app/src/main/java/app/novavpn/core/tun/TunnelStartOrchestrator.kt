@@ -42,6 +42,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -264,7 +266,50 @@ class TunnelStartOrchestrator(
         }
 
         var effectiveSettings = settings
+        var effectiveDropCached = dropCachedGatewayAndSni
+        var effectiveUseFreshScan = useFreshScan
         var preProfileH3NotViable = false
+
+        val currentSimSubId = context?.let { NetworkProfiler.readActiveDataSimSubId(it) }
+        val currentTransportLabel = context?.let { NetworkProfiler.readActiveTransportLabel(it) } ?: "unknown"
+        val isManualRouteChoice = effectiveProfile.routeChain != RouteChain.SMART_AUTO
+        val usedAttemptPorts = mutableSetOf<Int>()
+
+        val lastGoodKey = LastGoodConnectionPolicy.networkKey(networkOperatorKey, currentTransportLabel)
+        val savedLastGood = effectiveSettings.lastGoodConnections[lastGoodKey]
+        if (!useFreshScan &&
+            !effectiveDropCached &&
+            !isFirefoxSession &&
+            effectiveProfile.routeChain != RouteChain.AETHER_FIREFOX &&
+            !isCancelled() &&
+            LastGoodConnectionPolicy.isEligible(savedLastGood, nowMsProvider()) &&
+            savedLastGood != null &&
+            LastGoodConnectionPolicy.isCompatibleWithProfile(effectiveProfile, savedLastGood)
+        ) {
+            val reused = tryReuseLastGoodConnection(
+                coreManager = coreManager,
+                settings = effectiveSettings,
+                baseProfile = effectiveProfile,
+                lastGood = savedLastGood,
+                lastGoodKey = lastGoodKey,
+                networkKey = networkKey,
+                networkOperatorKey = networkOperatorKey,
+                transportLabel = currentTransportLabel,
+                simSubId = currentSimSubId,
+                usedAttemptPorts = usedAttemptPorts,
+                startOverallMs = startOverallMs,
+                isAutomaticRestart = isAutomaticRestart,
+                verifyHttpsAfterCoreStart = verifyHttpsAfterCoreStart,
+                isPhysicalLinkHealthy = isPhysicalLinkHealthy,
+                isCancelled = isCancelled,
+                onProbeProgress = onProbeProgress
+            )
+            if (reused != null) return reused
+            effectiveDropCached = true
+            effectiveUseFreshScan = true
+            effectiveSettings = runCatching { settingsRepo.getSettings() }.getOrDefault(effectiveSettings)
+        }
+
         val shouldPreProfile = networkProfiler != null &&
             !isFirefoxSession &&
             effectiveProfile.routeChain != RouteChain.AETHER_FIREFOX &&
@@ -274,9 +319,6 @@ class TunnelStartOrchestrator(
                     effectiveProfile.aetherProtocol
                 ))
 
-        val currentSimSubId = context?.let { NetworkProfiler.readActiveDataSimSubId(it) }
-        val currentTransportLabel = context?.let { NetworkProfiler.readActiveTransportLabel(it) } ?: "unknown"
-        val isManualRouteChoice = effectiveProfile.routeChain != RouteChain.SMART_AUTO
         if (shouldPreProfile) {
             val linkHealthy = if (isPhysicalLinkHealthy()) {
                 true
@@ -360,7 +402,6 @@ class TunnelStartOrchestrator(
             )
         }
 
-        val usedAttemptPorts = mutableSetOf<Int>()
         if (effectiveProfile.routeChain == RouteChain.SMART_AUTO) {
             val backend = createRealSmartAutoBackend(
                 coreManager = coreManager,
@@ -377,7 +418,7 @@ class TunnelStartOrchestrator(
                 settings = effectiveSettings,
                 profile = effectiveProfile,
                 networkKey = networkKey,
-                useFreshScan = useFreshScan,
+                useFreshScan = effectiveUseFreshScan,
                 hadBeenConnectedOnce = hadBeenConnectedOnce,
                 isNetworkOnline = isNetworkOnline,
                 waitForOnline = waitForOnline,
@@ -393,7 +434,7 @@ class TunnelStartOrchestrator(
                 initialAttemptSpec = initialAttemptSpec,
                 onExitCountryFallbackNotice = onExitCountryFallbackNotice,
                 onUnstableRouteFallback = onUnstableRouteFallback,
-                dropCachedGatewayAndSni = dropCachedGatewayAndSni
+                dropCachedGatewayAndSni = effectiveDropCached
             )
         }
 
@@ -676,7 +717,7 @@ class TunnelStartOrchestrator(
             backend = singleBackend,
             profile = effectiveProfile,
             networkKey = networkKey,
-            useFreshScan = useFreshScan,
+            useFreshScan = effectiveUseFreshScan,
             hadBeenConnectedOnce = hadBeenConnectedOnce,
             compiledGeo = compiledGeo,
             startOverallMs = startOverallMs,
@@ -693,7 +734,264 @@ class TunnelStartOrchestrator(
             fxSettings = resolvedFxSettings,
             onExitCountryFallbackNotice = onExitCountryFallbackNotice,
             onUnstableRouteFallback = onUnstableRouteFallback,
-            dropCachedGatewayAndSni = dropCachedGatewayAndSni
+            dropCachedGatewayAndSni = effectiveDropCached
+        )
+    }
+
+    private suspend fun tryReuseLastGoodConnection(
+        coreManager: CoreProcessManager,
+        settings: AppSettings,
+        baseProfile: VpnProfile,
+        lastGood: app.novavpn.domain.model.LastGoodConnection,
+        lastGoodKey: String,
+        networkKey: String,
+        networkOperatorKey: String,
+        transportLabel: String,
+        simSubId: Int?,
+        usedAttemptPorts: MutableSet<Int>,
+        startOverallMs: Long,
+        isAutomaticRestart: Boolean,
+        verifyHttpsAfterCoreStart: Boolean,
+        isPhysicalLinkHealthy: () -> Boolean,
+        isCancelled: () -> Boolean,
+        onProbeProgress: (String) -> Unit
+    ): CoreProbeOutcome? {
+        val budgetMs = LastGoodConnectionPolicy.budgetMsFor(lastGood)
+        val attemptStartMs = elapsedMsProvider()
+        val attemptProfile = LastGoodConnectionPolicy.applyToProfile(baseProfile, lastGood)
+        val attemptSpec = LastGoodConnectionPolicy.toAttemptSpec(lastGood)
+        val epOverride = LastGoodConnectionPolicy.endpointOverrideFor(lastGood)
+        val carrierTag = LastGoodConnectionPolicy.carrierTag(lastGood)
+        val carrierDesc = describeCarrier(lastGood.route, attemptProfile)
+        val sniLabel = attemptSpec.sni.ifBlank { "default" }
+        val viaLabel = attemptSpec.handshakeVia.ifBlank { "none" }
+        val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
+        val nonVpnDns = coreManager.nonVpnDnsServers()
+        val nativeDir = coreManager.nativeDir()
+        val workDir = coreManager.workDir()
+        val compiledGeo = geoRepo?.compileRulesForProfile(
+            profile = attemptProfile,
+            settings = settings,
+            effectiveRoute = lastGood.route,
+            connectInProgress = true
+        ) ?: GeoDatParser.CompiledProfileGeoRules()
+
+        onProbeProgress("Reconnecting with last good route ($carrierTag)…")
+
+        val portAlloc = allocateAttemptPorts(settings, isAutomaticRestart, usedAttemptPorts)
+        fun buildForPorts(
+            socksPort: Int?,
+            httpPort: Int?,
+            internalChainPort: Int?
+        ): Result<BuiltLaunchPlan> = AetherCommandBuilder.build(
+            nativeDir = nativeDir,
+            workDir = workDir,
+            profile = attemptProfile,
+            settings = settings,
+            resolvedRoute = lastGood.route,
+            useFreshScan = false,
+            sessionAuth = null,
+            nonVpnDnsServers = nonVpnDns,
+            psiphonSlot = coreManager.psiphonSlot,
+            extraCompiledDirectRules = compiledGeo.directRules,
+            extraCompiledBlockRules = compiledGeo.blockRules,
+            forceQuickReconnect = epOverride == null,
+            endpointOverride = epOverride,
+            readinessTimeoutOverrideMs = budgetMs,
+            socksPortOverride = socksPort,
+            httpPortOverride = httpPort,
+            internalChainPortOverride = internalChainPort
+        )
+
+        val planResult = buildForPorts(
+            portAlloc.socksPortOverride,
+            portAlloc.httpPortOverride,
+            portAlloc.internalChainPortOverride
+        )
+        if (planResult.isFailure) {
+            val elapsedMs = (elapsedMsProvider() - attemptStartMs).coerceAtLeast(0L)
+            val reason = planResult.exceptionOrNull()?.message ?: "invalid_plan"
+            runCatching {
+                settingsRepo.updateSettings { s ->
+                    s.copy(
+                        lastGoodConnections = LastGoodConnectionPolicy.recordFailure(
+                            s.lastGoodConnections,
+                            lastGoodKey,
+                            nowMsProvider()
+                        )
+                    )
+                }
+            }
+            LogRepository.w(
+                "TunnelStart",
+                "reuse_last_good fail ms=$elapsedMs carrier=$carrierTag sni=$sniLabel via=$viaLabel ep=${epOverride ?: "cache"} reason=$reason"
+            )
+            return null
+        }
+
+        val plan = planResult.getOrThrow()
+        var readyResult: CoreStartResult.Ready? = null
+        var failureReason: String? = null
+        var linkOk = true
+
+        try {
+            coroutineScope {
+                val linkProbeJob = async(Dispatchers.IO) {
+                    runCatching { isPhysicalLinkHealthy() }.getOrDefault(true)
+                }
+                val timed = withTimeoutOrNull(budgetMs) {
+                    val startRes = coreManager.startPlan(
+                        plan = plan,
+                        bindHost = bindHost,
+                        cleanupOrphans = true,
+                        debugConnections = settings.debugConnections,
+                        allowAutoReplacePorts = portAlloc.allowAutoReplacePorts,
+                        rebuildPlanWithPorts = { newSocks, newHttp, newInternal ->
+                            buildForPorts(newSocks, newHttp, newInternal)
+                        },
+                        h3NoGatewayAbortThreshold = 1,
+                        isPhysicalLinkHealthy = isPhysicalLinkHealthy
+                    )
+                    if (startRes !is CoreStartResult.Ready) {
+                        failureReason = when (startRes) {
+                            is CoreStartResult.TimedOut -> "core_timeout"
+                            is CoreStartResult.Failed -> startRes.reason
+                            is CoreStartResult.MissingBinary -> "missing_binary:${startRes.binaryName}"
+                            is CoreStartResult.PortConflict -> "port_conflict:${startRes.port}"
+                            else -> "core_failed"
+                        }
+                        return@withTimeoutOrNull false
+                    }
+                    if (verifyHttpsAfterCoreStart && !isCancelled()) {
+                        val check = diagnostics.verifyTunnelTraffic(
+                            socksPort = startRes.socksPort,
+                            auth = plan.sessionAuth,
+                            route = lastGood.route.name,
+                            maxAttemptsPerEndpoint = 1,
+                            fastFailOnFirstTimeout = true
+                        )
+                        if (check.isFailure) {
+                            failureReason = check.exceptionOrNull()?.message ?: "traffic_check_failed"
+                            return@withTimeoutOrNull false
+                        }
+                    }
+                    readyResult = startRes
+                    true
+                }
+                linkOk = runCatching { linkProbeJob.await() }.getOrDefault(true)
+                if (timed == null) {
+                    failureReason = "budget_timeout_${budgetMs}ms"
+                }
+            }
+        } catch (ce: CancellationException) {
+            runCatching { coreManager.stopAll(killOrphans = true) }
+            throw ce
+        } catch (t: Throwable) {
+            failureReason = t.message ?: t::class.java.simpleName
+        }
+
+        val elapsedMs = (elapsedMsProvider() - attemptStartMs).coerceAtLeast(0L)
+        if (isCancelled()) {
+            runCatching { coreManager.stopAll(killOrphans = true) }
+            return CoreProbeOutcome.Failure(
+                DropReason.USER_DISCONNECTED,
+                "Connection cancelled",
+                SuggestedFixAction.NONE
+            )
+        }
+
+        val ready = readyResult
+        if (ready == null) {
+            runCatching { coreManager.stopAll(killOrphans = true) }
+            runCatching {
+                settingsRepo.updateSettings { s ->
+                    s.copy(
+                        lastGoodConnections = LastGoodConnectionPolicy.recordFailure(
+                            s.lastGoodConnections,
+                            lastGoodKey,
+                            nowMsProvider()
+                        )
+                    )
+                }
+            }
+            LogRepository.w(
+                "TunnelStart",
+                "reuse_last_good fail ms=$elapsedMs carrier=$carrierTag sni=$sniLabel via=$viaLabel ep=${epOverride ?: "cache"} linkOk=$linkOk reason=${failureReason ?: "unknown"}"
+            )
+            return null
+        }
+
+        val resolvedEp = ready.detectedEndpoint?.takeIf { it.isNotBlank() } ?: epOverride
+        val nowEpochMs = nowMsProvider()
+        val updatedEntry = LastGoodConnectionPolicy.buildEntry(
+            route = lastGood.route,
+            profile = attemptProfile,
+            attemptSpec = attemptSpec,
+            gatewayEndpoint = resolvedEp,
+            nowMs = nowEpochMs
+        )
+        runCatching {
+            settingsRepo.updateSettings { s ->
+                val nextLastGood = LastGoodConnectionPolicy.recordSuccess(
+                    existing = s.lastGoodConnections,
+                    key = lastGoodKey,
+                    entry = updatedEntry,
+                    nowMs = nowEpochMs
+                )
+                val nextCombos = if (MasqueFallbackLadder.usesMasqueLadder(lastGood.route, attemptProfile.aetherProtocol)) {
+                    LearnedComboPolicy.recordSuccess(
+                        existing = s.learnedMasqueCombos,
+                        networkOperatorKey = networkOperatorKey,
+                        spec = attemptSpec.copy(handshakeVia = updatedEntry.handshakeVia),
+                        nowMs = nowEpochMs,
+                        simSubId = simSubId,
+                        transport = transportLabel
+                    )
+                } else {
+                    s.learnedMasqueCombos
+                }
+                s.copy(
+                    lastGoodConnections = nextLastGood,
+                    learnedMasqueCombos = nextCombos,
+                    lastKnownGoodEndpoint = resolvedEp ?: s.lastKnownGoodEndpoint,
+                    lastKnownGoodEndpointProtocol = if (resolvedEp != null) attemptProfile.aetherProtocol else s.lastKnownGoodEndpointProtocol,
+                    lastKnownGoodEndpointNetworkKey = if (resolvedEp != null) networkKey else s.lastKnownGoodEndpointNetworkKey,
+                    lastKnownGoodEndpointSavedAtMs = if (resolvedEp != null) nowEpochMs else s.lastKnownGoodEndpointSavedAtMs,
+                    lastSuccessfulNetworkKey = networkKey,
+                    lastConnectFailed = false,
+                    lastConnectError = "",
+                    lastCoreReadyMs = elapsedMs
+                )
+            }
+        }
+        LogRepository.i(
+            "TunnelStart",
+            "reuse_last_good ok ms=$elapsedMs carrier=$carrierTag sni=$sniLabel via=$viaLabel ep=${resolvedEp ?: "cache"} linkOk=$linkOk"
+        )
+        val totalPhaseMs = (elapsedMsProvider() - startOverallMs).coerceAtLeast(0L)
+        LogRepository.i("Timing", "Total core phase completed in ${totalPhaseMs}ms")
+        return CoreProbeOutcome.Ready(
+            route = lastGood.route,
+            plan = plan.copy(finalSocksPort = ready.socksPort, finalHttpPort = ready.httpPort),
+            socksPort = ready.socksPort,
+            httpPort = ready.httpPort,
+            auth = plan.sessionAuth,
+            initialPingMs = null,
+            compiledGeoRules = compiledGeo,
+            carrierLabel = carrierDesc,
+            usedSavedEndpoint = epOverride != null,
+            usedQuickCache = epOverride == null,
+            winningCandidate = "${lastGood.route.name} (last_good)",
+            cachedStatus = "last_good",
+            hedgeStatus = "no",
+            scanMs = elapsedMs,
+            validationMs = 0L,
+            winnerLabel = "${lastGood.route.name}/$carrierDesc/last_good",
+            sessionProfile = attemptProfile,
+            sessionAttemptSpec = attemptSpec,
+            h3BlockedAppliedViaPsiphon = false,
+            activeMasqueOverH2 = attemptProfile.masqueOverH2,
+            detectedEndpoint = resolvedEp
         )
     }
 
@@ -806,8 +1104,22 @@ class TunnelStartOrchestrator(
                 } else {
                     s.learnedMasqueCombos
                 }
+                val lastGoodKey = LastGoodConnectionPolicy.networkKey(networkOperatorKey, activeTransport)
+                val nextLastGood = LastGoodConnectionPolicy.recordSuccess(
+                    existing = s.lastGoodConnections,
+                    key = lastGoodKey,
+                    entry = LastGoodConnectionPolicy.buildEntry(
+                        route = res.route,
+                        profile = winningProfile,
+                        attemptSpec = step,
+                        gatewayEndpoint = activeEp,
+                        nowMs = nowEpochMs
+                    ),
+                    nowMs = nowEpochMs
+                )
                 s.copy(
                     learnedMasqueCombos = nextCombos,
+                    lastGoodConnections = nextLastGood,
                     lastKnownGoodEndpoint = activeEp ?: s.lastKnownGoodEndpoint,
                     lastKnownGoodEndpointProtocol = if (activeEp != null) winningProfile.aetherProtocol else s.lastKnownGoodEndpointProtocol,
                     lastKnownGoodEndpointNetworkKey = if (activeEp != null) networkKey else s.lastKnownGoodEndpointNetworkKey,
@@ -2614,8 +2926,22 @@ class TunnelStartOrchestrator(
                 ) {
                     LearnedComboPolicy.clearWgFailuresInSession(networkOperatorKey)
                 }
+                val lastGoodKey = LastGoodConnectionPolicy.networkKey(networkOperatorKey, activeTransport)
+                val nextLastGood = LastGoodConnectionPolicy.recordSuccess(
+                    existing = s.lastGoodConnections,
+                    key = lastGoodKey,
+                    entry = LastGoodConnectionPolicy.buildEntry(
+                        route = result.route,
+                        profile = candidateProfile,
+                        attemptSpec = attemptSpec,
+                        gatewayEndpoint = activeEp,
+                        nowMs = nowEpochMs
+                    ),
+                    nowMs = nowEpochMs
+                )
                 s.copy(
                     learnedMasqueCombos = nextCombos,
+                    lastGoodConnections = nextLastGood,
                     bestRoutePerNetwork = s.bestRoutePerNetwork + (networkKey to result.route),
                     bestCarrierPerNetwork = s.bestCarrierPerNetwork + (
                         carrierKey to CarrierHint(

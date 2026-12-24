@@ -573,43 +573,6 @@ fun SettingsScreen(
                 GlassDivider()
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
                     Text(
-                        text = stringResource(R.string.settings_fast_connect_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = look.textSecondary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.settings_fast_connect_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textMuted
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val fastOptions = listOf(0, 2, 5, 15)
-                    val selectedFast = if (settings.fastConnectKeepAliveMinutes in fastOptions) settings.fastConnectKeepAliveMinutes else 5
-                    GlassSegmented(
-                        options = fastOptions.map { mins ->
-                            val label = if (mins == 0) {
-                                stringResource(R.string.settings_fast_connect_off)
-                            } else {
-                                fmtDigits(stringResource(R.string.settings_fast_connect_min, mins))
-                            }
-                            mins to label
-                        },
-                        selected = selectedFast,
-                        onSelect = { mins ->
-                            onUpdateSettings {
-                                it.copy(
-                                    fastConnectKeepAliveMinutes = mins,
-                                    fastConnectKeepAliveExplicit = true
-                                )
-                            }
-                        },
-                        modifier = Modifier.testTag("settings_fast_connect_segmented")
-                    )
-                }
-                GlassDivider()
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                    Text(
                         text = stringResource(R.string.settings_pause_auto_stop),
                         style = MaterialTheme.typography.labelLarge,
                         color = look.textSecondary

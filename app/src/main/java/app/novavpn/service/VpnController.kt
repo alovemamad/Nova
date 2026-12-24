@@ -330,42 +330,16 @@ class VpnController(
 
     fun toggleConnect(useFreshScan: Boolean = false) {
         scope.launch {
-            if (_status.value.state == VpnState.PAUSED && _status.value.fastConnectReady) {
-                LogRepository.i("VpnController", "Fast connect resume requested")
-                sendServiceAction(NovaVpnService.ACTION_RESUME)
-                return@launch
-            }
             when (decideToggleAction(_status.value.state)) {
                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
                 ToggleAction.DISCONNECT -> {
-                    val settings = settingsRepo.getSettings()
-                    val activeProf = runCatching { settingsRepo.getActiveProfile() }.getOrNull()
-                    val isSlowViaRoute = activeProf != null &&
-                        !activeProf.masqueOverH2 &&
-                        activeProf.exitCountryH3.isNotBlank()
-                    val fastMin = when {
-                        settings.fastConnectKeepAliveExplicit -> settings.fastConnectKeepAliveMinutes
-                        isSlowViaRoute -> 5
-                        else -> 0
-                    }
-                    val pm = runCatching { context.getSystemService(android.os.PowerManager::class.java) }.getOrNull()
-                    val useFastPause = fastMin > 0 &&
-                        settings.vpnMode == VpnMode.VPN &&
-                        _status.value.state == VpnState.CONNECTED &&
-                        !_status.value.isFirefoxSession &&
-                        pm?.isPowerSaveMode != true
-                    if (useFastPause) {
-                        LogRepository.i("VpnController", "Fast connect enabled (${fastMin}m): pausing TUN and keeping core alive")
-                        sendServiceAction(NovaVpnService.ACTION_PAUSE)
-                    } else {
-                        markUserStopped()
-                        proxyUserCancelled = true
-                        NovaVpnService.markActiveStopRequested()
-                        proxyProcessManager.markIntentionalStop()
-                        proxyProcessManager.forceAbort()
-                        proxyConnectJob?.cancel()
-                        disconnectInternal(DropReason.USER_DISCONNECTED)
-                    }
+                    markUserStopped()
+                    proxyUserCancelled = true
+                    NovaVpnService.markActiveStopRequested()
+                    proxyProcessManager.markIntentionalStop()
+                    proxyProcessManager.forceAbort()
+                    proxyConnectJob?.cancel()
+                    disconnectInternal(DropReason.USER_DISCONNECTED)
                 }
             }
         }

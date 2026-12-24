@@ -1130,16 +1130,11 @@
     <string name="profile_builder_progress">آزمایش %1$d/%2$d: %3$s</string>
     <string name="whats_new_title">تازه‌های نسخه %1$s</string>
     <string name="whats_new_got_it">متوجه شدم</string>
-    <string name="whats_new_2_0_41_1">اتصال سریع: نگه‌داشتن اختیاری هسته هنگام قطع برای وصل دوبارهٔ آنی در مسیرهای کند handshake-via.</string>
+    <string name="whats_new_2_0_41_1">اتصال سریع: استفادهٔ دوباره از آخرین اتصال سالم روی همان شبکه (اعتبار ۶ ساعت، بودجه ۱۵/۳۰ ثانیه) و رفتن فوری سراغ اسکن جدید در صورت شکست.</string>
     <string name="whats_new_2_0_41_2">رفع حلقهٔ ری‌استارت غیرضروری فایل‌های geo و کاهش نویز لاگ‌های NetProfile.</string>
     <string name="whats_new_2_0_41_3">بهبود عیب‌یابی یکپارچه و AntiFilter (رد کردن راهکارهای از قبل فعال و جلوگیری از timeout زودهنگام).</string>
     <string name="whats_new_2_0_41_4">گیت عملکرد و باتری برای افکت‌های شیشه‌ای پیشرفته با تنظیم خودکار / روشن / خاموش.</string>
     <string name="whats_new_2_0_41_5">تصاویر زمینهٔ پیش‌فرض جدید هماهنگ با تم شامل مشکی AMOLED و سرمه‌ای نیمه‌شب.</string>
-    <string name="settings_fast_connect_title">اتصال سریع (نگه‌داشتن هسته)</string>
-    <string name="settings_fast_connect_desc">هنگام قطع، TUN متوقف می‌شود و هسته تا پایان مهلت زنده می‌ماند (پیش‌فرض ۵ دقیقه فقط برای مسیرهای کند handshake-via).</string>
-    <string name="settings_fast_connect_off">خاموش</string>
-    <string name="settings_fast_connect_min">%1$d دقیقه</string>
-    <string name="status_disconnected_fast_ready">قطع (آمادهٔ اتصال سریع)</string>
     <string name="settings_advanced_glass_title">افکت‌های شیشه‌ای پیشرفته</string>
     <string name="settings_advanced_glass_auto">خودکار</string>
     <string name="settings_advanced_glass_on">روشن</string>

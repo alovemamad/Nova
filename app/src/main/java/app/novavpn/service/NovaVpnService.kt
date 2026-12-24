@@ -1993,46 +1993,29 @@ class NovaVpnService : VpnService() {
                 singBoxTrafficReader.stop()
                 sessionDurationTracker.onPaused()
                 releaseLocks()
-                val settingsNow = settingsRepo.getSettings()
-                val activeProfNow = runCatching { settingsRepo.getActiveProfile() }.getOrNull()
-                val isSlowViaRoute = activeProfNow != null &&
-                    !activeProfNow.masqueOverH2 &&
-                    activeProfNow.exitCountryH3.isNotBlank()
-                val fastKeepAliveMin = when {
-                    settingsNow.fastConnectKeepAliveExplicit -> settingsNow.fastConnectKeepAliveMinutes
-                    isSlowViaRoute -> 5
-                    else -> settingsNow.pauseAutoStopMinutes
-                }
-                val isFastReady = fastKeepAliveMin > 0
                 controller.updateRuntimeStatus {
                     it.copy(
                         state = VpnState.PAUSED,
                         activeTunEngine = TunEngineType.NONE,
                         downSpeedBps = 0L,
                         upSpeedBps = 0L,
-                        optimizingConnection = false,
-                        fastConnectReady = isFastReady
+                        optimizingConnection = false
                     )
                 }
-                val pausedLabel = if (isFastReady) {
-                    getString(R.string.status_disconnected_fast_ready)
-                } else {
-                    getString(R.string.status_paused_tap_to_resume)
-                }
-                updateNotification(pausedLabel, isPaused = true)
+                updateNotification(getString(R.string.status_paused_tap_to_resume), isPaused = true)
                 pausedNetworkGuard.onPauseStarted(
                     PausedNetworkPolicy.capturePhysicalNetworkSnapshot(
                         getSystemService(ConnectivityManager::class.java)
                     )
                 )
-                LogRepository.i("NovaVpnService", "TUN interface paused (direct traffic bypass active; core kept alive, fastReady=$isFastReady, keepAliveMin=$fastKeepAliveMin)")
+                LogRepository.i("NovaVpnService", "TUN interface paused (direct traffic bypass active; core kept alive)")
+                val autoStopMin = settingsRepo.getSettings().pauseAutoStopMinutes
                 pauseAutoStopJob?.cancel()
-                if (fastKeepAliveMin > 0) {
+                if (autoStopMin > 0) {
                     pauseAutoStopJob = serviceScope.launch {
-                        delay(fastKeepAliveMin * 60_000L)
+                        delay(autoStopMin * 60_000L)
                         if (coordinator.isPaused && !coordinator.isUserStopping) {
-                            LogRepository.i("NovaVpnService", "Paused core auto-stopped after $fastKeepAliveMin min")
-                            controller.updateRuntimeStatus { it.copy(fastConnectReady = false) }
+                            LogRepository.i("NovaVpnService", "Paused core auto-stopped after $autoStopMin min")
                             coordinator.stop(DropReason.USER_DISCONNECTED, errorMessage = null, stopService = true)
                         }
                     }
@@ -2050,7 +2033,6 @@ class NovaVpnService : VpnService() {
                 pauseAutoStopJob?.cancel()
                 pauseAutoStopJob = null
                 pausedNetworkGuard.onResumedOrStopped()
-                controller.updateRuntimeStatus { it.copy(fastConnectReady = false) }
                 networkIdentityPolicy.reset()
                 physicalLinkTracker.reset()
                 zeroRxSafetyNet.resetSession()

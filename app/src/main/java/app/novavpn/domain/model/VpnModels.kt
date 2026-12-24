@@ -471,8 +471,7 @@ data class AppSettings(
     val advancedMode: Boolean = false,
     val antiFilterAutoRun: Boolean = true,
     val h3Opener: String = "",
-    val fastConnectKeepAliveMinutes: Int = 5,
-    val fastConnectKeepAliveExplicit: Boolean = false,
+    val lastGoodConnections: Map<String, LastGoodConnection> = emptyMap(),
     val lastSeenWhatsNewVersion: String = ""
 ) {
     companion object {
@@ -499,6 +498,26 @@ data class SmartAutoRouteScore(
     val lastSwitchedAtMs: Long = 0L,
     val demotedUntilMs: Long = 0L,
     val sampleCount: Int = 0
+)
+
+@Serializable
+data class LastGoodConnection(
+    val route: RouteChain,
+    val protocol: AetherProtocol,
+    val masqueOverH2: Boolean = true,
+    val tlsFragment: Boolean = false,
+    val sni: String = "",
+    val handshakeVia: String = "",
+    val exitCountry: String = "",
+    val opener: String = "",
+    val ipVersion: MasqueIpVersion = MasqueIpVersion.V4,
+    val gatewayEndpoint: String = "",
+    val mtu: Int = VpnProfile.DEFAULT_MTU,
+    val savedAtMs: Long = 0L,
+    val lastSuccessAtMs: Long = 0L,
+    val successCount: Int = 1,
+    val consecutiveFailures: Int = 0,
+    val cooldownUntilMs: Long = 0L
 )
 
 data class VpnRuntimeStatus(
@@ -551,8 +570,7 @@ data class VpnRuntimeStatus(
     val unstableRouteNetworkOpKey: String? = null,
     val canRetryPreferredRoute: Boolean = false,
     val activeMasqueOverH2: Boolean? = null,
-    val autoSwitchedCarrier: Boolean = false,
-    val fastConnectReady: Boolean = false
+    val autoSwitchedCarrier: Boolean = false
 )
 
 @Serializable

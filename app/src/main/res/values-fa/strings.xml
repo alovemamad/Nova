@@ -1139,6 +1139,9 @@
     <string name="settings_advanced_glass_auto">خودکار</string>
     <string name="settings_advanced_glass_on">روشن</string>
     <string name="settings_advanced_glass_off">خاموش</string>
+    <string name="settings_regular">معمولی</string>
+    <string name="settings_glass_debug_hud_title">اشکال‌زدایی شیشه (HUD)</string>
+    <string name="settings_glass_debug_hud_desc">نمایش زمان رندر لنز، تعداد اسلات فعال و پریست در گوشه صفحه.</string>
     <string name="wallpaper_black">مشکی</string>
     <string name="wallpaper_midnight">سرمه‌ای شب</string>
     <string name="wallpaper_emerald">زمردی</string>

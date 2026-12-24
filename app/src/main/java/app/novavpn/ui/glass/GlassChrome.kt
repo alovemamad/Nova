@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -295,10 +296,71 @@ fun GlassTopEdge(
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { RectangleShape },
-                effects = { blur(10.dp.toPx()) },
+                effects = { blur(16.dp.toPx()) },
                 highlight = null,
                 shadow = null,
                 onDrawSurface = { drawRect(base.copy(alpha = 0.34f)) },
+                onDrawFront = { drawRect(fade, blendMode = BlendMode.DstIn) }
+            )
+    )
+}
+
+/**
+ * Progressive bottom scroll-edge blur (up to 16dp) placed beneath the floating tab bar
+ * on long scrolling screens (Profiles, Settings, Diagnostics).
+ */
+@Composable
+fun GlassBottomEdge(
+    backdrop: GlassBackdrop? = LocalGlassChrome.current?.combined,
+    modifier: Modifier = Modifier
+) {
+    val look = LocalGlassLook.current
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val height = (bottom + 76.dp).coerceAtLeast(88.dp)
+    val base = if (look.wallpaperTheme?.isActive == true) {
+        look.wallpaperTheme.scrim.color
+    } else {
+        wallpaperStops(
+            look.prefs.wallpaper,
+            look.isDark,
+            look.dynamicColor,
+            MaterialTheme.colorScheme
+        ).last()
+    }
+
+    if (backdrop == null || look.reduced || LocalIsTv.current || !isGlassRenderEffectSupported()) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(height)
+                .drawBehind {
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.55f to base.copy(alpha = 0.42f),
+                            1f to base.copy(alpha = 0.78f)
+                        )
+                    )
+                }
+        )
+        return
+    }
+
+    val fade = remember {
+        Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color.Black, 1f to Color.Black)
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RectangleShape)
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { RectangleShape },
+                effects = { blur(16.dp.toPx()) },
+                highlight = null,
+                shadow = null,
+                onDrawSurface = { drawRect(base.copy(alpha = 0.28f)) },
                 onDrawFront = { drawRect(fade, blendMode = BlendMode.DstIn) }
             )
     )

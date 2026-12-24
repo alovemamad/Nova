@@ -1121,6 +1121,7 @@ fun SettingsScreen(
                     GlassSegmented(
                         options = listOf(
                             GlassMaterial.CLEAR to stringResource(R.string.settings_clear),
+                            GlassMaterial.REGULAR to stringResource(R.string.settings_regular),
                             GlassMaterial.TINTED to stringResource(R.string.settings_tinted)
                         ),
                         selected = settings.glass.material,
@@ -1600,6 +1601,15 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_advanced_glass_segmented")
                     )
                 }
+                GlassDivider()
+                GlassSwitchRow(
+                    title = stringResource(R.string.settings_glass_debug_hud_title),
+                    subtitle = stringResource(R.string.settings_glass_debug_hud_desc),
+                    icon = GlassIcons.Gauge,
+                    checked = settings.glass.glassDebugHud,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(glassDebugHud = checked)) } },
+                    modifier = Modifier.testTag("settings_glass_debug_hud_switch")
+                )
                 GlassDivider()
                 GlassSwitchRow(
                     title = stringResource(R.string.settings_home_speed),

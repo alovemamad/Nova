@@ -7,8 +7,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
@@ -48,6 +50,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +59,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -275,29 +279,42 @@ fun Modifier.liquidGlass(
     val renderLiveBlur = backdrop != null &&
         (elevated || look.translucent) &&
         isGlassRenderEffectSupported()
+    val hasLensSlot = rememberLensSlot(requested = renderLiveBlur)
 
     if (renderLiveBlur && backdrop != null) {
         val tiltEnabled = look.prefs.motionHighlights
-        val blurRadius = if (elevated) {
-            if (look.prefs.material == app.novavpn.domain.model.GlassMaterial.CLEAR) 12.dp else 20.dp
-        } else {
-            if (look.prefs.material == app.novavpn.domain.model.GlassMaterial.CLEAR) 10.dp else 14.dp
-        }
+        val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
+        val blurRadius = if (elevated) lensParams.blurRadius else (lensParams.blurRadius * 0.72f)
         val isTintedMat = look.prefs.material == app.novavpn.domain.model.GlassMaterial.TINTED
+        val trackDebug = look.prefs.glassDebugHud
+        val shadowRadius = (12.dp * lensParams.shadowStrength).coerceIn(6.dp, 26.dp)
         return this
             .clip(shape)
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { shape },
                 effects = {
+                    val startNs = if (trackDebug) System.nanoTime() else 0L
                     vibrancy()
                     blur(blurRadius.toPx())
-                    if (isGlassLensSupported()) {
+                    if (hasLensSlot) {
+                        val minSide = size.minDimension.coerceAtLeast(1f)
                         if (elevated) {
-                            lens(12.dp.toPx(), 22.dp.toPx())
+                            lens(
+                                refractionHeight = lensParams.lensHeightPx(minSide),
+                                refractionAmount = lensParams.lensAmountPx(minSide),
+                                chromaticAberration = lensParams.dispersion > 0.01f
+                            )
                         } else {
-                            lens(5.dp.toPx(), 10.dp.toPx())
+                            lens(
+                                refractionHeight = (lensParams.lensHeightPx(minSide) * 0.55f).coerceAtLeast(4f),
+                                refractionAmount = (lensParams.lensAmountPx(minSide) * 0.55f).coerceAtLeast(8f),
+                                chromaticAberration = lensParams.dispersion > 0.01f
+                            )
                         }
+                    }
+                    if (trackDebug) {
+                        GlassPerfGate.recordLensBuildMicros((System.nanoTime() - startNs) / 1000L)
                     }
                 },
                 highlight = {
@@ -309,7 +326,7 @@ fun Modifier.liquidGlass(
                     glassHighlightOf(angle)
                 },
                 shadow = if (elevated) {
-                    { Shadow(radius = 18.dp, color = look.shadow) }
+                    { Shadow(radius = shadowRadius, color = look.shadow) }
                 } else {
                     null
                 },
@@ -1267,10 +1284,18 @@ fun GlassCapsuleButton(
                     backdrop = wall,
                     shape = { capsule },
                     effects = {
+                        val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
+                        val progress = interactiveHighlight.pressProgress
                         vibrancy()
-                        blur(2f.dp.toPx())
-                        if (prominent && isGlassLensSupported()) {
-                            lens(12f.dp.toPx(), 24f.dp.toPx())
+                        blur(if (prominent) lensParams.blurRadius.toPx() * 0.65f else 4f.dp.toPx())
+                        if (isGlassLensSupported()) {
+                            val minSide = size.minDimension.coerceAtLeast(1f)
+                            val scale = if (prominent) 1f else 0.62f
+                            lens(
+                                refractionHeight = lensParams.lensHeightPx(minSide, progress) * scale,
+                                refractionAmount = lensParams.lensAmountPx(minSide, progress) * scale,
+                                chromaticAberration = lensParams.dispersion > 0.01f
+                            )
                         }
                     },
                     layerBlock = if (enabled) {
@@ -1592,7 +1617,7 @@ fun GlassSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(look.dim)
+                    .background(look.dim.copy(alpha = look.dim.alpha * 0.72f))
                     .then(
                         if (!isTv) {
                             Modifier.clickable(
@@ -1773,4 +1798,242 @@ fun GlassOptionPill(
         )
     }
 }
+
+/**
+ * Shared-edge grouped list shape (Spec §3c): rounded outer corners, flat inner joints.
+ */
+fun groupedItemShape(
+    index: Int,
+    count: Int,
+    outerRadius: Dp = 26.dp,
+    innerRadius: Dp = 6.dp
+): CornerBasedShape = when {
+    count <= 1 -> RoundedCornerShape(outerRadius)
+    index <= 0 -> RoundedCornerShape(
+        topStart = outerRadius,
+        topEnd = outerRadius,
+        bottomStart = innerRadius,
+        bottomEnd = innerRadius
+    )
+    index >= count - 1 -> RoundedCornerShape(
+        topStart = innerRadius,
+        topEnd = innerRadius,
+        bottomStart = outerRadius,
+        bottomEnd = outerRadius
+    )
+    else -> RoundedCornerShape(innerRadius)
+}
+
+/**
+ * Expandable Control Center style row with rotating chevron arrow (Spec §3c).
+ */
+@Composable
+fun GlassExpandableRow(
+    title: String,
+    subtitle: String? = null,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    iconTint: Color? = null,
+    trailingSummary: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val look = LocalGlassLook.current
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "expand_chevron"
+    )
+    Column(modifier = modifier.fillMaxWidth()) {
+        GlassRow(
+            title = title,
+            subtitle = subtitle,
+            icon = icon,
+            iconTint = iconTint,
+            onClick = onToggle,
+            trailing = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!trailingSummary.isNullOrBlank()) {
+                        Text(
+                            text = trailingSummary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = look.textMuted,
+                            maxLines = 1
+                        )
+                    }
+                    Icon(
+                        imageVector = GlassIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = look.textSecondary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer { rotationZ = arrowRotation }
+                    )
+                }
+            }
+        )
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                content = content
+            )
+        }
+    }
+}
+
+/**
+ * Liquid glass chip with optional selected checkmark and dismiss (X) button (Spec §3b).
+ */
+@Composable
+fun GlassChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    onDismiss: (() -> Unit)? = null,
+    dismissContentDescription: String? = null,
+    enabled: Boolean = true,
+    backdrop: GlassBackdrop? = LocalGlassChrome.current?.wall
+) {
+    val look = LocalGlassLook.current
+    val shape = CircleShape
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val tint = if (selected) look.accent.copy(alpha = if (look.isDark) 0.28f else 0.22f) else null
+
+    Row(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .glassPress(source, scale = 1.05f)
+            .minimumInteractiveComponentSize()
+            .defaultMinSize(minHeight = 36.dp)
+            .novaGlass(
+                shape = shape,
+                backdrop = backdrop,
+                elevated = selected,
+                tintOverride = tint,
+                pressProgress = if (pressed) 1f else 0f
+            )
+            .border(
+                width = if (selected) 1.dp else 0.65.dp,
+                color = if (selected) look.accent.copy(alpha = 0.65f) else look.cardBorder,
+                shape = shape
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = source,
+                indication = ripple(bounded = true, color = look.accent),
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(start = 12.dp, end = if (onDismiss != null) 4.dp else 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        val effectiveLeading = if (selected) GlassIcons.Check else leadingIcon
+        if (effectiveLeading != null) {
+            Icon(
+                imageVector = effectiveLeading,
+                contentDescription = null,
+                tint = if (selected) look.accent else look.textSecondary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) look.textPrimary else look.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (onDismiss != null) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = onDismiss
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = GlassIcons.Close,
+                    contentDescription = dismissContentDescription ?: stringResource(R.string.common_close),
+                    tint = look.textSecondary,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * In-tree liquid glass toast capsule rendered inside the same Compose tree
+ * so it can refract the live underlying backdrop (Spec §3d).
+ */
+@Composable
+fun GlassToastBanner(
+    message: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    backdrop: GlassBackdrop? = LocalGlassChrome.current?.combined
+) {
+    val look = LocalGlassLook.current
+    val shape = CircleShape
+    Row(
+        modifier = modifier
+            .widthIn(max = 460.dp)
+            .padding(horizontal = 16.dp)
+            .novaGlass(
+                shape = shape,
+                backdrop = backdrop,
+                elevated = true,
+                tintOverride = if (look.isDark) Color(0xCC12151E) else Color(0xCCF4F7FC)
+            )
+            .border(0.85.dp, look.cardBorder, shape)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = look.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = look.accent,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onAction)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
 

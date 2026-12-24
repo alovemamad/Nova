@@ -343,6 +343,8 @@ private fun GlassBottomTabPill(
 
         val shape = CircleShape
         val canRenderLive = backdrop != null && !look.reduced && isGlassRenderEffectSupported()
+        val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
+        val hasBarLensSlot = rememberLensSlot(requested = canRenderLive)
         val surface = if (canRenderLive) {
             if (look.isDark) Color(0xFF0E1016).copy(alpha = 0.60f)
             else Color(0xFFF6F7FB).copy(alpha = 0.40f)
@@ -350,6 +352,7 @@ private fun GlassBottomTabPill(
             look.chromeSolid.copy(alpha = 0.94f)
         }
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
+        val trackDebug = look.prefs.glassDebugHud
 
         Box(
             modifier = Modifier
@@ -367,10 +370,19 @@ private fun GlassBottomTabPill(
                                 backdrop = backdrop,
                                 shape = { shape },
                                 effects = {
+                                    val startNs = if (trackDebug) System.nanoTime() else 0L
                                     vibrancy()
-                                    blur(14.dp.toPx())
-                                    if (isGlassLensSupported()) {
-                                        lens(14.dp.toPx(), 26.dp.toPx())
+                                    blur(lensParams.blurRadius.toPx() * 0.75f)
+                                    if (hasBarLensSlot) {
+                                        val minSide = size.minDimension.coerceAtLeast(1f)
+                                        lens(
+                                            refractionHeight = lensParams.lensHeightPx(minSide, pressProgress),
+                                            refractionAmount = lensParams.lensAmountPx(minSide, pressProgress),
+                                            chromaticAberration = lensParams.dispersion > 0.01f
+                                        )
+                                    }
+                                    if (trackDebug) {
+                                        GlassPerfGate.recordLensBuildMicros((System.nanoTime() - startNs) / 1000L)
                                     }
                                 },
                                 highlight = {
@@ -381,7 +393,7 @@ private fun GlassBottomTabPill(
                                     }
                                     glassHighlightOf(angle)
                                 },
-                                shadow = { Shadow(radius = 22.dp, color = look.shadow) },
+                                shadow = { Shadow(radius = (15.dp * lensParams.shadowStrength).coerceIn(10.dp, 28.dp), color = look.shadow) },
                                 exportedBackdrop = exported,
                                 onDrawSurface = { drawRect(surface) }
                             )
@@ -576,10 +588,11 @@ private fun GlassBottomTabPill(
                                 backdrop = lensBackdrop,
                                 shape = { bubbleShape },
                                 effects = {
+                                    val minSide = size.minDimension.coerceAtLeast(1f)
                                     lens(
-                                        18.dp.toPx() * pressProgress,
-                                        32.dp.toPx() * pressProgress,
-                                        chromaticAberration = true
+                                        refractionHeight = lensParams.lensHeightPx(minSide, pressProgress) * pressProgress,
+                                        refractionAmount = lensParams.lensAmountPx(minSide, pressProgress) * pressProgress,
+                                        chromaticAberration = lensParams.dispersion > 0.01f
                                     )
                                 },
                                 highlight = { Highlight.Default.copy(alpha = pressProgress) },

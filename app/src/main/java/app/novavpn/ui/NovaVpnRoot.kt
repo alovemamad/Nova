@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,13 +87,16 @@ import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
+import app.novavpn.ui.glass.GlassBottomEdge
 import app.novavpn.ui.glass.GlassCapsuleButton
+import app.novavpn.ui.glass.GlassDebugHud
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
 import app.novavpn.ui.glass.GlassSheet
 import app.novavpn.ui.glass.GlassNavigationRail
 import app.novavpn.ui.glass.GlassTabBar
+import app.novavpn.ui.glass.GlassToastBanner
 import app.novavpn.ui.glass.GlassTopEdge
 import app.novavpn.ui.glass.GlassWallpaperLayer
 import app.novavpn.ui.glass.LocalGlassChrome
@@ -585,7 +589,14 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                     SnackbarHost(
                                         hostState = snackbarHostState,
                                         modifier = Modifier.padding(bottom = if (useRail) 12.dp else 88.dp)
-                                    )
+                                    ) { data ->
+                                        GlassToastBanner(
+                                            message = data.visuals.message,
+                                            actionLabel = data.visuals.actionLabel,
+                                            onAction = { data.performAction() },
+                                            backdrop = chrome.combined
+                                        )
+                                    }
                                 }
                             ) { _ ->
                                 Row(modifier = Modifier.fillMaxSize()) {
@@ -908,6 +919,18 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                             modifier = Modifier.align(Alignment.TopCenter)
                                         )
 
+                                        val showBottomScrollEdge = !useRail && (
+                                            currentDest == NovaDestination.Profiles ||
+                                                currentDest == NovaDestination.Settings ||
+                                                currentDest == NovaDestination.Diagnostics
+                                            )
+                                        if (showBottomScrollEdge) {
+                                            GlassBottomEdge(
+                                                backdrop = chrome.combined,
+                                                modifier = Modifier.align(Alignment.BottomCenter)
+                                            )
+                                        }
+
                                         if (!useRail) {
                                             GlassTabBar(
                                                 current = barDest,
@@ -915,6 +938,15 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                 shrunk = tabBarShrunk && settings.glass.shrinkTabBar,
                                                 backdrop = chrome.combined,
                                                 modifier = Modifier.align(Alignment.BottomCenter)
+                                            )
+                                        }
+
+                                        if (settings.glass.glassDebugHud) {
+                                            GlassDebugHud(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .statusBarsPadding()
+                                                    .padding(top = 8.dp, end = 12.dp)
                                             )
                                         }
                                     }

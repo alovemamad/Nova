@@ -313,6 +313,7 @@ fun computeGlassLook(
         else -> resolveGlassTintColor(glassPrefs.tint, isDark)
     }
 
+    val regular = glassPrefs.material == GlassMaterial.REGULAR
     val tinted = glassPrefs.material == GlassMaterial.TINTED
     val reduced = glassPrefs.reduceTransparency
 
@@ -327,15 +328,21 @@ fun computeGlassLook(
         reduced -> solidCell
         dynamicScheme != null && isDark && tinted ->
             lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.24f).copy(alpha = 0.88f)
+        dynamicScheme != null && isDark && regular ->
+            lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.12f).copy(alpha = 0.64f)
         dynamicScheme != null && isDark ->
             lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.06f).copy(alpha = 0.46f)
         dynamicScheme != null && !isDark && tinted ->
             lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.22f).copy(alpha = 0.88f)
+        dynamicScheme != null && !isDark && regular ->
+            lerp(dynamicScheme.surfaceContainerLowest, dynamicScheme.primaryContainer, 0.08f).copy(alpha = 0.72f)
         dynamicScheme != null ->
             lerp(dynamicScheme.surfaceContainerLowest, dynamicScheme.primaryContainer, 0.04f).copy(alpha = 0.58f)
         isDark && tinted -> lerp(Color(0xFF1A1D28), accent, 0.18f).copy(alpha = 0.86f)
+        isDark && regular -> lerp(Color(0xFF1D202A), Color.White, 0.06f).copy(alpha = 0.62f)
         isDark -> lerp(Color(0xFF1D202A), accent, 0.03f).copy(alpha = 0.44f)
         tinted -> lerp(Color(0xFFEAEFF8), accent, 0.12f).copy(alpha = 0.88f)
+        regular -> Color(0xB8F8FAFF)
         else -> Color(0x92FAFCFF)
     }
 
@@ -350,15 +357,21 @@ fun computeGlassLook(
         reduced -> chromeSolid
         dynamicScheme != null && isDark && tinted ->
             lerp(dynamicScheme.surfaceContainerHighest, dynamicScheme.primaryContainer, 0.26f).copy(alpha = 0.90f)
+        dynamicScheme != null && isDark && regular ->
+            lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.14f).copy(alpha = 0.70f)
         dynamicScheme != null && isDark ->
             lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.08f).copy(alpha = 0.56f)
         dynamicScheme != null && !isDark && tinted ->
             lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.22f).copy(alpha = 0.90f)
+        dynamicScheme != null && !isDark && regular ->
+            lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.10f).copy(alpha = 0.76f)
         dynamicScheme != null ->
             lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.06f).copy(alpha = 0.62f)
         isDark && tinted -> lerp(Color(0xFF1A1D28), accent, 0.20f).copy(alpha = 0.90f)
+        isDark && regular -> lerp(Color(0xFF1C1E28), Color.White, 0.08f).copy(alpha = 0.68f)
         isDark -> lerp(Color(0xFF1C1E28), accent, 0.04f).copy(alpha = 0.56f)
         tinted -> lerp(Color(0xFFE6ECF7), accent, 0.14f).copy(alpha = 0.90f)
+        regular -> Color(0xBDF6F9FF)
         else -> Color(0x9CF8FAFF)
     }
 

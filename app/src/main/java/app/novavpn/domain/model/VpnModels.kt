@@ -156,6 +156,7 @@ data class AutoHealDecision(
 @Serializable
 enum class GlassMaterial {
     CLEAR,
+    REGULAR,
     TINTED
 }
 
@@ -222,6 +223,7 @@ data class GlassPrefs(
     val motionHighlights: Boolean = false,
     val reduceTransparency: Boolean = false,
     val advancedGlassMode: AdvancedGlassMode = AdvancedGlassMode.AUTO,
+    val glassDebugHud: Boolean = false,
     val homeSpeed: Boolean = true,
     val homeTimer: Boolean = true,
     val homeCard: Boolean = true

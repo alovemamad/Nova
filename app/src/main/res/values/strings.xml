@@ -1139,6 +1139,9 @@
     <string name="settings_advanced_glass_auto">Auto</string>
     <string name="settings_advanced_glass_on">On</string>
     <string name="settings_advanced_glass_off">Off</string>
+    <string name="settings_regular">Regular</string>
+    <string name="settings_glass_debug_hud_title">Glass debug HUD</string>
+    <string name="settings_glass_debug_hud_desc">Show live GPU lens time, slot count, and active preset in the corner.</string>
     <string name="wallpaper_black">Black</string>
     <string name="wallpaper_midnight">Midnight</string>
     <string name="wallpaper_emerald">Emerald</string>

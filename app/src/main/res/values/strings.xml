@@ -1192,4 +1192,27 @@
     <string name="wallpaper_graphite">Graphite</string>
     <string name="wallpaper_plain">Plain</string>
     <string name="geo_updated_next_connect">Geo-resource %1$s updated (will apply on next connect).</string>
+    <string name="home_exit_chip_verified">Exit: %1$s ✓</string>
+    <string name="home_exit_chip_mismatch">Exit: %1$s (requested not applied)</string>
+    <string name="home_exit_chip_auto_fast">Exit: %1$s (fast)</string>
+    <string name="home_exit_capsule_ir_fast">Iran · Fast</string>
+    <string name="home_exit_mode_tag_fast">Fast</string>
+    <string name="home_exit_mode_tag_compat">Compatible</string>
+    <string name="home_exit_ir_fast_notice">Location: Iran (fast)</string>
+    <string name="home_exit_sheet_title">Choose exit country</string>
+    <string name="home_exit_opt_h3_title">Custom country — Fast (H3)</string>
+    <string name="home_exit_opt_h3_sub">Faster; requires QUIC</string>
+    <string name="home_exit_quic_blocked_reason">QUIC is blocked on this network</string>
+    <string name="home_exit_opt_psiphon_title">Custom country — Compatible (Psiphon)</string>
+    <string name="home_exit_opt_psiphon_sub">For networks where QUIC is blocked</string>
+    <string name="home_exit_opt_ir_fast_title">Iran IP — Fastest</string>
+    <string name="home_exit_opt_ir_fast_sub">Your location appears as Iran</string>
+    <string name="home_exit_recommended_badge">Recommended for your network</string>
+    <string name="home_exit_advanced_profiles_link">Advanced settings &amp; profiles…</string>
+    <string name="exit_country_no_route_on_network">No route for %1$s on this network; switch to Auto?</string>
+    <string name="profiles_nova_defaults_section">Nova defaults (%1$d)</string>
+    <string name="profiles_real_test_result">Connect %1$ss · Latency %2$dms · Exit %3$s</string>
+    <string name="profiles_real_test_label">Real test · %1$dm ago</string>
+    <string name="profiles_real_test_stale">Outdated — retest</string>
+    <string name="profiles_connect_best_real_btn">Connect to best: %1$s (%2$ss · %3$dms%4$s)</string>
 </resources>

@@ -147,8 +147,8 @@ fun applySharedAndOverrides(
         customDnsPrimary = shared.dnsPrimary,
         customDnsSecondary = shared.dnsSecondary,
         obfuscation = shared.obfuscation,
-        exitCountryH3 = cleanExit,
-        psiphonRegion = effectivePsiphonRegion,
+        exitCountry = cleanExit,
+        psiphonRegion = cleanExit.ifBlank { effectivePsiphonRegion },
         firefoxFastRejectPorts = overrides.firefoxFastRejectPorts ?: baseProfile.firefoxFastRejectPorts,
         torUseBridges = overrides.torUseBridges ?: baseProfile.torUseBridges,
         torBridges = overrides.torBridges ?: baseProfile.torBridges
@@ -169,7 +169,7 @@ fun migrateProfilesToRouteOverrides(
     val shared = SharedConnectionSettings(
         sniList = settings.sniFallbackList.ifEmpty { VpnProfile.DEFAULT_SNI_FALLBACK_LIST },
         selectedSni = active?.masqueSni?.takeIf { it.isNotBlank() } ?: VpnProfile.DEFAULT_MASQUE_SNI,
-        exitCountry = active?.exitCountryH3?.trim()?.uppercase().orEmpty(),
+        exitCountry = active?.effectiveExitCountry?.trim()?.uppercase().orEmpty(),
         dnsMode = active?.dnsMode ?: DnsMode.DOH,
         dnsPrimary = active?.customDnsPrimary ?: "https://cloudflare-dns.com/dns-query",
         dnsSecondary = active?.customDnsSecondary ?: "1.1.1.1",

@@ -1192,4 +1192,27 @@
     <string name="wallpaper_graphite">گرافیت</string>
     <string name="wallpaper_plain">ساده</string>
     <string name="geo_updated_next_connect">منبع geo «%1$s» به‌روز شد (در اتصال بعدی اعمال می‌شود).</string>
+    <string name="home_exit_chip_verified">خروجی: %1$s ✓</string>
+    <string name="home_exit_chip_mismatch">خروجی: %1$s (کشور درخواستی اعمال نشد)</string>
+    <string name="home_exit_chip_auto_fast">خروجی: %1$s (سریع)</string>
+    <string name="home_exit_capsule_ir_fast">ایران · سریع</string>
+    <string name="home_exit_mode_tag_fast">سریع</string>
+    <string name="home_exit_mode_tag_compat">سازگار</string>
+    <string name="home_exit_ir_fast_notice">موقعیت: ایران (سریع)</string>
+    <string name="home_exit_sheet_title">انتخاب کشور خروجی</string>
+    <string name="home_exit_opt_h3_title">کشور دلخواه — سریع (H3)</string>
+    <string name="home_exit_opt_h3_sub">سریع‌تر؛ نیاز به QUIC</string>
+    <string name="home_exit_quic_blocked_reason">QUIC روی این شبکه بسته است</string>
+    <string name="home_exit_opt_psiphon_title">کشور دلخواه — سازگار (Psiphon)</string>
+    <string name="home_exit_opt_psiphon_sub">برای شبکه‌هایی که QUIC بسته است</string>
+    <string name="home_exit_opt_ir_fast_title">IP ایران — سریع‌ترین</string>
+    <string name="home_exit_opt_ir_fast_sub">موقعیت شما ایران نشان داده می‌شود</string>
+    <string name="home_exit_recommended_badge">پیشنهاد برای شبکه شما</string>
+    <string name="home_exit_advanced_profiles_link">تنظیمات پیشرفته و پروفایل‌ها…</string>
+    <string name="exit_country_no_route_on_network">برای کشور %1$s روی این شبکه مسیری نیست؛ خروجی خودکار؟</string>
+    <string name="profiles_nova_defaults_section">پیش‌فرض‌های Nova (%1$d)</string>
+    <string name="profiles_real_test_result">اتصال %1$sث · تأخیر %2$dms · خروجی %3$s</string>
+    <string name="profiles_real_test_label">تست واقعی · %1$d دقیقه پیش</string>
+    <string name="profiles_real_test_stale">قدیمی — دوباره تست کنید</string>
+    <string name="profiles_connect_best_real_btn">اتصال به بهترین: %1$s (%2$sث · %3$dms%4$s)</string>
 </resources>

@@ -1,0 +1,54 @@
+NOVA ROUND 9 — «کشور خروجی» یکپارچه و واقعی (برای Google AI Studio). یک چت؛ بین آیتم‌ها build/test نزن؛ آخرش یک بررسی + COMPLETION GATE (فایل+تابع، DONE/NOT DONE، بدون مدرک=NOT DONE). ادعای «بیلد سبز» نکن.
+قواعد ثابت: UI فارسی/انگلیسی (values + values-fa)؛ اصطلاح فنی انگلیسی؛ grep قبل از declaration جدید؛ به .github/workflows، Gradle، version.properties، نسخه‌ی هسته‌ها، GitHubUpdater.kt دست نزن؛ flag حدسی برای aether نده (فقط flagهای موجود در CoreAdapter/AetherCommandBuilder)؛ لغو/neutral شکست نیست.
+
+مشکل کاربر (لاگ واقعی MCI و Rightel): «هر کشوری انتخاب کنم آمریکا می‌شود؛ H3 و Psiphon کاربر را گیج می‌کند؛ اتصال سریع هم موقعیتش ایران است.»
+علت‌ها در کد/لاگ:
+- CoreAdapter.kt (~315–360): کشور از `profile.exitCountryH3` می‌آید و فقط وقتی اعمال می‌شود که carrier=H3 (`--handshake-via`) یا route=AETHER_PSIPHON باشد؛ برای H2 («carrier=h2») و WireGuard («protocol=WIREGUARD») فقط یک خط لاگ «ignored» می‌زند. نتیجه: مسیر سریع (WG/H2 ساده) خروجی «IR via FRA» می‌دهد (exitloc: `wireguard exit … IR via FRA`) در حالی که کاربر کشور خاصی انتخاب کرده بود.
+- `resolvePsiphonRegion` وقتی exitCountryH3 خالی است از profile.psiphonRegion می‌خواند → در لاگ بدون انتخاب کاربر `--psiphon-region DE` و بعد `GB` رفت (تصادفی/پیش‌فرض‌های پراکنده).
+- ladder روی MCI گاهی H2+psiphon را انتخاب می‌کند که روی MCI هیچ‌وقت «psiphon is ready» نمی‌شود (۶۰+ ثانیه، meek reset، h2 keepalive stall) و کاربر ناچار Stop می‌زند.
+- اولین اتصال بعد از عوض‌کردن SIM (Rightel→MCI): `quick reconnect carrier=wg` (learned از Rightel) روی MCI اجرا شد؛ aether «validated» داد ولی TrafficCheck سه بار timeout → ۴۷ثانیه هدر، و لاگ اشتباهاً «H2 data-plane suspicious» نوشت (carrier WG بود). ایندکس learned/last_good باید با اپراتور فعلی چک شود قبل از استفاده؛ NetProfile cache در همان لحظه invalid می‌شود ولی بعد از انتخاب carrier (13:59) نه قبلش.
+
+=== U1. مدل واحد و صادقانه (قانون محصول) ===
+یک تنظیم کاربر-محور: «کشور خروجی» با گزینه‌ها: «خودکار/سریع (موقعیت ایران)» + فهرست کشورها (ExitCountryCatalog).
+- اگر کشور مشخص انتخاب شد: ladder فقط از مسیرهایی استفاده کند که واقعاً آن کشور را می‌دهند، به این ترتیب: (۱) H3 + `--handshake-via CC` اگر QUIC روی شبکه زنده است؛ (۲) H2 + Psiphon با `--psiphon-region CC` (روی Rightel که QUIC مرده؛ لاگ: `psiphon through the tunnel exit: US via EWR`)؛ (۳) FIREFOX با `-country CC` فقط برای کشورهایی که fxcore پشتیبانی می‌کند. WG و H2/H2-ساده هرگز در این حالت انتخاب نشوند (خروجی IR است). اگر هیچ‌کدام ممکن نبود → پیام روشن «برای کشور X روی این شبکه مسیری نیست؛ خروجی خودکار؟» نه اتصال بی‌صدا به کشور دیگر.
+- اگر «خودکار/سریع»: سریع‌ترین مسیر (WG/H2) و UI صریحاً بنویسد «موقعیت: ایران (سریع)».
+- exitCountryH3 را به یک فیلد عمومی `exitCountry` (با migration از exitCountryH3 و psiphonRegion غیر AUTO) تبدیل/alias کن تا همه‌ی مسیرها یک منبع داشته باشند؛ resolvePsiphonRegion فقط از همین بخواند. اگر خالی بود هیچ `--psiphon-region` تصادفی/پیش‌فرض نفرست (مگر کاربر قبلاً دستی در پروفایل گذاشته).
+- لاگ ExitCountry: به‌جای «ignored» فقط وقتی مسیری ignore می‌کند که کشور خالی باشد؛ در غیر این صورت دلیل انتخاب مسیر: `ExitCountry: requested=US route=H3_VIA|H2_PSIPHON|FIREFOX reason=…`.
+
+=== U2. تأیید واقعی کشور بعد از اتصال ===
+- کشور واقعی را از خروجی aether بخوان (خطوط `masque exit: … US via IAD`، `psiphon through the tunnel exit: … US via EWR`، `wireguard exit: … IR via FRA`) یا fxcore (`place="DE, Munich…"`) و در یک مدل `ConnectionExit(actualCountry, requestedCountry, verified)` نگه دار (فقط parse خطوطی که واقعاً در لاگ‌ها دیده شده؛ regex را بر اساس همین نمونه‌ها).
+- Home: یک چیپ «خروجی: US ✓» وقتی actual==requested؛ «خروجی: IR (کشور درخواستی اعمال نشد)» نارنجی وقتی تفاوت دارد؛ «خروجی: IR (سریع)» در حالت خودکار.
+- اگر mismatch و کشور درخواست شده بود: همان‌جا یک بار ladder بعدی که کشور را می‌دهد امتحان شود (بودجه زمانی ≤ ~25s) و نتیجه به LastGoodConnection فقط با actual==requested ذخیره شود.
+
+=== U3. صفحه‌ی اصلی: یک کنترل ساده به‌جای ردیف پرچم‌ها ===
+فایل: ui/home/HomeScreen.kt (~1100–1180): LazyRow پرچم‌ها (PsiphonRegions.POPULAR + CountryFlagPill) و دکمه‌ی «همه» (home_country_all_button) را با «یک» کپسول جایگزین کن که انتخاب فعلی را نشان می‌دهد (مثل «🇺🇸 آمریکا · سازگار» یا «ایران · سریع») + چیپ تأییدشده‌ی خروجی (U2). کلیک → bottom sheet با «سه» گزینه‌ی بزرگ:
+ 1) «کشور دلخواه — سریع (H3)»: بعد از انتخاب، کشور را می‌پرسد (گرید پرچم‌ها، فقط ExitCountryCatalog)؛ مسیر = H3 + handshake-via. زیرنویس: «سریع‌تر؛ نیاز به QUIC».
+ 2) «کشور دلخواه — سازگار (Psiphon)»: همان گرید کشور؛ مسیر = H2 + Psiphon region. زیرنویس: «برای شبکه‌هایی که QUIC بسته است».
+ 3) «IP ایران — سریع‌ترین»: WG/H2 ساده بدون کشور خارجی. زیرنویس: «موقعیت شما ایران نشان داده می‌شود».
+- روی گزینه‌ای که با NetProfile این شبکه سازگار است نشان «پیشنهاد برای شبکه شما» بگذار (مثلاً QUIC بسته → گزینه‌ی ۲)؛ گزینه‌ی ۱ وقتی quicReachable=false یا H3 blocked-mark است کم‌رنگ + دلیل کوتاه («QUIC روی این شبکه بسته است») اما قابل انتخاب نباشد.
+- این سه گزینه «پروفایل جدید نمی‌سازند»: از override های SharedConnectionSettings روی پروفایل فعال استفاده کن (psiphonRegion/exitCountry/carrier)، یا یک پروفایل سیستمی پنهان؛ لیست پروفایل‌ها شلوغ نشود. آخرین انتخاب ذخیره شود.
+- انتخاب کشور = همان لحظه connect (رفتار فعلی onSelectCountryAndConnect حفظ شود).
+- پایین sheet لینک «تنظیمات پیشرفته و پروفایل‌ها…» که به تب Profiles می‌رود. هر تغییر دقیق‌تر فقط آنجاست.
+- در Profiles: پروفایل‌های پیش‌فرض/ساخته‌شده توسط Nova را زیر یک سکشن جمع‌شونده «پیش‌فرض‌های Nova» بگذار و پروفایل‌های کاربر بالا؛ نام‌ها از ProfileNaming.
+- testTag های قدیمی (home_country_all_button و ...) را یا نگه دار یا حذف کن، ولی ارجاع باقی‌مانده نماند.
+- در متن اصلی این sheet اصطلاح H3/Psiphon فقط در پرانتز کوچک بماند.
+
+=== U4. MCI/Rightel: جلوگیری از مسیرهای بی‌فایده ===
+1) quick-reconnect/last_good/learned باید کلید `operator|transport` فعلی را قبل از انتخاب carrier بررسی کند؛ اگر SIM/اپراتور عوض شده، entry شبکه‌ی قبلی استفاده نشود و NetProfile قبل از انتخاب carrier اجرا/استفاده شود (الان فقط بعدش invalid می‌شود).
+2) سقف زمانی «psiphon is ready» برای H2+psiphon: اگر بعد از ~۲۰s ready نشد، attempt را کنسل و ladder بعدی (دیده شد: ۶۰+s در MCI بدون ready). روی MCI (NetProfile plan=H3 و quic=true) ترتیب ladder: H3+via → H3 → Firefox؛ H2 family آخر و فقط با سقف ۱۵s.
+3) وقتی TrafficCheck روی کانال WG شکست می‌خورد: برچسب «WG data-plane suspicious» (نه «H2») و mark per-network/per-carrier ۳۰ دقیقه؛ ۳ تلاش پشت‌سرهم quick-reconnect با همان carrier شکست‌خورده ممنوع (دیده شد: attempt 1/3, 2/3, 3/3 همه WG روی MCI).
+4) روی Rightel (QUIC مرده، H3 blocked-mark): وقتی کشور انتخاب شده مستقیم H2+Psiphon با region=CC (بدون تلاش H3).
+
+=== U6. پینگ «واقعی» در Profiles ===
+مشکل: ViewModel (NovaVpnViewModel ~3030–3100، تست دسته‌ای پروفایل‌ها) فقط یک TCP connect + TLS handshake به customEndpoint یا cp.cloudflare.com با SNI می‌زند؛ یعنی نه تونل، نه aether، نه مسیر واقعی؛ نتیجه سریع و گمراه‌کننده است (حتی برای H3 که روی UDP است یک TCP می‌سنجد، و WG را بی‌معنی می‌سنجد).
+راه‌حل: تست end-to-end واقعی هر پروفایل، «به‌صورت واقعی وصل شدن» و اندازه‌گیری:
+- برای هر پروفایل (پشت‌سرهم، نه موازی؛ سقف ۲۵–۳۰s برای هر کدام؛ H3 روی QUIC-مرده «نامناسب برای این شبکه» بدون تست): همان مسیر واقعی اتصال را با CoreAdapter شروع کن (همان exec/flags واقعی همان پروفایل، پورت bind موقت)، بدون راه‌انداختن TUN، تا «Core ready»؛ بعد TrafficCheck (www.gstatic.com/generate_204) دو بار از طریق SOCKS همان core؛ مقدار دوم (بعد از گرم شدن TLS) = تأخیر واقعی؛ علاوه بر آن زمان تا آماده‌شدن core = «زمان اتصال». نتیجه‌ی خروجی واقعی (کشور از U2) هم ثبت شود.
+- ذخیره: lastPingMs = تأخیر واقعی، فیلدهای جدید lastConnectMs، lastExitCountry، lastTestAtEpochMs، lastTestError (دلیل کوتاه). UI کارت: «اتصال ۸٫۲ث · تأخیر ۲۵۵ms · خروجی US ✓» به‌جای عدد تنها؛ برچسب «تست واقعی» + زمان. کش به‌ازای کلید شبکه (اپراتور|transport)، معتبر ۱۰ دقیقه؛ با تغییر شبکه «قدیمی» نشان بده.
+- وقتی VPN وصل است: socket های core تست باید از VPN رد نشوند. اگر نمی‌توانی با خیال راحت پشت VPN فعال تست کنی، پیام تأیید «برای تست واقعی، اتصال فعلی قطع می‌شود؛ بعد از تست به آخرین پروفایل برمی‌گردم» نشان بده و بعد از پایان LastGoodConnection را برگردان. لغو در هر لحظه (شکست نیست) و بازگرداندن اتصال قبلی.
+- مرتب‌سازی/«اتصال به بهترین»: بر اساس مجموع (زمان اتصال + تأخیر) با اولویت پروفایل‌هایی که کشور درخواستی را واقعاً می‌دهند.
+- پینگ سریع TCP قبلی را نگه نداری یا فقط تحت نام جدا «پینگ سریع (ناقص)» در منوی ⋮ بگذار؛ هرگز با عنوان «پینگ» یا «تست» بدون برچسب واقعی نشان داده نشود. strings در values و values-fa.
+
+=== U5. بررسی نهایی ===
+- U3/U6: HomeScreen دیگر LazyRow پرچم‌ها ندارد؛ تست پروفایل‌ها دیگر Socket/SSLSocket مستقیم نمی‌زند (grep `SSLSocketFactory` در NovaVpnViewModel).
+- grep: هیچ `--psiphon-region` بدون منبع کاربر؛ هیچ مسیر WG/H2 ساده وقتی exitCountry خالی نیست انتخاب نشود؛ همه‌ی call-siteهای resolvePsiphonRegion/exitCountryH3 به فیلد جدید migrate شده؛ strings جدید در هر دو values.
+- هدف قابل‌اندازه‌گیری: با کشور=آمریکا روی MCI → `ExitCountry … route=H3_VIA` و چیپ «خروجی: US ✓» (≈۱۰–۲۵s)؛ روی Rightel → `route=H2_PSIPHON` و «US ✓» (≈۷–۱۵s)؛ در حالت خودکار «ایران (سریع)» با WG ≈۳–۱۵s. هیچ‌جا «بی‌صدا ignored».

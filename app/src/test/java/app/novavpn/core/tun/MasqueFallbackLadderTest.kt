@@ -135,7 +135,7 @@ class MasqueFallbackLadderTest {
                 aetherProtocol = AetherProtocol.MASQUE,
                 masqueOverH2 = false,
                 masqueSni = "chatgpt.com",
-                exitCountryH3 = "DE"
+                exitCountry = "DE"
             )
             val fallback = listOf("chatgpt.com")
             val seq = MasqueFallbackLadder.buildSequence(
@@ -219,7 +219,7 @@ class MasqueFallbackLadderTest {
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
             masqueSni = "chatgpt.com",
-            exitCountryH3 = "DE"
+            exitCountry = "DE"
         )
         val seqDuringCooldown = MasqueFallbackLadder.buildSequence(
             profile = h3ExitProfile,
@@ -233,7 +233,7 @@ class MasqueFallbackLadderTest {
         val first = seqDuringCooldown.first()
         assertFalse(first.masqueOverH2)
         assertTrue(first.suppressExitCountryH3)
-        assertEquals("", first.applyToProfile(h3ExitProfile).exitCountryH3)
+        assertEquals("", first.applyToProfile(h3ExitProfile).exitCountry)
 
         // After 30m cooldown expires, unstable flag is gone
         assertNull(LearnedComboPolicy.hasActiveUnstableExit(unstableMap, netOpKey, now + LearnedComboPolicy.UNSTABLE_COOLDOWN_MS + 1L))
@@ -264,7 +264,7 @@ class MasqueFallbackLadderTest {
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
             masqueSni = "chatgpt.com",
-            exitCountryH3 = "DE"
+            exitCountry = "DE"
         )
 
         val rightelSeq = MasqueFallbackLadder.buildSequence(
@@ -320,7 +320,7 @@ class MasqueFallbackLadderTest {
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = true,
             masqueSni = "chatgpt.com",
-            exitCountryH3 = "DE"
+            exitCountry = "DE"
         )
         val seq = MasqueFallbackLadder.buildSequence(
             profile = profile,

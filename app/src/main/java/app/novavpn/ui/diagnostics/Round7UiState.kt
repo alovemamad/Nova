@@ -12,6 +12,8 @@ data class ProfileBatchTestState(
     val bestProfileId: String? = null,
     val bestProfileName: String? = null,
     val bestPingMs: Long? = null,
+    val bestConnectMs: Long? = null,
+    val bestExitCountry: String = "",
     val previousProfileId: String? = null,
     val wasConnectedBeforeTest: Boolean = false,
     val summaryMessage: String? = null,

@@ -88,11 +88,11 @@ object LastGoodConnectionPolicy {
         nowMs: Long
     ): LastGoodConnection {
         val normalizedVia = if (!profile.masqueOverH2) {
-            InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { profile.exitCountryH3 })
+            InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { profile.effectiveExitCountry })
         } else {
             ""
         }
-        val normalizedExit = profile.psiphonRegion.trim().uppercase(Locale.US)
+        val normalizedExit = profile.effectiveExitCountry.trim().uppercase(Locale.US)
             .takeIf { it.isNotBlank() && it != "AUTO" }
             .orEmpty()
         val normalizedEp = gatewayEndpoint?.trim()
@@ -169,10 +169,10 @@ object LastGoodConnectionPolicy {
             masqueOverH2 = entry.masqueOverH2,
             tlsFragment = entry.tlsFragment,
             masqueSni = entry.sni.ifBlank { base.masqueSni },
-            exitCountryH3 = if (!entry.masqueOverH2 && entry.handshakeVia.isNotBlank()) {
-                entry.handshakeVia
-            } else {
-                ""
+            exitCountry = when {
+                !entry.masqueOverH2 && entry.handshakeVia.isNotBlank() -> entry.handshakeVia
+                entry.exitCountry.isNotBlank() -> entry.exitCountry
+                else -> ""
             },
             psiphonRegion = if (entry.exitCountry.isNotBlank()) entry.exitCountry else base.psiphonRegion,
             opener = entry.opener.ifBlank { base.opener },

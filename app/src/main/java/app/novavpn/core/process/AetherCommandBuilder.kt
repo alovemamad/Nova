@@ -52,7 +52,8 @@ object AetherCommandBuilder {
     const val PSIPHON_READINESS_TIMEOUT_MS = 420_000L
     const val TOR_READINESS_TIMEOUT_MS = 720_000L
     const val FIREFOX_READINESS_TIMEOUT_MS = 150_000L
-    const val PSIPHON_WAIT_FALLBACK_MS = 60_000L
+    const val PSIPHON_WAIT_FALLBACK_MS = 20_000L
+    const val H2_MCI_READINESS_TIMEOUT_MS = 15_000L
     const val EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS = 20_000L
 
     private val ENV_TOKEN_REGEX = Regex("""^[A-Z][A-Z0-9_]*=.*""")
@@ -78,7 +79,7 @@ object AetherCommandBuilder {
             profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
             profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
         val ipv6Only = !profile.ipv4Enabled && profile.ipv6Enabled
-        val cleanExit = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val cleanExit = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         return supportsH3 && !profile.masqueOverH2 && !ipv6Only && cleanExit.isNotEmpty()
     }
 
@@ -213,7 +214,7 @@ object AetherCommandBuilder {
             }
         }
 
-        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         val hasTwoLetterExitCountry = cleanExitCountry.matches(Regex("^[A-Za-z]{2}$"))
         val effectiveRoute = if ((resolvedRoute == RouteChain.AETHER || resolvedRoute == RouteChain.SMART_AUTO) &&
             usesMasqueProtocol &&

@@ -381,7 +381,7 @@ class NetworkProfilerTest {
             id = "sa",
             name = "Smart",
             routeChain = app.novavpn.domain.model.RouteChain.SMART_AUTO,
-            exitCountryH3 = "DE"
+            exitCountry = "DE"
         )
         val pool = app.novavpn.core.tun.SmartAutoScorer.buildCandidatePool(
             profile = profWithCountry,

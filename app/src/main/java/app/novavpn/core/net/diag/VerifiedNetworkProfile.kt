@@ -184,7 +184,7 @@ object VerifiedNetworkProfileEngine {
         // 2. AETHER/H3 — plain AND with handshake-via countries (last successful, US, + at most 1 other)
         if (quicReachable == true) {
             val viaCountries = buildList {
-                listOf(lastHandshakeViaCountry, "US", baseProfile.exitCountryH3, "DE").forEach { raw ->
+                listOf(lastHandshakeViaCountry, "US", baseProfile.effectiveExitCountry, "DE").forEach { raw ->
                     val cc = raw.trim().uppercase(Locale.ROOT)
                     if (cc.matches(Regex("^[A-Z]{2}$")) && cc !in this && size < 3) {
                         add(cc)

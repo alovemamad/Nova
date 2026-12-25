@@ -102,7 +102,7 @@ class ProfileBuilderTest {
             )
         )
         assertEquals(1280, h3Prof.mtu)
-        assertEquals("US", h3Prof.exitCountryH3)
+        assertEquals("US", h3Prof.exitCountry)
         assertFalse(h3Prof.masqueOverH2)
 
         val h2Prof = ProfileBuilder.toVpnProfile(

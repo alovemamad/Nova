@@ -129,7 +129,7 @@ fun ProfileEditorDialog(
         listOf("DE", "NL", "GB", "FI", "US", "FR", "SE", "CH", "AT", "CA", "JP", "SG")
     }
     val initialExitNorm = remember(initial) {
-        InputValidators.normalizeExitCountry(initial?.exitCountryH3.orEmpty())
+        InputValidators.normalizeExitCountry(initial?.effectiveExitCountry.orEmpty())
     }
     var exitMode by remember {
         mutableStateOf(
@@ -255,7 +255,7 @@ fun ProfileEditorDialog(
                 val trimmedCode = exitCustomCode.trim()
                 if (!trimmedCode.matches(Regex("^[A-Za-z]{2}$"))) {
                     if (!exitH3Compatible) {
-                        InputValidators.normalizeExitCountry(initial?.exitCountryH3.orEmpty())
+                        InputValidators.normalizeExitCountry(initial?.effectiveExitCountry.orEmpty())
                     } else {
                         validationError = context.getString(R.string.exit_country_other_code_invalid)
                         return@save
@@ -268,7 +268,7 @@ fun ProfileEditorDialog(
                 val normProxy = InputValidators.normalizeExitCountry(exitProxyUrl)
                 if (normProxy.isEmpty() || !normProxy.contains("://")) {
                     if (!exitH3Compatible) {
-                        InputValidators.normalizeExitCountry(initial?.exitCountryH3.orEmpty())
+                        InputValidators.normalizeExitCountry(initial?.effectiveExitCountry.orEmpty())
                     } else {
                         validationError = context.getString(R.string.exit_country_proxy_invalid)
                         return@save
@@ -311,7 +311,8 @@ fun ProfileEditorDialog(
                 directRules = directRules,
                 blockRules = blockRules,
                 firefoxFastRejectPorts = firefoxFastRejectPorts,
-                exitCountryH3 = resolvedExitH3,
+                exitCountry = resolvedExitH3,
+                legacyExitCountryH3 = "",
                 goolNat64 = InputValidators.normalizeNat64(goolNat64),
                 opener = InputValidators.normalizeOpener(opener)
             )

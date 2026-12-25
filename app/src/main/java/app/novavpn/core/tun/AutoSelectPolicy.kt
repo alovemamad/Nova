@@ -28,7 +28,7 @@ object AutoSelectPolicy {
         if (config.excludedCountries.isEmpty()) return profiles
         val excludedUpper = config.excludedCountries.map { it.trim().uppercase() }.toSet()
         return profiles.filter { prof ->
-            val via = prof.exitCountryH3.trim().uppercase()
+            val via = prof.effectiveExitCountry.trim().uppercase()
             val psiphon = prof.psiphonRegion.trim().uppercase()
             (via.isEmpty() || via == "AUTO" || via !in excludedUpper) &&
                 (psiphon.isEmpty() || psiphon == "AUTO" || psiphon !in excludedUpper)

@@ -705,6 +705,77 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * U3: Unified Home exit capsule selection without creating new profiles.
+     * Persists [mode] in AppSettings.homeExitMode, updates SharedConnectionSettings & active profile overrides,
+     * and connects or reconnects immediately.
+     */
+    fun selectExitModeAndConnect(mode: app.novavpn.domain.model.HomeExitMode, countryCode: String) {
+        viewModelScope.launch {
+            val cleanCc = when (mode) {
+                app.novavpn.domain.model.HomeExitMode.IR_FAST -> ""
+                else -> app.novavpn.domain.validation.InputValidators.normalizeExitCountry(countryCode)
+            }
+            val wasConnecting = runtimeStatus.value.state == VpnState.CONNECTING ||
+                runtimeStatus.value.state == VpnState.VALIDATING ||
+                runtimeStatus.value.state == VpnState.RECONNECTING
+            if (wasConnecting) {
+                vpnController.cancelInFlightConnectAndWait()
+            }
+
+            settingsRepo.updateSettings { s ->
+                s.copy(homeExitMode = mode)
+            }
+
+            val current = settingsRepo.getActiveProfile()
+            val updatedRoute = when (mode) {
+                app.novavpn.domain.model.HomeExitMode.COUNTRY_H3 ->
+                    if (current.routeChain == RouteChain.AETHER_PSIPHON ||
+                        current.routeChain == RouteChain.PSIPHON_ONLY ||
+                        current.routeChain == RouteChain.PSIPHON_REVERSE ||
+                        RouteChain.isFirefoxRoute(current.routeChain)
+                    ) RouteChain.AETHER else current.routeChain
+                app.novavpn.domain.model.HomeExitMode.COUNTRY_PSIPHON ->
+                    if (current.routeChain == RouteChain.SMART_AUTO || current.routeChain == RouteChain.AETHER) {
+                        RouteChain.AETHER_PSIPHON
+                    } else current.routeChain
+                app.novavpn.domain.model.HomeExitMode.IR_FAST -> current.routeChain
+            }
+            val updatedH2 = when (mode) {
+                app.novavpn.domain.model.HomeExitMode.COUNTRY_H3 -> false
+                app.novavpn.domain.model.HomeExitMode.COUNTRY_PSIPHON -> true
+                app.novavpn.domain.model.HomeExitMode.IR_FAST -> current.masqueOverH2
+            }
+            val updatedProto = when (mode) {
+                app.novavpn.domain.model.HomeExitMode.COUNTRY_H3 ->
+                    if (current.aetherProtocol == AetherProtocol.WIREGUARD || current.aetherProtocol == AetherProtocol.WARP_IN_WARP) {
+                        AetherProtocol.MASQUE
+                    } else current.aetherProtocol
+                else -> current.aetherProtocol
+            }
+            val updatedProfile = current.copy(
+                routeChain = updatedRoute,
+                aetherProtocol = updatedProto,
+                masqueOverH2 = updatedH2,
+                exitCountry = cleanCc,
+                psiphonRegion = cleanCc.ifBlank { "AUTO" },
+                requiresCountry = mode != app.novavpn.domain.model.HomeExitMode.IR_FAST && cleanCc.length == 2,
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+            settingsRepo.saveProfile(updatedProfile, setActive = true)
+
+            when (runtimeStatus.value.state) {
+                VpnState.CONNECTED,
+                VpnState.DEGRADED,
+                VpnState.CONNECTING,
+                VpnState.VALIDATING,
+                VpnState.RECONNECTING,
+                VpnState.PAUSED -> vpnController.reconnectFreshScan()
+                else -> vpnController.connect(useFreshScan = false)
+            }
+        }
+    }
+
     fun selectCountryAndConnect(regionCode: String) {
         viewModelScope.launch {
             val normalized = regionCode.trim().uppercase().ifBlank { "AUTO" }
@@ -2443,7 +2514,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             fun isRemedyAlreadyActive(r: app.novavpn.core.antifilter.Remedy): Boolean = when (r.kind) {
                 app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA -> {
                     val country = r.params["country"].orEmpty().ifBlank { "US" }
-                    !baseProf.masqueOverH2 && baseProf.exitCountryH3.equals(country, ignoreCase = true)
+                    !baseProf.masqueOverH2 && baseProf.effectiveExitCountry.equals(country, ignoreCase = true)
                 }
                 app.novavpn.core.antifilter.RemedyKind.SWITCH_SNI -> {
                     val sni = r.params["sni"].orEmpty()
@@ -2516,7 +2587,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 useInTunnelDns = baseProf.dnsMode == DnsMode.PLAIN,
                 mtu = baseProf.mtu,
                 ipv6Enabled = baseProf.ipv6Enabled,
-                exitCountryH3 = baseProf.exitCountryH3
+                exitCountry = baseProf.effectiveExitCountry
             )
             var lateConnectSucceeded = false
             val executor = object : app.novavpn.core.antifilter.RemedyExecutor {
@@ -2992,12 +3063,15 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * S1: Sequential cancellable probe across all profiles (max 15s each).
-     * Never breaks an active VPN session unless [disconnectIfConnected] is confirmed.
+     * U6: Real end-to-end sequential test across all profiles (max 28s each, no TUN).
+     * Starts the real core via CoreProcessManager + AetherCommandBuilder on temp loopback ports,
+     * measures core ready time (connectMs), verifies tunnel traffic twice (2nd = real pingMs),
+     * captures detectedExitCountry, and restores LastGoodConnection / active VPN after finish or cancel.
      */
     fun testAllProfiles(disconnectIfConnected: Boolean = false) {
         if (batchProfileTestJob?.isActive == true) return
         val wasConnected = runtimeStatus.value.state == VpnState.CONNECTED ||
+            runtimeStatus.value.state == VpnState.DEGRADED ||
             runtimeStatus.value.state == VpnState.CONNECTING ||
             runtimeStatus.value.state == VpnState.VALIDATING
         val prevActiveId = (loadedSettings.value ?: return).activeProfileId
@@ -3018,9 +3092,14 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
             }
             val lastGood = currentSettings.lastGoodConnections[opKey]
+            val requestedExitCc = activeProfile.value?.effectiveExitCountry
+                .orEmpty()
+                .trim().uppercase().takeIf { it.matches(Regex("^[A-Z]{2}$")) }.orEmpty()
+
             val unsuitable = mutableSetOf<String>()
             val errors = mutableMapOf<String, String>()
-            val successLatencies = mutableMapOf<String, Long>()
+            data class RealProbeMetrics(val connectMs: Long, val pingMs: Long, val exitCountry: String)
+            val successMetrics = mutableMapOf<String, RealProbeMetrics>()
 
             _profileBatchTestState.value = app.novavpn.ui.diagnostics.ProfileBatchTestState(
                 running = true,
@@ -3030,8 +3109,18 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 wasConnectedBeforeTest = wasConnected
             )
 
+            var cancelled = false
             try {
+                val nonVpnDns = withContext(Dispatchers.IO) {
+                    ConnectivityHelper.nonVpnIpv4DnsServers(appCtx)
+                }
+                val nativeDir = java.io.File(appCtx.applicationInfo.nativeLibraryDir)
+                val baseWorkDir = java.io.File(appCtx.cacheDir, "nova_profile_test").apply { mkdirs() }
+
                 allProfiles.forEachIndexed { idx, profile ->
+                    if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) {
+                        throw kotlinx.coroutines.CancellationException()
+                    }
                     val displayName = app.novavpn.domain.model.ProfileNaming.displayTitle(profile)
                     _profileBatchTestState.value = _profileBatchTestState.value.copy(
                         completed = idx,
@@ -3049,46 +3138,120 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         settingsRepo.saveProfile(
                             profile.copy(
                                 lastPingMs = null,
+                                lastConnectMs = null,
+                                lastExitCountry = "",
                                 lastTestAtEpochMs = System.currentTimeMillis(),
+                                lastTestNetworkKey = opKey,
                                 lastTestError = ""
                             ),
                             setActive = false
                         )
                     } else {
-                        val outcome = withContext(Dispatchers.IO) {
-                            kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                                val t0 = System.currentTimeMillis()
-                                val host = profile.customEndpoint.substringBefore(":").takeIf { it.isNotBlank() }
-                                    ?: "cp.cloudflare.com"
-                                val port = profile.customEndpoint.substringAfter(":", "").toIntOrNull() ?: 443
-                                val sni = profile.masqueSni
-                                    .takeIf { it.isNotBlank() && !it.equals("auto", true) && !it.equals("base", true) }
-                                    ?: "www.cloudflare.com"
-                                try {
-                                    java.net.Socket().use { sock ->
-                                        sock.connect(java.net.InetSocketAddress(host, port), 5_000)
-                                        sock.soTimeout = 5_000
-                                        if (profile.aetherProtocol != AetherProtocol.WIREGUARD) {
-                                            val sf = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
-                                            (sf.createSocket(sock, sni, port, true) as javax.net.ssl.SSLSocket).use { ssl ->
-                                                ssl.startHandshake()
-                                            }
-                                        }
+                        val tempCore = app.novavpn.core.process.CoreProcessManager(
+                            context = appCtx,
+                            scope = this,
+                            onUnexpectedExit = { _, _ -> }
+                        )
+                        val profileWorkDir = java.io.File(baseWorkDir, profile.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")).apply { mkdirs() }
+                        val resolvedRoute = if (profile.routeChain == RouteChain.SMART_AUTO) {
+                            if (netProf?.quicReachable == false) RouteChain.AETHER_PSIPHON else RouteChain.AETHER
+                        } else profile.routeChain
+                        val probeProfile = if (profile.routeChain == RouteChain.SMART_AUTO && netProf?.quicReachable == false) {
+                            profile.copy(masqueOverH2 = true)
+                        } else profile
+
+                        var tempSocks = 0
+                        var tempHttp: Int? = null
+                        var tempInternal: Int? = null
+                        val outcome: Pair<RealProbeMetrics?, String> = try {
+                            withContext(Dispatchers.IO) {
+                                kotlinx.coroutines.withTimeoutOrNull(28_000L) {
+                                    tempSocks = app.novavpn.core.tun.TunnelStartOrchestrator.allocateRandomLocalPort()
+                                    val usedPorts = mutableSetOf(tempSocks)
+                                    tempInternal = app.novavpn.core.tun.TunnelStartOrchestrator.allocateRandomLocalPort(usedPorts).also { usedPorts += it }
+                                    val tStart = SystemClock.elapsedRealtime()
+                                    val planRes = app.novavpn.core.process.AetherCommandBuilder.build(
+                                        nativeDir = nativeDir,
+                                        workDir = profileWorkDir,
+                                        profile = probeProfile,
+                                        settings = currentSettings,
+                                        resolvedRoute = resolvedRoute,
+                                        useFreshScan = false,
+                                        sessionAuth = null,
+                                        nonVpnDnsServers = nonVpnDns,
+                                        psiphonSlot = 0,
+                                        readinessTimeoutOverrideMs = 20_000L,
+                                        socksPortOverride = tempSocks,
+                                        httpPortOverride = tempHttp,
+                                        internalChainPortOverride = tempInternal,
+                                        workDirOverride = profileWorkDir,
+                                        validateSecsOverride = 12
+                                    )
+                                    if (planRes.isFailure) {
+                                        return@withTimeoutOrNull null to (planRes.exceptionOrNull()?.message ?: "config_error")
                                     }
-                                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                                    elapsed to ""
-                                } catch (t: Throwable) {
-                                    null to (t.javaClass.simpleName.ifBlank { "error" })
-                                }
-                            } ?: (null to "timeout")
+                                    val startRes = tempCore.startPlan(
+                                        plan = planRes.getOrThrow(),
+                                        bindHost = "127.0.0.1",
+                                        cleanupOrphans = false,
+                                        debugConnections = false,
+                                        allowAutoReplacePorts = true
+                                    )
+                                    if (startRes !is app.novavpn.core.process.CoreStartResult.Ready) {
+                                        val errReason = when (startRes) {
+                                            is app.novavpn.core.process.CoreStartResult.Failed -> startRes.reason
+                                            is app.novavpn.core.process.CoreStartResult.MissingBinary -> "missing_binary"
+                                            is app.novavpn.core.process.CoreStartResult.PortConflict -> "port_conflict"
+                                            else -> "start_failed"
+                                        }
+                                        return@withTimeoutOrNull null to errReason.take(64)
+                                    }
+                                    val connectMs = (SystemClock.elapsedRealtime() - tStart).coerceAtLeast(1L)
+                                    // Warmup TLS then measure real 2nd traffic probe
+                                    val first = diagnosticsEngine.verifyTunnelTraffic(
+                                        socksPort = startRes.socksPort,
+                                        auth = null,
+                                        route = resolvedRoute.name,
+                                        maxAttemptsPerEndpoint = 1,
+                                        fastFailOnFirstTimeout = true
+                                    )
+                                    val second = if (first.isSuccess) {
+                                        diagnosticsEngine.verifyTunnelTraffic(
+                                            socksPort = startRes.socksPort,
+                                            auth = null,
+                                            route = resolvedRoute.name,
+                                            maxAttemptsPerEndpoint = 1,
+                                            fastFailOnFirstTimeout = true
+                                        )
+                                    } else first
+                                    if (second.isFailure) {
+                                        return@withTimeoutOrNull null to (second.exceptionOrNull()?.message?.take(64) ?: "traffic_fail")
+                                    }
+                                    val pingMs = second.getOrNull()?.toLong()?.coerceAtLeast(1L) ?: 1L
+                                    val exitCc = startRes.detectedExitCountry.orEmpty().trim().uppercase()
+                                    RealProbeMetrics(connectMs = connectMs, pingMs = pingMs, exitCountry = exitCc) to ""
+                                } ?: (null to "timeout")
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            null to (t.javaClass.simpleName.ifBlank { "error" })
+                        } finally {
+                            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                runCatching { tempCore.stopAll(killOrphans = false) }
+                            }
                         }
-                        val (ms, err) = outcome
-                        if (ms != null && ms > 0L) {
-                            successLatencies[profile.id] = ms
+
+                        val (metrics, err) = outcome
+                        if (metrics != null) {
+                            successMetrics[profile.id] = metrics
                             settingsRepo.saveProfile(
                                 profile.copy(
-                                    lastPingMs = ms,
+                                    lastPingMs = metrics.pingMs,
+                                    lastConnectMs = metrics.connectMs,
+                                    lastExitCountry = metrics.exitCountry,
                                     lastTestAtEpochMs = System.currentTimeMillis(),
+                                    lastTestNetworkKey = opKey,
                                     lastTestError = ""
                                 ),
                                 setActive = false
@@ -3098,7 +3261,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             settingsRepo.saveProfile(
                                 profile.copy(
                                     lastPingMs = -1L,
+                                    lastConnectMs = null,
+                                    lastExitCountry = "",
                                     lastTestAtEpochMs = System.currentTimeMillis(),
+                                    lastTestNetworkKey = opKey,
                                     lastTestError = err.ifBlank { "unreachable" }
                                 ),
                                 setActive = false
@@ -3113,28 +3279,36 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
 
-                // Best picker: lowest latency; ties within +/-15% prefer LastGoodConnection profile.
-                val bestEntry = successLatencies.entries.minByOrNull { it.value }
-                val winnerEntry = if (bestEntry != null && lastGood != null) {
-                    val threshold = bestEntry.value * 1.15
-                    val lastGoodProf = allProfiles.firstOrNull {
-                        it.routeChain == lastGood.route &&
-                            it.aetherProtocol == lastGood.protocol &&
-                            it.masqueOverH2 == lastGood.masqueOverH2 &&
-                            (successLatencies[it.id] ?: Long.MAX_VALUE) <= threshold
+                // Best picker: prioritize profiles matching requested country, then lowest connectMs + pingMs
+                val winnerPair = successMetrics.entries
+                    .mapNotNull { (id, m) ->
+                        val prof = allProfiles.firstOrNull { it.id == id } ?: return@mapNotNull null
+                        val matchesReq = requestedExitCc.isNotEmpty() && m.exitCountry.equals(requestedExitCc, true)
+                        Triple(prof, m, matchesReq)
                     }
-                    if (lastGoodProf != null) {
-                        val lgMs = successLatencies[lastGoodProf.id]!!
-                        allProfiles.first { it.id == lastGoodProf.id } to lgMs
-                    } else {
-                        allProfiles.first { it.id == bestEntry.key } to bestEntry.value
-                    }
-                } else if (bestEntry != null) {
-                    allProfiles.first { it.id == bestEntry.key } to bestEntry.value
-                } else null
+                    .sortedWith(
+                        compareByDescending<Triple<VpnProfile, RealProbeMetrics, Boolean>> { it.third }
+                            .thenBy { it.second.connectMs + it.second.pingMs }
+                    )
+                    .firstOrNull()
 
-                if (winnerEntry != null) {
-                    val (prof, ms) = winnerEntry
+                val finalWinner = if (winnerPair != null && lastGood != null && requestedExitCc.isEmpty()) {
+                    val threshold = (winnerPair.second.connectMs + winnerPair.second.pingMs) * 1.15
+                    val lgMatch = successMetrics.entries.firstOrNull { (id, m) ->
+                        val p = allProfiles.firstOrNull { it.id == id } ?: return@firstOrNull false
+                        p.routeChain == lastGood.route &&
+                            p.aetherProtocol == lastGood.protocol &&
+                            p.masqueOverH2 == lastGood.masqueOverH2 &&
+                            (m.connectMs + m.pingMs) <= threshold
+                    }
+                    if (lgMatch != null) {
+                        val p = allProfiles.first { it.id == lgMatch.key }
+                        Triple(p, lgMatch.value, false)
+                    } else winnerPair
+                } else winnerPair
+
+                if (finalWinner != null) {
+                    val (prof, m, _) = finalWinner
                     val name = app.novavpn.domain.model.ProfileNaming.displayTitle(prof)
                     _profileBatchTestState.value = app.novavpn.ui.diagnostics.ProfileBatchTestState(
                         running = false,
@@ -3142,7 +3316,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         total = allProfiles.size,
                         bestProfileId = prof.id,
                         bestProfileName = name,
-                        bestPingMs = ms,
+                        bestPingMs = m.pingMs,
+                        bestConnectMs = m.connectMs,
+                        bestExitCountry = m.exitCountry,
                         previousProfileId = prevActiveId,
                         wasConnectedBeforeTest = wasConnected,
                         unsuitableIds = unsuitable.toSet(),
@@ -3163,11 +3339,28 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     postMessage(msg)
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
+                cancelled = true
                 val msg = appCtx.getString(R.string.profiles_test_all_cancelled)
                 _profileBatchTestState.value = _profileBatchTestState.value.copy(
                     running = false,
                     summaryMessage = msg
                 )
+            } finally {
+                // U6: restore previous active profile / LastGoodConnection after finish or cancel
+                if (wasConnected) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching {
+                            settingsRepo.updateSettings { it.copy(activeProfileId = prevActiveId) }
+                            vpnController.connect(useFreshScan = false)
+                        }
+                    }
+                } else if (cancelled) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching {
+                            settingsRepo.updateSettings { it.copy(activeProfileId = prevActiveId) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3472,7 +3665,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             customDnsPrimary = if (state.useInTunnelDns) "1.1.1.1" else base.customDnsPrimary,
             mtu = state.mtu,
             ipv6Enabled = state.ipv6Enabled,
-            exitCountryH3 = state.exitCountryH3.ifBlank { base.exitCountryH3 }
+            exitCountry = state.exitCountry.ifBlank { base.effectiveExitCountry }
         )
     }
 
@@ -3784,7 +3977,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
 
     fun hasSelectedExitCountry(): Boolean {
         val prof = activeProfile.value ?: return false
-        val code = app.novavpn.domain.validation.InputValidators.normalizeExitCountry(prof.exitCountryH3)
+        val code = app.novavpn.domain.validation.InputValidators.normalizeExitCountry(prof.effectiveExitCountry)
         return MasqueFallbackLadder.isTwoLetterCountryCode(code) &&
             app.novavpn.domain.model.ExitCountryCatalog.isCountrySupported(code, appCtx)
     }

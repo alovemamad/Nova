@@ -50,7 +50,8 @@ object ProfileShareCodec {
             name = decoded.name.ifBlank { "Imported Profile" },
             masqueSni = decoded.masqueSni.trim().ifBlank { VpnProfile.DEFAULT_MASQUE_SNI },
             masqueSniList = InputValidators.normalizeMasqueSniList(decoded.masqueSniList),
-            exitCountryH3 = InputValidators.normalizeExitCountry(decoded.exitCountryH3),
+            exitCountry = InputValidators.normalizeExitCountry(decoded.effectiveExitCountry),
+            legacyExitCountryH3 = "",
             goolNat64 = InputValidators.normalizeNat64(decoded.goolNat64),
             opener = InputValidators.normalizeOpener(decoded.opener),
             updatedAtEpochMs = System.currentTimeMillis()

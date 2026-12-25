@@ -601,7 +601,7 @@ class TunnelStartOrchestratorTest {
     }
 
     @Test
-    fun `executeSingleRouteRetry retries once without exitCountryH3 and emits notice after 2 mismatch failures`() = kotlinx.coroutines.runBlocking {
+    fun `executeSingleRouteRetry retries once without exitCountry and emits notice after 2 mismatch failures`() = kotlinx.coroutines.runBlocking {
         val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
         val diag = app.novavpn.core.net.DiagnosticsEngine()
         val orchestrator = TunnelStartOrchestrator(
@@ -616,7 +616,7 @@ class TunnelStartOrchestratorTest {
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
             masqueSni = "chatgpt.com",
-            exitCountryH3 = "DE"
+            exitCountry = "DE"
         )
         val settings = AppSettings(sniFallbackList = listOf("chatgpt.com"))
         val recordedExits = mutableListOf<String>()
@@ -631,9 +631,9 @@ class TunnelStartOrchestratorTest {
                 useFreshScan: Boolean,
                 attemptProfile: VpnProfile
             ): TunnelStartOrchestrator.SmartCandidateResult {
-                recordedExits += attemptProfile.exitCountryH3
+                recordedExits += attemptProfile.exitCountry
                 val cand = SmartAutoCandidate(RouteChain.AETHER, AetherProtocol.MASQUE, attemptProfile.masqueOverH2, false)
-                return if (attemptProfile.exitCountryH3.isNotBlank()) {
+                return if (attemptProfile.exitCountry.isNotBlank()) {
                     TunnelStartOrchestrator.SmartCandidateResult.Failed(
                         cand,
                         "[-] exit country mismatch: expected DE"
@@ -694,7 +694,7 @@ class TunnelStartOrchestratorTest {
             routeChain = RouteChain.AETHER,
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
-            exitCountryH3 = "DE"
+            exitCountry = "DE"
         )
         assertEquals(
             AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS + AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS,
@@ -711,7 +711,7 @@ class TunnelStartOrchestratorTest {
         )
         assertEquals(
             AetherCommandBuilder.AETHER_READINESS_TIMEOUT_MS,
-            AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.AETHER, h3WithDe.copy(exitCountryH3 = ""))
+            AetherCommandBuilder.effectiveReadinessTimeoutMs(RouteChain.AETHER, h3WithDe.copy(exitCountry = ""))
         )
         assertEquals(
             AetherCommandBuilder.PSIPHON_READINESS_TIMEOUT_MS,
@@ -737,7 +737,7 @@ class TunnelStartOrchestratorTest {
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
             masqueSni = "chatgpt.com",
-            exitCountryH3 = "DE"
+            exitCountry = "DE"
         )
         val settings = AppSettings(sniFallbackList = listOf("chatgpt.com", "www.cloudflare.com"))
         val recordedAttempts = mutableListOf<Triple<RouteChain, Boolean, String>>()
@@ -754,7 +754,7 @@ class TunnelStartOrchestratorTest {
                 recordedAttempts += Triple(
                     attemptProfile.routeChain,
                     attemptProfile.masqueOverH2,
-                    attemptProfile.exitCountryH3
+                    attemptProfile.exitCountry
                 )
                 val cand = SmartAutoCandidate(
                     attemptProfile.routeChain,
@@ -845,7 +845,7 @@ class TunnelStartOrchestratorTest {
             routeChain = RouteChain.SMART_AUTO,
             aetherProtocol = AetherProtocol.MASQUE,
             masqueSni = "chatgpt.com",
-            exitCountryH3 = "ZZ"
+            exitCountry = "ZZ"
         )
         val notices = mutableListOf<String>()
         val executed = mutableListOf<Pair<RouteChain, String>>()
@@ -861,7 +861,7 @@ class TunnelStartOrchestratorTest {
                 useQuickCache: Boolean,
                 readinessTimeoutOverrideMs: Long?
             ): TunnelStartOrchestrator.SmartCandidateResult {
-                executed += candidate.route to profile.exitCountryH3
+                executed += candidate.route to profile.exitCountry
                 return if (!candidate.masqueOverH2) {
                     TunnelStartOrchestrator.SmartCandidateResult.Failed(
                         candidate = candidate,

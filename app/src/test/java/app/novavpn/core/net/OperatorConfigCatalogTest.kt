@@ -119,7 +119,7 @@ class OperatorConfigCatalogTest {
 
         // Rightel with exit country: H2 + Psiphon first with chatgpt.com
         val rightelLadder = app.novavpn.core.tun.MasqueFallbackLadder.buildSequence(
-            profile = autoProfile.copy(exitCountryH3 = "DE"),
+            profile = autoProfile.copy(exitCountry = "DE"),
             fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
             hasGlobalIpv6 = false,
             operatorId = OperatorId.RIGHTEL

@@ -123,11 +123,11 @@ class CoreAdapterTest {
     }
 
     @Test
-    fun `Part2 exitCountryH3 emits handshake-via and native-lib-dir only on IPv4 or dual H3 MASQUE routes`() {
+    fun `Part2 exitCountry emits handshake-via and native-lib-dir only on IPv4 or dual H3 MASQUE routes`() {
         val nativeDir = tempFolder.newFolder("jni-exit")
         val workDir = tempFolder.newFolder("work-exit")
 
-        // MASQUE + H3 + exitCountryH3 = "de" -> emits --handshake-via DE --native-lib-dir <nativeDir>
+        // MASQUE + H3 + exitCountry = "de" -> emits --handshake-via DE --native-lib-dir <nativeDir>
         val h3Args = AetherCoreAdapter.buildTunnelArgs(
             nativeDir = nativeDir,
             workDir = workDir,
@@ -139,7 +139,7 @@ class CoreAdapterTest {
                 routeChain = RouteChain.AETHER,
                 aetherProtocol = AetherProtocol.MASQUE,
                 masqueOverH2 = false,
-                exitCountryH3 = "de"
+                exitCountry = "de"
             ),
             settings = AppSettings(),
             useFreshScan = false,
@@ -157,7 +157,7 @@ class CoreAdapterTest {
                 routeChain = RouteChain.AETHER,
                 aetherProtocol = AetherProtocol.MASQUE,
                 masqueOverH2 = true,
-                exitCountryH3 = "de"
+                exitCountry = "de"
             )
         )
         assertFalse(h2Args.contains("--handshake-via"))
@@ -173,7 +173,7 @@ class CoreAdapterTest {
                 masqueOverH2 = false,
                 ipv4Enabled = false,
                 ipv6Enabled = true,
-                exitCountryH3 = "de"
+                exitCountry = "de"
             )
         )
         assertFalse(v6Args.contains("--handshake-via"))
@@ -188,7 +188,7 @@ class CoreAdapterTest {
                     routeChain = RouteChain.AETHER,
                     aetherProtocol = proto,
                     masqueOverH2 = false,
-                    exitCountryH3 = "de"
+                    exitCountry = "de"
                 )
             )
             assertFalse(protoArgs.contains("--handshake-via"))
@@ -208,7 +208,7 @@ class CoreAdapterTest {
                     routeChain = route,
                     aetherProtocol = AetherProtocol.MASQUE,
                     masqueOverH2 = false,
-                    exitCountryH3 = "de"
+                    exitCountry = "de"
                 ),
                 routeChain = route
             )
@@ -223,7 +223,7 @@ class CoreAdapterTest {
                 routeChain = RouteChain.AETHER,
                 aetherProtocol = AetherProtocol.MASQUE,
                 masqueOverH2 = false,
-                exitCountryH3 = "socks5://127.0.0.1:1080"
+                exitCountry = "socks5://127.0.0.1:1080"
             )
         )
         assertTrue(proxyArgs.containsAll(listOf("--handshake-via", "socks5://127.0.0.1:1080")))
@@ -308,7 +308,7 @@ class CoreAdapterTest {
                 name = "NoDup",
                 aetherProtocol = AetherProtocol.WARP_IN_MASQUE,
                 masqueOverH2 = false,
-                exitCountryH3 = "DE",
+                exitCountry = "DE",
                 goolNat64 = "NL",
                 opener = "stun"
             ),
@@ -328,7 +328,7 @@ class CoreAdapterTest {
         assertEquals("Aether 2.5.0", AetherCoreAdapter.displayVersion())
 
         val h3WithDe = AetherCoreAdapter.buildExitArgs(
-            profile = VpnProfile(id = "e1", name = "E1", exitCountryH3 = "nl"),
+            profile = VpnProfile(id = "e1", name = "E1", exitCountry = "nl"),
             routeChain = RouteChain.AETHER,
             effectiveProtocol = AetherProtocol.MASQUE,
             useH2 = false,
@@ -379,7 +379,7 @@ class CoreAdapterTest {
                 routeChain = RouteChain.AETHER,
                 aetherProtocol = AetherProtocol.MASQUE,
                 masqueOverH2 = true,
-                exitCountryH3 = "DE"
+                exitCountry = "DE"
             ),
             settings = AppSettings(),
             resolvedRoute = RouteChain.AETHER,
@@ -484,7 +484,7 @@ class CoreAdapterTest {
         assertFalse(torRows.contains(app.novavpn.domain.model.RouteOptionKey.SNI))
 
         val legacyProfiles = listOf(
-            VpnProfile(id = "p1", name = "Auto", routeChain = RouteChain.SMART_AUTO, masqueSni = "grok.com", exitCountryH3 = "NL"),
+            VpnProfile(id = "p1", name = "Auto", routeChain = RouteChain.SMART_AUTO, masqueSni = "grok.com", exitCountry = "NL"),
             VpnProfile(id = "p2", name = "Firefox", routeChain = RouteChain.FIREFOX, firefoxFastRejectPorts = false)
         )
         val (shared, overrides) = app.novavpn.domain.model.migrateProfilesToRouteOverrides(

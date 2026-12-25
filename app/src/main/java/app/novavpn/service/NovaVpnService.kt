@@ -1479,9 +1479,10 @@ class NovaVpnService : VpnService() {
                     )
                 if (opOrTransportChanged) {
                     dropCachedGatewaySniNextAttempt = true
+                    ServiceLocator.networkProfiler.clearCache()
                     LogRepository.i(
                         "NetEvent",
-                        "Operator/transport changed ($prevOpKey/$prevTransport -> $networkOpKey/$currentTransport); dropping cached gateway/SNI for attempt"
+                        "Operator/transport changed ($prevOpKey/$prevTransport -> $networkOpKey/$currentTransport); invalidated NetProfile & dropping cached gateway/SNI before carrier selection"
                     )
                 }
                 val shouldDropCached = dropCachedGatewaySniNextAttempt
@@ -1549,6 +1550,24 @@ class NovaVpnService : VpnService() {
                         activeSessionDetectedEndpoint = outcome.detectedEndpoint
                         activeSessionMasqueOverH2 = outcome.activeMasqueOverH2 ?: outcome.sessionProfile?.masqueOverH2
                         nextAttemptSpecOverride = null
+                        val reqCc = InputValidators.normalizeExitCountry(
+                            (outcome.sessionProfile ?: profile).effectiveExitCountry
+                        )
+                        val actualCc = outcome.detectedExitCountry?.trim()?.uppercase().orEmpty()
+                        if (actualCc.isNotEmpty() || reqCc.isNotEmpty()) {
+                            controller.updateRuntimeStatus { st ->
+                                st.copy(
+                                    exitCountryCode = actualCc.ifBlank { st.exitCountryCode },
+                                    exitCountryVerified = actualCc.isNotEmpty() || st.exitCountryVerified,
+                                    exitCountryRequested = reqCc.ifBlank { null },
+                                    connectionExit = app.novavpn.domain.model.ConnectionExit(
+                                        actualCountry = actualCc,
+                                        requestedCountry = reqCc,
+                                        verified = actualCc.isNotEmpty()
+                                    )
+                                )
+                            }
+                        }
                         isAutomaticRestartInFlight = (autoRestartJob?.isActive == true)
                         if (isFx) {
                             activeAetherUpstreamPort = outcome.plan.internalChainPort
@@ -2259,11 +2278,21 @@ class NovaVpnService : VpnService() {
                     val geo = diagnostics.fetchExitIpInfo(socksPort, auth)
                     if (geo != null) {
                         controller.updateRuntimeStatus {
+                            val reqCc = it.connectionExit?.requestedCountry
+                                ?: it.exitCountryRequested.orEmpty()
+                            val actualCc = geo.countryCode?.trim()?.uppercase().orEmpty()
                             it.copy(
                                 exitIp = geo.ip,
                                 exitCountryCode = geo.countryCode,
                                 exitCity = geo.city,
-                                exitCountryVerified = !geo.countryCode.isNullOrBlank()
+                                exitCountryVerified = !geo.countryCode.isNullOrBlank(),
+                                connectionExit = if (actualCc.isNotEmpty() || reqCc.isNotEmpty()) {
+                                    app.novavpn.domain.model.ConnectionExit(
+                                        actualCountry = actualCc,
+                                        requestedCountry = reqCc,
+                                        verified = actualCc.isNotEmpty()
+                                    )
+                                } else it.connectionExit
                             )
                         }
                         break
@@ -3965,7 +3994,7 @@ class NovaVpnService : VpnService() {
             dropCachedGatewaySniNextAttempt = true
         }
 
-        val hasTwoLetterExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.exitCountryH3)
+        val hasTwoLetterExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.effectiveExitCountry)
         val sniForNext = if (dropCachedGatewaySniNextAttempt) "" else (currentSpec?.sni ?: profile.masqueSni.trim())
         nextAttemptSpecOverride = MasqueAttemptSpec(
             sni = sniForNext,
@@ -4112,7 +4141,7 @@ class NovaVpnService : VpnService() {
         val exitCountry = if (spec?.suppressExitCountryH3 == true) {
             ""
         } else {
-            InputValidators.normalizeExitCountry(profile.exitCountryH3)
+            InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         }
         val ipVer = spec?.ipVersion ?: MasqueFallbackLadder.baseIpVersion(profile)
         val isH2 = spec?.masqueOverH2 ?: profile.masqueOverH2

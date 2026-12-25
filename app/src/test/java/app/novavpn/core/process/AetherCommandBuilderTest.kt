@@ -86,7 +86,7 @@ class AetherCommandBuilderTest {
             id = "p2",
             name = "Chain",
             routeChain = RouteChain.AETHER_PSIPHON,
-            psiphonRegion = "DE"
+            exitCountry = "DE"
         )
         val settings = AppSettings(vpnMode = VpnMode.PROXY_ONLY, localSocksPort = 10808, localHttpPort = 10809)
 
@@ -277,7 +277,7 @@ class AetherCommandBuilderTest {
                 routeChain = RouteChain.PSIPHON_REVERSE,
                 aetherProtocol = AetherProtocol.WIREGUARD,
                 masqueOverH2 = false,
-                psiphonRegion = "NL"
+                exitCountry = "NL"
             ),
             settings = settings,
             resolvedRoute = RouteChain.PSIPHON_REVERSE,

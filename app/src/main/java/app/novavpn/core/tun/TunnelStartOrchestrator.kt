@@ -78,7 +78,8 @@ sealed class CoreProbeOutcome {
         val detectedEndpoint: String? = null,
         val externalHevConfigPath: String? = null,
         val externalHevMtu: Int = 1500,
-        val firefoxDirectApps: List<String> = emptyList()
+        val firefoxDirectApps: List<String> = emptyList(),
+        val detectedExitCountry: String? = null
     ) : CoreProbeOutcome()
 
     data class Failure(
@@ -126,7 +127,8 @@ class TunnelStartOrchestrator(
             val pingMs: Int?,
             val usedSavedEndpoint: Boolean,
             val usedQuickCache: Boolean,
-            val effectiveProfile: VpnProfile? = null
+            val effectiveProfile: VpnProfile? = null,
+            val detectedExitCountry: String? = null
         ) : SmartCandidateResult()
 
         data class MissingBinary(val binaryName: String, val expectedPath: String) : SmartCandidateResult()
@@ -296,11 +298,29 @@ class TunnelStartOrchestrator(
         val lastGoodIsH3 = savedLastGood != null &&
             !savedLastGood.masqueOverH2 &&
             MasqueFallbackLadder.usesMasqueLadder(savedLastGood.route, savedLastGood.protocol)
+        val preReqExitCc = InputValidators.normalizeExitCountry(effectiveProfile.effectiveExitCountry)
+        val lastGoodIsWg = savedLastGood != null &&
+            (savedLastGood.protocol == AetherProtocol.WIREGUARD || savedLastGood.protocol == AetherProtocol.WARP_IN_WARP)
+        val lastGoodWgSuspicious = lastGoodIsWg && LearnedComboPolicy.isWgSuspicious(networkOperatorKey, nowMsProvider())
+        val lastGoodIncompatibleWithCountry = preReqExitCc.isNotEmpty() && savedLastGood != null && (
+            lastGoodIsWg || (
+                savedLastGood.masqueOverH2 &&
+                    savedLastGood.route != RouteChain.AETHER_PSIPHON &&
+                    savedLastGood.route != RouteChain.PSIPHON_ONLY &&
+                    savedLastGood.route != RouteChain.PSIPHON_REVERSE &&
+                    !RouteChain.isFirefoxRoute(savedLastGood.route)
+                )
+            )
         val skipLastGoodForDeadH3 = lastGoodIsH3 && (preH3BlockedMark || preQuicDead)
-        if (skipLastGoodForDeadH3) {
+        if (skipLastGoodForDeadH3 || lastGoodWgSuspicious || lastGoodIncompatibleWithCountry) {
+            val skipReason = when {
+                skipLastGoodForDeadH3 -> "h3_blocked_or_quic_dead"
+                lastGoodWgSuspicious -> "wg_data_plane_suspicious"
+                else -> "exit_country_incompatible"
+            }
             LogRepository.i(
                 "TunnelStart",
-                "reuse_last_good skipped: h3_blocked_or_quic_dead ms=0 op=$networkOperatorKey"
+                "reuse_last_good skipped: $skipReason ms=0 op=$networkOperatorKey key=$lastGoodKey"
             )
             effectiveDropCached = true
             effectiveUseFreshScan = true
@@ -710,7 +730,8 @@ class TunnelStartOrchestrator(
                                 pingMs = null,
                                 usedSavedEndpoint = false,
                                 usedQuickCache = forceQuick,
-                                effectiveProfile = attemptProfile
+                                effectiveProfile = attemptProfile,
+                                detectedExitCountry = res.detectedExitCountry
                             )
                         }
                     }
@@ -1033,7 +1054,8 @@ class TunnelStartOrchestrator(
             sessionAttemptSpec = attemptSpec,
             h3BlockedAppliedViaPsiphon = false,
             activeMasqueOverH2 = attemptProfile.masqueOverH2,
-            detectedEndpoint = resolvedEp
+            detectedEndpoint = resolvedEp,
+            detectedExitCountry = ready.detectedExitCountry
         )
     }
 
@@ -1089,7 +1111,7 @@ class TunnelStartOrchestrator(
             (MasqueFallbackLadder.usesMasqueLadder(attemptProfile.routeChain, attemptProfile.aetherProtocol) &&
                 attemptProfile.masqueOverH2)
         if (!usesPsiphonRoute) return attemptProfile
-        val req = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+        val req = InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry)
         if (!MasqueFallbackLadder.isTwoLetterCountryCode(req)) return attemptProfile
         if (ExitCountryCatalog.isCountrySupported(req, context)) return attemptProfile
         if (!alreadyNotifiedUnsupported) {
@@ -1101,7 +1123,7 @@ class TunnelStartOrchestrator(
             onProbeProgress(msg)
             onUnsupportedNotified()
         }
-        return attemptProfile.copy(exitCountryH3 = "")
+        return attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
     }
 
     private suspend fun handleSingleRouteSuccess(
@@ -1131,7 +1153,7 @@ class TunnelStartOrchestrator(
             settingsRepo.updateSettings { s ->
                 val nextCombos = if (usesLadder) {
                     val savedVia = if (!step.masqueOverH2) {
-                        InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.exitCountryH3 })
+                        InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.effectiveExitCountry })
                     } else {
                         ""
                     }
@@ -1146,19 +1168,32 @@ class TunnelStartOrchestrator(
                 } else {
                     s.learnedMasqueCombos
                 }
+                val reqExitCheck = InputValidators.normalizeExitCountry(winningProfile.effectiveExitCountry)
+                val actualExitCheck = res.detectedExitCountry?.trim()?.uppercase().orEmpty()
+                val exitMatchesOrUnrequested = reqExitCheck.isEmpty() ||
+                    actualExitCheck.isEmpty() ||
+                    actualExitCheck.equals(reqExitCheck, ignoreCase = true)
                 val lastGoodKey = LastGoodConnectionPolicy.networkKey(networkOperatorKey, activeTransport)
-                val nextLastGood = LastGoodConnectionPolicy.recordSuccess(
-                    existing = s.lastGoodConnections,
-                    key = lastGoodKey,
-                    entry = LastGoodConnectionPolicy.buildEntry(
-                        route = res.route,
-                        profile = winningProfile,
-                        attemptSpec = step,
-                        gatewayEndpoint = activeEp,
+                val nextLastGood = if (exitMatchesOrUnrequested) {
+                    LastGoodConnectionPolicy.recordSuccess(
+                        existing = s.lastGoodConnections,
+                        key = lastGoodKey,
+                        entry = LastGoodConnectionPolicy.buildEntry(
+                            route = res.route,
+                            profile = winningProfile,
+                            attemptSpec = step,
+                            gatewayEndpoint = activeEp,
+                            nowMs = nowEpochMs
+                        ),
                         nowMs = nowEpochMs
-                    ),
-                    nowMs = nowEpochMs
-                )
+                    )
+                } else {
+                    LogRepository.w(
+                        "ExitCountry",
+                        "Skipping LastGoodConnection save due to mismatch: requested=$reqExitCheck actual=$actualExitCheck"
+                    )
+                    s.lastGoodConnections
+                }
                 s.copy(
                     learnedMasqueCombos = nextCombos,
                     lastGoodConnections = nextLastGood,
@@ -1175,7 +1210,7 @@ class TunnelStartOrchestrator(
         }
         if (usesLadder) {
             val viaLog = if (!step.masqueOverH2) {
-                InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.exitCountryH3 }).ifBlank { "none" }
+                InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.effectiveExitCountry }).ifBlank { "none" }
             } else "none"
             LogRepository.i(
                 "TunnelStart",
@@ -1203,7 +1238,8 @@ class TunnelStartOrchestrator(
             sessionAttemptSpec = step,
             h3BlockedAppliedViaPsiphon = h3BlockedAppliedViaPsiphon,
             activeMasqueOverH2 = winningProfile.masqueOverH2,
-            detectedEndpoint = res.detectedEndpoint
+            detectedEndpoint = res.detectedEndpoint,
+            detectedExitCountry = res.detectedExitCountry
         )
     }
 
@@ -1227,7 +1263,15 @@ class TunnelStartOrchestrator(
             return result.copy(pingMs = check.getOrThrow())
         }
         val reason = check.exceptionOrNull()?.message ?: "TrafficCheck failed: no expected HTTP response"
-        if (result.candidate.masqueOverH2) {
+        val isWgCarrier = result.candidate.protocol == AetherProtocol.WIREGUARD ||
+            result.candidate.protocol == AetherProtocol.WARP_IN_WARP
+        if (isWgCarrier) {
+            LearnedComboPolicy.markWgSuspicious(networkOperatorKey, nowMsProvider())
+            LogRepository.w(
+                "TrafficCheck",
+                "WG data-plane suspicious (aether validated but TrafficCheck failed; marked 30m) route=${result.route} op=$networkOperatorKey reason=$reason"
+            )
+        } else if (result.candidate.masqueOverH2) {
             LearnedComboPolicy.markH2Suspicious(networkOperatorKey, nowMsProvider())
             LogRepository.w(
                 "TrafficCheck",
@@ -1347,7 +1391,8 @@ class TunnelStartOrchestrator(
                 result = result,
                 enabled = verifyHttpsAfterCoreStart,
                 isCancelled = isCancelled,
-                stopAttempt = { backend.stopAll(killOrphans = true) }
+                stopAttempt = { backend.stopAll(killOrphans = true) },
+                networkOperatorKey = networkOperatorKey
             )
         }
 
@@ -1414,7 +1459,15 @@ class TunnelStartOrchestrator(
                 }
 
                 val isH3Step = usesLadder && !step.masqueOverH2
-                if (isH3Step && h3BlockedInThisRun) {
+                val requestedExitForStep = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
+                val isCountryRequested = MasqueFallbackLadder.isTwoLetterCountryCode(requestedExitForStep)
+                if (isCountryRequested &&
+                    (activeProfileForRun.aetherProtocol == AetherProtocol.WIREGUARD ||
+                        (step.masqueOverH2 && !step.usesPsiphon && activeProfileForRun.routeChain != RouteChain.AETHER_PSIPHON))
+                ) {
+                    continue
+                }
+                if (isH3Step && (h3BlockedInThisRun || (isCountryRequested && (quicCompletelyDead || operatorId == OperatorId.RIGHTEL)))) {
                     continue
                 }
                 if (isH3Step && quicCompletelyDead && didShortH3DeadProbe) {
@@ -1427,7 +1480,16 @@ class TunnelStartOrchestrator(
                 } else {
                     null
                 }
-                val attemptTimeoutOverrideMs: Long? = if (capThisH3DeadProbe) H3_NOT_VIABLE_CAP_MS else null
+                val mciH2CapMs = if (operatorId == OperatorId.MCI && cachedNetProf?.quicReachable == true && step.masqueOverH2) {
+                    AetherCommandBuilder.H2_MCI_READINESS_TIMEOUT_MS
+                } else {
+                    null
+                }
+                val attemptTimeoutOverrideMs: Long? = when {
+                    capThisH3DeadProbe -> H3_NOT_VIABLE_CAP_MS
+                    mciH2CapMs != null -> mciH2CapMs
+                    else -> null
+                }
                 if (capThisH3DeadProbe) {
                     didShortH3DeadProbe = true
                     val blockedNotice = context?.getString(R.string.notice_h3_blocked_on_network)
@@ -1443,7 +1505,7 @@ class TunnelStartOrchestrator(
                 val rawAttemptProfile = if (!rawAttemptProfileBase.masqueOverH2 &&
                     LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMsProvider())
                 ) {
-                    rawAttemptProfileBase.copy(exitCountryH3 = "")
+                    rawAttemptProfileBase.copy(exitCountry = "", legacyExitCountryH3 = "")
                 } else {
                     rawAttemptProfileBase
                 }
@@ -1495,7 +1557,7 @@ class TunnelStartOrchestrator(
                                 nowMs = nowCheckMs
                             )
                             val primaryCarrier = if (profile.masqueOverH2) "h2" else "h3"
-                            val primaryExit = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+                            val primaryExit = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
                             val primaryWasUnstable = LearnedComboPolicy.isComboUnstable(
                                 unstableStats = activeLearnedCombo?.unstableComboStats.orEmpty(),
                                 networkOperatorKey = networkOperatorKey,
@@ -1519,11 +1581,26 @@ class TunnelStartOrchestrator(
                         } else {
                             step
                         }
+                        val reqCcActual = InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry)
+                        val detectedCcActual = res.detectedExitCountry?.trim()?.uppercase().orEmpty()
+                        if (reqCcActual.isNotEmpty() && detectedCcActual.isNotEmpty() &&
+                            !detectedCcActual.equals(reqCcActual, ignoreCase = true) &&
+                            index < steps.lastIndex &&
+                            consecutiveExitMismatchFailures < 1
+                        ) {
+                            consecutiveExitMismatchFailures++
+                            LogRepository.w(
+                                "ExitCountry",
+                                "Detected exit mismatch (requested=$reqCcActual actual=$detectedCcActual); retrying next country-capable step"
+                            )
+                            backend.stopAll(killOrphans = true)
+                            continue
+                        }
                         val h3BlockedViaPsiphon = usesLadder &&
                             (h3BlockedInThisRun || LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())) &&
                             (effectiveSuccessStep.usesPsiphon || attemptProfile.routeChain == RouteChain.AETHER_PSIPHON) &&
-                            MasqueFallbackLadder.isTwoLetterCountryCode(attemptProfile.exitCountryH3) &&
-                            ExitCountryCatalog.isCountrySupported(attemptProfile.exitCountryH3, context)
+                            MasqueFallbackLadder.isTwoLetterCountryCode(attemptProfile.effectiveExitCountry) &&
+                            ExitCountryCatalog.isCountrySupported(attemptProfile.effectiveExitCountry, context)
                         return handleSingleRouteSuccess(
                             res = res,
                             attemptProfile = attemptProfile,
@@ -1569,9 +1646,9 @@ class TunnelStartOrchestrator(
                     is SmartCandidateResult.Failed -> {
                         val isExitMismatch = AetherCoreAdapter.isExitCountryMismatchLine(res.reason)
                         if (isExitMismatch) {
-                            val requested = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
-                                .ifEmpty { InputValidators.normalizeExitCountry(profile.exitCountryH3) }
-                                .ifEmpty { profile.exitCountryH3.trim() }
+                            val requested = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
+                                .ifEmpty { InputValidators.normalizeExitCountry(profile.effectiveExitCountry) }
+                                .ifEmpty { profile.effectiveExitCountry.trim() }
                             lastError = formatExitCountryMismatchError(requested)
                             lastDropReason = DropReason.CORE_EXITED
                             lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
@@ -1587,11 +1664,11 @@ class TunnelStartOrchestrator(
                         if (res.isHandshakeViaFailed && !isCancelled()) {
                             val nowBlockMs = nowMsProvider()
                             val isHandoffTimeout = res.reason.contains("did not carry over to this line in time", ignoreCase = true)
-                            val activeVia = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+                            val activeVia = InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry)
                             if (isHandoffTimeout && activeVia.isNotEmpty()) {
                                 LearnedComboPolicy.markHandoffGatewayFailed(networkOperatorKey, activeVia, nowBlockMs)
                                 val nextVia = LearnedComboPolicy.nextHandshakeViaCountry(
-                                    requestedExitCountry = profile.exitCountryH3,
+                                    requestedExitCountry = profile.effectiveExitCountry,
                                     currentVia = activeVia,
                                     networkOperatorKey = networkOperatorKey,
                                     nowMs = nowBlockMs
@@ -1600,7 +1677,7 @@ class TunnelStartOrchestrator(
                                     "TunnelStart",
                                     "J3 handoff failed on $networkOperatorKey via=$activeVia (marked 10m); retrying fresh scan with via=$nextVia"
                                 )
-                                val retryProfile = attemptProfile.copy(exitCountryH3 = nextVia)
+                                val retryProfile = attemptProfile.copy(exitCountry = nextVia, legacyExitCountryH3 = "")
                                 val retryStep = step.copy(handshakeVia = nextVia, suppressExitCountryH3 = false)
                                 when (val freshRes = runAttemptWithTraffic(useFreshScan = true, attemptProfile = retryProfile)) {
                                     is SmartCandidateResult.Success -> {
@@ -1637,9 +1714,9 @@ class TunnelStartOrchestrator(
                                 }
                             }
                             activeLearnedCombo = updatedHandshakeMap[networkOperatorKey]
-                            if (InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3).isNotEmpty()) {
+                            if (InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry).isNotEmpty()) {
                                 val plainStep = step.copy(suppressExitCountryH3 = true)
-                                val plainProfile = attemptProfile.copy(exitCountryH3 = "")
+                                val plainProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
                                 LogRepository.i("TunnelStart", "Retrying same carrier without --handshake-via after helper timeout/failure")
                                 when (val plainRes = runAttemptWithTraffic(useFreshScan = attemptFresh, attemptProfile = plainProfile)) {
                                     is SmartCandidateResult.Success -> {
@@ -1738,18 +1815,18 @@ class TunnelStartOrchestrator(
                         if (isExitMismatch &&
                             !retriedWithoutExitCountry &&
                             consecutiveExitMismatchFailures >= 2 &&
-                            InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3).isNotEmpty()
+                            InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry).isNotEmpty()
                         ) {
-                            val requested = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
+                            val requested = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
                             retriedWithoutExitCountry = true
-                            activeProfileForRun = activeProfileForRun.copy(exitCountryH3 = "")
+                            activeProfileForRun = activeProfileForRun.copy(exitCountry = "", legacyExitCountryH3 = "")
                             val notice = formatExitCountryAutoFallbackNotice(requested)
                             LogRepository.w("TunnelStart", notice)
                             onExitCountryFallbackNotice?.invoke(notice)
                             onProbeProgress(notice)
                             if (!isCancelled()) {
                                 delayFn(RETRY_PAUSE_MS)
-                                val fallbackProfile = attemptProfile.copy(exitCountryH3 = "")
+                                val fallbackProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
                                 when (val fbRes = runAttemptWithTraffic(useFreshScan = true, attemptProfile = fallbackProfile)) {
                                     is SmartCandidateResult.Success -> {
                                         if (isCancelled()) {
@@ -2003,7 +2080,8 @@ class TunnelStartOrchestrator(
                             pingMs = null,
                             usedSavedEndpoint = false,
                             usedQuickCache = useQuickCache,
-                            effectiveProfile = candidateProfile
+                            effectiveProfile = candidateProfile,
+                            detectedExitCountry = res.detectedExitCountry
                         )
                     }
                     is CoreStartResult.TimedOut -> SmartCandidateResult.Failed(
@@ -2140,7 +2218,18 @@ class TunnelStartOrchestrator(
             operatorId = operatorId,
             userFallbackList = settings.sniFallbackList
         )
-        val hasTwoLetterProfileExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.exitCountryH3)
+        val hasTwoLetterProfileExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.effectiveExitCountry)
+        if (hasTwoLetterProfileExit && ranked.isEmpty()) {
+            val cc = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
+            val msg = context?.getString(R.string.exit_country_no_route_on_network, cc)
+                ?: "برای کشور $cc روی این شبکه مسیری نیست؛ خروجی خودکار؟"
+            LogRepository.w("ExitCountry", "No viable route for requested exit=$cc on $networkOperatorKey")
+            return CoreProbeOutcome.Failure(
+                dropReason = DropReason.CORE_EXITED,
+                errorMessage = msg,
+                suggestedFix = SuggestedFixAction.TRY_SMART_AUTO
+            )
+        }
         val usableLearnedForSmartAuto = if (dropCachedGatewayAndSni) {
             null
         } else {
@@ -2223,8 +2312,8 @@ class TunnelStartOrchestrator(
                 }
             }
 
-            val baseAttemptProfile = if (activeProfileForRun.exitCountryH3.isEmpty() && attemptProfileRaw.exitCountryH3.isNotEmpty()) {
-                attemptProfileRaw.copy(exitCountryH3 = "")
+            val baseAttemptProfile = if (activeProfileForRun.effectiveExitCountry.isEmpty() && attemptProfileRaw.effectiveExitCountry.isNotEmpty()) {
+                attemptProfileRaw.copy(exitCountry = "", legacyExitCountryH3 = "")
             } else {
                 attemptProfileRaw
             }
@@ -2240,11 +2329,11 @@ class TunnelStartOrchestrator(
             val attemptProfile = if (!candidate.masqueOverH2 &&
                 LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMsProvider())
             ) {
-                sanitizedProfile.copy(exitCountryH3 = "")
+                sanitizedProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
             } else {
                 sanitizedProfile
             }
-            val requestedExit = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+            val requestedExit = InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry)
             val exitCountryNotApplied = requestedExit.isNotEmpty() && !candidateSupportsExitCountry(candidate, requestedExit)
             val usesExitHelper = AetherCommandBuilder.usesH3ExitCountryHelper(candidate.route, attemptProfile)
             val isWgCandidate = candidate.protocol == AetherProtocol.WIREGUARD || candidate.protocol == AetherProtocol.WARP_IN_WARP
@@ -2274,20 +2363,36 @@ class TunnelStartOrchestrator(
                 AetherCommandBuilder.effectiveReadinessTimeoutMs(candidate.route, attemptProfile),
                 capBase
             )
+            val isMciH2Cap = operatorId == OperatorId.MCI && cachedProf?.quicReachable == true && candidate.masqueOverH2
             val candidateCapMs = when {
                 h3NotViableByProfile && !usesExitHelper -> minOf(rawCandidateCapMs, H3_NOT_VIABLE_CAP_MS)
+                isMciH2Cap -> minOf(rawCandidateCapMs, AetherCommandBuilder.H2_MCI_READINESS_TIMEOUT_MS)
                 sniProbeCapApplies -> minOf(rawCandidateCapMs, SNI_SCAN_NO_GATEWAY_TIMEOUT_MS)
                 else -> rawCandidateCapMs
+            }
+            val carrierKeyForQuick = step.carrierTag(candidate.protocol, candidate.route)
+            val isCarrierSuspiciousNow = when {
+                isWgCandidate -> LearnedComboPolicy.isWgSuspicious(networkOperatorKey, nowMsProvider())
+                candidate.masqueOverH2 -> LearnedComboPolicy.isH2Suspicious(networkOperatorKey, nowMsProvider())
+                else -> false
             }
             val tryQuickFirst = !forceFreshAll &&
                 !step.useFreshScan &&
                 step.endpointOverride == null &&
                 candidate == rememberedWinner &&
                 attemptProfile.customEndpoint.isBlank() &&
-                settings.preferLastGoodGateway
+                settings.preferLastGoodGateway &&
+                !isCarrierSuspiciousNow
 
             val quickFlagsToTry = if (tryQuickFirst) listOf(true, false) else listOf(false)
             var candidateFailed = false
+
+            if (isCarrierSuspiciousNow && useFreshScan) {
+                LogRepository.i(
+                    "SmartAuto",
+                    "Skipping quick-reconnect for suspicious carrier=$carrierKeyForQuick on $networkOperatorKey"
+                )
+            }
 
             for (useQuick in quickFlagsToTry) {
                 if (isCancelled()) {
@@ -2320,6 +2425,21 @@ class TunnelStartOrchestrator(
                                 "Connection cancelled",
                                 SuggestedFixAction.NONE
                             )
+                        }
+                        val reqCcActual = InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry)
+                        val detectedCcActual = res.detectedExitCountry?.trim()?.uppercase().orEmpty()
+                        if (reqCcActual.isNotEmpty() && detectedCcActual.isNotEmpty() &&
+                            !detectedCcActual.equals(reqCcActual, ignoreCase = true) &&
+                            consecutiveExitMismatchFailures < 1
+                        ) {
+                            consecutiveExitMismatchFailures++
+                            LogRepository.w(
+                                "ExitCountry",
+                                "SmartAuto exit mismatch (requested=$reqCcActual actual=$detectedCcActual); trying next country-capable candidate"
+                            )
+                            backend.stopAll(killOrphans = true)
+                            candidateFailed = true
+                            break
                         }
                         val elapsedSec = String.format(Locale.US, "%.1f", res.connectElapsedMs / 1000.0)
                         networkScores = SmartAutoScorer.recordSuccess(
@@ -2359,8 +2479,8 @@ class TunnelStartOrchestrator(
                         val h3BlockedViaPsiphon =
                             (h3BlockedInThisRun || LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())) &&
                                 (effectiveStep.usesPsiphon || res.route == RouteChain.AETHER_PSIPHON) &&
-                                MasqueFallbackLadder.isTwoLetterCountryCode(attemptProfile.exitCountryH3) &&
-                                ExitCountryCatalog.isCountrySupported(attemptProfile.exitCountryH3, context)
+                                MasqueFallbackLadder.isTwoLetterCountryCode(attemptProfile.effectiveExitCountry) &&
+                                ExitCountryCatalog.isCountrySupported(attemptProfile.effectiveExitCountry, context)
                         return finalizeSuccess(
                             result = res,
                             profile = attemptProfile,
@@ -2403,7 +2523,7 @@ class TunnelStartOrchestrator(
                     is SmartCandidateResult.Failed -> {
                         val isExitMismatch = AetherCoreAdapter.isExitCountryMismatchLine(res.reason)
                         if (isExitMismatch) {
-                            val req = requestedExit.ifEmpty { activeProfileForRun.exitCountryH3.trim() }
+                            val req = requestedExit.ifEmpty { activeProfileForRun.effectiveExitCountry.trim() }
                             lastError = formatExitCountryMismatchError(req)
                             lastDropReason = DropReason.CORE_EXITED
                             lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
@@ -2421,11 +2541,11 @@ class TunnelStartOrchestrator(
                         if (res.isHandshakeViaFailed && !isCancelled()) {
                             val nowBlockMs = nowMsProvider()
                             val isHandoffTimeout = res.reason.contains("did not carry over to this line in time", ignoreCase = true)
-                            val activeVia = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3)
+                            val activeVia = InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry)
                             if (isHandoffTimeout && activeVia.isNotEmpty()) {
                                 LearnedComboPolicy.markHandoffGatewayFailed(networkOperatorKey, activeVia, nowBlockMs)
                                 val nextVia = LearnedComboPolicy.nextHandshakeViaCountry(
-                                    requestedExitCountry = activeProfileForRun.exitCountryH3,
+                                    requestedExitCountry = activeProfileForRun.effectiveExitCountry,
                                     currentVia = activeVia,
                                     networkOperatorKey = networkOperatorKey,
                                     nowMs = nowBlockMs
@@ -2434,7 +2554,7 @@ class TunnelStartOrchestrator(
                                     "SmartAuto",
                                     "J3 handoff failed on $networkOperatorKey via=$activeVia (marked 10m); retrying fresh scan with via=$nextVia"
                                 )
-                                val retryProfile = attemptProfile.copy(exitCountryH3 = nextVia)
+                                val retryProfile = attemptProfile.copy(exitCountry = nextVia, legacyExitCountryH3 = "")
                                 when (
                                     val freshRes = runCandidateWithTraffic(
                                         candidate = candidate.copy(handshakeVia = nextVia),
@@ -2494,8 +2614,8 @@ class TunnelStartOrchestrator(
                                 }
                             }
                             activeLearnedCombo = updatedHandshakeMap[networkOperatorKey]
-                            if (InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3).isNotEmpty()) {
-                                val plainProfile = attemptProfile.copy(exitCountryH3 = "")
+                            if (InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry).isNotEmpty()) {
+                                val plainProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
                                 LogRepository.i("SmartAuto", "Retrying same carrier without --handshake-via after helper timeout/failure")
                                 when (
                                     val plainRes = runCandidateWithTraffic(
@@ -2561,7 +2681,7 @@ class TunnelStartOrchestrator(
 
                         if (!isCancelled() && !candidate.masqueOverH2 && (res.isH3NoGateway || res.isVerifyTrafficFailed)) {
                             val nowBlockMs = nowMsProvider()
-                            val usedHandshakeVia = InputValidators.normalizeExitCountry(attemptProfile.exitCountryH3).isNotEmpty()
+                            val usedHandshakeVia = InputValidators.normalizeExitCountry(attemptProfile.effectiveExitCountry).isNotEmpty()
                             if (usedHandshakeVia) {
                                 h3ViaBlockedInThisRun = true
                                 var updatedBlockedMap = settings.learnedMasqueCombos
@@ -2603,7 +2723,7 @@ class TunnelStartOrchestrator(
                                 if (cachedProf?.quicReachable == true && hasPsiphon && !h3ViaBlockedInThisRun && !isCancelled()) {
                                     val viaCountry = LearnedComboPolicy.effectiveHandshakeViaForRetry(activeProfileForRun, activeLearnedCombo, "US")
                                     val viaStep = step.copy(handshakeVia = viaCountry, usesPsiphon = true, suppressExitCountryH3 = false)
-                                    val viaProfile = attemptProfile.copy(masqueOverH2 = false, exitCountryH3 = viaCountry)
+                                    val viaProfile = attemptProfile.copy(masqueOverH2 = false, exitCountry = viaCountry, legacyExitCountryH3 = "")
                                     val viaTimeout = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS + AetherCommandBuilder.EXIT_COUNTRY_PSIPHON_EXTRA_WAIT_MS
                                     LogRepository.i("SmartAuto", "Retrying H3 with --handshake-via $viaCountry on $networkOperatorKey (QUIC open, plain H3 failed)")
                                     onProbeProgress("Retrying H3 via Psiphon ($viaCountry)…")
@@ -2678,18 +2798,18 @@ class TunnelStartOrchestrator(
                         if (isExitMismatch &&
                             !retriedWithoutExitCountry &&
                             consecutiveExitMismatchFailures >= 2 &&
-                            InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3).isNotEmpty()
+                            InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry).isNotEmpty()
                         ) {
-                            val req = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
+                            val req = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
                             retriedWithoutExitCountry = true
-                            activeProfileForRun = activeProfileForRun.copy(exitCountryH3 = "")
+                            activeProfileForRun = activeProfileForRun.copy(exitCountry = "", legacyExitCountryH3 = "")
                             val notice = formatExitCountryAutoFallbackNotice(req)
                             LogRepository.w("SmartAuto", notice)
                             onExitCountryFallbackNotice?.invoke(notice)
                             onProbeProgress(notice)
                             if (!isCancelled()) {
                                 delayFn(RETRY_PAUSE_MS)
-                                val fbProfile = attemptProfile.copy(exitCountryH3 = "")
+                                val fbProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
                                 val fbRes = runCandidateWithTraffic(
                                     candidate = candidate,
                                     attemptProfile = fbProfile,
@@ -2806,7 +2926,7 @@ class TunnelStartOrchestrator(
             val primaryIpVersion = initialAttemptSpec?.ipVersion
                 ?: usableLearnedForSmartAuto?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || hasGlobalIpv6 }
                 ?: MasqueFallbackLadder.baseIpVersion(activeProfileForRun)
-            val requestedExitNorm = InputValidators.normalizeExitCountry(activeProfileForRun.exitCountryH3)
+            val requestedExitNorm = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
             val hasRequestedCountry = MasqueFallbackLadder.isTwoLetterCountryCode(requestedExitNorm)
             val pass1Steps = ranked.map { cand ->
                 val isMasque = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol)
@@ -3041,7 +3161,7 @@ class TunnelStartOrchestrator(
             settingsRepo.updateSettings { s ->
                 val nextCombos = if (isMasque) {
                     val savedVia = if (!attemptSpec.masqueOverH2) {
-                        InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.exitCountryH3 })
+                        InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.effectiveExitCountry })
                     } else {
                         ""
                     }
@@ -3063,20 +3183,34 @@ class TunnelStartOrchestrator(
                     candidateProfile.aetherProtocol == AetherProtocol.WARP_IN_WARP
                 ) {
                     LearnedComboPolicy.clearWgFailuresInSession(networkOperatorKey)
+                    LearnedComboPolicy.clearWgSuspicious(networkOperatorKey)
                 }
+                val reqExitCheck = InputValidators.normalizeExitCountry(candidateProfile.effectiveExitCountry)
+                val actualExitCheck = result.detectedExitCountry?.trim()?.uppercase().orEmpty()
+                val exitMatchesOrUnrequested = reqExitCheck.isEmpty() ||
+                    actualExitCheck.isEmpty() ||
+                    actualExitCheck.equals(reqExitCheck, ignoreCase = true)
                 val lastGoodKey = LastGoodConnectionPolicy.networkKey(networkOperatorKey, activeTransport)
-                val nextLastGood = LastGoodConnectionPolicy.recordSuccess(
-                    existing = s.lastGoodConnections,
-                    key = lastGoodKey,
-                    entry = LastGoodConnectionPolicy.buildEntry(
-                        route = result.route,
-                        profile = candidateProfile,
-                        attemptSpec = attemptSpec,
-                        gatewayEndpoint = activeEp,
+                val nextLastGood = if (exitMatchesOrUnrequested) {
+                    LastGoodConnectionPolicy.recordSuccess(
+                        existing = s.lastGoodConnections,
+                        key = lastGoodKey,
+                        entry = LastGoodConnectionPolicy.buildEntry(
+                            route = result.route,
+                            profile = candidateProfile,
+                            attemptSpec = attemptSpec,
+                            gatewayEndpoint = activeEp,
+                            nowMs = nowEpochMs
+                        ),
                         nowMs = nowEpochMs
-                    ),
-                    nowMs = nowEpochMs
-                )
+                    )
+                } else {
+                    LogRepository.w(
+                        "ExitCountry",
+                        "Skipping LastGoodConnection save due to mismatch: requested=$reqExitCheck actual=$actualExitCheck"
+                    )
+                    s.lastGoodConnections
+                }
                 s.copy(
                     learnedMasqueCombos = nextCombos,
                     lastGoodConnections = nextLastGood,
@@ -3102,7 +3236,7 @@ class TunnelStartOrchestrator(
         }
         if (isMasque) {
             val viaLog = if (!attemptSpec.masqueOverH2) {
-                InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.exitCountryH3 }).ifBlank { "none" }
+                InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.effectiveExitCountry }).ifBlank { "none" }
             } else "none"
             LogRepository.i(
                 "SmartAuto",
@@ -3144,7 +3278,8 @@ class TunnelStartOrchestrator(
             sessionAttemptSpec = attemptSpec,
             h3BlockedAppliedViaPsiphon = h3BlockedAppliedViaPsiphon,
             activeMasqueOverH2 = candidateProfile.masqueOverH2,
-            detectedEndpoint = result.detectedEndpoint
+            detectedEndpoint = result.detectedEndpoint,
+            detectedExitCountry = result.detectedExitCountry
         )
     }
 
@@ -3544,7 +3679,8 @@ class TunnelStartOrchestrator(
                     detectedEndpoint = res.detectedEndpoint,
                     externalHevConfigPath = res.plan.externalHevConfigPath,
                     externalHevMtu = res.plan.externalHevMtu,
-                    firefoxDirectApps = res.plan.firefoxDirectApps
+                    firefoxDirectApps = res.plan.firefoxDirectApps,
+                    detectedExitCountry = res.detectedExitCountry
                 )
             }
 

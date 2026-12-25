@@ -15,7 +15,7 @@ class ProfileNamingTest {
             routeChain = RouteChain.AETHER,
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
-            exitCountryH3 = "de",
+            exitCountry = "de",
             masqueSni = "chess.com"
         )
         assertEquals("Aether · H3 · via DE · chess.com", ProfileNaming.autoName(h3Via))
@@ -93,7 +93,7 @@ class ProfileNamingTest {
             aetherProtocol = AetherProtocol.MASQUE,
             masqueOverH2 = false,
             masqueSni = "chess.com",
-            exitCountryH3 = "DE",
+            exitCountry = "DE",
             mtu = 1280,
             dnsMode = DnsMode.DOT
         )

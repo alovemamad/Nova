@@ -332,17 +332,24 @@ data class VpnProfile(
     val customDnsPrimary: String = "https://cloudflare-dns.com/dns-query",
     val customDnsSecondary: String = "1.1.1.1",
     val upstreamProxyUri: String = "",
-    val exitCountryH3: String = "",
+    val exitCountry: String = "",
+    @kotlinx.serialization.SerialName("exitCountryH3")
+    val legacyExitCountryH3: String = "",
     val goolNat64: String = "",
     val opener: String = "",
     val directRules: String = "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n*.ir",
     val blockRules: String = "geosite:category-ads-all",
     val firefoxFastRejectPorts: Boolean = true,
     val lastPingMs: Long? = null,
+    val lastConnectMs: Long? = null,
+    val lastExitCountry: String = "",
+    val lastTestNetworkKey: String = "",
     val lastTestAtEpochMs: Long = 0L,
     val lastTestError: String = "",
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 ) {
+    val effectiveExitCountry: String
+        get() = exitCountry.ifBlank { legacyExitCountryH3 }
     val isCountryIndependent: Boolean
         get() = !requiresCountry || id == PRESET_AETHER_ID
 
@@ -479,7 +486,8 @@ data class AppSettings(
     val autoSelect: AutoSelectPrefs = AutoSelectPrefs(),
     val dnsResolverPoolPerNetwork: Map<String, CachedDnsPoolEntry> = emptyMap(),
     val customMtuPerNetwork: Map<String, Int> = emptyMap(),
-    val lastSeenWhatsNewVersion: String = ""
+    val lastSeenWhatsNewVersion: String = "",
+    val homeExitMode: HomeExitMode = HomeExitMode.IR_FAST
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16
@@ -596,7 +604,22 @@ data class VpnRuntimeStatus(
     val unstableRouteNetworkOpKey: String? = null,
     val canRetryPreferredRoute: Boolean = false,
     val activeMasqueOverH2: Boolean? = null,
-    val autoSwitchedCarrier: Boolean = false
+    val autoSwitchedCarrier: Boolean = false,
+    val connectionExit: ConnectionExit? = null
+)
+
+@Serializable
+enum class HomeExitMode {
+    IR_FAST,
+    COUNTRY_H3,
+    COUNTRY_PSIPHON
+}
+
+@Serializable
+data class ConnectionExit(
+    val actualCountry: String = "",
+    val requestedCountry: String = "",
+    val verified: Boolean = false
 )
 
 @Serializable

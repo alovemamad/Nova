@@ -134,6 +134,7 @@ fun ProfilesScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showImportTextDialog by remember { mutableStateOf(false) }
     var showTestAllDisconnectDialog by remember { mutableStateOf(false) }
+    var novaDefaultsExpanded by remember { mutableStateOf(false) }
     var importInputText by remember { mutableStateOf("") }
     var qrPreview by remember { mutableStateOf<Triple<String, String, android.graphics.Bitmap?>?>(null) }
 
@@ -336,14 +337,29 @@ fun ProfilesScreen(
                 } else if (batchTestState.bestProfileId != null && batchTestState.bestPingMs != null) {
                     val bestName = batchTestState.bestProfileName
                         ?: profiles.firstOrNull { it.id == batchTestState.bestProfileId }?.name.orEmpty()
-                    GlassCapsuleButton(
-                        text = fmtDigits(
+                    val bestLabel = if (batchTestState.bestConnectMs != null) {
+                        val connSec = String.format(java.util.Locale.US, "%.1f", batchTestState.bestConnectMs / 1000.0)
+                        val exitPart = batchTestState.bestExitCountry.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                        fmtDigits(
+                            stringResource(
+                                R.string.profiles_connect_best_real_btn,
+                                bestName,
+                                connSec,
+                                batchTestState.bestPingMs.toInt(),
+                                exitPart
+                            )
+                        )
+                    } else {
+                        fmtDigits(
                             stringResource(
                                 R.string.profiles_connect_best_btn,
                                 bestName,
                                 batchTestState.bestPingMs.toInt()
                             )
-                        ),
+                        )
+                    }
+                    GlassCapsuleButton(
+                        text = bestLabel,
                         icon = GlassIcons.Bolt,
                         prominent = true,
                         onClick = onConnectBestProfile,
@@ -375,9 +391,43 @@ fun ProfilesScreen(
             }
         }
 
-        val deduplicatedTitles = app.novavpn.domain.model.ProfileNaming.deduplicateTitles(visibleProfiles)
+        val currentNetKey = networkProfile?.operatorKey.orEmpty()
+        val nowMsForStale = System.currentTimeMillis()
+        val activeRequestedCc = profiles.firstOrNull { it.id == activeProfileId }
+            ?.effectiveExitCountry?.trim()?.uppercase()?.takeIf { it.matches(Regex("^[A-Z]{2}$")) }.orEmpty()
 
-        items(visibleProfiles, key = { it.id }) { profile ->
+        fun isNovaDefaultProfile(p: VpnProfile): Boolean =
+            p.id.startsWith("preset-") ||
+                p.id == app.novavpn.domain.model.AppSettings.DEFAULT_PROFILE_ID ||
+                app.novavpn.domain.model.ProfileNaming.isGenericLabel(p.name)
+
+        fun sortKey(p: VpnProfile): Pair<Int, Long> {
+            val matchesReq = activeRequestedCc.isNotEmpty() && p.lastExitCountry.equals(activeRequestedCc, true)
+            val totalMs = if (p.lastPingMs != null && p.lastPingMs > 0L) {
+                (p.lastConnectMs ?: 0L) + p.lastPingMs
+            } else Long.MAX_VALUE
+            val tier = when {
+                matchesReq && totalMs < Long.MAX_VALUE -> 0
+                totalMs < Long.MAX_VALUE -> 1
+                else -> 2
+            }
+            return tier to totalMs
+        }
+
+        val userProfiles = visibleProfiles.filterNot(::isNovaDefaultProfile)
+            .sortedWith(compareBy({ sortKey(it).first }, { sortKey(it).second }))
+        val novaDefaultProfiles = visibleProfiles.filter(::isNovaDefaultProfile)
+            .sortedWith(compareBy({ sortKey(it).first }, { sortKey(it).second }))
+
+        val deduplicatedTitles = app.novavpn.domain.model.ProfileNaming.deduplicateTitles(userProfiles + novaDefaultProfiles)
+        val shownProfiles = if (novaDefaultsExpanded || userProfiles.isEmpty()) {
+            userProfiles + novaDefaultProfiles
+        } else {
+            userProfiles + novaDefaultProfiles.filter { it.id == activeProfileId }
+        }
+        val hiddenDefaultCount = novaDefaultProfiles.count { it.id != activeProfileId }
+
+        items(shownProfiles.filterNot(::isNovaDefaultProfile), key = { it.id }) { profile ->
             val isActive = profile.id == activeProfileId
             val isH3Route = profile.routeChain == RouteChain.AETHER &&
                 (profile.aetherProtocol == AetherProtocol.MASQUE || profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE) &&
@@ -534,6 +584,47 @@ fun ProfilesScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val hasRealTest = profile.lastPingMs != null && profile.lastPingMs > 0L
+                            val isTestStale = profile.lastTestAtEpochMs > 0L && (
+                                (nowMsForStale - profile.lastTestAtEpochMs) > 600_000L ||
+                                    (currentNetKey.isNotBlank() && profile.lastTestNetworkKey.isNotBlank() && profile.lastTestNetworkKey != currentNetKey)
+                                )
+                            if (hasRealTest) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val connSec = profile.lastConnectMs?.let { String.format(java.util.Locale.US, "%.1f", it / 1000.0) } ?: "—"
+                                val exitPart = profile.lastExitCountry.takeIf { it.isNotBlank() }?.let { "$it ✓" } ?: "—"
+                                val ageMin = ((nowMsForStale - profile.lastTestAtEpochMs) / 60_000L).coerceAtLeast(0L)
+                                val realLine = fmtDigits(
+                                    stringResource(
+                                        R.string.profiles_real_test_result,
+                                        connSec,
+                                        profile.lastPingMs!!.toInt(),
+                                        exitPart
+                                    )
+                                )
+                                val badgeText = if (isTestStale) {
+                                    stringResource(R.string.profiles_real_test_stale)
+                                } else {
+                                    fmtDigits(stringResource(R.string.profiles_real_test_label, ageMin.toInt()))
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.testTag("profile_real_test_${profile.id}")
+                                ) {
+                                    Text(
+                                        text = realLine,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isTestStale) look.textMuted else look.success
+                                    )
+                                    Text(
+                                        text = badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isTestStale) look.warning else look.textMuted
+                                    )
+                                }
+                            }
                             if (plainDesc.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
@@ -685,6 +776,136 @@ fun ProfilesScreen(
                                     size = 40.dp,
                                     tint = look.danger,
                                     onClick = { onDeleteProfile(profile.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // U3: Collapsible "پیش‌فرض‌های Nova" section
+        if (novaDefaultProfiles.isNotEmpty()) {
+            item(key = "nova_defaults_header") {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(look.fill2)
+                        .clickable { novaDefaultsExpanded = !novaDefaultsExpanded }
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("profiles_nova_defaults_toggle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = fmtDigits(
+                            stringResource(
+                                R.string.profiles_nova_defaults_section,
+                                novaDefaultProfiles.size
+                            )
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = look.textSecondary
+                    )
+                    Text(
+                        text = if (novaDefaultsExpanded) "▲" else "▼" + if (hiddenDefaultCount > 0) " ($hiddenDefaultCount)" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = look.accent
+                    )
+                }
+            }
+            val defaultsToShow = if (novaDefaultsExpanded) novaDefaultProfiles else novaDefaultProfiles.filter { it.id == activeProfileId }
+            items(defaultsToShow, key = { "def_${it.id}" }) { profile ->
+                val isActive = profile.id == activeProfileId
+                val displayTitle = deduplicatedTitles[profile.id]
+                    ?: app.novavpn.domain.model.ProfileNaming.displayTitle(profile)
+                val summaryLine = remember(profile) {
+                    app.novavpn.domain.model.ProfileNaming.summaryLine(profile)
+                }
+                val isH3Route = profile.routeChain == RouteChain.AETHER &&
+                    (profile.aetherProtocol == AetherProtocol.MASQUE || profile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE) &&
+                    !profile.masqueOverH2
+                val h3Unavailable = isH3Route && networkProfile?.quicReachable == false
+                val hasRealTest = profile.lastPingMs != null && profile.lastPingMs > 0L
+                val isTestStale = profile.lastTestAtEpochMs > 0L && (
+                    (nowMsForStale - profile.lastTestAtEpochMs) > 600_000L ||
+                        (currentNetKey.isNotBlank() && profile.lastTestNetworkKey.isNotBlank() && profile.lastTestNetworkKey != currentNetKey)
+                    )
+                GlassCard(
+                    modifier = Modifier
+                        .animateItem()
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                        .clickable { routeOptionsProfile = profile }
+                        .testTag("profile_card_${profile.id}"),
+                    elevated = isActive,
+                    tintOverride = if (isActive) look.accent.copy(alpha = 0.16f) else null
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = displayTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (h3Unavailable) look.textMuted else look.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = summaryLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = look.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (hasRealTest) {
+                                    val connSec = profile.lastConnectMs?.let { String.format(java.util.Locale.US, "%.1f", it / 1000.0) } ?: "—"
+                                    val exitPart = profile.lastExitCountry.takeIf { it.isNotBlank() }?.let { "$it ✓" } ?: "—"
+                                    val realLine = fmtDigits(
+                                        stringResource(
+                                            R.string.profiles_real_test_result,
+                                            connSec,
+                                            profile.lastPingMs!!.toInt(),
+                                            exitPart
+                                        )
+                                    )
+                                    val ageMin = ((nowMsForStale - profile.lastTestAtEpochMs) / 60_000L).coerceAtLeast(0L)
+                                    val badge = if (isTestStale) stringResource(R.string.profiles_real_test_stale)
+                                    else fmtDigits(stringResource(R.string.profiles_real_test_label, ageMin.toInt()))
+                                    Text(
+                                        text = "$realLine · $badge",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isTestStale) look.warning else look.success,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else if (profile.id in batchTestState.unsuitableIds || h3Unavailable) {
+                                    Text(
+                                        text = stringResource(R.string.profiles_test_all_unsuitable),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = look.textMuted
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            if (!isActive) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.profiles_select),
+                                    prominent = true,
+                                    onClick = { onSelectProfile(profile.id) }
+                                )
+                            } else {
+                                GlassBadge(
+                                    text = stringResource(R.string.profiles_active),
+                                    color = look.accent
                                 )
                             }
                         }
@@ -880,7 +1101,7 @@ private fun RouteOptionsSheet(
     var useH2 by remember(profile.id) { mutableStateOf(profile.masqueOverH2) }
     var sni by remember(profile.id) { mutableStateOf(profile.masqueSni) }
     var scanLevel by remember(profile.id) { mutableStateOf(profile.scanLevel) }
-    var exitCountry by remember(profile.id) { mutableStateOf(profile.exitCountryH3.ifBlank { profile.psiphonRegion.takeUnless { it == "AUTO" }.orEmpty() }) }
+    var exitCountry by remember(profile.id) { mutableStateOf(profile.effectiveExitCountry) }
     var firefoxChained by remember(profile.id) { mutableStateOf(profile.routeChain == RouteChain.AETHER_FIREFOX) }
     var firefoxFastReject by remember(profile.id) { mutableStateOf(profile.firefoxFastRejectPorts) }
     var torUseBridges by remember(profile.id) { mutableStateOf(profile.torUseBridges) }
@@ -1050,8 +1271,8 @@ private fun RouteOptionsSheet(
                             masqueOverH2 = useH2,
                             masqueSni = sni.trim().ifBlank { profile.masqueSni },
                             scanLevel = scanLevel.coerceIn(1, 3),
-                            exitCountryH3 = cleanCc,
-                            psiphonRegion = if (cleanCc.length == 2) cleanCc else profile.psiphonRegion,
+                            exitCountry = cleanCc,
+                            psiphonRegion = if (cleanCc.length == 2) cleanCc else "AUTO",
                             firefoxFastRejectPorts = firefoxFastReject,
                             torUseBridges = torUseBridges,
                             mtu = parsedMtu,

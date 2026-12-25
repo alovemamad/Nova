@@ -137,7 +137,7 @@ class LastGoodConnectionPolicyTest {
         assertEquals(AetherProtocol.MASQUE, applied.aetherProtocol)
         assertFalse(applied.masqueOverH2)
         assertEquals("www.speedtest.net", applied.masqueSni)
-        assertEquals("NL", applied.exitCountryH3)
+        assertEquals("NL", applied.exitCountry)
         assertEquals("US", applied.psiphonRegion)
         assertEquals("cloudflare", applied.opener)
         assertEquals(1280, applied.mtu)

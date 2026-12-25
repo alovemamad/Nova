@@ -40,7 +40,8 @@ sealed class CoreStartResult {
         val socksPort: Int,
         val httpPort: Int?,
         val detectedEndpoint: String?,
-        val internalChainPort: Int? = null
+        val internalChainPort: Int? = null,
+        val detectedExitCountry: String? = null
     ) : CoreStartResult()
     data class MissingBinary(val binaryName: String, val expectedPath: String) : CoreStartResult()
     data class PortConflict(val port: Int) : CoreStartResult()
@@ -372,6 +373,7 @@ class CoreProcessManager(
         val myGeneration = activeGeneration.incrementAndGet()
         shuttingDown = false
         val lastDetectedEndpoint = AtomicReference<String?>(null)
+        val lastDetectedExitCountry = AtomicReference<String?>(null)
 
         for (stage in effectivePlan.stages) {
             if (shuttingDown || activeGeneration.get() != myGeneration) {
@@ -540,6 +542,10 @@ class CoreProcessManager(
 
                             stage.adapter.extractEndpoint(line)?.let { ep ->
                                 lastDetectedEndpoint.set(ep)
+                            }
+                            (stage.adapter.extractExitCountry(line) ?: AetherCoreAdapter.extractExitCountry(line))?.let { cc ->
+                                lastDetectedExitCountry.set(cc)
+                                LogRepository.i("ExitCountry", "Detected actual exit country from core log: $cc")
                             }
 
                             if (!readySignaled && stageReady.get()) {
@@ -754,7 +760,8 @@ class CoreProcessManager(
             socksPort = effectivePlan.finalSocksPort,
             httpPort = effectivePlan.finalHttpPort,
             detectedEndpoint = lastDetectedEndpoint.get(),
-            internalChainPort = effectivePlan.internalChainPort
+            internalChainPort = effectivePlan.internalChainPort,
+            detectedExitCountry = lastDetectedExitCountry.get()
         )
     }
 

@@ -276,6 +276,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
         var pendingStartAfterPermission by remember { mutableStateOf(false) }
         var pendingRegionConnect by remember { mutableStateOf<String?>(null) }
+        var pendingExitModeConnect by remember { mutableStateOf<Pair<app.novavpn.domain.model.HomeExitMode, String>?>(null) }
         var pendingFirefoxConnect by remember { mutableStateOf(false) }
         var pendingFirefoxReconnectSettings by remember { mutableStateOf<FirefoxSettings?>(null) }
         var showLogsDialog by remember { mutableStateOf(false) }
@@ -285,10 +286,12 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         ) { res ->
             vpnGranted = res.resultCode == Activity.RESULT_OK || viewModel.prepareVpnIntent() == null
             val region = pendingRegionConnect
+            val exitModeReq = pendingExitModeConnect
             val shouldStart = pendingStartAfterPermission
             val shouldFx = pendingFirefoxConnect
             val fxReconnect = pendingFirefoxReconnectSettings
             pendingRegionConnect = null
+            pendingExitModeConnect = null
             pendingStartAfterPermission = false
             pendingFirefoxConnect = false
             pendingFirefoxReconnectSettings = null
@@ -296,6 +299,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                 when {
                     fxReconnect != null -> viewModel.applyAndReconnectFirefox(fxReconnect)
                     shouldFx -> viewModel.toggleFirefoxConnect()
+                    exitModeReq != null -> viewModel.selectExitModeAndConnect(exitModeReq.first, exitModeReq.second)
                     region != null -> viewModel.selectCountryAndConnect(region)
                     shouldStart -> viewModel.toggleConnect()
                 }
@@ -385,6 +389,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                 val prep = viewModel.prepareVpnIntent()
                 if (prep != null) {
                     pendingRegionConnect = regionCode
+                    pendingExitModeConnect = null
                     pendingStartAfterPermission = true
                     pendingFirefoxConnect = false
                     pendingFirefoxReconnectSettings = null
@@ -395,6 +400,26 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                     }
                 } else {
                     viewModel.selectCountryAndConnect(regionCode)
+                }
+            }
+        }
+
+        val handleSelectExitModeAndConnect: (app.novavpn.domain.model.HomeExitMode, String) -> Unit = remember(viewModel, vpnPermissionLauncher, context) {
+            { mode, countryCode ->
+                val prep = viewModel.prepareVpnIntent()
+                if (prep != null) {
+                    pendingExitModeConnect = mode to countryCode
+                    pendingRegionConnect = null
+                    pendingStartAfterPermission = true
+                    pendingFirefoxConnect = false
+                    pendingFirefoxReconnectSettings = null
+                    runCatching { vpnPermissionLauncher.launch(prep) }.onFailure {
+                        pendingExitModeConnect = null
+                        pendingStartAfterPermission = false
+                        viewModel.postMessage(context.getString(R.string.msg_vpn_consent_unavailable))
+                    }
+                } else {
+                    viewModel.selectExitModeAndConnect(mode, countryCode)
                 }
             }
         }
@@ -674,6 +699,16 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onDisconnectCompletely = { viewModel.disconnectCompletely() },
                                                         onSelectProfileClick = { navigateTo(NovaDestination.Profiles) },
                                                         onSelectCountryAndConnect = handleSelectCountryAndConnect,
+                                                        onSelectExitModeAndConnect = handleSelectExitModeAndConnect,
+                                                        networkProfile = networkProfile,
+                                                        h3BlockedOnNetwork = remember(settings.learnedMasqueCombos, networkProfile?.operatorKey) {
+                                                            val op = networkProfile?.operatorKey.orEmpty()
+                                                            op.isNotBlank() && app.novavpn.core.tun.LearnedComboPolicy.isH3Blocked(
+                                                                settings.learnedMasqueCombos,
+                                                                op,
+                                                                System.currentTimeMillis()
+                                                            )
+                                                        },
                                                         onSelectOperatorOverride = { op -> viewModel.setManualOperatorOverride(op) },
                                                         onSuggestedFixClick = { action ->
                                                             when (action) {

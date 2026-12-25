@@ -80,12 +80,13 @@ object SmartAutoScorer {
         wgDataPlaneVerified: Boolean = false
     ): List<SmartAutoCandidate> {
         val list = mutableListOf<SmartAutoCandidate>()
-        val hasTwoLetterExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.exitCountryH3)
+        val hasTwoLetterExit = MasqueFallbackLadder.isTwoLetterCountryCode(profile.effectiveExitCountry)
         val isIrancell = operatorId == app.novavpn.domain.model.OperatorId.IRANCELL
         val isMci = operatorId == app.novavpn.domain.model.OperatorId.MCI
-        val effectiveVia = handshakeViaCountry.trim().uppercase()
+        val isRightel = operatorId == app.novavpn.domain.model.OperatorId.RIGHTEL
+        val effectiveVia = profile.effectiveExitCountry.trim().uppercase()
             .takeIf { MasqueFallbackLadder.isTwoLetterCountryCode(it) }
-            ?: profile.exitCountryH3.trim().uppercase().takeIf { MasqueFallbackLadder.isTwoLetterCountryCode(it) }
+            ?: handshakeViaCountry.trim().uppercase().takeIf { MasqueFallbackLadder.isTwoLetterCountryCode(it) }
             ?: "US"
 
         val h3PlainCand = SmartAutoCandidate(
@@ -103,21 +104,24 @@ object SmartAutoScorer {
             handshakeVia = effectiveVia
         )
         val h3Cand = h3PlainCand
-        val h2Cand = if (hasTwoLetterExit && hasPsiphon) {
-            SmartAutoCandidate(
-                route = RouteChain.AETHER_PSIPHON,
-                protocol = AetherProtocol.MASQUE,
-                masqueOverH2 = true,
-                tlsFragment = profile.tlsFragment
-            )
-        } else {
-            SmartAutoCandidate(
-                route = RouteChain.AETHER,
-                protocol = AetherProtocol.MASQUE,
-                masqueOverH2 = true,
-                tlsFragment = profile.tlsFragment
-            )
-        }
+        val h2PsiphonCand = SmartAutoCandidate(
+            route = RouteChain.AETHER_PSIPHON,
+            protocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            tlsFragment = profile.tlsFragment
+        )
+        val h2WarpPsiphonCand = SmartAutoCandidate(
+            route = RouteChain.AETHER_PSIPHON,
+            protocol = AetherProtocol.WARP_IN_MASQUE,
+            masqueOverH2 = true,
+            tlsFragment = profile.tlsFragment
+        )
+        val h2PlainCand = SmartAutoCandidate(
+            route = RouteChain.AETHER,
+            protocol = AetherProtocol.MASQUE,
+            masqueOverH2 = true,
+            tlsFragment = profile.tlsFragment
+        )
         val wgCand = SmartAutoCandidate(
             route = RouteChain.AETHER,
             protocol = AetherProtocol.WIREGUARD,
@@ -125,23 +129,37 @@ object SmartAutoScorer {
             tlsFragment = false
         )
 
+        // U1: When a specific exit country is requested, NEVER include WG or plain H2 (exit is IR).
+        if (hasTwoLetterExit) {
+            if (!isRightel && quicReachable && !isH3Blocked && !isH3ViaBlocked && hasPsiphon) {
+                list += h3ViaCand
+            }
+            if (hasPsiphon) {
+                list += h2PsiphonCand
+                list += h2WarpPsiphonCand
+            }
+            if (isRightel || isH3Blocked || !quicReachable) {
+                // On Rightel / dead QUIC with explicit country, do NOT add H3 candidates at all (U4-4).
+                return list.distinct()
+            }
+            if (!isH3Blocked && !isH3ViaBlocked && hasPsiphon && h3ViaCand !in list) {
+                list += h3ViaCand
+            }
+            return list.distinct()
+        }
+
+        val h2Cand = h2PlainCand
         when {
             isMci -> {
-                // MCI: H3+handshake-via (if preferred/eligible or plain H3 blocked while QUIC open)
-                // -> H3 plain (if not blocked) -> H2 -> WG LAST (WG first only if data-plane verified)
+                // U4-2: MCI with QUIC open -> H3+via -> H3 plain -> WG (if verified) -> H2 family last.
                 if (wgDataPlaneVerified && !skipWireGuard) list += wgCand
-                val addVia = hasPsiphon && !isH3ViaBlocked && (preferH3WithVia || (isH3Blocked && quicReachable))
+                val addVia = hasPsiphon && !isH3ViaBlocked && (preferH3WithVia || quicReachable)
                 if (addVia) list += h3ViaCand
                 if (!isH3Blocked) list += h3PlainCand
                 if (!addVia && hasPsiphon && !isH3ViaBlocked && quicReachable) list += h3ViaCand
                 list += h2Cand
                 if (hasPsiphon) {
-                    list += SmartAutoCandidate(
-                        route = RouteChain.AETHER_PSIPHON,
-                        protocol = AetherProtocol.WARP_IN_MASQUE,
-                        masqueOverH2 = true,
-                        tlsFragment = profile.tlsFragment
-                    )
+                    list += h2WarpPsiphonCand
                 }
                 if (!wgDataPlaneVerified && !skipWireGuard) list += wgCand
             }
@@ -154,33 +172,17 @@ object SmartAutoScorer {
                     list += SmartAutoCandidate(
                         route = RouteChain.AETHER_PSIPHON,
                         protocol = AetherProtocol.WARP_IN_MASQUE,
-                        masqueOverH2 = hasTwoLetterExit || isH3Blocked,
+                        masqueOverH2 = isH3Blocked,
                         tlsFragment = profile.tlsFragment
                     )
                 }
             }
-            hasTwoLetterExit && hasPsiphon && operatorId != app.novavpn.domain.model.OperatorId.RIGHTEL -> {
-                if (!isH3Blocked) list += h3Cand
-                list += h2Cand
-                if (!skipWireGuard) list += wgCand
-                list += SmartAutoCandidate(
-                    route = RouteChain.AETHER_PSIPHON,
-                    protocol = AetherProtocol.WARP_IN_MASQUE,
-                    masqueOverH2 = true,
-                    tlsFragment = profile.tlsFragment
-                )
-            }
-            operatorId == app.novavpn.domain.model.OperatorId.RIGHTEL -> {
+            isRightel -> {
                 // Rightel (quic=false, udp 2/4): H2 first, then H3 if viable, then Aether+Psiphon, WireGuard LATE
                 list += h2Cand
                 if (!isH3Blocked) list += h3Cand
                 if (hasPsiphon) {
-                    list += SmartAutoCandidate(
-                        route = RouteChain.AETHER_PSIPHON,
-                        protocol = AetherProtocol.WARP_IN_MASQUE,
-                        masqueOverH2 = true,
-                        tlsFragment = profile.tlsFragment
-                    )
+                    list += h2WarpPsiphonCand
                 }
                 if (!skipWireGuard) list += wgCand
             }

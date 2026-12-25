@@ -585,7 +585,7 @@ object SettingsReconnectPolicy {
                     oldProfile.customEndpoint != newProfile.customEndpoint ||
                     oldProfile.upstreamProxyUri != newProfile.upstreamProxyUri ||
                     oldProfile.psiphonRegion != newProfile.psiphonRegion ||
-                    oldProfile.exitCountryH3 != newProfile.exitCountryH3 ||
+                    oldProfile.effectiveExitCountry != newProfile.effectiveExitCountry ||
                     oldProfile.goolNat64 != newProfile.goolNat64 ||
                     oldProfile.opener != newProfile.opener ||
                     oldProfile.torUseBridges != newProfile.torUseBridges ||

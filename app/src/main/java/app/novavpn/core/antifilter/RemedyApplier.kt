@@ -21,7 +21,7 @@ data class AttemptState(
     val preferH2V6: Boolean = false,
     val skipWireGuard: Boolean = false,
     val h3Skipped6h: Boolean = false,
-    val exitCountryH3: String = ""
+    val exitCountry: String = ""
 ) {
     fun withRemedy(remedy: Remedy): AttemptState = when (remedy.kind) {
         RemedyKind.SWITCH_H2_PSIPHON -> copy(
@@ -50,7 +50,7 @@ data class AttemptState(
             masqueOverH2 = false,
             usePsiphon = true,
             h3Skipped6h = false,
-            exitCountryH3 = remedy.params["country"].orEmpty().ifBlank { "US" }
+            exitCountry = remedy.params["country"].orEmpty().ifBlank { "US" }
         )
     }
 }

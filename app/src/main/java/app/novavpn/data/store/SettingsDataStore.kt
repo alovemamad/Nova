@@ -430,7 +430,14 @@ object SettingsMigrator {
             obfuscation = migratedObfuscation,
             masqueSni = migratedSni,
             masqueSniList = InputValidators.normalizeMasqueSniList(profile.masqueSniList),
-            exitCountryH3 = InputValidators.normalizeExitCountry(profile.exitCountryH3),
+            exitCountry = InputValidators.normalizeExitCountry(
+                profile.exitCountry.ifBlank {
+                    profile.legacyExitCountryH3.ifBlank {
+                        profile.psiphonRegion.takeUnless { it.equals("AUTO", ignoreCase = true) }.orEmpty()
+                    }
+                }
+            ),
+            legacyExitCountryH3 = "",
             goolNat64 = InputValidators.normalizeNat64(profile.goolNat64),
             opener = InputValidators.normalizeOpener(profile.opener)
         )
@@ -770,7 +777,8 @@ class SettingsRepository(
                 val stamped = profile.copy(
                     masqueSni = profile.masqueSni.trim(),
                     masqueSniList = InputValidators.normalizeMasqueSniList(profile.masqueSniList),
-                    exitCountryH3 = InputValidators.normalizeExitCountry(profile.exitCountryH3),
+                    exitCountry = InputValidators.normalizeExitCountry(profile.effectiveExitCountry),
+                    legacyExitCountryH3 = "",
                     goolNat64 = InputValidators.normalizeNat64(profile.goolNat64),
                     opener = InputValidators.normalizeOpener(profile.opener),
                     updatedAtEpochMs = System.currentTimeMillis()
@@ -844,7 +852,8 @@ class SettingsRepository(
                         p.copy(
                             masqueSni = p.masqueSni.trim(),
                             masqueSniList = InputValidators.normalizeMasqueSniList(p.masqueSniList),
-                            exitCountryH3 = InputValidators.normalizeExitCountry(p.exitCountryH3),
+                            exitCountry = InputValidators.normalizeExitCountry(p.effectiveExitCountry),
+                            legacyExitCountryH3 = "",
                             goolNat64 = InputValidators.normalizeNat64(p.goolNat64),
                             opener = InputValidators.normalizeOpener(p.opener)
                         )

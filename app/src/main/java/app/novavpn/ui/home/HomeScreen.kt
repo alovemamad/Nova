@@ -57,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -77,6 +78,8 @@ import app.novavpn.core.net.OperatorConfigCatalog
 import app.novavpn.core.tun.displayLabel
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.DropReason
+import app.novavpn.domain.model.ExitCountryCatalog
+import app.novavpn.domain.model.HomeExitMode
 import app.novavpn.domain.model.OperatorId
 import app.novavpn.domain.model.PsiphonRegionInfo
 import app.novavpn.domain.model.PsiphonRegions
@@ -143,6 +146,9 @@ fun HomeScreen(
     onDisconnectCompletely: () -> Unit = onToggleConnect,
     onSelectProfileClick: () -> Unit,
     onSelectCountryAndConnect: (String) -> Unit,
+    onSelectExitModeAndConnect: (HomeExitMode, String) -> Unit = { _, cc -> onSelectCountryAndConnect(cc) },
+    networkProfile: app.novavpn.core.net.NetworkProfile? = null,
+    h3BlockedOnNetwork: Boolean = false,
     onSelectOperatorOverride: (OperatorId) -> Unit = {},
     onSuggestedFixClick: (SuggestedFixAction) -> Unit,
     onDismissError: () -> Unit,
@@ -885,17 +891,30 @@ fun HomeScreen(
                                 }
                             } else null
 
-                            val requestedExitCc = activeProfile?.exitCountryH3
+                            val requestedExitCc = (status.connectionExit?.requestedCountry?.takeIf { it.isNotBlank() }
+                                ?: activeProfile?.effectiveExitCountry)
                                 ?.trim()
                                 ?.takeIf { it.matches(Regex("^[A-Za-z]{2}$")) }
                                 ?.uppercase()
-                            val actualExitCc = status.exitCountryCode
+                            val actualExitCc = (status.connectionExit?.actualCountry?.takeIf { it.isNotBlank() }
+                                ?: status.exitCountryCode?.takeIf { status.exitCountryVerified && it.isNotBlank() })
                                 ?.trim()
-                                ?.takeIf { status.exitCountryVerified && it.isNotEmpty() }
                                 ?.uppercase()
                             val showExitMismatch = requestedExitCc != null &&
                                 actualExitCc != null &&
                                 requestedExitCc != actualExitCc
+                            val exitChipText = when {
+                                status.state != VpnState.CONNECTED && status.state != VpnState.DEGRADED -> null
+                                actualExitCc != null && requestedExitCc != null && actualExitCc == requestedExitCc ->
+                                    stringResource(R.string.home_exit_chip_verified, actualExitCc)
+                                actualExitCc != null && requestedExitCc != null && actualExitCc != requestedExitCc ->
+                                    stringResource(R.string.home_exit_chip_mismatch, actualExitCc)
+                                actualExitCc != null ->
+                                    stringResource(R.string.home_exit_chip_auto_fast, actualExitCc)
+                                requestedExitCc == null ->
+                                    stringResource(R.string.home_exit_chip_auto_fast, "IR")
+                                else -> null
+                            }
 
                             GlassRow(
                                 title = exitTitle,
@@ -908,11 +927,15 @@ fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (showExitMismatch) {
+                                    if (exitChipText != null) {
                                         GlassBadge(
-                                            text = stringResource(R.string.exit_country_mismatch_badge),
-                                            color = look.warning,
-                                            modifier = Modifier.testTag("home_exit_mismatch_badge")
+                                            text = exitChipText,
+                                            color = when {
+                                                showExitMismatch -> look.warning
+                                                requestedExitCc != null && actualExitCc == requestedExitCc -> look.success
+                                                else -> look.accent
+                                            },
+                                            modifier = Modifier.testTag("home_exit_verified_chip")
                                         )
                                     }
                                     when {
@@ -1061,133 +1084,145 @@ fun HomeScreen(
             }
         }
 
-        // Zone 3B: Quick Country Selector
+        // Zone 3B: Single Exit Country Capsule (U3)
         item {
-            val isIndependent = activeProfile?.isCountryIndependent == true
-            val currentCode = if (isIndependent) {
-                ""
-            } else {
-                activeProfile?.psiphonRegion?.uppercase()?.ifBlank { "AUTO" } ?: "AUTO"
+            val activeExitCc = activeProfile?.effectiveExitCountry
+                ?.trim()
+                ?.takeIf { it.matches(Regex("^[A-Za-z]{2}$")) }
+                ?.uppercase()
+                .orEmpty()
+            val effectiveMode = when {
+                activeExitCc.isEmpty() -> HomeExitMode.IR_FAST
+                settings.homeExitMode == HomeExitMode.COUNTRY_H3 -> HomeExitMode.COUNTRY_H3
+                settings.homeExitMode == HomeExitMode.COUNTRY_PSIPHON -> HomeExitMode.COUNTRY_PSIPHON
+                activeProfile?.routeChain == RouteChain.AETHER_PSIPHON || activeProfile?.masqueOverH2 == true ->
+                    HomeExitMode.COUNTRY_PSIPHON
+                else -> HomeExitMode.COUNTRY_H3
             }
-            val currentRegion = PsiphonRegions.find(currentCode.ifBlank { "AUTO" })
-            val routeUsesPsiphon = activeProfile?.routeChain == RouteChain.AETHER_PSIPHON ||
-                activeProfile?.routeChain == RouteChain.PSIPHON_ONLY ||
-                activeProfile?.routeChain == RouteChain.PSIPHON_REVERSE
+            val currentRegion = if (activeExitCc.isNotEmpty()) PsiphonRegions.find(activeExitCc) else null
+            val countryName = currentRegion?.let { if (faUi) it.nameFa else it.nameEn } ?: activeExitCc
+            val capsuleLabel = when (effectiveMode) {
+                HomeExitMode.IR_FAST -> stringResource(R.string.home_exit_capsule_ir_fast)
+                HomeExitMode.COUNTRY_H3 ->
+                    "${countryCodeToFlag(activeExitCc)} $countryName · ${stringResource(R.string.home_exit_mode_tag_fast)}"
+                HomeExitMode.COUNTRY_PSIPHON ->
+                    "${countryCodeToFlag(activeExitCc)} $countryName · ${stringResource(R.string.home_exit_mode_tag_compat)}"
+            }
+            val capsuleSub = when (effectiveMode) {
+                HomeExitMode.IR_FAST -> stringResource(R.string.home_exit_ir_fast_notice)
+                HomeExitMode.COUNTRY_H3 -> stringResource(R.string.home_exit_opt_h3_sub)
+                HomeExitMode.COUNTRY_PSIPHON -> stringResource(R.string.home_exit_opt_psiphon_sub)
+            }
+            val reqCcChip = (status.connectionExit?.requestedCountry?.takeIf { it.isNotBlank() }
+                ?: activeExitCc.takeIf { it.isNotEmpty() })
+            val actCcChip = (status.connectionExit?.actualCountry?.takeIf { it.isNotBlank() }
+                ?: status.exitCountryCode?.takeIf { status.exitCountryVerified && it.isNotBlank() })
+                ?.trim()?.uppercase()
+            val chipMismatch = !reqCcChip.isNullOrBlank() && !actCcChip.isNullOrBlank() && !reqCcChip.equals(actCcChip, true)
+            val inlineExitChip = when {
+                status.state != VpnState.CONNECTED && status.state != VpnState.DEGRADED -> null
+                !actCcChip.isNullOrBlank() && !reqCcChip.isNullOrBlank() && actCcChip.equals(reqCcChip, true) ->
+                    stringResource(R.string.home_exit_chip_verified, actCcChip)
+                chipMismatch ->
+                    stringResource(R.string.home_exit_chip_mismatch, actCcChip!!)
+                !actCcChip.isNullOrBlank() ->
+                    stringResource(R.string.home_exit_chip_auto_fast, actCcChip)
+                effectiveMode == HomeExitMode.IR_FAST ->
+                    stringResource(R.string.home_exit_chip_auto_fast, "IR")
+                else -> null
+            }
 
             GlassCard(
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
+                    .fillMaxWidth()
+                    .testTag("home_country_picker_card")
+            ) {
+                Column(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("home_country_picker_card")
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 14.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                if (isIndependent) {
-                                    Icon(
-                                        imageVector = GlassIcons.Shield,
-                                        contentDescription = null,
-                                        tint = look.accent,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = countryCodeToFlag(currentRegion.code),
-                                        fontSize = 22.sp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = if (activeProfile != null && activeProfile.isCountryIndependent) {
-                                                activeProfile.name
-                                            } else {
-                                                stringResource(R.string.home_country_picker_title)
-                                            },
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = look.textPrimary
-                                        )
-                                        if (isIndependent) {
-                                            GlassBadge(
-                                                text = stringResource(R.string.profile_independent_badge),
-                                                color = look.success
-                                            )
-                                        }
-                                    }
-                                    val regionDisplay = if (faUi) currentRegion.nameFa else currentRegion.nameEn
-                                    val sub = when {
-                                        isIndependent -> stringResource(R.string.home_aether_no_country_desc)
-                                        !routeUsesPsiphon && currentCode == "AUTO" ->
-                                            "$regionDisplay · ${stringResource(R.string.home_country_picker_sub)}"
-                                        !routeUsesPsiphon ->
-                                            "$regionDisplay · ${stringResource(R.string.home_country_active_route_hint)}"
-                                        else ->
-                                            "$regionDisplay · ${stringResource(R.string.home_country_picker_sub)}"
-                                    }
-                                    Text(
-                                        text = sub,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = look.textSecondary,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            GlassCapsuleButton(
-                                text = stringResource(R.string.home_country_all),
-                                icon = GlassIcons.Flag,
-                                onClick = { showCountrySheet = true },
-                                modifier = Modifier.testTag("home_country_all_button")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(look.fill2)
+                            .border(1.dp, look.separator, RoundedCornerShape(50))
+                            .tvFocusable(
+                                shape = RoundedCornerShape(50),
+                                scaleOnFocus = 1.02f,
+                                role = Role.Button,
+                                onClick = { showCountrySheet = true }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("home_exit_capsule_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = capsuleLabel,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = look.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = capsuleSub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(PsiphonRegions.POPULAR, key = { it.code }) { region ->
-                                val isSelected = !isIndependent && region.code == currentCode
-                                CountryFlagPill(
-                                    region = region,
-                                    selected = isSelected,
-                                    faUi = faUi,
-                                    onClick = { onSelectCountryAndConnect(region.code) }
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = GlassIcons.ChevronRight,
+                            contentDescription = stringResource(R.string.home_country_picker_title),
+                            tint = look.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (inlineExitChip != null) {
+                        GlassBadge(
+                            text = inlineExitChip,
+                            color = when {
+                                chipMismatch -> look.warning
+                                !reqCcChip.isNullOrBlank() && actCcChip.equals(reqCcChip, true) -> look.success
+                                else -> look.accent
+                            },
+                            modifier = Modifier.testTag("home_exit_capsule_status_chip")
+                        )
                     }
                 }
+            }
         }
     }
 
     if (showCountrySheet) {
-        val currentCode = if (activeProfile?.isCountryIndependent == true) {
-            ""
-        } else {
-            activeProfile?.psiphonRegion?.uppercase()?.ifBlank { "AUTO" } ?: "AUTO"
-        }
-        CountryPickerSheet(
-            selectedCode = currentCode,
+        val activeExitCc = activeProfile?.effectiveExitCountry
+            ?.trim()
+            ?.takeIf { it.matches(Regex("^[A-Za-z]{2}$")) }
+            ?.uppercase()
+            .orEmpty()
+        val effectiveMode = if (activeExitCc.isEmpty()) HomeExitMode.IR_FAST else settings.homeExitMode
+        val quicDeadOrBlocked = (networkProfile != null && !networkProfile.quicReachable) || h3BlockedOnNetwork
+        ExitModePickerSheet(
+            selectedMode = effectiveMode,
+            selectedCountryCode = activeExitCc,
+            quicDeadOrBlocked = quicDeadOrBlocked,
             faUi = faUi,
-            onSelectCountry = { code ->
+            onSelectModeAndCountry = { mode, code ->
                 showCountrySheet = false
-                onSelectCountryAndConnect(code)
+                onSelectExitModeAndConnect(mode, code)
+            },
+            onOpenAdvancedProfiles = {
+                showCountrySheet = false
+                onSelectProfileClick()
             },
             onDismiss = { showCountrySheet = false }
         )
@@ -1250,172 +1285,302 @@ private fun HeaderModeTogglePill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CountryFlagPill(
-    region: PsiphonRegionInfo,
-    selected: Boolean,
+private fun ExitModePickerSheet(
+    selectedMode: HomeExitMode,
+    selectedCountryCode: String,
+    quicDeadOrBlocked: Boolean,
     faUi: Boolean,
-    onClick: () -> Unit
-) {
-    val look = LocalGlassLook.current
-    val haptic = LocalHapticFeedback.current
-    val source = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(50)
-    val bg = if (selected) look.accent.copy(alpha = 0.24f) else look.fill2
-    val borderColor = if (selected) look.accent.copy(alpha = 0.7f) else look.separator
-    val label = if (region.code == "AUTO") {
-        if (faUi) "خودکار" else "Auto"
-    } else {
-        region.code
-    }
-
-    Row(
-        modifier = Modifier
-            .glassPress(source, scale = 0.94f)
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(shape)
-            .background(bg)
-            .glassHighlight(shape, look.highlight, 0.7.dp)
-            .border(1.dp, borderColor, shape)
-            .tvFocusable(
-                shape = shape,
-                scaleOnFocus = 1.05f,
-                interactionSource = source,
-                indication = ripple(bounded = true, color = look.accent),
-                role = Role.Button,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
-            )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            text = countryCodeToFlag(region.code),
-            fontSize = 18.sp
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) look.textPrimary else look.textSecondary
-        )
-    }
-}
-
-@Composable
-private fun CountryPickerSheet(
-    selectedCode: String,
-    faUi: Boolean,
-    onSelectCountry: (String) -> Unit,
+    onSelectModeAndCountry: (HomeExitMode, String) -> Unit,
+    onOpenAdvancedProfiles: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
-    val searchFocus = remember { FocusRequester() }
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(query) {
-        val q = query.trim()
-        if (q.isEmpty()) PsiphonRegions.ALL
-        else PsiphonRegions.ALL.filter {
-            it.code.contains(q, ignoreCase = true) ||
-                it.nameEn.contains(q, ignoreCase = true) ||
-                it.nameFa.contains(q, ignoreCase = true)
-        }
+    val context = LocalContext.current
+    val firstFocus = remember { FocusRequester() }
+
+    val supportedCodes = remember(context) {
+        ExitCountryCatalog.supportedCountries(context).sorted()
+    }
+    var pendingGridMode by remember(selectedMode, quicDeadOrBlocked) {
+        mutableStateOf(
+            when (selectedMode) {
+                HomeExitMode.COUNTRY_H3 -> if (quicDeadOrBlocked) null else HomeExitMode.COUNTRY_H3
+                HomeExitMode.COUNTRY_PSIPHON -> HomeExitMode.COUNTRY_PSIPHON
+                HomeExitMode.IR_FAST -> null
+            }
+        )
     }
 
     GlassSheet(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.home_country_picker_title),
+        title = stringResource(R.string.home_exit_sheet_title),
         icon = GlassIcons.Globe,
-        initialFocusRequester = searchFocus
+        initialFocusRequester = firstFocus
     ) {
-        Text(
-            text = stringResource(R.string.home_country_picker_sub),
-            style = MaterialTheme.typography.bodySmall,
-            color = look.textSecondary
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text(stringResource(R.string.home_country_search)) },
-            leadingIcon = { Icon(GlassIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = novaOutlinedTextFieldColors(),
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .tvFocusVisual(
-                    shape = RoundedCornerShape(16.dp),
-                    scaleOnFocus = 1.02f,
-                    focusRequester = searchFocus
-                )
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = if (isTv) 220.dp else 420.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .heightIn(max = if (isTv) 320.dp else 540.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(filtered, key = { it.code }) { region ->
-                val isSelected = region.code == selectedCode
-                val shape = RoundedCornerShape(18.dp)
-                val source = remember { MutableInteractionSource() }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .glassPress(source, scale = 0.98f)
-                        .clip(shape)
-                        .background(if (isSelected) look.accent.copy(alpha = 0.2f) else look.fill2)
-                        .border(
-                            width = 1.dp,
-                            color = if (isSelected) look.accent.copy(alpha = 0.65f) else look.separator,
-                            shape = shape
-                        )
-                        .tvFocusable(
-                            shape = shape,
+            // Option 1: Custom country — fast (H3)
+            ExitModeOptionCard(
+                title = stringResource(R.string.home_exit_opt_h3_title),
+                subtitle = if (quicDeadOrBlocked) {
+                    stringResource(R.string.home_exit_quic_blocked_reason)
+                } else {
+                    stringResource(R.string.home_exit_opt_h3_sub)
+                },
+                badgeText = if (!quicDeadOrBlocked) stringResource(R.string.home_exit_recommended_badge) else null,
+                selected = pendingGridMode == HomeExitMode.COUNTRY_H3,
+                enabled = !quicDeadOrBlocked,
+                onClick = { pendingGridMode = HomeExitMode.COUNTRY_H3 },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_exit_opt_h3")
+                    .then(
+                        if (!quicDeadOrBlocked) Modifier.tvFocusVisual(
+                            shape = RoundedCornerShape(18.dp),
                             scaleOnFocus = 1.02f,
-                            interactionSource = source,
-                            indication = ripple(color = look.accent),
-                            role = Role.Button,
-                            onClick = { onSelectCountry(region.code) }
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = countryCodeToFlag(region.code), fontSize = 24.sp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = if (faUi) region.nameFa else region.nameEn,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = look.textPrimary
-                            )
-                            Text(
-                                text = if (faUi) "${region.nameEn} · ${region.code}" else region.code,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = look.textSecondary
-                            )
+                            focusRequester = firstFocus
+                        ) else Modifier
+                    )
+            )
+
+            // Option 2: Custom country — compatible (Psiphon)
+            ExitModeOptionCard(
+                title = stringResource(R.string.home_exit_opt_psiphon_title),
+                subtitle = stringResource(R.string.home_exit_opt_psiphon_sub),
+                badgeText = if (quicDeadOrBlocked) stringResource(R.string.home_exit_recommended_badge) else null,
+                selected = pendingGridMode == HomeExitMode.COUNTRY_PSIPHON,
+                enabled = true,
+                onClick = { pendingGridMode = HomeExitMode.COUNTRY_PSIPHON },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_exit_opt_psiphon")
+                    .then(
+                        if (quicDeadOrBlocked) Modifier.tvFocusVisual(
+                            shape = RoundedCornerShape(18.dp),
+                            scaleOnFocus = 1.02f,
+                            focusRequester = firstFocus
+                        ) else Modifier
+                    )
+            )
+
+            // Option 3: Iran IP — fastest (WG / H2)
+            ExitModeOptionCard(
+                title = stringResource(R.string.home_exit_opt_ir_fast_title),
+                subtitle = stringResource(R.string.home_exit_opt_ir_fast_sub),
+                badgeText = null,
+                selected = pendingGridMode == null && selectedMode == HomeExitMode.IR_FAST,
+                enabled = true,
+                onClick = { onSelectModeAndCountry(HomeExitMode.IR_FAST, "") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_exit_opt_ir_fast")
+            )
+
+            // Country flag grid for H3 / Psiphon modes
+            val gridMode = pendingGridMode
+            AnimatedVisibility(visible = gridMode != null) {
+                if (gridMode != null) {
+                    val gridRows = remember(supportedCodes) { supportedCodes.chunked(3) }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = if (isTv) 150.dp else 250.dp)
+                            .testTag("home_exit_country_grid"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(gridRows) { rowCodes ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowCodes.forEach { code ->
+                                    val info = remember(code) {
+                                        PsiphonRegions.ALL.firstOrNull { it.code.equals(code, ignoreCase = true) }
+                                    }
+                                    val isSelected = selectedMode == gridMode &&
+                                        selectedCountryCode.equals(code, ignoreCase = true)
+                                    val shape = RoundedCornerShape(14.dp)
+                                    val source = remember { MutableInteractionSource() }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 52.dp)
+                                            .glassPress(source, scale = 0.96f)
+                                            .clip(shape)
+                                            .background(if (isSelected) look.accent.copy(alpha = 0.22f) else look.fill2)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (isSelected) look.accent.copy(alpha = 0.72f) else look.separator,
+                                                shape = shape
+                                            )
+                                            .tvFocusable(
+                                                shape = shape,
+                                                scaleOnFocus = 1.03f,
+                                                interactionSource = source,
+                                                indication = ripple(color = look.accent),
+                                                role = Role.Button,
+                                                onClick = { onSelectModeAndCountry(gridMode, code) }
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                                            .testTag("home_exit_country_${code.lowercase()}"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Text(
+                                            text = "${countryCodeToFlag(code)} $code",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = look.textPrimary,
+                                            maxLines = 1
+                                        )
+                                        if (info != null) {
+                                            Text(
+                                                text = if (faUi) info.nameFa else info.nameEn,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = look.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat(3 - rowCodes.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
-                    }
-                    if (isSelected) {
-                        Icon(
-                            imageVector = GlassIcons.CheckCircle,
-                            contentDescription = null,
-                            tint = look.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
                     }
                 }
             }
+
+            // Bottom link to Profiles
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .tvFocusable(
+                        shape = RoundedCornerShape(14.dp),
+                        scaleOnFocus = 1.02f,
+                        role = Role.Button,
+                        onClick = onOpenAdvancedProfiles
+                    )
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                    .testTag("home_exit_advanced_profiles_link"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.home_exit_advanced_profiles_link),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = look.accent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExitModeOptionCard(
+    title: String,
+    subtitle: String,
+    badgeText: String?,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val look = LocalGlassLook.current
+    val haptic = LocalHapticFeedback.current
+    val source = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+    val bg = when {
+        !enabled -> look.fill2.copy(alpha = 0.4f)
+        selected -> look.accent.copy(alpha = 0.2f)
+        else -> look.fill2
+    }
+    val borderColor = when {
+        !enabled -> look.separator.copy(alpha = 0.4f)
+        selected -> look.accent.copy(alpha = 0.72f)
+        else -> look.separator
+    }
+
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 64.dp)
+            .alpha(if (enabled) 1f else 0.52f)
+            .then(if (enabled) Modifier.glassPress(source, scale = 0.98f) else Modifier)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, borderColor, shape)
+            .then(
+                if (enabled) {
+                    Modifier.tvFocusable(
+                        shape = shape,
+                        scaleOnFocus = 1.02f,
+                        interactionSource = source,
+                        indication = ripple(color = look.accent),
+                        role = Role.Button,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onClick()
+                        }
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = look.textPrimary,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!badgeText.isNullOrBlank()) {
+                    GlassBadge(
+                        text = badgeText,
+                        color = look.success
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (!enabled) look.warning else look.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (selected && enabled) {
+            Icon(
+                imageVector = GlassIcons.CheckCircle,
+                contentDescription = null,
+                tint = look.accent,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

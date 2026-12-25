@@ -57,9 +57,9 @@ class Round6PoliciesTest {
 
     @Test
     fun autoSelectPickFailoverRespectsExclusionsAndMaxAttempts() {
-        val p1 = VpnProfile(id = "p1", name = "P1", exitCountryH3 = "US")
-        val p2 = VpnProfile(id = "p2", name = "P2", exitCountryH3 = "IR")
-        val p3 = VpnProfile(id = "p3", name = "P3", exitCountryH3 = "DE")
+        val p1 = VpnProfile(id = "p1", name = "P1", exitCountry = "US")
+        val p2 = VpnProfile(id = "p2", name = "P2", exitCountry = "IR")
+        val p3 = VpnProfile(id = "p3", name = "P3", exitCountry = "DE")
         val cfg = AutoSelectConfig(excludedCountries = setOf("IR"), maxFailoverAttempts = 2)
         val latencies = mapOf("p1" to 90L, "p2" to 40L, "p3" to 120L)
 

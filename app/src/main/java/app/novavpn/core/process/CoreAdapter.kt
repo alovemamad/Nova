@@ -21,6 +21,7 @@ interface CoreAdapter {
     val requiredBinaryNames: List<String>
     fun isReadinessLine(line: String): Boolean
     fun extractEndpoint(line: String): String? = null
+    fun extractExitCountry(line: String): String? = null
 }
 
 /**
@@ -267,7 +268,7 @@ object AetherCoreAdapter : CoreAdapter {
             }
             RouteChain.FIREFOX -> {
                 args.add("--firefox-only")
-                val cc = InputValidators.normalizeExitCountry(projected.exitCountryH3)
+                val cc = InputValidators.normalizeExitCountry(projected.effectiveExitCountry)
                 if (cc.matches(Regex("^[A-Za-z]{2}$"))) {
                     args.addAll(listOf("--exit-country", cc))
                 }
@@ -275,7 +276,7 @@ object AetherCoreAdapter : CoreAdapter {
             RouteChain.AETHER_FIREFOX -> {
                 args.add("--h2")
                 args.add("--firefox-chain")
-                val cc = InputValidators.normalizeExitCountry(projected.exitCountryH3)
+                val cc = InputValidators.normalizeExitCountry(projected.effectiveExitCountry)
                 if (cc.matches(Regex("^[A-Za-z]{2}$"))) {
                     args.addAll(listOf("--exit-country", cc))
                 }
@@ -316,7 +317,7 @@ object AetherCoreAdapter : CoreAdapter {
             routeChain != RouteChain.FIREFOX &&
             !isReverseRoute
 
-        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         val carrierTag = if (useH2) "h2" else "h3"
         val hasExplicitHandshakeVia = extraArgs.any { it == "--handshake-via" || it.startsWith("--handshake-via=") }
         val hasExplicitNativeLibDir = extraArgs.any { it == "--native-lib-dir" || it.startsWith("--native-lib-dir=") }
@@ -325,25 +326,28 @@ object AetherCoreAdapter : CoreAdapter {
         if (cleanExitCountry.isEmpty()) {
             LogRepository.i(
                 "ExitCountry",
-                "ExitCountry: requested=NONE carrier=$carrierTag route=${routeChain.name} applied=false reason=none"
+                "ExitCountry: requested=NONE route=${routeChain.name} reason=none"
             )
         } else if (hasExplicitHandshakeVia) {
             LogRepository.i(
                 "ExitCountry",
-                "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag route=${routeChain.name} applied=true reason=explicit_handshake_via"
+                "ExitCountry: requested=$cleanExitCountry route=H3_VIA reason=explicit_handshake_via"
             )
         } else if (routeChain == RouteChain.AETHER_PSIPHON && isTwoLetterCountry) {
             val resolvedRegion = resolvePsiphonRegion(profile)
-            val psiphonSupported = resolvedRegion != null
             LogRepository.i(
                 "ExitCountry",
-                "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag route=AETHER_PSIPHON psiphonRegion=$resolvedRegion applied=$psiphonSupported reason=psiphon_region"
+                "ExitCountry: requested=$cleanExitCountry route=H2_PSIPHON reason=psiphon_region_${resolvedRegion ?: "unsupported"}"
+            )
+        } else if ((routeChain == RouteChain.FIREFOX || routeChain == RouteChain.AETHER_FIREFOX) && isTwoLetterCountry) {
+            LogRepository.i(
+                "ExitCountry",
+                "ExitCountry: requested=$cleanExitCountry route=FIREFOX reason=firefox_exit_country"
             )
         } else {
             val ignoreReason = when {
                 routeChain == RouteChain.PSIPHON_ONLY ||
-                    routeChain == RouteChain.TOR_ONLY ||
-                    routeChain == RouteChain.FIREFOX -> "route=${routeChain.name}"
+                    routeChain == RouteChain.TOR_ONLY -> "route=${routeChain.name}"
                 isReverseRoute -> "reverse_route_h2"
                 !isMasqueFamily -> "protocol=${effectiveProtocol.name}"
                 useH2 -> "carrier=h2"
@@ -351,18 +355,18 @@ object AetherCoreAdapter : CoreAdapter {
                 else -> null
             }
             val isApplied = ignoreReason == null
-            val reasonCode = ignoreReason ?: "applied"
-            LogRepository.i("ExitCountry", "ExitCountry: requested=$cleanExitCountry carrier=$carrierTag applied=$isApplied reason=$reasonCode")
-
             if (isApplied) {
+                LogRepository.i("ExitCountry", "ExitCountry: requested=$cleanExitCountry route=H3_VIA reason=applied")
                 args.addAll(listOf("--handshake-via", cleanExitCountry))
                 if (isTwoLetterCountry && !hasExplicitNativeLibDir) {
                     args.addAll(listOf("--native-lib-dir", nativeDir.absolutePath))
                 }
             } else {
-                val msg = "exit country ignored: $ignoreReason"
-                onExitCountryIgnored?.invoke(msg)
-                LogRepository.i("CoreAdapter", msg)
+                LogRepository.w(
+                    "ExitCountry",
+                    "ExitCountry: requested=$cleanExitCountry route=${routeChain.name} reason=unavailable_$ignoreReason"
+                )
+                onExitCountryIgnored?.invoke("exit country unavailable: $ignoreReason")
             }
         }
 
@@ -684,13 +688,9 @@ object AetherCoreAdapter : CoreAdapter {
     }
 
     fun resolvePsiphonRegion(profile: VpnProfile): String? {
-        val exitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
-        if (exitCountry.matches(Regex("^[A-Za-z]{2}$")) && ExitCountryCatalog.isCountrySupported(exitCountry)) {
-            return exitCountry.uppercase(Locale.US)
-        }
-        val explicitRegion = profile.psiphonRegion.trim()
-        if (explicitRegion.isNotBlank() && !explicitRegion.equals("AUTO", ignoreCase = true)) {
-            return explicitRegion.uppercase(Locale.US)
+        val unified = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
+        if (unified.matches(Regex("^[A-Za-z]{2}$")) && ExitCountryCatalog.isCountrySupported(unified)) {
+            return unified.uppercase(Locale.US)
         }
         return null
     }
@@ -1019,6 +1019,12 @@ object AetherCoreAdapter : CoreAdapter {
         }
     }
 
+    private val AETHER_EXIT_LOG_REGEX = Regex(
+        """(?:masque exit|psiphon through the tunnel exit|wireguard exit)\s*:\s*.*?\b([A-Z]{2})\s+via\s+[A-Z0-9]{2,5}\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val FX_PLACE_EXIT_REGEX = Regex("""place\s*=\s*"([A-Z]{2})(?:[,\s"]|$)""", RegexOption.IGNORE_CASE)
+
     override fun extractEndpoint(line: String): String? {
         val lower = line.lowercase()
         val hasMarker = lower.contains("selected masque gateway") ||
@@ -1030,6 +1036,14 @@ object AetherCoreAdapter : CoreAdapter {
         if (!hasMarker) return null
         return IPV4_ENDPOINT_REGEX.find(line)?.groupValues?.getOrNull(1)
             ?: IPV6_ENDPOINT_REGEX.find(line)?.groupValues?.getOrNull(1)
+    }
+
+    override fun extractExitCountry(line: String): String? {
+        val aetherMatch = AETHER_EXIT_LOG_REGEX.find(line)?.groupValues?.getOrNull(1)
+        if (!aetherMatch.isNullOrBlank()) return aetherMatch.uppercase(Locale.US)
+        val fxMatch = FX_PLACE_EXIT_REGEX.find(line)?.groupValues?.getOrNull(1)
+        if (!fxMatch.isNullOrBlank()) return fxMatch.uppercase(Locale.US)
+        return null
     }
 }
 

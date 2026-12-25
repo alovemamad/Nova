@@ -82,7 +82,7 @@ class OperatorDetectorTest {
         )
         assertTrue(defaultList.containsAll(expectedAdditions))
 
-        val profile = VpnProfile(id = "op1", name = "OperatorTest", exitCountryH3 = "DE")
-        assertEquals("DE", profile.exitCountryH3)
+        val profile = VpnProfile(id = "op1", name = "OperatorTest", exitCountry = "DE")
+        assertEquals("DE", profile.exitCountry)
     }
 }

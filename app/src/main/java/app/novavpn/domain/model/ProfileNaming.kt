@@ -76,7 +76,7 @@ object ProfileNaming {
 
         carrierLabel(profile)?.let { parts += it }
 
-        val via = profile.exitCountryH3.trim().uppercase()
+        val via = profile.effectiveExitCountry.trim().uppercase()
         if (via.isNotEmpty() && via != "AUTO") {
             parts += "via $via"
         } else {
@@ -129,7 +129,7 @@ object ProfileNaming {
             }
         }
 
-        val via = profile.exitCountryH3.trim().uppercase()
+        val via = profile.effectiveExitCountry.trim().uppercase()
         if (via.isNotEmpty() && via != "AUTO") {
             parts += "via $via"
         }

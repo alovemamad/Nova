@@ -62,11 +62,12 @@ data class MasqueAttemptSpec(
             masqueOverH2 = effectiveH2,
             ipv4Enabled = ipv4,
             ipv6Enabled = ipv6,
-            exitCountryH3 = when {
+            exitCountry = when {
                 suppressExitCountryH3 -> ""
                 !effectiveH2 && handshakeVia.isNotBlank() -> handshakeVia
-                else -> base.exitCountryH3
+                else -> base.effectiveExitCountry
             },
+            legacyExitCountryH3 = "",
             opener = effOpener
         )
     }
@@ -133,7 +134,7 @@ object MasqueFallbackLadder {
     fun shouldPrioritizeH3ForExitCountry(profile: VpnProfile): Boolean {
         val isReverse = profile.routeChain == RouteChain.PSIPHON_REVERSE || profile.routeChain == RouteChain.TOR_REVERSE
         val isMasque = usesMasqueLadder(profile.routeChain, profile.aetherProtocol)
-        val cleanExit = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val cleanExit = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         return isMasque && !isReverse && baseIpVersion(profile) != MasqueIpVersion.V6 && cleanExit.isNotEmpty() && !profile.masqueOverH2
     }
 
@@ -177,7 +178,7 @@ object MasqueFallbackLadder {
         }
         val cleanProfileSni = normalizeSniToken(profile.masqueSni)
         val hasCustomProfileSni = !isDefaultOrAutoSni(profile.masqueSni)
-        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val cleanExitCountry = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         val hasCountryExit = !isReverse && supportsAlternation && isTwoLetterCountryCode(cleanExitCountry)
         val h3Blocked = LearnedComboPolicy.isH3Blocked(learnedCombo, nowMs)
         val unstableStats = learnedCombo?.unstableComboStats.orEmpty()
@@ -751,10 +752,12 @@ object LearnedComboPolicy {
     const val HANDSHAKE_VIA_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
     const val WG_SESSION_BLOCK_TTL_MS = 30L * 60L * 1000L // 30 minutes
     const val H2_SUSPICIOUS_TTL_MS = 30L * 60L * 1000L // 30 minutes
+    const val WG_SUSPICIOUS_TTL_MS = 30L * 60L * 1000L // 30 minutes
     private const val MAX_STORED_KEYS = 24
     private val inMemoryHandshakeViaBlocks = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val inMemoryWgFailures = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
     private val inMemoryH2Suspicious = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val inMemoryWgSuspicious = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     fun markH2Suspicious(networkOperatorKey: String, nowMs: Long) {
         if (networkOperatorKey.isBlank()) return
@@ -769,6 +772,22 @@ object LearnedComboPolicy {
 
     fun clearH2Suspicious(networkOperatorKey: String) {
         if (networkOperatorKey.isNotBlank()) inMemoryH2Suspicious.remove(networkOperatorKey)
+    }
+
+    fun markWgSuspicious(networkOperatorKey: String, nowMs: Long) {
+        if (networkOperatorKey.isBlank()) return
+        inMemoryWgSuspicious[networkOperatorKey] = nowMs + WG_SUSPICIOUS_TTL_MS
+        markWgFailedInSession(networkOperatorKey, nowMs)
+    }
+
+    fun isWgSuspicious(networkOperatorKey: String, nowMs: Long): Boolean {
+        if (networkOperatorKey.isBlank()) return false
+        val until = inMemoryWgSuspicious[networkOperatorKey] ?: return false
+        return until > nowMs
+    }
+
+    fun clearWgSuspicious(networkOperatorKey: String) {
+        if (networkOperatorKey.isNotBlank()) inMemoryWgSuspicious.remove(networkOperatorKey)
     }
 
     fun markWgFailedInSession(networkOperatorKey: String, nowMs: Long): Int {
@@ -796,6 +815,7 @@ object LearnedComboPolicy {
         inMemoryHandshakeViaBlocks.clear()
         inMemoryWgFailures.clear()
         inMemoryH2Suspicious.clear()
+        inMemoryWgSuspicious.clear()
     }
 
     fun effectiveHandshakeViaForRetry(
@@ -803,7 +823,7 @@ object LearnedComboPolicy {
         learnedCombo: LearnedMasqueCombo?,
         defaultCountry: String = "US"
     ): String {
-        val fromProfile = InputValidators.normalizeExitCountry(profile.exitCountryH3)
+        val fromProfile = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         if (MasqueFallbackLadder.isTwoLetterCountryCode(fromProfile)) return fromProfile.uppercase(Locale.US)
         val fromLearned = InputValidators.normalizeExitCountry(learnedCombo?.lastHandshakeVia.orEmpty())
         if (MasqueFallbackLadder.isTwoLetterCountryCode(fromLearned)) return fromLearned.uppercase(Locale.US)

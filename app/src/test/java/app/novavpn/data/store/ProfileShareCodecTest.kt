@@ -34,26 +34,26 @@ class ProfileShareCodecTest {
         assertEquals("Work Aether", decoded.name)
         assertEquals(RouteChain.AETHER, decoded.routeChain)
         assertEquals(1420, decoded.mtu)
-        assertEquals("", decoded.exitCountryH3)
+        assertEquals("", decoded.exitCountry)
         assertEquals("", decoded.goolNat64)
         assertEquals("", decoded.opener)
     }
 
     @Test
-    fun `encodeToText and decodeFromText round-trip exitCountryH3, goolNat64, and opener with normalization`() {
+    fun `encodeToText and decodeFromText round-trip exitCountry, goolNat64, and opener with normalization`() {
         val profile = app.novavpn.domain.model.VpnProfile(
             id = "round-trip",
             name = "H3 Exit Profile",
             routeChain = RouteChain.AETHER,
             aetherProtocol = app.novavpn.domain.model.AetherProtocol.WARP_IN_MASQUE,
             masqueOverH2 = false,
-            exitCountryH3 = "de",
+            exitCountry = "de",
             goolNat64 = "nl,xx,gb",
             opener = "STUN"
         )
         val uri = ProfileShareCodec.encodeToUri(profile)
         val decoded = ProfileShareCodec.decodeFromText(uri).getOrThrow()
-        assertEquals("DE", decoded.exitCountryH3)
+        assertEquals("DE", decoded.exitCountry)
         assertEquals("NL,GB", decoded.goolNat64)
         assertEquals("stun", decoded.opener)
     }

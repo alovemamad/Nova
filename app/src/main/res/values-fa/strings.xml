@@ -1177,6 +1177,7 @@
     <string name="udiag_mtu_finder_reset">بازنشانی به خودکار</string>
     <string name="udiag_mtu_finder_applied">MTU %1$d برای این شبکه ذخیره شد.</string>
     <string name="udiag_mtu_finder_reset_done">MTU مخصوص این شبکه به حالت خودکار بازگشت.</string>
+    <string name="notice_h3_blocked_on_network">H3 روی این شبکه بسته است.</string>
     <string name="wallpaper_black">مشکی</string>
     <string name="wallpaper_midnight">سرمه‌ای شب</string>
     <string name="wallpaper_emerald">زمردی</string>

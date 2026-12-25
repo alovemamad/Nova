@@ -184,6 +184,12 @@ class NovaVpnService : VpnService() {
     private var hadBeenConnectedOnce: Boolean = false
 
     @Volatile
+    private var trafficCheckInFlight: Boolean = false
+
+    @Volatile
+    private var activeConnectJob: Job? = null
+
+    @Volatile
     private var sessionMasqueOverH2Override: Boolean? = null
 
     @Volatile
@@ -687,6 +693,7 @@ class NovaVpnService : VpnService() {
                             coordinator.state != VpnState.VALIDATING -> {
                             hadBeenConnectedOnce = false
                             tunFailoverTracker.resetSession()
+                            activeConnectJob = coroutineContext[Job]
                             coordinator.start(
                                 useFreshScan = fresh,
                                 preCapturedEpoch = if (sessionKindChanged) null else enqueueEpoch
@@ -1355,11 +1362,16 @@ class NovaVpnService : VpnService() {
                         suggestedFix = SuggestedFixAction.SWITCH_TO_HEV_TUN
                     )
                 }
-                val probe = ServiceLocator.diagnosticsEngine.verifyTunnelTraffic(
-                    socksPort = socksPort,
-                    auth = auth,
-                    route = route.name
-                )
+                trafficCheckInFlight = true
+                val probe = try {
+                    ServiceLocator.diagnosticsEngine.verifyTunnelTraffic(
+                        socksPort = socksPort,
+                        auth = auth,
+                        route = route.name
+                    )
+                } finally {
+                    trafficCheckInFlight = false
+                }
                 if (isUserStopping()) {
                     return TunnelLifecycleCoordinator.TunnelValidationResult.Failed(
                         reason = DropReason.USER_DISCONNECTED,
@@ -3577,10 +3589,33 @@ class NovaVpnService : VpnService() {
                             refreshUnderlyingNetworks()
                             ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                             val st = coordinator.state
-                            if (st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
+                            val midConnect = st == VpnState.CONNECTING || st == VpnState.VALIDATING || trafficCheckInFlight
+                            if (midConnect || st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
+                                val switchStartMs = SystemClock.elapsedRealtime()
                                 val settings = ServiceLocator.settingsRepository.getSettings()
+                                if (midConnect) {
+                                    val opKeyNow = activeSessionNetworkOperatorKey.ifBlank {
+                                        ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
+                                    }
+                                    ServiceLocator.networkProfiler.clearCache(opKeyNow)
+                                    activeConnectJob?.cancel()
+                                    activeConnectJob = null
+                                    autoRestartJob?.cancel()
+                                    autoRestartJob = null
+                                    isAutomaticRestartInFlight = false
+                                    runCatchingCancellable { coreManager.stopAll(killOrphans = true) }
+                                    val abortMs = (SystemClock.elapsedRealtime() - switchStartMs).coerceAtLeast(0L)
+                                    LogRepository.i(
+                                        "TunnelStart",
+                                        "Network switch during $st (trafficCheck=$trafficCheckInFlight); aborted old core (reason=network_switch_during_connecting ms=$abortMs)"
+                                    )
+                                    LogRepository.i(
+                                        "ConnectBreakdown",
+                                        "reason=network_switch_during_connecting ms=$abortMs state=${st.name}"
+                                    )
+                                }
                                 requestSerializedAutoRestart(
-                                    trigger = "identity_confirmed",
+                                    trigger = if (midConnect) "network_switch_during_connecting" else "identity_confirmed",
                                     useFreshScan = false,
                                     keepTunOpen = settings.keepTunOnReconnect,
                                     forceFreshStart = false
@@ -3599,10 +3634,33 @@ class NovaVpnService : VpnService() {
                     refreshUnderlyingNetworks(network)
                     ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                     val st = coordinator.state
-                    if (st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
+                    val midConnect = st == VpnState.CONNECTING || st == VpnState.VALIDATING || trafficCheckInFlight
+                    if (midConnect || st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
+                        val switchStartMs = SystemClock.elapsedRealtime()
                         val settings = ServiceLocator.settingsRepository.getSettings()
+                        if (midConnect) {
+                            val opKeyNow = activeSessionNetworkOperatorKey.ifBlank {
+                                ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
+                            }
+                            ServiceLocator.networkProfiler.clearCache(opKeyNow)
+                            activeConnectJob?.cancel()
+                            activeConnectJob = null
+                            autoRestartJob?.cancel()
+                            autoRestartJob = null
+                            isAutomaticRestartInFlight = false
+                            runCatchingCancellable { coreManager.stopAll(killOrphans = true) }
+                            val abortMs = (SystemClock.elapsedRealtime() - switchStartMs).coerceAtLeast(0L)
+                            LogRepository.i(
+                                "TunnelStart",
+                                "Network switch during $st (trafficCheck=$trafficCheckInFlight); aborted old core (reason=network_switch_during_connecting ms=$abortMs)"
+                            )
+                            LogRepository.i(
+                                "ConnectBreakdown",
+                                "reason=network_switch_during_connecting ms=$abortMs state=${st.name}"
+                            )
+                        }
                         requestSerializedAutoRestart(
-                            trigger = "identity_trigger_reconnect",
+                            trigger = if (midConnect) "network_switch_during_connecting" else "identity_trigger_reconnect",
                             useFreshScan = false,
                             keepTunOpen = settings.keepTunOnReconnect,
                             forceFreshStart = false

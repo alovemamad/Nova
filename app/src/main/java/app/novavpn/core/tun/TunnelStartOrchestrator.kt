@@ -171,6 +171,13 @@ class TunnelStartOrchestrator(
             useFreshScan: Boolean,
             attemptProfile: VpnProfile
         ): SmartCandidateResult = runAttempt(useFreshScan)
+
+        suspend fun runAttemptWithSpecBudgeted(
+            useFreshScan: Boolean,
+            attemptProfile: VpnProfile,
+            readinessTimeoutOverrideMs: Long? = null,
+            forceQuickReconnectOverride: Boolean? = null
+        ): SmartCandidateResult = runAttemptWithSpec(useFreshScan, attemptProfile)
     }
 
     private data class AttemptPortAllocation(
@@ -277,6 +284,27 @@ class TunnelStartOrchestrator(
 
         val lastGoodKey = LastGoodConnectionPolicy.networkKey(networkOperatorKey, currentTransportLabel)
         val savedLastGood = effectiveSettings.lastGoodConnections[lastGoodKey]
+        val preCachedNetProf = networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
+        val preH3BlockedMark = LearnedComboPolicy.isH3Blocked(
+            effectiveSettings.learnedMasqueCombos[networkOperatorKey],
+            nowMsProvider()
+        )
+        val preQuicDead = preCachedNetProf != null &&
+            !preCachedNetProf.quicReachable &&
+            preCachedNetProf.quicAnsweredEndpoints.isEmpty() &&
+            preCachedNetProf.h3StunOpenerOk != true
+        val lastGoodIsH3 = savedLastGood != null &&
+            !savedLastGood.masqueOverH2 &&
+            MasqueFallbackLadder.usesMasqueLadder(savedLastGood.route, savedLastGood.protocol)
+        val skipLastGoodForDeadH3 = lastGoodIsH3 && (preH3BlockedMark || preQuicDead)
+        if (skipLastGoodForDeadH3) {
+            LogRepository.i(
+                "TunnelStart",
+                "reuse_last_good skipped: h3_blocked_or_quic_dead ms=0 op=$networkOperatorKey"
+            )
+            effectiveDropCached = true
+            effectiveUseFreshScan = true
+        }
         if (!useFreshScan &&
             !effectiveDropCached &&
             !isFirefoxSession &&
@@ -487,6 +515,18 @@ class TunnelStartOrchestrator(
             override suspend fun runAttemptWithSpec(
                 useFreshScan: Boolean,
                 attemptProfile: VpnProfile
+            ): SmartCandidateResult = runAttemptWithSpecBudgeted(
+                useFreshScan = useFreshScan,
+                attemptProfile = attemptProfile,
+                readinessTimeoutOverrideMs = null,
+                forceQuickReconnectOverride = null
+            )
+
+            override suspend fun runAttemptWithSpecBudgeted(
+                useFreshScan: Boolean,
+                attemptProfile: VpnProfile,
+                readinessTimeoutOverrideMs: Long?,
+                forceQuickReconnectOverride: Boolean?
             ): SmartCandidateResult {
                 val candidate = SmartAutoCandidate(
                     route = attemptProfile.routeChain,
@@ -536,7 +576,8 @@ class TunnelStartOrchestrator(
                 }
 
                 val isAetherFirefox = attemptProfile.routeChain == RouteChain.AETHER_FIREFOX
-                val forceQuick = !useFreshScan && settings.preferLastGoodGateway && attemptProfile.customEndpoint.isBlank()
+                val forceQuick = forceQuickReconnectOverride
+                    ?: (!useFreshScan && settings.preferLastGoodGateway && attemptProfile.customEndpoint.isBlank())
                 val portAlloc = allocateAttemptPorts(settings, isAutomaticRestart, usedAttemptPorts)
 
                 fun buildForPorts(
@@ -582,6 +623,7 @@ class TunnelStartOrchestrator(
                         extraCompiledDirectRules = compiledGeo.directRules,
                         extraCompiledBlockRules = compiledGeo.blockRules,
                         forceQuickReconnect = forceQuick,
+                        readinessTimeoutOverrideMs = readinessTimeoutOverrideMs,
                         socksPortOverride = socksPort,
                         httpPortOverride = httpPort,
                         internalChainPortOverride = internalChainPort
@@ -616,7 +658,7 @@ class TunnelStartOrchestrator(
                         rebuildPlanWithPorts = { newSocks, newHttp, newInternal ->
                             buildForPorts(newSocks, newHttp, newInternal)
                         },
-                        h3NoGatewayAbortThreshold = h3AbortThreshold,
+                        h3NoGatewayAbortThreshold = if (readinessTimeoutOverrideMs != null) 1 else h3AbortThreshold,
                         isPhysicalLinkHealthy = isPhysicalLinkHealthy
                     )
                 ) {
@@ -1236,16 +1278,70 @@ class TunnelStartOrchestrator(
         var cycleIndex = 0
         var cycleFreshScan = useFreshScan || dropCachedGatewayAndSni
         var activeLearnedCombo = if (usesLadder && !dropCachedGatewayAndSni) settings.learnedMasqueCombos[networkOperatorKey] else null
-        var h3BlockedInThisRun = !isManualRoute && usesLadder && LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())
+        val persistedLearnedCombo = if (usesLadder) settings.learnedMasqueCombos[networkOperatorKey] else null
+        val cachedNetProf = networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
+        val quicCompletelyDead = cachedNetProf != null &&
+            !cachedNetProf.quicReachable &&
+            cachedNetProf.quicAnsweredEndpoints.isEmpty() &&
+            cachedNetProf.h3StunOpenerOk != true
+        // T1: Check per-network 6h H3 block mark up front (even for manual H3 profiles; clears on operator/SIM change).
+        var h3BlockedInThisRun = usesLadder && LearnedComboPolicy.isH3Blocked(persistedLearnedCombo, nowMsProvider())
+        if (h3BlockedInThisRun) {
+            LogRepository.i(
+                "TunnelStart",
+                "H3 blocked mark active on $networkOperatorKey; skipping H3 immediately (reason=h3_blocked_mark ms=0)"
+            )
+        }
+        var didShortH3DeadProbe = false
+        var h3CachedGatewayFailed = false
         var lastError = "Failed to establish tunnel core"
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
 
         suspend fun runAttemptWithTraffic(
             useFreshScan: Boolean,
-            attemptProfile: VpnProfile
+            attemptProfile: VpnProfile,
+            readinessTimeoutOverrideMs: Long? = null,
+            forceQuickReconnectOverride: Boolean? = null
         ): SmartCandidateResult {
-            val result = backend.runAttemptWithSpec(useFreshScan, attemptProfile)
+            val result = if (readinessTimeoutOverrideMs != null) {
+                val bounded = try {
+                    withTimeoutOrNull(readinessTimeoutOverrideMs) {
+                        backend.runAttemptWithSpecBudgeted(
+                            useFreshScan = useFreshScan,
+                            attemptProfile = attemptProfile,
+                            readinessTimeoutOverrideMs = readinessTimeoutOverrideMs,
+                            forceQuickReconnectOverride = forceQuickReconnectOverride
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    backend.stopAll(killOrphans = true)
+                    throw ce
+                }
+                if (bounded == null) {
+                    backend.stopAll(killOrphans = true)
+                    SmartCandidateResult.Failed(
+                        candidate = SmartAutoCandidate(
+                            route = attemptProfile.routeChain,
+                            protocol = attemptProfile.aetherProtocol,
+                            masqueOverH2 = attemptProfile.masqueOverH2,
+                            tlsFragment = attemptProfile.tlsFragment
+                        ),
+                        reason = "H3 short probe exceeded ${readinessTimeoutOverrideMs}ms budget on dead QUIC network",
+                        dropReason = DropReason.CONNECT_TIMEOUT,
+                        isH3NoGateway = true
+                    )
+                } else {
+                    bounded
+                }
+            } else {
+                backend.runAttemptWithSpecBudgeted(
+                    useFreshScan = useFreshScan,
+                    attemptProfile = attemptProfile,
+                    readinessTimeoutOverrideMs = null,
+                    forceQuickReconnectOverride = forceQuickReconnectOverride
+                )
+            }
             if (result !is SmartCandidateResult.Success) return result
             return verifyCandidateTraffic(
                 result = result,
@@ -1278,7 +1374,7 @@ class TunnelStartOrchestrator(
                     networkOperatorKey = networkOperatorKey,
                     nowMs = nowMsProvider(),
                     operatorId = operatorId,
-                    allowCarrierAlternation = !isManualRoute || h3BlockedInThisRun
+                    allowCarrierAlternation = !isManualRoute || h3BlockedInThisRun || quicCompletelyDead || dropCachedGatewayAndSni
                 )
                 if (cycleIndex == 0 && initialAttemptSpec != null && !isManualRoute) {
                     listOf(initialAttemptSpec) + baseSeq.filterNot { it.matchesCombo(initialAttemptSpec) }
@@ -1317,11 +1413,32 @@ class TunnelStartOrchestrator(
                     }
                 }
 
-                if (usesLadder && h3BlockedInThisRun && !step.masqueOverH2) {
+                val isH3Step = usesLadder && !step.masqueOverH2
+                if (isH3Step && h3BlockedInThisRun) {
                     continue
                 }
-
-                val attemptFresh = cycleFreshScan || step.useFreshScan
+                if (isH3Step && quicCompletelyDead && didShortH3DeadProbe) {
+                    continue
+                }
+                val capThisH3DeadProbe = isH3Step && quicCompletelyDead && !didShortH3DeadProbe
+                val attemptFresh = cycleFreshScan || step.useFreshScan || (isH3Step && (quicCompletelyDead || h3CachedGatewayFailed))
+                val forceQuickOverride: Boolean? = if (isH3Step && (quicCompletelyDead || h3BlockedInThisRun || h3CachedGatewayFailed)) {
+                    false
+                } else {
+                    null
+                }
+                val attemptTimeoutOverrideMs: Long? = if (capThisH3DeadProbe) H3_NOT_VIABLE_CAP_MS else null
+                if (capThisH3DeadProbe) {
+                    didShortH3DeadProbe = true
+                    val blockedNotice = context?.getString(R.string.notice_h3_blocked_on_network)
+                        ?: "H3 is blocked on this network"
+                    LogRepository.w(
+                        "TunnelStart",
+                        "H3 short probe (${H3_NOT_VIABLE_CAP_MS}ms cap, no quick-reconnect) on $networkOperatorKey (quic_ok=0, stun=FAIL)"
+                    )
+                    onExitCountryFallbackNotice?.invoke(blockedNotice)
+                    onProbeProgress(blockedNotice)
+                }
                 val rawAttemptProfileBase = if (usesLadder) step.applyToProfile(activeProfileForRun) else activeProfileForRun
                 val rawAttemptProfile = if (!rawAttemptProfileBase.masqueOverH2 &&
                     LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMsProvider())
@@ -1353,7 +1470,15 @@ class TunnelStartOrchestrator(
                 }
                 onProbeProgress("${profile.routeChain.name} ($attemptNum/$totalAttempts · $sniLabel)…")
 
-                when (val res = runAttemptWithTraffic(useFreshScan = attemptFresh, attemptProfile = attemptProfile)) {
+                val attemptStartWallMs = elapsedMsProvider()
+                when (
+                    val res = runAttemptWithTraffic(
+                        useFreshScan = attemptFresh,
+                        attemptProfile = attemptProfile,
+                        readinessTimeoutOverrideMs = attemptTimeoutOverrideMs,
+                        forceQuickReconnectOverride = forceQuickOverride
+                    )
+                ) {
                     is SmartCandidateResult.Success -> {
                         if (isCancelled()) {
                             return CoreProbeOutcome.Failure(
@@ -1572,8 +1697,16 @@ class TunnelStartOrchestrator(
                                 activeLearnedCombo = updatedMap[networkOperatorKey]
                             }
                         }
-                        if (!isCancelled() && res.isH3NoGateway && usesLadder) {
+                        if (!isCancelled() && isH3Step && !attemptFresh) {
+                            h3CachedGatewayFailed = true
+                            LogRepository.i(
+                                "TunnelStart",
+                                "H3 cached gateway failed; skipping remaining cached H3 quick-reconnect attempts"
+                            )
+                        }
+                        if (!isCancelled() && (res.isH3NoGateway || capThisH3DeadProbe) && usesLadder) {
                             val nowBlockMs = nowMsProvider()
+                            val probeMs = (elapsedMsProvider() - attemptStartWallMs).coerceAtLeast(0L)
                             h3BlockedInThisRun = true
                             var updatedBlockedMap = settings.learnedMasqueCombos
                             runCatching {
@@ -1587,9 +1720,14 @@ class TunnelStartOrchestrator(
                                 }
                             }
                             activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
+                            val fastFailReason = if (capThisH3DeadProbe) "h3_quic_dead_fast_fail" else "h3_no_gateway"
                             LogRepository.w(
                                 "TunnelStart",
-                                "H3 gateway blocked on $networkOperatorKey; marked H3 blocked for 6h and advancing ladder"
+                                "H3 gateway blocked on $networkOperatorKey; marked H3 blocked for 6h and advancing ladder (reason=$fastFailReason ms=$probeMs)"
+                            )
+                            LogRepository.i(
+                                "ConnectBreakdown",
+                                "reason=$fastFailReason ms=$probeMs carrier=h3 op=$networkOperatorKey"
                             )
                             if (!step.masqueOverH2) break
                         }

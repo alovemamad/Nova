@@ -1177,6 +1177,7 @@
     <string name="udiag_mtu_finder_reset">Reset to Auto</string>
     <string name="udiag_mtu_finder_applied">Saved MTU %1$d for this network.</string>
     <string name="udiag_mtu_finder_reset_done">Per-network MTU reset to automatic.</string>
+    <string name="notice_h3_blocked_on_network">H3 is blocked on this network.</string>
     <string name="wallpaper_black">Black</string>
     <string name="wallpaper_midnight">Midnight</string>
     <string name="wallpaper_emerald">Emerald</string>

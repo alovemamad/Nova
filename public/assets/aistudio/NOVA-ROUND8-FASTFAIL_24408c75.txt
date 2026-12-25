@@ -1,0 +1,32 @@
+NOVA ROUND 8 — سرعت اتصال و failover روی Rightel/تغییر شبکه (برای Google AI Studio). یک چت؛ build/test بین آیتم‌ها نزن؛ آخرش یک بررسی + COMPLETION GATE (فایل+تابع، DONE/NOT DONE، بدون مدرک=NOT DONE). ادعای «بیلد سبز» نکن.
+قواعد ثابت: UI فارسی/انگلیسی (values + values-fa)؛ grep قبل از declaration جدید؛ به .github/workflows، Gradle، version.properties، نسخه‌ی هسته‌ها، GitHubUpdater.kt دست نزن؛ flag حدسی برای aether نده؛ لغو/neutral شکست نیست.
+شواهد از لاگ واقعی بعد از آپدیت (MCI و Rightel): MCI با last_good ≈ 9–12s و Rightel WG با last_good ≈ 3s عالی است. مشکل‌ها در موارد زیر است:
+
+=== T1. H3 روی شبکه‌ای که QUIC کاملاً مرده، حتی با «manual choice wins» ≤ ~10s بودجه ===
+لاگ: Rightel با NetProfile `quic_ok=0، answered=0، plan=H2` ولی `attempt 1/22 carrier=h3 (fresh scan)` → دو بار scan ۴۵ثانیه‌ای (`no usable MASQUE gateway (1/2)`, `(2/2)`) = ۶۲s هدر، بعد `H3 gateway blocked ... marked 6h`، در نهایت connect_ms=86234.
+- در TunnelStartOrchestrator: اگر NetProfile.quicReachable=false با ≥۷ پورت و STUN همه FAIL، و carrier انتخابی H3 است، به‌جای ۲×۴۵s: یک probe کوتاه (≤10s کل، از prober خود aether فقط با budget کم اگر flag واقعی در CoreAdapter/AetherCommandBuilder هست؛ وگرنه با kill-timer در Nova) و بلافاصله ladder بعدی (H2 → H2+psiphon → WG). «manual choice» فقط وقتی کاربر صراحتاً H3 را قفل کرده (نه پروفایل پیش‌فرض/auto) احترام داده شود و حتی آن‌وقت با سقف ۱۰s و پیام «H3 روی این شبکه بسته است».
+- بعد از یک شکست، mark per-network «H3 blocked» (فعلاً ۶h) را اول ladder چک کن تا تلاش بعدی اصلاً H3 را شروع نکند؛ با تغییر اپراتور/SIM پاک شود (الان درست پاک می‌شود).
+- بعد از `reuse_last_good fail`، ladder تازه باید با carrierهای viable شروع شود (بر اساس NetProfile + mark)، نه carrier پروفایل.
+
+=== T2. quick-reconnect روی H3 وقتی gatewayهای کش‌شده مرده‌اند ===
+لاگ: `verifying cached gateway :1701/:500/:4500 ... no longer answers` هرکدام ۵s = ۱۵s هدر قبل از scan.
+- وقتی H3 برای این شبکه blocked-marked است یا quicReachable=false، `--quick-reconnect` برای H3 نفرست و gateway کش H3 را جاروب کن؛ یا اگر ≥۱ gateway کش‌شده در همین دوره fail شد، بقیه‌ی کش‌شده‌ها را هم skip کن.
+
+=== T3. تغییر شبکه وسط CONNECTING: attempt جاری را فوراً لغو و restart ===
+لاگ: ۰۰:۴۵:۰۰ `onLost` → ۰۲.۴ «quick-reconnecting immediately» ولی TrafficCheck روی core قدیمی تا ۰۵.۶ timeout و ۱۱.۴ «wg no valid data 11s; tunnel considered dead» → `reuse_last_good fail ms=13654`.
+- در handler شبکه (NovaVpnService.onNetworkSwitched…): اگر state=CONNECTING یا TrafficCheck در جریان است، همان لحظه job جاری را cancel کن، core را stop کن و با LastGoodConnection دوباره شروع کن (NetProfile invalidate). نباید TrafficCheck روی socket شبکه‌ی قدیمی ۶–۱۱s ادامه یابد.
+
+=== T4. DoT false-positive ===
+لاگ Rightel: `NetProfile dot_reachable=true` ولی `Diagnostics DNS check failed: Unable to parse TLS packet header` (چیزی غیر-TLS روی 853 جواب می‌دهد/intercept).
+- dot_reachable فقط وقتی true شود که handshake TLS واقعی (با SNI معتبر) روی 853 کامل شود، نه فقط TCP connect. مصرف‌کنندگان این فلگ (Diagnostics/Remedy DNS) را با مقدار اصلاح‌شده تست کن. (توجه: Irancell هم `dot_reachable=true` داشت → احتمالاً همان false-positive؛ هیچ remedy مبتنی بر DoT تا این اصلاح اضافه نشود.)
+
+=== T5. نویز/WARN گمراه‌کننده ===
+- `MTU compatibility: TUN MTU (1500) may exceed QUIC/MASQUE ceiling` در شروع attempt هنگام H3 چاپ می‌شود در حالی که MTU نهایی بعداً از carrier تعیین می‌شود (1416/1280 درست) → آن WARN را به DEBUG ببر یا فقط وقتی MTU نهایی واقعاً از سقف بالاتر است WARN بزن.
+- `libbox close returned cleanly but left dupFd open; force-closed` در هر stop → DEBUG (رفتار شناخته‌شده).
+
+=== T6. WG: «Connection refused (os error 111)» بلافاصله بعد از stop قبلی ===
+لاگ ۰۰:۴۳:۲۹: forced peer test موفق، سپس validation با Connection refused و ۲s+۲s retry (۷.۳s به‌جای ۳s).
+- بین stop یک core و exec بعدی، صبر کوتاه برای آزاد شدن پورت bind (یا انتخاب bind پورت جدید—که الان هم هست) را بررسی کن؛ اگر علت race با core قبلی است (`stop complete` قبل از exec تأیید شود). فقط اگر ریشه‌ی واضح در کد Nova پیدا شد اصلاح کن؛ حدس نزن؛ در گزارش بنویس علت.
+
+=== نهایی ===
+هدف قابل‌اندازه‌گیری: Rightel با پروفایل H3 دستی و QUIC مرده → اتصال ≤ ~25s (به‌جای 86s)؛ تغییر شبکه حین اتصال → restart ≤ 2s بعد از onAvailable validated. لاگ جدید برای هر کدام یک خط TunnelStart/ConnectBreakdown دارد: reason و ms.

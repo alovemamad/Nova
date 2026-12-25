@@ -862,12 +862,28 @@ class NetworkProfiler(
             raw.soTimeout = 2_000
             raw.connect(InetSocketAddress("1.1.1.1", 853), 2_000)
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            val wrapped = factory.createSocket(raw, "1.1.1.1", 853, true) as SSLSocket
+            val wrapped = factory.createSocket(raw, "cloudflare-dns.com", 853, true) as SSLSocket
             ssl = wrapped
             registry.add(wrapped)
             wrapped.soTimeout = 2_000
+            val params = wrapped.sslParameters
+            params.serverNames = listOf(SNIHostName("cloudflare-dns.com"))
+            params.endpointIdentificationAlgorithm = "HTTPS"
+            wrapped.sslParameters = params
             wrapped.startHandshake()
-            true
+            if (!wrapped.session.isValid) return false
+            val txId = 0x4E56
+            val query = buildTcpDnsQueryFrame("example.com", txId)
+            val out = wrapped.outputStream
+            out.write(query)
+            out.flush()
+            val input = DataInputStream(wrapped.inputStream)
+            val respLen = input.readUnsignedShort()
+            if (respLen < 12 || respLen > 4096) return false
+            val resp = ByteArray(respLen)
+            input.readFully(resp)
+            val respTxId = ((resp[0].toInt() and 0xFF) shl 8) or (resp[1].toInt() and 0xFF)
+            respTxId == txId
         } catch (_: Throwable) {
             false
         } finally {

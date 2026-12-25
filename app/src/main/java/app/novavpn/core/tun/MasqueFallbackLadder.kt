@@ -159,8 +159,10 @@ object MasqueFallbackLadder {
         networkOperatorKey: String = "",
         nowMs: Long = System.currentTimeMillis(),
         operatorId: OperatorId = OperatorId.AUTO,
-        allowCarrierAlternation: Boolean = true
+        allowCarrierAlternation: Boolean = true,
+        h2V6DataPlaneOk: Boolean = false
     ): List<MasqueAttemptSpec> {
+        val allowIpv6 = hasGlobalIpv6 && h2V6DataPlaneOk
         val isReverse = profile.routeChain == RouteChain.PSIPHON_REVERSE ||
             profile.routeChain == RouteChain.TOR_REVERSE
         val supportsAlternation = allowCarrierAlternation &&
@@ -268,7 +270,7 @@ object MasqueFallbackLadder {
         if (operatorPreset?.id == OperatorId.MCI && !isReverse && supportsAlternation) {
             // 1. Learned per-network combo still wins over operator preset start order
             if (usableLearned != null) {
-                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                 val learnedSni = usableLearned.sni.trim()
                 val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
                 if (learnedIpUsable && learnedSniValid) {
@@ -309,27 +311,27 @@ object MasqueFallbackLadder {
                 }
             }
 
-            // 3. MCI H2 IPv6 with SNI www.chess.com (only if device has global IPv6; otherwise skip)
-            if (hasGlobalIpv6) {
-                val v6Sni = operatorPreset.ipv6PreferredSni ?: "www.chess.com"
-                addUnique(
-                    MasqueAttemptSpec(
-                        sni = v6Sni,
-                        masqueOverH2 = true,
-                        ipVersion = MasqueIpVersion.V6,
-                        useFreshScan = initialFreshScan,
-                        usesPsiphon = hasCountryExit
-                    )
-                )
-            }
-
-            // 4. MCI H2 IPv4 last (among MASQUE carriers)
+            // 3. MCI H2 IPv4 FIRST (all IPv4 options before any IPv6 attempt)
             for (sni in sniOrder) {
                 addUnique(
                     MasqueAttemptSpec(
                         sni = sni,
                         masqueOverH2 = true,
                         ipVersion = MasqueIpVersion.V4,
+                        useFreshScan = initialFreshScan,
+                        usesPsiphon = hasCountryExit
+                    )
+                )
+            }
+
+            // 4. MCI H2 IPv6 with SNI www.chess.com ONLY after all IPv4 options fail AND v6 data-plane is verified
+            if (allowIpv6) {
+                val v6Sni = operatorPreset.ipv6PreferredSni ?: "www.chess.com"
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = v6Sni,
+                        masqueOverH2 = true,
+                        ipVersion = MasqueIpVersion.V6,
                         useFreshScan = initialFreshScan,
                         usesPsiphon = hasCountryExit
                     )
@@ -351,7 +353,7 @@ object MasqueFallbackLadder {
         } else if (operatorPreset?.id == OperatorId.IRANCELL && !isReverse && supportsAlternation) {
             // 1. Learned combo still wins first
             if (usableLearned != null) {
-                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                 val learnedSni = usableLearned.sni.trim()
                 val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
                 if (learnedIpUsable && learnedSniValid) {
@@ -424,8 +426,8 @@ object MasqueFallbackLadder {
                 )
             }
 
-            // 6. IPv6 fallback when global IPv6 exists
-            if (hasGlobalIpv6) {
+            // 6. IPv6 fallback only when global IPv6 and data-plane check both pass
+            if (allowIpv6) {
                 val ipv6H2 = if (h3Blocked) true else false
                 addUnique(
                     MasqueAttemptSpec(
@@ -449,7 +451,7 @@ object MasqueFallbackLadder {
         } else if (hasCountryExit) {
             // 1. Valid learned combo supporting the requested exit country
             if (usableLearned != null) {
-                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                 val learnedSni = usableLearned.sni.trim()
                 val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
                 if (learnedIpUsable && learnedSniValid) {
@@ -524,8 +526,8 @@ object MasqueFallbackLadder {
                 }
             }
 
-            // 4. IPv6 fallback when global IPv6 is present
-            if (hasGlobalIpv6) {
+            // 4. IPv6 fallback only when global IPv6 and data-plane check both pass
+            if (allowIpv6) {
                 val ipv6H2 = if (h3Blocked) true else primaryH2
                 val ipv6Psiphon = ipv6H2
                 addUnique(
@@ -575,7 +577,7 @@ object MasqueFallbackLadder {
                     }
                 }
                 if (usableLearned != null && !usableLearned.masqueOverH2) {
-                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                     val learnedSni = usableLearned.sni.trim()
                     if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
                         addUnique(
@@ -601,7 +603,7 @@ object MasqueFallbackLadder {
                         )
                     }
                     if (usableLearned != null && usableLearned.masqueOverH2) {
-                        val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                        val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                         val learnedSni = usableLearned.sni.trim()
                         if (learnedIpUsable && (learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid)) {
                             addUnique(
@@ -618,7 +620,7 @@ object MasqueFallbackLadder {
                 }
             } else {
                 if (usableLearned != null) {
-                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || hasGlobalIpv6
+                    val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                     val learnedH2 = if (isReverse) true else usableLearned.masqueOverH2
                     val learnedSni = usableLearned.sni.trim()
                     val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
@@ -664,8 +666,8 @@ object MasqueFallbackLadder {
                 }
             }
 
-            // (c) If global IPv6 exists on default network, try --dual then -6 with profile SNI
-            if (hasGlobalIpv6) {
+            // (c) If global IPv6 and data-plane check both pass, try --dual then -6 with profile SNI
+            if (allowIpv6) {
                 val ipv6H2 = if (h3Blocked && supportsAlternation) true else primaryH2
                 addUnique(
                     MasqueAttemptSpec(
@@ -706,7 +708,8 @@ object MasqueFallbackLadder {
         learnedCombo: LearnedMasqueCombo? = null,
         networkOperatorKey: String = "",
         nowMs: Long = System.currentTimeMillis(),
-        operatorId: OperatorId = OperatorId.AUTO
+        operatorId: OperatorId = OperatorId.AUTO,
+        h2V6DataPlaneOk: Boolean = false
     ): MasqueAttemptSpec {
         val sequence = buildSequence(
             profile = profile,
@@ -716,7 +719,8 @@ object MasqueFallbackLadder {
             initialFreshScan = true,
             networkOperatorKey = networkOperatorKey,
             nowMs = nowMs,
-            operatorId = operatorId
+            operatorId = operatorId,
+            h2V6DataPlaneOk = h2V6DataPlaneOk
         )
         if (sequence.isEmpty()) {
             return MasqueAttemptSpec(
@@ -759,19 +763,36 @@ object LearnedComboPolicy {
     private val inMemoryH2Suspicious = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val inMemoryWgSuspicious = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    fun markH2Suspicious(networkOperatorKey: String, nowMs: Long) {
+    private fun h2SuspiciousKey(networkOperatorKey: String, ipVersion: MasqueIpVersion?): String =
+        if (ipVersion != null) "$networkOperatorKey|${ipVersion.logTag}" else networkOperatorKey
+
+    fun markH2Suspicious(networkOperatorKey: String, nowMs: Long, ipVersion: MasqueIpVersion? = null) {
         if (networkOperatorKey.isBlank()) return
-        inMemoryH2Suspicious[networkOperatorKey] = nowMs + H2_SUSPICIOUS_TTL_MS
+        inMemoryH2Suspicious[h2SuspiciousKey(networkOperatorKey, ipVersion)] = nowMs + H2_SUSPICIOUS_TTL_MS
     }
 
-    fun isH2Suspicious(networkOperatorKey: String, nowMs: Long): Boolean {
+    fun isH2Suspicious(networkOperatorKey: String, nowMs: Long, ipVersion: MasqueIpVersion? = null): Boolean {
         if (networkOperatorKey.isBlank()) return false
-        val until = inMemoryH2Suspicious[networkOperatorKey] ?: return false
-        return until > nowMs
+        val scopedUntil = inMemoryH2Suspicious[h2SuspiciousKey(networkOperatorKey, ipVersion)]
+        if (scopedUntil != null && scopedUntil > nowMs) return true
+        // When checking without an explicit IP family, never let a v6-only failure poison all H2.
+        if (ipVersion == null) {
+            val v4Until = inMemoryH2Suspicious["$networkOperatorKey|${MasqueIpVersion.V4.logTag}"]
+            return v4Until != null && v4Until > nowMs
+        }
+        return false
     }
 
-    fun clearH2Suspicious(networkOperatorKey: String) {
-        if (networkOperatorKey.isNotBlank()) inMemoryH2Suspicious.remove(networkOperatorKey)
+    fun clearH2Suspicious(networkOperatorKey: String, ipVersion: MasqueIpVersion? = null) {
+        if (networkOperatorKey.isBlank()) return
+        if (ipVersion != null) {
+            inMemoryH2Suspicious.remove(h2SuspiciousKey(networkOperatorKey, ipVersion))
+        } else {
+            inMemoryH2Suspicious.remove(networkOperatorKey)
+            MasqueIpVersion.entries.forEach { v ->
+                inMemoryH2Suspicious.remove("$networkOperatorKey|${v.logTag}")
+            }
+        }
     }
 
     fun markWgSuspicious(networkOperatorKey: String, nowMs: Long) {

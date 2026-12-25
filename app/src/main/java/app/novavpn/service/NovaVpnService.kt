@@ -1944,7 +1944,7 @@ class NovaVpnService : VpnService() {
                 LogRepository.i(
                     "SessionHeader",
                     InputValidators.redactSensitiveForLog(
-                        "operator=${operatorInfo.operatorId.name} carrier=${operatorInfo.carrierName.ifBlank { "none" }} " +
+                        "operator=${operatorInfo.operatorId.name} sim=${operatorInfo.simOperatorId.name} key=$opKeyForHeaderMtu carrier=${operatorInfo.carrierName.ifBlank { "none" }} " +
                             "transport=${operatorInfo.transport} route=${route.name} engine=${tunEngine.shortTag()} " +
                             "mtu=$headerTunMtu ech=off connect_ms=$elapsedMs resumed=$resumed"
                     )

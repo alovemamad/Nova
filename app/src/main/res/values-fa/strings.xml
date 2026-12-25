@@ -1146,6 +1146,8 @@
     <string name="profiles_test_all_progress">در حال تست %1$d/%2$d · %3$s</string>
     <string name="profiles_test_all_cancel">لغو</string>
     <string name="profiles_test_all_unsuitable">نامناسب برای این شبکه</string>
+    <string name="profiles_test_all_skipped_slow">تست نشد (کند)</string>
+    <string name="profiles_test_all_incomplete">ناتمام</string>
     <string name="profiles_test_all_disconnect_title">قطع کن و تست کن؟</string>
     <string name="profiles_test_all_disconnect_body">برای تست هر پروفایل لازم است اتصال فعلی موقتاً قطع شود. بعد از پایان تست می‌توانید به سریع‌ترین پروفایل متصل شوید یا به پروفایل قبلی برگردید.</string>
     <string name="profiles_test_all_disconnect_confirm">قطع کن و تست کن</string>
@@ -1161,16 +1163,12 @@
     <string name="settings_auto_select_sweep_min">%1$d دقیقه</string>
     <string name="settings_auto_select_margin">حاشیه‌ی سوییچ (%1$d٪)</string>
     <string name="settings_auto_select_exclude">کشورهای مستثنا (با ویرگول، مثل IR,CN)</string>
-    <string name="udiag_dns_scan_title">اسکنر DNS</string>
-    <string name="udiag_dns_scan_desc">بررسی ۲۰ resolver شناخته‌شده (UDP/TCP 53)، رتبه‌بندی بر اساس تاخیر و ذخیره‌ی ۳ برتر برای این شبکه.</string>
+    <string name="udiag_advanced_tools_toggle">ابزارهای پیشرفته (DNS / MTU)</string>
     <string name="udiag_dns_scan_btn">اسکن DNS</string>
     <string name="udiag_dns_scan_running">در حال اسکن DNS (%1$d/%2$d)…</string>
-    <string name="udiag_dns_scan_poisoned">DNS پیش‌فرض شبکه مسموم به نظر می‌رسد (بازه 10.10.x.x شناسایی شد).</string>
     <string name="udiag_dns_scan_apply_best">اعمال بهترین DNS (%1$s)</string>
     <string name="udiag_dns_scan_applied">resolver %1$s اعمال شد و %2$d مورد برتر برای این شبکه ذخیره شد.</string>
     <string name="udiag_dns_scan_unreachable">هیچ resolver عمومی پاسخ نداد.</string>
-    <string name="udiag_mtu_finder_title">یافتن MTU مناسب</string>
-    <string name="udiag_mtu_finder_desc">جستجوی دودویی بین ۱۲۰۰ تا ۱۵۰۰ برای این شبکه با رعایت سقف ۱۲۸۰ برای H3/QUIC و overhead هر carrier.</string>
     <string name="udiag_mtu_finder_btn">یافتن MTU مناسب</string>
     <string name="udiag_mtu_finder_result">MTU پیشنهادی %1$d برای این شبکه (%2$s)</string>
     <string name="udiag_mtu_finder_apply">اعمال MTU</string>

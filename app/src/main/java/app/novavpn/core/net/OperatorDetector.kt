@@ -15,23 +15,45 @@ data class DetectedOperatorInfo(
     val carrierName: String,
     val transport: String,
     val isManualOverride: Boolean,
-    val simSlotIndex: Int? = null
+    val simSlotIndex: Int? = null,
+    val simOperatorId: OperatorId = operatorId,
+    val simMccmnc: String? = null,
+    val networkMccmnc: String? = null,
+    val netCarrierName: String = "",
+    val simCarrierName: String = ""
 ) {
-    fun cacheKeyToken(): String = when (operatorId) {
+    private fun tokenFor(id: OperatorId, code: String?, name: String): String = when (id) {
         OperatorId.MCI -> "mci"
         OperatorId.IRANCELL -> "irancell"
         OperatorId.RIGHTEL -> "rightel"
         OperatorId.AUTO, OperatorId.OTHER -> {
-            val clean = carrierName.trim().lowercase(Locale.US)
+            val clean = name.trim().lowercase(Locale.US)
                 .replace(Regex("[^a-z0-9_-]"), "_")
                 .trim('_')
             when {
-                !mccmnc.isNullOrBlank() && clean.isNotBlank() -> "${mccmnc}_$clean"
-                !mccmnc.isNullOrBlank() -> mccmnc
+                !code.isNullOrBlank() && clean.isNotBlank() -> "${code}_$clean"
+                !code.isNullOrBlank() -> code
                 clean.isNotBlank() -> clean
                 else -> "other"
             }
         }
+    }
+
+    fun cacheKeyToken(): String {
+        val netToken = tokenFor(operatorId, networkMccmnc ?: mccmnc, netCarrierName.ifBlank { carrierName })
+        if (!isManualOverride &&
+            simOperatorId != operatorId &&
+            simOperatorId != OperatorId.AUTO &&
+            simOperatorId != OperatorId.OTHER &&
+            operatorId != OperatorId.AUTO &&
+            operatorId != OperatorId.OTHER
+        ) {
+            val simToken = tokenFor(simOperatorId, simMccmnc, simCarrierName)
+            if (simToken != netToken && simToken != "other" && netToken != "other") {
+                return "sim=$simToken,net=$netToken"
+            }
+        }
+        return netToken
     }
 }
 
@@ -39,6 +61,14 @@ data class DetectedOperatorInfo(
  * Dual-SIM aware cellular operator detector with safe fallback and manual override support.
  */
 object OperatorDetector {
+
+    private data class ActiveDataSubMeta(
+        val networkMccmnc: String?,
+        val simMccmnc: String?,
+        val netCarrierName: String,
+        val simCarrierName: String,
+        val simSlot: Int?
+    )
 
     fun classifyMccMnc(mccmnc: String?, carrierName: String? = null): OperatorId {
         val code = mccmnc?.trim()?.replace("-", "")?.replace(" ", "").orEmpty()
@@ -95,8 +125,11 @@ object OperatorDetector {
             else -> "Other"
         }
 
-        val (rawMccMnc, rawCarrierName, simSlot) = readActiveDataSimMetadata(context)
-        val autoId = classifyMccMnc(rawMccMnc, rawCarrierName)
+        val meta = readActiveDataSimMetadata(context)
+        val rawMccMnc = meta.networkMccmnc ?: meta.simMccmnc
+        val rawCarrierName = meta.netCarrierName.ifBlank { meta.simCarrierName }
+        val autoNetId = classifyMccMnc(meta.networkMccmnc ?: meta.simMccmnc, meta.netCarrierName.ifBlank { meta.simCarrierName })
+        val autoSimId = classifyMccMnc(meta.simMccmnc, meta.simCarrierName)
 
         if (manualOverride != OperatorId.AUTO) {
             val preset = OperatorConfigCatalog.presetFor(manualOverride)
@@ -106,29 +139,38 @@ object OperatorDetector {
                 carrierName = preset.displayNameEn,
                 transport = transport,
                 isManualOverride = true,
-                simSlotIndex = simSlot
+                simSlotIndex = meta.simSlot,
+                simOperatorId = autoSimId,
+                simMccmnc = meta.simMccmnc,
+                networkMccmnc = meta.networkMccmnc,
+                netCarrierName = meta.netCarrierName,
+                simCarrierName = meta.simCarrierName
             )
         }
 
-        val resolvedId = if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true || rawMccMnc != null || rawCarrierName.isNotBlank()) {
-            autoId
-        } else {
-            OperatorId.OTHER
-        }
+        val hasNetworkSignal = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true ||
+            rawMccMnc != null || rawCarrierName.isNotBlank()
+        val resolvedId = if (hasNetworkSignal) autoNetId else OperatorId.OTHER
+        val resolvedSimId = if (hasNetworkSignal) autoSimId else OperatorId.OTHER
         return DetectedOperatorInfo(
             operatorId = resolvedId,
             mccmnc = rawMccMnc,
             carrierName = rawCarrierName,
             transport = transport,
             isManualOverride = false,
-            simSlotIndex = simSlot
+            simSlotIndex = meta.simSlot,
+            simOperatorId = resolvedSimId,
+            simMccmnc = meta.simMccmnc,
+            networkMccmnc = meta.networkMccmnc,
+            netCarrierName = meta.netCarrierName,
+            simCarrierName = meta.simCarrierName
         )
     }
 
-    private fun readActiveDataSimMetadata(context: Context): Triple<String?, String, Int?> {
+    private fun readActiveDataSimMetadata(context: Context): ActiveDataSubMeta {
         val appCtx = context.applicationContext
         val baseTm = runCatching { appCtx.getSystemService(TelephonyManager::class.java) }.getOrNull()
-            ?: return Triple(null, "", null)
+            ?: return ActiveDataSubMeta(null, null, "", "", null)
 
         var effectiveTm = baseTm
         var simSlot: Int? = null
@@ -158,17 +200,28 @@ object OperatorDetector {
             }
         }
 
-        val mccmnc = runCatching {
+        val networkMccmnc = runCatching {
             effectiveTm.networkOperator?.trim()?.takeIf { it.length >= 5 }
-                ?: effectiveTm.simOperator?.trim()?.takeIf { it.length >= 5 }
         }.getOrNull()
-        val carrier = runCatching {
-            subCarrierName
-                ?: effectiveTm.networkOperatorName?.trim()?.takeIf { it.isNotBlank() }
-                ?: effectiveTm.simOperatorName?.trim()?.takeIf { it.isNotBlank() }
+        val simMccmnc = runCatching {
+            effectiveTm.simOperator?.trim()?.takeIf { it.length >= 5 }
+        }.getOrNull()
+        // Prefer actual active data network operator name over subscription display name to avoid SIM/net mismatch.
+        val netCarrierName = runCatching {
+            effectiveTm.networkOperatorName?.trim()?.takeIf { it.isNotBlank() } ?: ""
+        }.getOrDefault("")
+        val simCarrierName = runCatching {
+            effectiveTm.simOperatorName?.trim()?.takeIf { it.isNotBlank() }
+                ?: subCarrierName
                 ?: ""
         }.getOrDefault("")
 
-        return Triple(mccmnc, carrier, simSlot)
+        return ActiveDataSubMeta(
+            networkMccmnc = networkMccmnc,
+            simMccmnc = simMccmnc,
+            netCarrierName = netCarrierName,
+            simCarrierName = simCarrierName,
+            simSlot = simSlot
+        )
     }
 }

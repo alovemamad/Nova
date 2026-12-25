@@ -1146,6 +1146,8 @@
     <string name="profiles_test_all_progress">Testing %1$d/%2$d · %3$s</string>
     <string name="profiles_test_all_cancel">Cancel</string>
     <string name="profiles_test_all_unsuitable">Unsuitable on this network</string>
+    <string name="profiles_test_all_skipped_slow">Not tested (slow)</string>
+    <string name="profiles_test_all_incomplete">Incomplete</string>
     <string name="profiles_test_all_disconnect_title">Disconnect to test profiles?</string>
     <string name="profiles_test_all_disconnect_body">Testing each profile requires briefly disconnecting the active tunnel. After testing completes, you can switch to the fastest profile or return to the previous one.</string>
     <string name="profiles_test_all_disconnect_confirm">Disconnect &amp; Test</string>
@@ -1161,16 +1163,12 @@
     <string name="settings_auto_select_sweep_min">%1$d min</string>
     <string name="settings_auto_select_margin">Switch margin (%1$d%%)</string>
     <string name="settings_auto_select_exclude">Excluded countries (comma-separated, e.g. IR,CN)</string>
-    <string name="udiag_dns_scan_title">DNS Resolver Scanner</string>
-    <string name="udiag_dns_scan_desc">Test 20 public DNS resolvers (UDP/TCP 53), rank by latency, and cache the top 3 for this network.</string>
+    <string name="udiag_advanced_tools_toggle">Advanced tools (DNS / MTU)</string>
     <string name="udiag_dns_scan_btn">Scan DNS</string>
     <string name="udiag_dns_scan_running">Scanning DNS (%1$d/%2$d)…</string>
-    <string name="udiag_dns_scan_poisoned">Default network DNS appears poisoned (10.10.x.x range detected).</string>
     <string name="udiag_dns_scan_apply_best">Apply best DNS (%1$s)</string>
     <string name="udiag_dns_scan_applied">Applied DNS resolver %1$s and cached top %2$d for this network.</string>
     <string name="udiag_dns_scan_unreachable">No public resolver responded.</string>
-    <string name="udiag_mtu_finder_title">Path MTU Finder</string>
-    <string name="udiag_mtu_finder_desc">Binary search between 1200–1500 for this network, respecting H3/QUIC 1280 cap and carrier overhead.</string>
     <string name="udiag_mtu_finder_btn">Find best MTU</string>
     <string name="udiag_mtu_finder_result">Suggested MTU %1$d for this network (%2$s)</string>
     <string name="udiag_mtu_finder_apply">Apply MTU</string>

@@ -95,6 +95,7 @@ fun UnifiedDiagnosticsScreen(
     val clipboard = LocalClipboardManager.current
     val contentMaxWidth = if (isTv) 960.dp else 600.dp
     var detailsExpanded by remember { mutableStateOf(false) }
+    var advancedToolsExpanded by remember { mutableStateOf(false) }
 
     BackHandler { onBack() }
 
@@ -537,29 +538,118 @@ fun UnifiedDiagnosticsScreen(
                 }
             }
 
-            item(key = "udiag_dns_scanner") {
-                DnsScannerCard(
-                    state = dnsScanState,
-                    onRunScan = onRunDnsScan,
-                    onCancelScan = onCancelDnsScan,
-                    onApplyBestDns = onApplyBestDns,
+            // Collapsed advanced tools row (manual DNS / MTU triggers only, default closed)
+            item(key = "udiag_advanced_tools") {
+                Column(
                     modifier = Modifier
                         .widthIn(max = contentMaxWidth)
                         .fillMaxWidth()
-                )
-            }
-
-            item(key = "udiag_mtu_finder") {
-                MtuFinderCard(
-                    state = mtuFinderState,
-                    onStartFinder = onStartMtuFinder,
-                    onCancelFinder = onCancelMtuFinder,
-                    onApplyMtu = onApplyMtu,
-                    onResetMtu = onResetMtu,
-                    modifier = Modifier
-                        .widthIn(max = contentMaxWidth)
-                        .fillMaxWidth()
-                )
+                ) {
+                    TextButton(
+                        onClick = { advancedToolsExpanded = !advancedToolsExpanded },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("udiag_advanced_tools_toggle")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.udiag_advanced_tools_toggle),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = look.textSecondary
+                        )
+                    }
+                    AnimatedVisibility(visible = advancedToolsExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (dnsScanState.running) {
+                                    GlassCapsuleButton(
+                                        text = fmtDigits(stringResource(R.string.udiag_dns_scan_running, dnsScanState.completed, dnsScanState.total)),
+                                        onClick = onCancelDnsScan,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_dns_scan_cancel")
+                                    )
+                                } else {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_dns_scan_btn),
+                                        onClick = onRunDnsScan,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_dns_scan_start")
+                                    )
+                                }
+                                dnsScanState.results.firstOrNull { it.reachable }?.let { best ->
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_dns_scan_apply_best, best.ip),
+                                        onClick = { onApplyBestDns(best.ip) },
+                                        prominent = true,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_dns_scan_apply_best")
+                                    )
+                                }
+                                if (mtuFinderState.running) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_cancel_btn),
+                                        onClick = onCancelMtuFinder,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_mtu_finder_cancel")
+                                    )
+                                } else {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_mtu_finder_btn),
+                                        onClick = onStartMtuFinder,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_mtu_finder_start")
+                                    )
+                                }
+                                mtuFinderState.suggestedMtu?.let { found ->
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_mtu_finder_apply),
+                                        onClick = { onApplyMtu(found) },
+                                        prominent = true,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_mtu_finder_apply")
+                                    )
+                                }
+                                if (mtuFinderState.savedNetworkMtu != null) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.udiag_mtu_finder_reset),
+                                        onClick = onResetMtu,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("udiag_mtu_finder_reset")
+                                    )
+                                }
+                            }
+                            dnsScanState.message?.takeIf { it.isNotBlank() }?.let { msg ->
+                                Text(text = msg, style = MaterialTheme.typography.bodySmall, color = look.textSecondary)
+                            }
+                            mtuFinderState.suggestedMtu?.let { found ->
+                                Text(
+                                    text = fmtDigits(stringResource(R.string.udiag_mtu_finder_result, found, mtuFinderState.carrierLabel.ifBlank { "AUTO" })),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.accent
+                                )
+                            }
+                            mtuFinderState.message?.takeIf { it.isNotBlank() }?.let { msg ->
+                                Text(text = msg, style = MaterialTheme.typography.bodySmall, color = look.textSecondary)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

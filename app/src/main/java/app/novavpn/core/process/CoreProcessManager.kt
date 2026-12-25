@@ -9,6 +9,7 @@ import app.novavpn.core.firefox.Fx
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.ExitCountryCatalog
+import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.validation.InputValidators
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -373,7 +374,24 @@ class CoreProcessManager(
         val myGeneration = activeGeneration.incrementAndGet()
         shuttingDown = false
         val lastDetectedEndpoint = AtomicReference<String?>(null)
-        val lastDetectedExitCountry = AtomicReference<String?>(null)
+        val lastPsiphonExitCountry = AtomicReference<String?>(null)
+        val lastGoolExitCountry = AtomicReference<String?>(null)
+        val lastWireguardExitCountry = AtomicReference<String?>(null)
+        val lastMasqueExitCountry = AtomicReference<String?>(null)
+        val lastFirefoxExitCountry = AtomicReference<String?>(null)
+        val isPsiphonRoute = effectivePlan.effectiveRoute == RouteChain.AETHER_PSIPHON ||
+            effectivePlan.effectiveRoute == RouteChain.PSIPHON_ONLY ||
+            effectivePlan.effectiveRoute == RouteChain.PSIPHON_REVERSE ||
+            effectivePlan.stages.any {
+                it.readinessStrategy == ReadinessStrategy.AETHER_PSIPHON_CHAIN ||
+                    it.readinessStrategy == ReadinessStrategy.PSIPHON_ONLY
+            }
+        val isGoolRoute = effectivePlan.stages.any { it.args.contains("--gool") }
+        val isWireguardRoute = effectivePlan.stages.any {
+            it.args.contains("--wg") || it.args.contains("wireguard")
+        }
+        val isFirefoxRoute = RouteChain.isFirefoxRoute(effectivePlan.effectiveRoute) ||
+            effectivePlan.stages.any { it.readinessStrategy == ReadinessStrategy.FIREFOX }
 
         for (stage in effectivePlan.stages) {
             if (shuttingDown || activeGeneration.get() != myGeneration) {
@@ -543,9 +561,22 @@ class CoreProcessManager(
                             stage.adapter.extractEndpoint(line)?.let { ep ->
                                 lastDetectedEndpoint.set(ep)
                             }
-                            (stage.adapter.extractExitCountry(line) ?: AetherCoreAdapter.extractExitCountry(line))?.let { cc ->
-                                lastDetectedExitCountry.set(cc)
-                                LogRepository.i("ExitCountry", "Detected actual exit country from core log: $cc")
+                            AetherCoreAdapter.extractExitCountryWithSource(line)?.let { (src, cc) ->
+                                when (src) {
+                                    AetherCoreAdapter.ExitLogSource.PSIPHON_TUNNEL -> lastPsiphonExitCountry.set(cc)
+                                    AetherCoreAdapter.ExitLogSource.GOOL -> lastGoolExitCountry.set(cc)
+                                    AetherCoreAdapter.ExitLogSource.WIREGUARD -> lastWireguardExitCountry.set(cc)
+                                    AetherCoreAdapter.ExitLogSource.MASQUE -> lastMasqueExitCountry.set(cc)
+                                    AetherCoreAdapter.ExitLogSource.FIREFOX -> lastFirefoxExitCountry.set(cc)
+                                }
+                                LogRepository.i("ExitCountry", "Detected exit country from core log: $cc (source=${src.name})")
+                            } ?: stage.adapter.extractExitCountry(line)?.let { cc ->
+                                if (stage.readinessStrategy == ReadinessStrategy.FIREFOX) {
+                                    lastFirefoxExitCountry.set(cc)
+                                } else {
+                                    lastMasqueExitCountry.set(cc)
+                                }
+                                LogRepository.i("ExitCountry", "Detected exit country from stage log: $cc (stage=$stageName)")
                             }
 
                             if (!readySignaled && stageReady.get()) {
@@ -710,6 +741,21 @@ class CoreProcessManager(
                             }
                             delay(1_500L)
                         } else {
+                            // For Psiphon-based routes, give the inner `psiphon through the tunnel exit:`
+                            // log up to 3s after readiness before resolving so outer MASQUE exit is never mistaken as final.
+                            if ((stage.readinessStrategy == ReadinessStrategy.AETHER_PSIPHON_CHAIN ||
+                                    stage.readinessStrategy == ReadinessStrategy.PSIPHON_ONLY) &&
+                                lastPsiphonExitCountry.get() == null
+                            ) {
+                                val waitExitDeadline = minOf(readinessDeadlineMs, elapsedMsFn() + 3_000L)
+                                while (isActive &&
+                                    !readyDeferred.isCompleted &&
+                                    lastPsiphonExitCountry.get() == null &&
+                                    elapsedMsFn() < waitExitDeadline
+                                ) {
+                                    delay(150L)
+                                }
+                            }
                             if (readyDeferred.complete(Result.success(lastDetectedEndpoint.get()))) {
                                 stageReady.set(true)
                             }
@@ -756,12 +802,19 @@ class CoreProcessManager(
             }
         }
 
+        val resolvedFinalExitCountry = when {
+            isPsiphonRoute -> lastPsiphonExitCountry.get()
+            isGoolRoute -> lastGoolExitCountry.get() ?: lastMasqueExitCountry.get()
+            isWireguardRoute -> lastWireguardExitCountry.get() ?: lastMasqueExitCountry.get()
+            isFirefoxRoute -> lastFirefoxExitCountry.get()
+            else -> lastMasqueExitCountry.get() ?: lastGoolExitCountry.get() ?: lastWireguardExitCountry.get()
+        }
         CoreStartResult.Ready(
             socksPort = effectivePlan.finalSocksPort,
             httpPort = effectivePlan.finalHttpPort,
             detectedEndpoint = lastDetectedEndpoint.get(),
             internalChainPort = effectivePlan.internalChainPort,
-            detectedExitCountry = lastDetectedExitCountry.get()
+            detectedExitCountry = resolvedFinalExitCountry
         )
     }
 

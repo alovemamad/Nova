@@ -49,7 +49,8 @@ class MasqueFallbackLadderTest {
             profile = profile,
             fallbackList = fallback,
             hasGlobalIpv6 = true,
-            learnedCombo = LearnedMasqueCombo("chatgpt.com", masqueOverH2 = true, ipVersion = MasqueIpVersion.V6)
+            learnedCombo = LearnedMasqueCombo("chatgpt.com", masqueOverH2 = true, ipVersion = MasqueIpVersion.V6),
+            h2V6DataPlaneOk = true
         )
         // Learned V6 comes first, followed by H2 v4 list, H3 v4 list, and remaining --dual (V6 is deduplicated)
         assertEquals(MasqueAttemptSpec("chatgpt.com", masqueOverH2 = true, MasqueIpVersion.V6), withV6AndLearned.first())
@@ -74,7 +75,8 @@ class MasqueFallbackLadderTest {
             current = first,
             profile = profile,
             fallbackList = fallback,
-            hasGlobalIpv6 = true
+            hasGlobalIpv6 = true,
+            h2V6DataPlaneOk = true
         )
         // Reverse routes keep h2 (no H3 carrier alternation) and move to next SNI
         assertEquals("www.cloudflare.com", second.sni)
@@ -86,7 +88,8 @@ class MasqueFallbackLadderTest {
             current = second,
             profile = profile,
             fallbackList = fallback,
-            hasGlobalIpv6 = true
+            hasGlobalIpv6 = true,
+            h2V6DataPlaneOk = true
         )
         assertEquals(MasqueIpVersion.DUAL, third.ipVersion)
         assertTrue(third.useFreshScan)
@@ -352,7 +355,8 @@ class MasqueFallbackLadderTest {
             fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
             hasGlobalIpv6 = true,
             learnedCombo = null,
-            operatorId = app.novavpn.domain.model.OperatorId.MCI
+            operatorId = app.novavpn.domain.model.OperatorId.MCI,
+            h2V6DataPlaneOk = true
         )
         assertEquals("grok.com", seqWithV6[0].sni)
         assertFalse(seqWithV6[0].masqueOverH2)
@@ -366,15 +370,28 @@ class MasqueFallbackLadderTest {
         val h2V6ChessIdx = seqWithV6.indexOfFirst {
             it.sni == "www.chess.com" && it.masqueOverH2 && it.ipVersion == MasqueIpVersion.V6
         }
-        val firstH2V4Idx = seqWithV6.indexOfFirst {
+        val lastH2V4Idx = seqWithV6.indexOfLast {
             it.masqueOverH2 && it.ipVersion == MasqueIpVersion.V4
         }
         val wireGuardIdx = seqWithV6.indexOfFirst {
             it.protocolOverride == AetherProtocol.WIREGUARD
         }
-        assertTrue("H2 IPv6 www.chess.com must exist when hasGlobalIpv6=true", h2V6ChessIdx > 1)
-        assertTrue("H2 IPv6 www.chess.com must precede H2 IPv4 steps on MCI", h2V6ChessIdx < firstH2V4Idx)
+        assertTrue("H2 IPv6 www.chess.com must exist when hasGlobalIpv6=true and h2V6DataPlaneOk=true", h2V6ChessIdx > 1)
+        assertTrue("All H2 IPv4 steps must precede H2 IPv6 www.chess.com on MCI", lastH2V4Idx < h2V6ChessIdx)
         assertEquals("WireGuard must be the very last rung on MCI", seqWithV6.lastIndex, wireGuardIdx)
+
+        val seqWithoutV6DataPlane = MasqueFallbackLadder.buildSequence(
+            profile = profile,
+            fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
+            hasGlobalIpv6 = true,
+            learnedCombo = null,
+            operatorId = app.novavpn.domain.model.OperatorId.MCI,
+            h2V6DataPlaneOk = false
+        )
+        assertFalse(
+            "H2 IPv6 www.chess.com must be skipped when h2V6DataPlaneOk=false",
+            seqWithoutV6DataPlane.any { it.ipVersion == MasqueIpVersion.V6 }
+        )
 
         val seqWithoutV6 = MasqueFallbackLadder.buildSequence(
             profile = profile,

@@ -18,6 +18,8 @@ data class ProfileBatchTestState(
     val wasConnectedBeforeTest: Boolean = false,
     val summaryMessage: String? = null,
     val unsuitableIds: Set<String> = emptySet(),
+    val skippedSlowIds: Set<String> = emptySet(),
+    val incompleteIds: Set<String> = emptySet(),
     val errorsById: Map<String, String> = emptyMap()
 )
 

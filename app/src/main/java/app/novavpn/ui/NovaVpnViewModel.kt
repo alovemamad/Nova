@@ -2086,22 +2086,166 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             },
                             suggestedFixFa = row.suggestedFix ?: "تنظیمات DNS یا SNI و MTU را اصلاح کنید."
                         )
+                    }.toMutableList()
+                    val extraDetails = mutableListOf<String>()
+                    val reportLines = relevant.map { "net_${it.id.name}=${it.status.name}:${it.summary}" }.toMutableList()
+
+                    // V5: Conditional DNS scan ONLY when DNS is poisoned, failed, or DoH+DoT blocked.
+                    val cachedNet = networkProfile.value
+                    val dnsCheckProblem = relevant.any {
+                        it.id == DiagnosticCheckId.DNS_LEAK && it.status != DiagnosticCheckStatus.OK
                     }
+                    val linkDnsPoisoned = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val cm = appCtx.getSystemService(android.net.ConnectivityManager::class.java)
+                            val net = cm?.activeNetwork
+                            val dnsIps = if (net != null) cm.getLinkProperties(net)?.dnsServers.orEmpty().mapNotNull { it.hostAddress } else emptyList()
+                            dnsIps.any { it.startsWith("10.10.") && app.novavpn.core.net.DnsResolverCatalog.isSpecialIp(it) }
+                        }.getOrDefault(false)
+                    }
+                    val dohDotBlocked = cachedNet != null && !cachedNet.dohReachable && !cachedNet.dotReachable
+                    if (cachedNet?.dnsPoisoned == true || linkDnsPoisoned || dnsCheckProblem || dohDotBlocked) {
+                        val resolvers = app.novavpn.core.net.DnsResolverCatalog.PUBLIC_RESOLVERS
+                        val sem = kotlinx.coroutines.sync.Semaphore(6)
+                        val probeResults = withContext(Dispatchers.IO) {
+                            kotlinx.coroutines.coroutineScope {
+                                resolvers.map { (ip, label) ->
+                                    async {
+                                        sem.acquire()
+                                        try {
+                                            val udp = app.novavpn.core.net.DnsResolverCatalog.probeUdp(ip, label, timeoutMs = 1_500)
+                                            if (udp.reachable) udp else app.novavpn.core.net.DnsResolverCatalog.probeTcp(ip, label, timeoutMs = 1_500)
+                                        } finally {
+                                            sem.release()
+                                        }
+                                    }
+                                }.map { it.await() }
+                            }
+                        }
+                        val bestDns = app.novavpn.core.net.DnsResolverCatalog.rankResults(probeResults, limit = 3)
+                            .firstOrNull { it.reachable }
+                        if (bestDns != null) {
+                            val top3 = app.novavpn.core.net.DnsResolverCatalog.rankResults(probeResults, limit = 3)
+                                .filter { it.reachable }.map { it.ip }
+                            settingsRepo.updateSettings { cur ->
+                                val nextPool = cur.dnsResolverPoolPerNetwork.toMutableMap()
+                                nextPool[opKey] = app.novavpn.domain.model.CachedDnsPoolEntry(
+                                    resolvers = top3,
+                                    savedAtMs = System.currentTimeMillis()
+                                )
+                                cur.copy(dnsResolverPoolPerNetwork = nextPool)
+                            }
+                            val dnsLatency = bestDns.latencyMs ?: 0L
+                            val dnsLine = "DNS: ${bestDns.ip} (${dnsLatency}ms) اعمال شد"
+                            extraDetails += dnsLine
+                            reportLines += "auto_dns=${bestDns.ip}:${dnsLatency}ms"
+                            findings += app.novavpn.core.net.diag.UnifiedDiagFinding(
+                                id = "auto_dns_best",
+                                stepId = app.novavpn.core.net.diag.UnifiedDiagStepId.DNS_TLS_LOSS,
+                                titleFa = dnsLine,
+                                causeFa = "DNS شبکه مسموم یا مسدود تشخیص داده شد.",
+                                evidence = "best=${bestDns.ip} latency_ms=$dnsLatency poisoned=${cachedNet?.dnsPoisoned == true || linkDnsPoisoned}",
+                                measuredValue = "${bestDns.ip} (${dnsLatency}ms)",
+                                severity = app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN,
+                                suggestedFixFa = "استفاده از ${bestDns.ip} به‌عنوان resolver پیشنهادی.",
+                                remedy = app.novavpn.core.antifilter.Remedy(
+                                    cause = if (cachedNet?.dnsPoisoned == true || linkDnsPoisoned) {
+                                        app.novavpn.core.antifilter.AntiFilterCause.DNS_POISONED
+                                    } else {
+                                        app.novavpn.core.antifilter.AntiFilterCause.DOH_BLOCKED
+                                    },
+                                    kind = app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS,
+                                    params = mapOf("dnsMode" to "PLAIN", "resolver" to bestDns.ip),
+                                    evidence = dnsLine,
+                                    confidence = 0.85
+                                )
+                            )
+                        }
+                    }
+
+                    // V5: Conditional MTU search ONLY when MTU probe warned/failed OR tunnel is up with slow/degraded traffic.
+                    val mtuCheckProblem = relevant.any {
+                        it.id == DiagnosticCheckId.MTU_PROBE && it.status != DiagnosticCheckStatus.OK
+                    }
+                    val dataPlaneDegraded = isConnected && (
+                        status.state == VpnState.DEGRADED ||
+                            (status.pingMs != null && status.pingMs!! > 1_200)
+                        )
+                    if (mtuCheckProblem || dataPlaneDegraded) {
+                        val cap = if (!prof.masqueOverH2 && (
+                                prof.aetherProtocol == AetherProtocol.MASQUE ||
+                                    prof.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+                                    prof.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+                                )
+                        ) {
+                            app.novavpn.core.net.MtuOverhead.QUIC_H3_CAP_MTU
+                        } else {
+                            app.novavpn.core.net.MtuOverhead.MAX_MTU
+                        }
+                        val baseBest = withContext(Dispatchers.IO) {
+                            app.novavpn.core.net.MtuOverhead.findBestPathMtu(
+                                low = app.novavpn.core.net.MtuOverhead.MIN_MTU,
+                                high = cap
+                            ) { candidateMtu ->
+                                val payloadSize = (candidateMtu - 28).coerceAtLeast(548)
+                                runCatching {
+                                    val packet = ByteArray(payloadSize)
+                                    java.net.DatagramSocket().use { sock ->
+                                        sock.soTimeout = 1_000
+                                        val addr = java.net.InetAddress.getByName("1.1.1.1")
+                                        sock.send(java.net.DatagramPacket(packet, packet.size, addr, 53))
+                                        true
+                                    }
+                                }.getOrDefault(false)
+                            }
+                        }
+                        val suggestedMtu = app.novavpn.core.net.MtuOverhead.effectiveTunnelMtu(
+                            baseMtu = baseBest,
+                            protocol = prof.aetherProtocol,
+                            masqueOverH2 = prof.masqueOverH2
+                        ).coerceIn(app.novavpn.core.net.MtuOverhead.MIN_MTU, cap)
+                        val mtuLine = "MTU: $suggestedMtu اعمال شد"
+                        extraDetails += mtuLine
+                        reportLines += "auto_mtu=$suggestedMtu"
+                        findings += app.novavpn.core.net.diag.UnifiedDiagFinding(
+                            id = "auto_mtu_best",
+                            stepId = app.novavpn.core.net.diag.UnifiedDiagStepId.DNS_TLS_LOSS,
+                            titleFa = mtuLine,
+                            causeFa = "احتمال افت بسته یا تاخیر در انتقال داده به‌دلیل MTU نامناسب.",
+                            evidence = "suggested_mtu=$suggestedMtu cap=$cap degraded=$dataPlaneDegraded",
+                            measuredValue = "$suggestedMtu",
+                            severity = app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN,
+                            suggestedFixFa = "تنظیم MTU روی $suggestedMtu برای این شبکه.",
+                            remedy = app.novavpn.core.antifilter.Remedy(
+                                cause = app.novavpn.core.antifilter.AntiFilterCause.MTU_BLACK_HOLE,
+                                kind = app.novavpn.core.antifilter.RemedyKind.SET_MTU,
+                                params = mapOf("mtu" to suggestedMtu.toString()),
+                                evidence = mtuLine,
+                                confidence = 0.8
+                            )
+                        )
+                    }
+
                     val stepStatus = when {
                         fails.isNotEmpty() -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.FAIL
-                        warns.isNotEmpty() -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
+                        warns.isNotEmpty() || extraDetails.isNotEmpty() -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
                         else -> app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS
                     }
-                    val detail = when {
+                    val baseDetail = when {
                         fails.isNotEmpty() -> fails.first().summary
                         warns.isNotEmpty() -> warns.first().summary
                         else -> "DNS و TLS و MTU در وضعیت سالم است"
+                    }
+                    val detail = if (extraDetails.isNotEmpty()) {
+                        extraDetails.joinToString(" · ")
+                    } else {
+                        baseDetail
                     }
                     app.novavpn.core.net.diag.UnifiedDiagStepOutcome(
                         status = stepStatus,
                         detail = detail,
                         findings = findings,
-                        reportSection = relevant.joinToString("\n") { "net_${it.id.name}=${it.status.name}:${it.summary}" }
+                        reportSection = reportLines.joinToString("\n")
                     )
                 },
                 app.novavpn.core.net.diag.UnifiedDiagStepId.NETWORK_PROFILE to { _ ->
@@ -3097,6 +3241,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 .trim().uppercase().takeIf { it.matches(Regex("^[A-Z]{2}$")) }.orEmpty()
 
             val unsuitable = mutableSetOf<String>()
+            val skippedSlow = mutableSetOf<String>()
+            val incomplete = mutableSetOf<String>()
             val errors = mutableMapOf<String, String>()
             data class RealProbeMetrics(val connectMs: Long, val pingMs: Long, val exitCountry: String)
             val successMetrics = mutableMapOf<String, RealProbeMetrics>()
@@ -3116,6 +3262,43 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val nativeDir = java.io.File(appCtx.applicationInfo.nativeLibraryDir)
                 val baseWorkDir = java.io.File(appCtx.cacheDir, "nova_profile_test").apply { mkdirs() }
+                val mainCoreDir = java.io.File(appCtx.filesDir, "nova_core")
+                val sharedIdentityDir = java.io.File(baseWorkDir, "_shared_identity").apply { mkdirs() }
+                val identityFiles = listOf("aether-masque.toml", "aether.toml", "aether-masque-gool.toml")
+
+                fun seedIdentityFilesInto(targetDir: java.io.File) {
+                    identityFiles.forEach { fileName ->
+                        val dst = java.io.File(targetDir, fileName)
+                        if (dst.exists() && dst.length() > 0L) return@forEach
+                        val srcMain = java.io.File(mainCoreDir, fileName)
+                        val srcShared = java.io.File(sharedIdentityDir, fileName)
+                        val src = when {
+                            srcMain.exists() && srcMain.length() > 0L -> srcMain
+                            srcShared.exists() && srcShared.length() > 0L -> srcShared
+                            else -> null
+                        }
+                        if (src != null) {
+                            runCatching { src.copyTo(dst, overwrite = true) }
+                        }
+                    }
+                }
+
+                fun captureNewIdentityFilesFrom(sourceDir: java.io.File) {
+                    identityFiles.forEach { fileName ->
+                        val src = java.io.File(sourceDir, fileName)
+                        val dstShared = java.io.File(sharedIdentityDir, fileName)
+                        if (src.exists() && src.length() > 0L && (!dstShared.exists() || dstShared.length() == 0L)) {
+                            runCatching { src.copyTo(dstShared, overwrite = true) }
+                        }
+                    }
+                }
+
+                val slowSkippedRoutes = setOf(
+                    RouteChain.TOR_ONLY,
+                    RouteChain.AETHER_TOR,
+                    RouteChain.TOR_REVERSE,
+                    RouteChain.PSIPHON_REVERSE
+                )
 
                 allProfiles.forEachIndexed { idx, profile ->
                     if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) {
@@ -3133,7 +3316,20 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             profile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE) &&
                         !profile.masqueOverH2
 
-                    if (isH3 && netProf?.quicReachable == false) {
+                    if (profile.routeChain in slowSkippedRoutes) {
+                        skippedSlow += profile.id
+                        settingsRepo.saveProfile(
+                            profile.copy(
+                                lastPingMs = null,
+                                lastConnectMs = null,
+                                lastExitCountry = "",
+                                lastTestAtEpochMs = System.currentTimeMillis(),
+                                lastTestNetworkKey = opKey,
+                                lastTestError = "skipped_slow"
+                            ),
+                            setActive = false
+                        )
+                    } else if (isH3 && netProf?.quicReachable == false) {
                         unsuitable += profile.id
                         settingsRepo.saveProfile(
                             profile.copy(
@@ -3153,6 +3349,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             onUnexpectedExit = { _, _ -> }
                         )
                         val profileWorkDir = java.io.File(baseWorkDir, profile.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")).apply { mkdirs() }
+                        withContext(Dispatchers.IO) { seedIdentityFilesInto(profileWorkDir) }
+
                         val resolvedRoute = if (profile.routeChain == RouteChain.SMART_AUTO) {
                             if (netProf?.quicReachable == false) RouteChain.AETHER_PSIPHON else RouteChain.AETHER
                         } else profile.routeChain
@@ -3160,12 +3358,20 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             profile.copy(masqueOverH2 = true)
                         } else profile
 
+                        val isSlowRoute = resolvedRoute == RouteChain.AETHER_PSIPHON ||
+                            resolvedRoute == RouteChain.PSIPHON_ONLY ||
+                            probeProfile.aetherProtocol == AetherProtocol.WARP_IN_WARP ||
+                            probeProfile.aetherProtocol == AetherProtocol.WARP_IN_MASQUE ||
+                            probeProfile.aetherProtocol == AetherProtocol.MASQUE_IN_MASQUE
+                        val totalBudgetMs = if (isSlowRoute) 40_000L else 25_000L
+                        val readinessBudgetMs = if (isSlowRoute) 32_000L else 18_000L
+
                         var tempSocks = 0
                         var tempHttp: Int? = null
                         var tempInternal: Int? = null
                         val outcome: Pair<RealProbeMetrics?, String> = try {
                             withContext(Dispatchers.IO) {
-                                kotlinx.coroutines.withTimeoutOrNull(28_000L) {
+                                kotlinx.coroutines.withTimeoutOrNull(totalBudgetMs) {
                                     tempSocks = app.novavpn.core.tun.TunnelStartOrchestrator.allocateRandomLocalPort()
                                     val usedPorts = mutableSetOf(tempSocks)
                                     tempInternal = app.novavpn.core.tun.TunnelStartOrchestrator.allocateRandomLocalPort(usedPorts).also { usedPorts += it }
@@ -3180,7 +3386,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                                         sessionAuth = null,
                                         nonVpnDnsServers = nonVpnDns,
                                         psiphonSlot = 0,
-                                        readinessTimeoutOverrideMs = 20_000L,
+                                        readinessTimeoutOverrideMs = readinessBudgetMs,
                                         socksPortOverride = tempSocks,
                                         httpPortOverride = tempHttp,
                                         internalChainPortOverride = tempInternal,
@@ -3199,6 +3405,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                                     )
                                     if (startRes !is app.novavpn.core.process.CoreStartResult.Ready) {
                                         val errReason = when (startRes) {
+                                            is app.novavpn.core.process.CoreStartResult.TimedOut -> "timeout"
                                             is app.novavpn.core.process.CoreStartResult.Failed -> startRes.reason
                                             is app.novavpn.core.process.CoreStartResult.MissingBinary -> "missing_binary"
                                             is app.novavpn.core.process.CoreStartResult.PortConflict -> "port_conflict"
@@ -3239,6 +3446,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         } finally {
                             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                                 runCatching { tempCore.stopAll(killOrphans = false) }
+                                captureNewIdentityFilesFrom(profileWorkDir)
                             }
                         }
 
@@ -3253,6 +3461,20 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                                     lastTestAtEpochMs = System.currentTimeMillis(),
                                     lastTestNetworkKey = opKey,
                                     lastTestError = ""
+                                ),
+                                setActive = false
+                            )
+                        } else if (err == "timeout") {
+                            // V3: timeout = incomplete ("ناتمام"), NOT failed ("ناموفق")
+                            incomplete += profile.id
+                            settingsRepo.saveProfile(
+                                profile.copy(
+                                    lastPingMs = null,
+                                    lastConnectMs = null,
+                                    lastExitCountry = "",
+                                    lastTestAtEpochMs = System.currentTimeMillis(),
+                                    lastTestNetworkKey = opKey,
+                                    lastTestError = "incomplete"
                                 ),
                                 setActive = false
                             )
@@ -3275,6 +3497,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     _profileBatchTestState.value = _profileBatchTestState.value.copy(
                         completed = idx + 1,
                         unsuitableIds = unsuitable.toSet(),
+                        skippedSlowIds = skippedSlow.toSet(),
+                        incompleteIds = incomplete.toSet(),
                         errorsById = errors.toMap()
                     )
                 }
@@ -3322,6 +3546,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         previousProfileId = prevActiveId,
                         wasConnectedBeforeTest = wasConnected,
                         unsuitableIds = unsuitable.toSet(),
+                        skippedSlowIds = skippedSlow.toSet(),
+                        incompleteIds = incomplete.toSet(),
                         errorsById = errors.toMap()
                     )
                 } else {
@@ -3334,6 +3560,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         wasConnectedBeforeTest = wasConnected,
                         summaryMessage = msg,
                         unsuitableIds = unsuitable.toSet(),
+                        skippedSlowIds = skippedSlow.toSet(),
+                        incompleteIds = incomplete.toSet(),
                         errorsById = errors.toMap()
                     )
                     postMessage(msg)

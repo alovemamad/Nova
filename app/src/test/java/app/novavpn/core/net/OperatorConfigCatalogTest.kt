@@ -88,12 +88,13 @@ class OperatorConfigCatalogTest {
             masqueOverH2 = false
         )
 
-        // MCI with global IPv6: H3 IPv4 (stun/quic-v2) -> H2 IPv6 www.chess.com -> H2 IPv4 -> WG last
+        // MCI with global IPv6 + verified v6 data-plane: H3 IPv4 (stun/quic-v2) -> H2 IPv4 -> H2 IPv6 www.chess.com -> WG last
         val mciLadder = app.novavpn.core.tun.MasqueFallbackLadder.buildSequence(
             profile = autoProfile,
             fallbackList = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
             hasGlobalIpv6 = true,
-            operatorId = OperatorId.MCI
+            operatorId = OperatorId.MCI,
+            h2V6DataPlaneOk = true
         )
         assertEquals("grok.com", mciLadder.first().sni)
         assertFalse(mciLadder.first().masqueOverH2)

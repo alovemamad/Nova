@@ -425,9 +425,27 @@ class TunnelStartOrchestratorTest {
         val repo = app.novavpn.data.store.SettingsRepository(ApplicationProvider.getApplicationContext<Context>())
         val diag = app.novavpn.core.net.DiagnosticsEngine()
         var nowMs = 1_760_000_000_000L
+        val profiler = app.novavpn.core.net.NetworkProfiler(nowMs = { nowMs }).apply {
+            putCached(
+                app.novavpn.core.net.NetworkProfile(
+                    operatorKey = "wifi:home|irancell",
+                    atMs = nowMs,
+                    udpOpen = true,
+                    udpScore = 100,
+                    quicReachable = true,
+                    h2Port = 443,
+                    h2LatencyMs = 40L,
+                    dnsPoisoned = false,
+                    tcp443 = true,
+                    notes = emptyList(),
+                    h2V6Reachable = true
+                )
+            )
+        }
         val orchestrator = TunnelStartOrchestrator(
             settingsRepo = repo,
             diagnostics = diag,
+            networkProfiler = profiler,
             nowMsProvider = { nowMs },
             elapsedMsProvider = { 1_000L },
             delayFn = {}

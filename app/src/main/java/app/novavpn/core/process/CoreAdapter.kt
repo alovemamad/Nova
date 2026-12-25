@@ -1019,11 +1019,50 @@ object AetherCoreAdapter : CoreAdapter {
         }
     }
 
-    private val AETHER_EXIT_LOG_REGEX = Regex(
-        """(?:masque exit|psiphon through the tunnel exit|wireguard exit)\s*:\s*.*?\b([A-Z]{2})\s+via\s+[A-Z0-9]{2,5}\b""",
+    enum class ExitLogSource {
+        PSIPHON_TUNNEL,
+        GOOL,
+        WIREGUARD,
+        MASQUE,
+        FIREFOX
+    }
+
+    private val AETHER_PSIPHON_EXIT_REGEX = Regex(
+        """psiphon\s+through\s+(?:the\s+)?tunnel\s+exit\s*:\s*.*?\b([A-Z]{2})\s+via\s+[A-Z0-9]{2,5}\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AETHER_GOOL_EXIT_REGEX = Regex(
+        """gool\s+exit\s*:\s*.*?\b([A-Z]{2})\s+via\s+[A-Z0-9]{2,5}\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AETHER_WG_EXIT_REGEX = Regex(
+        """wireguard\s+exit\s*:\s*.*?\b([A-Z]{2})\s+via\s+[A-Z0-9]{2,5}\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AETHER_MASQUE_EXIT_REGEX = Regex(
+        """masque\s+exit\s*:\s*.*?\b([A-Z]{2})\s+via\s+[A-Z0-9]{2,5}\b""",
         RegexOption.IGNORE_CASE
     )
     private val FX_PLACE_EXIT_REGEX = Regex("""place\s*=\s*"([A-Z]{2})(?:[,\s"]|$)""", RegexOption.IGNORE_CASE)
+
+    fun extractExitCountryWithSource(line: String): Pair<ExitLogSource, String>? {
+        AETHER_PSIPHON_EXIT_REGEX.find(line)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+            return ExitLogSource.PSIPHON_TUNNEL to it.uppercase(Locale.US)
+        }
+        AETHER_GOOL_EXIT_REGEX.find(line)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+            return ExitLogSource.GOOL to it.uppercase(Locale.US)
+        }
+        AETHER_WG_EXIT_REGEX.find(line)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+            return ExitLogSource.WIREGUARD to it.uppercase(Locale.US)
+        }
+        AETHER_MASQUE_EXIT_REGEX.find(line)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+            return ExitLogSource.MASQUE to it.uppercase(Locale.US)
+        }
+        FX_PLACE_EXIT_REGEX.find(line)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+            return ExitLogSource.FIREFOX to it.uppercase(Locale.US)
+        }
+        return null
+    }
 
     override fun extractEndpoint(line: String): String? {
         val lower = line.lowercase()
@@ -1038,13 +1077,8 @@ object AetherCoreAdapter : CoreAdapter {
             ?: IPV6_ENDPOINT_REGEX.find(line)?.groupValues?.getOrNull(1)
     }
 
-    override fun extractExitCountry(line: String): String? {
-        val aetherMatch = AETHER_EXIT_LOG_REGEX.find(line)?.groupValues?.getOrNull(1)
-        if (!aetherMatch.isNullOrBlank()) return aetherMatch.uppercase(Locale.US)
-        val fxMatch = FX_PLACE_EXIT_REGEX.find(line)?.groupValues?.getOrNull(1)
-        if (!fxMatch.isNullOrBlank()) return fxMatch.uppercase(Locale.US)
-        return null
-    }
+    override fun extractExitCountry(line: String): String? =
+        extractExitCountryWithSource(line)?.second
 }
 
 /**

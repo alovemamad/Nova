@@ -1248,7 +1248,8 @@ class TunnelStartOrchestrator(
         enabled: Boolean,
         isCancelled: () -> Boolean,
         stopAttempt: suspend () -> Unit,
-        networkOperatorKey: String = ""
+        networkOperatorKey: String = "",
+        ipVersion: MasqueIpVersion? = null
     ): SmartCandidateResult {
         if (!enabled || isCancelled()) return result
         val check = diagnostics.verifyTunnelTraffic(
@@ -1272,10 +1273,11 @@ class TunnelStartOrchestrator(
                 "WG data-plane suspicious (aether validated but TrafficCheck failed; marked 30m) route=${result.route} op=$networkOperatorKey reason=$reason"
             )
         } else if (result.candidate.masqueOverH2) {
-            LearnedComboPolicy.markH2Suspicious(networkOperatorKey, nowMsProvider())
+            val ipTag = ipVersion?.logTag ?: "unknown"
+            LearnedComboPolicy.markH2Suspicious(networkOperatorKey, nowMsProvider(), ipVersion)
             LogRepository.w(
                 "TrafficCheck",
-                "H2 data-plane suspicious (aether validated but TrafficCheck failed; marked 30m) route=${result.route} op=$networkOperatorKey reason=$reason"
+                "H2 data-plane suspicious (aether validated but TrafficCheck failed; marked 30m) route=${result.route} op=$networkOperatorKey ip=$ipTag reason=$reason"
             )
         } else {
             LogRepository.w("TrafficCheck", "attempt rejected route=${result.route} reason=$reason")
@@ -1338,6 +1340,9 @@ class TunnelStartOrchestrator(
         }
         var didShortH3DeadProbe = false
         var h3CachedGatewayFailed = false
+        var lastAttemptIpVersion: MasqueIpVersion? = null
+        var attemptsWithoutProgress = 0
+        val ladderStartMs = elapsedMsProvider()
         var lastError = "Failed to establish tunnel core"
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
@@ -1346,7 +1351,8 @@ class TunnelStartOrchestrator(
             useFreshScan: Boolean,
             attemptProfile: VpnProfile,
             readinessTimeoutOverrideMs: Long? = null,
-            forceQuickReconnectOverride: Boolean? = null
+            forceQuickReconnectOverride: Boolean? = null,
+            ipVersion: MasqueIpVersion? = null
         ): SmartCandidateResult {
             val result = if (readinessTimeoutOverrideMs != null) {
                 val bounded = try {
@@ -1392,7 +1398,8 @@ class TunnelStartOrchestrator(
                 enabled = verifyHttpsAfterCoreStart,
                 isCancelled = isCancelled,
                 stopAttempt = { backend.stopAll(killOrphans = true) },
-                networkOperatorKey = networkOperatorKey
+                networkOperatorKey = networkOperatorKey,
+                ipVersion = ipVersion
             )
         }
 
@@ -1419,7 +1426,8 @@ class TunnelStartOrchestrator(
                     networkOperatorKey = networkOperatorKey,
                     nowMs = nowMsProvider(),
                     operatorId = operatorId,
-                    allowCarrierAlternation = !isManualRoute || h3BlockedInThisRun || quicCompletelyDead || dropCachedGatewayAndSni
+                    allowCarrierAlternation = !isManualRoute || h3BlockedInThisRun || quicCompletelyDead || dropCachedGatewayAndSni,
+                    h2V6DataPlaneOk = cachedNetProf?.h2V6Reachable == true
                 )
                 if (cycleIndex == 0 && initialAttemptSpec != null && !isManualRoute) {
                     listOf(initialAttemptSpec) + baseSeq.filterNot { it.matchesCombo(initialAttemptSpec) }
@@ -1437,7 +1445,20 @@ class TunnelStartOrchestrator(
             }
 
             val totalAttempts = steps.size.coerceAtLeast(1)
+            val displayCap = totalAttempts.coerceAtMost(MAX_ATTEMPTS_WITHOUT_PROGRESS)
             for ((index, step) in steps.withIndex()) {
+                val elapsedLadderMs = (elapsedMsProvider() - ladderStartMs).coerceAtLeast(0L)
+                if (!hadBeenConnectedOnce && usesLadder &&
+                    (attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS || elapsedLadderMs >= MAX_LADDER_DURATION_MS)
+                ) {
+                    val capMsg = "Connect ladder stopped after $attemptsWithoutProgress attempts (${elapsedLadderMs / 1000}s); run auto-diagnostics"
+                    LogRepository.w("TunnelStart", capMsg)
+                    return CoreProbeOutcome.Failure(
+                        dropReason = DropReason.CONNECT_TIMEOUT,
+                        errorMessage = capMsg,
+                        suggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
+                    )
+                }
                 val attemptNum = index + 1
                 if (isCancelled()) {
                     return CoreProbeOutcome.Failure(
@@ -1474,8 +1495,18 @@ class TunnelStartOrchestrator(
                     continue
                 }
                 val capThisH3DeadProbe = isH3Step && quicCompletelyDead && !didShortH3DeadProbe
-                val attemptFresh = cycleFreshScan || step.useFreshScan || (isH3Step && (quicCompletelyDead || h3CachedGatewayFailed))
-                val forceQuickOverride: Boolean? = if (isH3Step && (quicCompletelyDead || h3BlockedInThisRun || h3CachedGatewayFailed)) {
+                val ipFamilyChanged = lastAttemptIpVersion != null && lastAttemptIpVersion != step.ipVersion
+                if (ipFamilyChanged) {
+                    context?.filesDir?.let { AetherCoreAdapter.clearAetherStateCacheFiles(File(it, "nova_core")) }
+                    LogRepository.i(
+                        "TunnelStart",
+                        "IP family changed (${lastAttemptIpVersion?.logTag} -> ${step.ipVersion.logTag}); cleared Aether cache & disabled quick reconnect"
+                    )
+                }
+                lastAttemptIpVersion = step.ipVersion
+                attemptsWithoutProgress++
+                val attemptFresh = cycleFreshScan || step.useFreshScan || ipFamilyChanged || (isH3Step && (quicCompletelyDead || h3CachedGatewayFailed))
+                val forceQuickOverride: Boolean? = if (ipFamilyChanged || (isH3Step && (quicCompletelyDead || h3BlockedInThisRun || h3CachedGatewayFailed))) {
                     false
                 } else {
                     null
@@ -1522,15 +1553,15 @@ class TunnelStartOrchestrator(
 
                 LogRepository.i(
                     "TunnelStart",
-                    "attempt $attemptNum/$totalAttempts: sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} ($modeLabel)"
+                    "attempt $attemptNum/$displayCap: sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag} ($modeLabel)"
                 )
                 if (index > 0 && usesLadder) {
                     LogRepository.i(
                         "TunnelStart",
-                        "ladder rotate $attemptNum/$totalAttempts: trying sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag}"
+                        "ladder rotate $attemptNum/$displayCap: trying sni=$sniLabel carrier=$carrierTag ip=${step.ipVersion.logTag}"
                     )
                 }
-                onProbeProgress("${profile.routeChain.name} ($attemptNum/$totalAttempts · $sniLabel)…")
+                onProbeProgress("${profile.routeChain.name} ($attemptNum/$displayCap · $sniLabel)…")
 
                 val attemptStartWallMs = elapsedMsProvider()
                 when (
@@ -1538,7 +1569,8 @@ class TunnelStartOrchestrator(
                         useFreshScan = attemptFresh,
                         attemptProfile = attemptProfile,
                         readinessTimeoutOverrideMs = attemptTimeoutOverrideMs,
-                        forceQuickReconnectOverride = forceQuickOverride
+                        forceQuickReconnectOverride = forceQuickOverride,
+                        ipVersion = step.ipVersion
                     )
                 ) {
                     is SmartCandidateResult.Success -> {
@@ -1591,7 +1623,7 @@ class TunnelStartOrchestrator(
                             consecutiveExitMismatchFailures++
                             LogRepository.w(
                                 "ExitCountry",
-                                "Detected exit mismatch (requested=$reqCcActual actual=$detectedCcActual); retrying next country-capable step"
+                                "Detected exit mismatch (requested=$reqCcActual actual=$detectedCcActual final=true); retrying next country-capable step"
                             )
                             backend.stopAll(killOrphans = true)
                             continue
@@ -2270,12 +2302,18 @@ class TunnelStartOrchestrator(
         var lastDropReason = DropReason.CORE_EXITED
         var lastSuggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
 
+        var lastAttemptIpVersion: MasqueIpVersion? = null
+        var attemptsWithoutProgress = 0
+        val smartLadderStartMs = elapsedMsProvider()
+        val allowIpv6DataPlane = hasGlobalIpv6 && cachedProf?.h2V6Reachable == true
+
         suspend fun runCandidateWithTraffic(
             candidate: SmartAutoCandidate,
             attemptProfile: VpnProfile,
             useQuickCache: Boolean,
             readinessTimeoutOverrideMs: Long?,
-            endpointOverride: String? = null
+            endpointOverride: String? = null,
+            ipVersion: MasqueIpVersion? = null
         ): SmartCandidateResult {
             val result = backend.runCandidateWithEndpoint(
                 candidate = candidate,
@@ -2290,7 +2328,8 @@ class TunnelStartOrchestrator(
                 enabled = verifyHttpsAfterCoreStart,
                 isCancelled = isCancelled,
                 stopAttempt = { backend.stopAll(killOrphans = true) },
-                networkOperatorKey = networkOperatorKey
+                networkOperatorKey = networkOperatorKey,
+                ipVersion = ipVersion
             )
         }
 
@@ -2373,11 +2412,22 @@ class TunnelStartOrchestrator(
             val carrierKeyForQuick = step.carrierTag(candidate.protocol, candidate.route)
             val isCarrierSuspiciousNow = when {
                 isWgCandidate -> LearnedComboPolicy.isWgSuspicious(networkOperatorKey, nowMsProvider())
-                candidate.masqueOverH2 -> LearnedComboPolicy.isH2Suspicious(networkOperatorKey, nowMsProvider())
+                candidate.masqueOverH2 -> LearnedComboPolicy.isH2Suspicious(networkOperatorKey, nowMsProvider(), step.ipVersion)
                 else -> false
             }
+            val ipFamilyChanged = lastAttemptIpVersion != null && lastAttemptIpVersion != step.ipVersion
+            if (ipFamilyChanged) {
+                AetherCoreAdapter.clearAetherStateCacheFiles(backend.workDir)
+                LogRepository.i(
+                    "SmartAuto",
+                    "IP family changed (${lastAttemptIpVersion?.logTag} -> ${step.ipVersion.logTag}); cleared Aether cache & disabled quick reconnect"
+                )
+            }
+            lastAttemptIpVersion = step.ipVersion
+            attemptsWithoutProgress++
             val tryQuickFirst = !forceFreshAll &&
                 !step.useFreshScan &&
+                !ipFamilyChanged &&
                 step.endpointOverride == null &&
                 candidate == rememberedWinner &&
                 attemptProfile.customEndpoint.isBlank() &&
@@ -2390,7 +2440,7 @@ class TunnelStartOrchestrator(
             if (isCarrierSuspiciousNow && useFreshScan) {
                 LogRepository.i(
                     "SmartAuto",
-                    "Skipping quick-reconnect for suspicious carrier=$carrierKeyForQuick on $networkOperatorKey"
+                    "Skipping quick-reconnect for suspicious carrier=$carrierKeyForQuick ip=${step.ipVersion.logTag} on $networkOperatorKey"
                 )
             }
 
@@ -2415,7 +2465,8 @@ class TunnelStartOrchestrator(
                         attemptProfile = attemptProfile,
                         useQuickCache = useQuick,
                         readinessTimeoutOverrideMs = candidateCapMs,
-                        endpointOverride = step.endpointOverride
+                        endpointOverride = step.endpointOverride,
+                        ipVersion = step.ipVersion
                     )
                 ) {
                     is SmartCandidateResult.Success -> {
@@ -2435,7 +2486,7 @@ class TunnelStartOrchestrator(
                             consecutiveExitMismatchFailures++
                             LogRepository.w(
                                 "ExitCountry",
-                                "SmartAuto exit mismatch (requested=$reqCcActual actual=$detectedCcActual); trying next country-capable candidate"
+                                "SmartAuto exit mismatch (requested=$reqCcActual actual=$detectedCcActual final=true); trying next country-capable candidate"
                             )
                             backend.stopAll(killOrphans = true)
                             candidateFailed = true
@@ -2923,9 +2974,10 @@ class TunnelStartOrchestrator(
         }
 
         while (true) {
-            val primaryIpVersion = initialAttemptSpec?.ipVersion
-                ?: usableLearnedForSmartAuto?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || hasGlobalIpv6 }
-                ?: MasqueFallbackLadder.baseIpVersion(activeProfileForRun)
+            val primaryIpVersion = initialAttemptSpec?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || allowIpv6DataPlane }
+                ?: usableLearnedForSmartAuto?.ipVersion?.takeIf { it == MasqueIpVersion.V4 || allowIpv6DataPlane }
+                ?: MasqueFallbackLadder.baseIpVersion(activeProfileForRun).takeIf { it == MasqueIpVersion.V4 || allowIpv6DataPlane }
+                ?: MasqueIpVersion.V4
             val requestedExitNorm = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
             val hasRequestedCountry = MasqueFallbackLadder.isTwoLetterCountryCode(requestedExitNorm)
             val pass1Steps = ranked.map { cand ->
@@ -3001,18 +3053,7 @@ class TunnelStartOrchestrator(
                         }
                     }
                 }
-                if (operatorId == app.novavpn.domain.model.OperatorId.MCI && hasGlobalIpv6 && masqueH2Cand != null) {
-                    val v6UsesPsiphon = masqueH2Cand.route == RouteChain.AETHER_PSIPHON || (hasRequestedCountry && hasPsiphon)
-                    val v6Sni = operatorPreset.ipv6PreferredSni ?: "www.chess.com"
-                    val v6Step = MasqueAttemptSpec(
-                        sni = v6Sni,
-                        masqueOverH2 = true,
-                        ipVersion = MasqueIpVersion.V6,
-                        useFreshScan = forceFreshAll,
-                        usesPsiphon = v6UsesPsiphon
-                    )
-                    add(Triple(masqueH2Cand, v6Step.applyToProfile(activeProfileForRun.copy(aetherProtocol = masqueH2Cand.protocol, tlsFragment = masqueH2Cand.tlsFragment)), v6Step))
-                }
+                // Always try all H2 IPv4 SNIs before any IPv6 attempt
                 masqueH2Cand?.let { cand ->
                     val h2UsesPsiphon = cand.route == RouteChain.AETHER_PSIPHON || (hasRequestedCountry && hasPsiphon)
                     extraFallbackSnis.forEach { sni ->
@@ -3026,7 +3067,20 @@ class TunnelStartOrchestrator(
                         add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
                     }
                 }
-                if (operatorId != app.novavpn.domain.model.OperatorId.MCI && hasGlobalIpv6 && masqueH2Cand != null) {
+                // Only try IPv6 after all IPv4 options fail AND NetProfile verified v6 data-plane reachability
+                if (operatorId == app.novavpn.domain.model.OperatorId.MCI && allowIpv6DataPlane && masqueH2Cand != null) {
+                    val v6UsesPsiphon = masqueH2Cand.route == RouteChain.AETHER_PSIPHON || (hasRequestedCountry && hasPsiphon)
+                    val v6Sni = operatorPreset.ipv6PreferredSni ?: "www.chess.com"
+                    val v6Step = MasqueAttemptSpec(
+                        sni = v6Sni,
+                        masqueOverH2 = true,
+                        ipVersion = MasqueIpVersion.V6,
+                        useFreshScan = forceFreshAll,
+                        usesPsiphon = v6UsesPsiphon
+                    )
+                    add(Triple(masqueH2Cand, v6Step.applyToProfile(activeProfileForRun.copy(aetherProtocol = masqueH2Cand.protocol, tlsFragment = masqueH2Cand.tlsFragment)), v6Step))
+                }
+                if (operatorId != app.novavpn.domain.model.OperatorId.MCI && allowIpv6DataPlane && masqueH2Cand != null) {
                     val v6UsesPsiphon = masqueH2Cand.route == RouteChain.AETHER_PSIPHON || (hasRequestedCountry && hasPsiphon)
                     listOf(MasqueIpVersion.DUAL, MasqueIpVersion.V6).forEach { ipVer ->
                         val step = MasqueAttemptSpec(
@@ -3079,8 +3133,20 @@ class TunnelStartOrchestrator(
                 }
                 addAll(extraLadderSteps)
             }
-            val totalPlanned = allAttempts.size.coerceAtLeast(1)
+            val totalPlanned = allAttempts.size.coerceAtLeast(1).coerceAtMost(MAX_ATTEMPTS_WITHOUT_PROGRESS)
             for ((idx, entry) in allAttempts.withIndex()) {
+                val elapsedSmartMs = (elapsedMsProvider() - smartLadderStartMs).coerceAtLeast(0L)
+                if (!hadBeenConnectedOnce &&
+                    (attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS || elapsedSmartMs >= MAX_LADDER_DURATION_MS)
+                ) {
+                    val capMsg = "SmartAuto stopped after $attemptsWithoutProgress attempts (${elapsedSmartMs / 1000}s); run auto-diagnostics"
+                    LogRepository.w("SmartAuto", capMsg)
+                    return CoreProbeOutcome.Failure(
+                        dropReason = DropReason.CONNECT_TIMEOUT,
+                        errorMessage = capMsg,
+                        suggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
+                    )
+                }
                 val (cand, candProf, step) = entry
                 val isForcedInitial = idx == 0 && initialStepPrepended != null
                 val isPlainH3Step = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
@@ -3177,7 +3243,7 @@ class TunnelStartOrchestrator(
                     s.learnedMasqueCombos
                 }
                 if (candidateProfile.masqueOverH2) {
-                    LearnedComboPolicy.clearH2Suspicious(networkOperatorKey)
+                    LearnedComboPolicy.clearH2Suspicious(networkOperatorKey, attemptSpec.ipVersion)
                 }
                 if (candidateProfile.aetherProtocol == AetherProtocol.WIREGUARD ||
                     candidateProfile.aetherProtocol == AetherProtocol.WARP_IN_WARP
@@ -3778,6 +3844,8 @@ class TunnelStartOrchestrator(
 
     companion object {
         const val ATTEMPTS_PER_CYCLE = 3
+        const val MAX_ATTEMPTS_WITHOUT_PROGRESS = 8
+        const val MAX_LADDER_DURATION_MS = 60_000L
         const val RETRY_PAUSE_MS = 1_000L
         const val KEEP_TRYING_WAIT_MS = 20_000L
         const val SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS = 90_000L

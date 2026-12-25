@@ -175,6 +175,9 @@ object ConnectivityHelper {
         }
     }
 
+    @Volatile
+    private var lastMismatchLogToken: String = ""
+
     fun currentNetworkOperatorKey(
         context: Context,
         manualOverride: app.novavpn.domain.model.OperatorId = app.novavpn.domain.model.OperatorId.AUTO
@@ -182,6 +185,13 @@ object ConnectivityHelper {
         val netKey = currentNetworkKey(context)
         val detected = OperatorDetector.detect(context, manualOverride)
         val token = detected.cacheKeyToken()
+        if (token.startsWith("sim=") && token != lastMismatchLogToken) {
+            lastMismatchLogToken = token
+            app.novavpn.data.log.LogRepository.i(
+                "OperatorKey",
+                "Active data network differs from SIM: key=$netKey|$token simMccmnc=${detected.simMccmnc ?: "none"} netMccmnc=${detected.networkMccmnc ?: "none"}"
+            )
+        }
         return if (token.isNotBlank() && token != "other") "$netKey|$token" else netKey
     }
 

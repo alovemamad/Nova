@@ -1,0 +1,35 @@
+NOVA ROUND 10 — رفع باگ‌های لاگ جدید + ساده‌کردن صفحه‌ی عیب‌یابی (برای Google AI Studio). یک چت؛ بین آیتم‌ها build/test نزن؛ آخرش بررسی سبک + COMPLETION GATE (فایل+تابع، DONE/NOT DONE، بدون مدرک=NOT DONE). ادعای «بیلد سبز» نکن.
+قواعد ثابت: UI فارسی/انگلیسی (values + values-fa)؛ grep قبل از declaration جدید؛ به .github/workflows، Gradle، version.properties، نسخه‌ی هسته‌ها، GitHubUpdater.kt دست نزن؛ flag حدسی برای aether نده؛ لغو شکست نیست.
+شواهد از لاگ آپدیت جدید (کشور=DE، H2+Psiphon، شبکه‌ای که QUIC بسته است): نتیجه نهایی درست بود (`psiphon through the tunnel exit: DE via FRA`) ولی ۷۱ ثانیه طول کشید.
+
+=== V1. تشخیص «کشور واقعی» اشتباه (مهم‌ترین) ===
+لاگ: خروجی aether دو خط می‌دهد: ابتدا `masque exit: … IR via ARN` (تونل بیرونی) و بعد `psiphon through the tunnel exit: … DE via FRA`. Nova اولی را گرفت → `Detected exit mismatch (requested=DE actual=IR); retrying next country-capable step` (۱۰s + ۲۰s هدر، attempt 43) و در پایان `Skipping LastGoodConnection save due to mismatch: requested=DE actual=IR` در حالی که اتصال واقعاً DE بود.
+- قانون: اگر route شامل Psiphon است (AETHER_PSIPHON/PSIPHON_*)، actual = آخرین خط `psiphon through the tunnel exit`؛ برای gool (`gool exit`)، wireguard (`wireguard exit`)، H3 handshake-via و H2 ساده = خط `masque exit` یا `wireguard exit`. اگر هنوز خط psiphon نیامده، mismatch اعلام نکن و صبر کن (تا ready شدن psiphon + ۳s).
+- ConnectionExit/LastGoodConnection فقط با actual نهایی بررسی/ذخیره شود؛ mismatch retry فقط وقتی actual نهایی (بعد از ready) با requested فرق دارد.
+
+=== V2. ladder روی H2+Psiphon: IPv4 اول، بدون ip=6 هدررفته ===
+لاگ: `attempt 41/61 … ip=6 (quick reconnect)` → core ready در 22s ولی TrafficCheck دو بار timeout → «H2 data-plane suspicious … marked 30m route=AETHER_PSIPHON op=mobile|mci» (۳۴s هدر)، بعد attempt 42 با `-4` ولی aether همان gateway کش‌شده‌ی IPv6 (`[2606:4700:103::a29f:c15c]:443`) را reuse کرد و ۴ بار `connect-ip status 400` گرفت.
+- ladder روی موبایل: فقط ip=4 اولویت؛ ip=6 فقط بعد از شکست کامل همه‌ی گزینه‌های ip=4 و فقط اگر NetProfile ipv6 data-plane (نه فقط handshake: `h2_v6=OK`) را تأیید کرده باشد.
+- mark «H2 data-plane suspicious» کلیدش شامل ip-family باشد (`mobile|mci|v6` جدا از `|v4`) تا شکست v6 کل H2 را ۳۰ دقیقه خراب نکند.
+- وقتی ipMode عوض می‌شود، gateway/endpoint کش aether خانواده‌ی دیگر را reuse نکند: اگر Nova مسیر state کش aether را می‌شناسد (در nova_core) و راه امنی هست، کش gateway خانواده‌ی قبلی را پاک کن؛ در غیر این صورت از quick-reconnect روی تغییر خانواده صرف‌نظر کن (`--no-quick-reconnect`، همان flag که قبلاً استفاده می‌شود).
+- شمارنده «attempt 41/61» نشان می‌دهد ladder روی ترکیب SNI×ip×carrier خیلی بلند است؛ سقف تعداد attempt بدون پیشرفت ≈ ۸ و سقف زمان کل ≈ ۶۰s قبل از نمایش وضعیت/پیشنهاد «عیب‌یابی خودکار».
+
+=== V3. تست واقعی پروفایل‌ها: هزینه‌ی بی‌جا ===
+لاگ (cache/nova_profile_test/<preset>): هر پروفایل `no masque identity found; provisioning dedicated masque account` (۳–۵ثانیه، دو درخواست ثبت‌نام به Cloudflare برای هر پروفایل) و دوباره برای WG.
+- قبل از شروع تست، identity فعلی را (aether-masque.toml، aether.toml با warp identity، aether-masque-gool.toml اگر هست) از nova_core به پوشه‌ی تست هر پروفایل کپی کن (کپی خود فایل، نه ثبت‌نام جدید). اگر identity اصلی وجود ندارد یک بار در پوشه‌ی مشترک بساز و کپی کن.
+- بودجه‌ی زمانی بر اساس نوع مسیر: H2/H3/WG ≤ 25s؛ Psiphon/gool ≤ 40s؛ Tor/Tor-reverse/Psiphon-reverse به‌طور پیش‌فرض «تست نشد (کند)» و جزو تست یک‌ضربه نباشند (در لاگ هر چهار تای آخر در ۲۰s قطع شدند وسط bootstrap، یعنی نتیجه‌ی بی‌معنی)؛ تایم‌اوت = «ناتمام»، نه «ناموفق».
+- نتیجه‌ی تست را با کلید شبکه (اپراتور واقعی، V4) ذخیره کن.
+
+=== V4. کلید اپراتور ناهماهنگ ===
+لاگ: `SessionHeader operator=MCI carrier=Rightel` در حالی که NetProfile کلید `mobile|mci` دارد و پروفایل شبکه (QUIC بسته) مشخصاً رفتار Rightel است؛ قبلاً هم WG یادگرفته‌شده‌ی Rightel روی «mci» استفاده شد.
+- کلید شبکه را از اپراتور «شبکه‌ی فعال داده» (network operator/MCC-MNC سابسکریپشن داده‌ی فعال) بساز، نه از SIM پیش‌فرض/نام نمایشی؛ اگر SIM operator و network operator فرق دارند هر دو را در کلید بگذار (`sim=mci,net=rightel`) و لاگ بزن. SessionHeader و NetProfile و learned/last_good همه از همین کلید استفاده کنند.
+
+=== V5. صفحه‌ی عیب‌یابی: ساده‌تر (طبق خواسته‌ی کاربر) ===
+فایل: ui/diagnostics/UnifiedDiagnosticsScreen.kt. الان زیر «مراحل بررسی» دو کارت بزرگ جدا هست: «اسکنر DNS» و «یافتن MTU مناسب». آن‌ها را حذف کن و منطقشان را داخل همین عیب‌یابی خودکار «فقط در صورت نیاز» ادغام کن:
+- مرحله‌ی «DNS و TLS و افت بسته»: فقط اگر `dns_poisoned=true` یا DNS check شکست خورد یا DoH/DoT بسته است → اسکن resolverها (DnsResolverCatalog) اجرا شود و بهترین به‌عنوان remedy (با verify و rollback موجود) اعمال شود؛ نتیجه یک خط: «DNS: 1.1.1.1 (۴۵ms) اعمال شد». اگر مشکل DNS نیست هیچ اسکنی/نمایشی نباشد.
+- MTU: فقط اگر اتصال برقرار می‌شود ولی TrafficCheck کند/ناپایدار است یا handshake OK و data-plane افت دارد → جستجوی MTU (MtuOverhead) خودکار؛ نتیجه یک خط «MTU: ۱۳۸۰ اعمال شد». وگرنه اجرا نشود.
+- هیچ دکمه‌ی دستی جداگانه در صفحه نماند؛ فقط یک ردیف جمع‌شده‌ی «ابزارهای پیشرفته (DNS / MTU)» انتهای صفحه (پیش‌فرض بسته) که همان دو ابزار را دستی اجرا می‌کند. اگر ساده‌تر است فقط به Settings → پیشرفته منتقل کن؛ کارت بزرگ ممنوع.
+- بقیه‌ی صفحه: همین ۵ مرحله + نتیجه‌ی خلاصه + دکمه‌ی «اعمال بهترین». چیزی که کاربرد ندارد اضافه نکن. strings بلااستفاده حذف شوند (values و values-fa برابر).
+
+=== نهایی ===
+grep: `Detected exit mismatch` فقط با actual نهایی؛ هیچ تابع/کارت DNS/MTU مستقل در UnifiedDiagnosticsScreen؛ `provisioning dedicated` در تست پروفایل دیگر رخ ندهد (کپی identity). هدف قابل‌اندازه‌گیری: کشور=DE روی شبکه‌ای که QUIC بسته است → `route=H2_PSIPHON`، `actual=DE ✓` در ≤ ~۲۰s، بدون attempt ip=6.

@@ -525,7 +525,29 @@ fun ProfilesScreen(
                                 )
                                 val batchErr = batchTestState.errorsById[profile.id]
                                 val isBatchUnsuitable = profile.id in batchTestState.unsuitableIds
+                                val isSkippedSlow = profile.id in batchTestState.skippedSlowIds
+                                val isIncomplete = profile.id in batchTestState.incompleteIds || profile.lastTestError == "incomplete"
                                 when {
+                                    isSkippedSlow -> {
+                                        Text(
+                                            text = stringResource(R.string.profiles_test_all_skipped_slow),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = look.textMuted,
+                                            maxLines = 1,
+                                            modifier = Modifier.testTag("profile_ping_${profile.id}")
+                                        )
+                                    }
+                                    isIncomplete -> {
+                                        Text(
+                                            text = stringResource(R.string.profiles_test_all_incomplete),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = look.warning,
+                                            maxLines = 1,
+                                            modifier = Modifier.testTag("profile_ping_${profile.id}")
+                                        )
+                                    }
                                     isBatchUnsuitable -> {
                                         Text(
                                             text = stringResource(R.string.profiles_test_all_unsuitable),
@@ -886,6 +908,18 @@ fun ProfilesScreen(
                                         color = if (isTestStale) look.warning else look.success,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                } else if (profile.id in batchTestState.skippedSlowIds) {
+                                    Text(
+                                        text = stringResource(R.string.profiles_test_all_skipped_slow),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = look.textMuted
+                                    )
+                                } else if (profile.id in batchTestState.incompleteIds || profile.lastTestError == "incomplete") {
+                                    Text(
+                                        text = stringResource(R.string.profiles_test_all_incomplete),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = look.warning
                                     )
                                 } else if (profile.id in batchTestState.unsuitableIds || h3Unavailable) {
                                     Text(

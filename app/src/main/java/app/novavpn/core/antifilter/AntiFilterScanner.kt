@@ -162,7 +162,7 @@ class AntiFilterScanner(
                 probedMtu = probedMtu,
                 ipv4Works = gateways.any { !it.isIpv6 } || (existingProfile?.tcp443 ?: true),
                 ipv6Working = ipv6Working,
-                h2V6Works = existingProfile?.h2V6Reachable == true || gateways.any { it.isIpv6 },
+                h2V6Works = existingProfile?.h2V6Reachable == true,
                 tcp443CfBlocked = tcp443CfBlocked,
                 cancelled = isCancelled,
                 notes = notes.toList()
@@ -170,11 +170,11 @@ class AntiFilterScanner(
         }
 
         try {
-            // (a) Gateway race (concurrency <= 24, per-probe 2s)
+            // (a) Gateway race (concurrency <= 24, per-probe 2s); only include IPv6 when data-plane verified
             trySend(AntiFilterProgress(AntiFilterStage.GATEWAY_RACE, 0, 1, "gateway_race", partialResult = snapshotResult()))
             val gwRemaining = (deadlineMs - nowMs()).coerceAtMost(6_000L)
             if (gwRemaining > 200L) {
-                val gwCandidates = MasquePresets.buildGatewayCandidates(ipv6Working)
+                val gwCandidates = MasquePresets.buildGatewayCandidates(existingProfile?.h2V6Reachable == true)
                 val probeSni = userSnis.firstNotNullOfOrNull { MasquePresets.normalizeDomain(it) }
                     ?: "www.cloudflare.com"
                 gateways = raceGateways(gwCandidates, probeSni, gwRemaining)

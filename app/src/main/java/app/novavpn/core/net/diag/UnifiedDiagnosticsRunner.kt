@@ -24,7 +24,8 @@ enum class UnifiedDiagStepStatus {
     WARN,
     FAIL,
     SKIPPED,
-    CANCELLED
+    CANCELLED,
+    INCOMPLETE
 }
 
 data class UnifiedDiagStepState(
@@ -84,7 +85,11 @@ data class UnifiedDiagState(
     val verifyRecommended: VerifiedCandidateOutcome? = null,
     val verifyMessage: String? = null,
     val threeLineSummaryFa: List<String> = emptyList(),
-    val momentaryThrottleDetected: Boolean = false
+    val momentaryThrottleDetected: Boolean = false,
+    val slowNetworkNoticeFa: String? = null,
+    val h3LockOverrideNoticeFa: String? = null,
+    val postConnectReachabilityLineFa: String? = null,
+    val appliedActionsLines: List<String> = emptyList()
 )
 
 /**
@@ -97,7 +102,7 @@ object UnifiedDiagnosticsSummaryBuilder {
     ): UnifiedDiagSummary {
         val rankedFindings = findings.sortedByDescending { severityRank(it.severity) }
         val topFailFinding = rankedFindings.firstOrNull {
-            it.severity == UnifiedDiagStepStatus.FAIL && !isInformationalDnsFinding(it)
+            it.severity == UnifiedDiagStepStatus.FAIL
         }
         if (topFailFinding != null) {
             return UnifiedDiagSummary(
@@ -115,7 +120,7 @@ object UnifiedDiagnosticsSummaryBuilder {
             )
         }
         val topWarnFinding = rankedFindings.firstOrNull {
-            it.severity == UnifiedDiagStepStatus.WARN && !isInformationalDnsFinding(it)
+            it.severity == UnifiedDiagStepStatus.WARN
         }
         if (topWarnFinding != null) {
             return UnifiedDiagSummary(
@@ -140,26 +145,25 @@ object UnifiedDiagnosticsSummaryBuilder {
                 severity = UnifiedDiagStepStatus.CANCELLED
             )
         }
-        val hasDnsInfoNote = findings.any { isInformationalDnsFinding(it) }
+        val anyIncomplete = steps.any { it.status == UnifiedDiagStepStatus.INCOMPLETE }
+        if (anyIncomplete) {
+            return UnifiedDiagSummary(
+                mainProblemFa = "برخی مراحل عیب‌یابی ناتمام ماندند",
+                suggestedFixFa = "در صورت کندی شبکه دوباره تلاش کنید.",
+                severity = UnifiedDiagStepStatus.INCOMPLETE
+            )
+        }
         return UnifiedDiagSummary(
             mainProblemFa = "مشکل جدی در شبکه پیدا نشد",
-            suggestedFixFa = if (hasDnsInfoNote) {
-                "اتصال عادی است (یادداشت: DNS سیستم پاسخ جعلی برمی‌گرداند؛ درون تونل از DNS امن استفاده می‌شود)."
-            } else {
-                "اتصال و دسترسی سرویس‌ها در وضعیت عادی است."
-            },
+            suggestedFixFa = "اتصال و دسترسی سرویس‌ها در وضعیت عادی است.",
             severity = UnifiedDiagStepStatus.PASS
         )
     }
 
-    private fun isInformationalDnsFinding(finding: UnifiedDiagFinding): Boolean =
-        finding.id == "dns_poisoned" ||
-            finding.id == "prof_dns_poisoned" ||
-            finding.remedy?.cause == app.novavpn.core.antifilter.AntiFilterCause.DNS_POISONED
-
     private fun severityRank(status: UnifiedDiagStepStatus): Int = when (status) {
         UnifiedDiagStepStatus.FAIL -> 4
         UnifiedDiagStepStatus.WARN -> 3
+        UnifiedDiagStepStatus.INCOMPLETE -> 2
         UnifiedDiagStepStatus.SKIPPED -> 2
         UnifiedDiagStepStatus.CANCELLED -> 1
         else -> 0
@@ -266,8 +270,18 @@ class UnifiedDiagnosticsRunner(
             onProgress(snapshot(running = true))
 
             try {
-                val outcome = withTimeoutOrNull(capMs) {
+                var outcome = withTimeoutOrNull(capMs) {
                     executor(capMs)
+                }
+                // W2: On timeout, perform ONE shorter retry before marking INCOMPLETE (never WARN without result).
+                if (outcome == null) {
+                    val remainingAfterFirst = (totalBudgetMs - (nowMs() - startedAt)).coerceAtLeast(0L)
+                    val retryCapMs = minOf(remainingAfterFirst, (capMs / 2L).coerceAtLeast(1L))
+                    if (retryCapMs >= 100L) {
+                        outcome = withTimeoutOrNull(retryCapMs) {
+                            executor(retryCapMs)
+                        }
+                    }
                 }
                 val stepElapsed = (nowMs() - stepStart).coerceAtLeast(0L)
                 synchronized(lock) {
@@ -275,8 +289,8 @@ class UnifiedDiagnosticsRunner(
                         val partial = runCatching { timeoutFallbackExecutors[id]?.invoke() }.getOrNull()
                         if (partial != null) {
                             steps[idx] = steps[idx].copy(
-                                status = UnifiedDiagStepStatus.WARN,
-                                detail = partial.detail.ifBlank { "اسکن ناقص (داده جزئی)" },
+                                status = UnifiedDiagStepStatus.INCOMPLETE,
+                                detail = partial.detail.ifBlank { "ناتمام (داده جزئی)" },
                                 elapsedMs = stepElapsed
                             )
                             allFindings += partial.findings
@@ -285,8 +299,8 @@ class UnifiedDiagnosticsRunner(
                             }
                         } else {
                             steps[idx] = steps[idx].copy(
-                                status = UnifiedDiagStepStatus.WARN,
-                                detail = "زمان این مرحله تمام شد",
+                                status = UnifiedDiagStepStatus.INCOMPLETE,
+                                detail = "ناتمام",
                                 elapsedMs = stepElapsed
                             )
                         }

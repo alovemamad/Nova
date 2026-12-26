@@ -240,6 +240,7 @@ fun UnifiedDiagnosticsScreen(
                                 }
                                 val scanFailedOrIncomplete = scanStep != null && (
                                     scanStep.status == UnifiedDiagStepStatus.FAIL ||
+                                        scanStep.status == UnifiedDiagStepStatus.INCOMPLETE ||
                                         (scanStep.status == UnifiedDiagStepStatus.WARN &&
                                             (scanStep.detail.contains("ناقص") || scanStep.detail.contains("زمان")))
                                     )
@@ -345,6 +346,26 @@ fun UnifiedDiagnosticsScreen(
                                 GlassBadge(
                                     text = stringResource(R.string.udiag_throttle_hint),
                                     color = look.warning
+                                )
+                            }
+                            state.slowNetworkNoticeFa?.takeIf { it.isNotBlank() }?.let { notice ->
+                                GlassBadge(
+                                    text = notice,
+                                    color = look.warning
+                                )
+                            }
+                            state.h3LockOverrideNoticeFa?.takeIf { it.isNotBlank() }?.let { notice ->
+                                Text(
+                                    text = notice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.accent
+                                )
+                            }
+                            state.postConnectReachabilityLineFa?.takeIf { it.isNotBlank() }?.let { reachLine ->
+                                Text(
+                                    text = reachLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.success
                                 )
                             }
                         }
@@ -666,6 +687,7 @@ private fun StepResultRow(step: UnifiedDiagStepState) {
         UnifiedDiagStepStatus.FAIL -> stringResource(R.string.udiag_status_fail) to look.danger
         UnifiedDiagStepStatus.SKIPPED -> stringResource(R.string.udiag_status_skipped) to look.textMuted
         UnifiedDiagStepStatus.CANCELLED -> stringResource(R.string.udiag_status_cancelled) to look.textSecondary
+        UnifiedDiagStepStatus.INCOMPLETE -> stringResource(R.string.udiag_status_incomplete) to look.textMuted
     }
     Row(
         modifier = Modifier

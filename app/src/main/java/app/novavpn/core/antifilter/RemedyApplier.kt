@@ -2,6 +2,8 @@ package app.novavpn.core.antifilter
 
 import app.novavpn.data.log.LogRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -83,12 +85,14 @@ class RemedyApplier(
         scope: AntiFilterScopeKey,
         initialState: AttemptState,
         remedies: List<Remedy>,
-        routeConfigKey: String = ""
+        routeConfigKey: String = "",
+        skipNegativeLearning: Boolean = false
     ): RemedyRunSummary {
         val startedAt = nowMs()
         val attempts = mutableListOf<AntiFilterAttemptLog>()
         val bounded = remedies.take(maxRemedies.coerceIn(1, DEFAULT_MAX_REMEDIES))
         if (bounded.isEmpty()) {
+            LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
             return RemedyRunSummary(totalDurationMs = (nowMs() - startedAt).coerceAtLeast(0L))
         }
 
@@ -103,16 +107,19 @@ class RemedyApplier(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (t: Throwable) {
-                        LogRepository.w(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=reconnect_error ms=${nowMs() - stepStart} err=${t.message}")
+                        LogRepository.w(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=remedy failed (reconnect_error) ms=${nowMs() - stepStart} err=${t.message}")
                         false
                     }
                     if (!connected) {
                         executor.rollback(initialState)
                         rolledBack = true
                         val ms = (nowMs() - stepStart).coerceAtLeast(0L)
-                        store.recordOutcome(scope, remedy, worked = false, routeConfigKey = routeConfigKey)
-                        attempts.add(AntiFilterAttemptLog(remedy.cause, remedy.kind, "connect_failed", ms))
-                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=connect_failed ms=$ms")
+                        if (!skipNegativeLearning) {
+                            store.recordOutcome(scope, remedy, worked = false, routeConfigKey = routeConfigKey)
+                        }
+                        attempts.add(AntiFilterAttemptLog(remedy.cause, remedy.kind, "remedy failed", ms, "connect_failed"))
+                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=remedy failed (connect_failed) ms=$ms")
+                        LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
                         continue
                     }
                     val verify = try {
@@ -128,6 +135,7 @@ class RemedyApplier(
                         store.recordOutcome(scope, remedy, worked = true, routeConfigKey = routeConfigKey)
                         attempts.add(AntiFilterAttemptLog(remedy.cause, remedy.kind, "ok", ms, "latency=${latencyMs}ms"))
                         LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=ok ms=$ms")
+                        LogRepository.i(LOG_TAG, "Remedy applied=${remedy.kind} persisted=knowledge_base lockChanged=false")
                         return@withTimeoutOrNull RemedyRunSummary(
                             appliedRemedy = remedy,
                             succeeded = true,
@@ -139,28 +147,36 @@ class RemedyApplier(
                     } else {
                         executor.rollback(initialState)
                         rolledBack = true
-                        store.recordOutcome(scope, remedy, worked = false, routeConfigKey = routeConfigKey)
+                        if (!skipNegativeLearning) {
+                            store.recordOutcome(scope, remedy, worked = false, routeConfigKey = routeConfigKey)
+                        }
                         attempts.add(
                             AntiFilterAttemptLog(
                                 remedy.cause,
                                 remedy.kind,
-                                "verify_failed",
+                                "remedy failed",
                                 ms,
-                                verify.exceptionOrNull()?.message.orEmpty()
+                                verify.exceptionOrNull()?.message.orEmpty().ifBlank { "verify_failed" }
                             )
                         )
-                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=verify_failed ms=$ms")
+                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=remedy failed (verify_failed) ms=$ms")
+                        LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
                     }
                 }
                 null
             }
             if (completed != null) return completed
         } catch (ce: CancellationException) {
-            // Cancellation is neutral: rollback temporary state, never record negative learning
-            LogRepository.i(LOG_TAG, "result=cancelled ms=${nowMs() - startedAt}")
+            // Cancellation is neutral: full rollback of temporary state, never record negative learning
+            withContext(NonCancellable) {
+                runCatching { executor.rollback(initialState) }
+            }
+            LogRepository.i(LOG_TAG, "result=cancelled ms=${nowMs() - startedAt} lockChanged=false")
+            LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
             throw ce
         }
 
+        LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
         return RemedyRunSummary(
             appliedRemedy = null,
             succeeded = false,

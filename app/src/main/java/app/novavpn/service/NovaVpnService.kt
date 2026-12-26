@@ -1299,7 +1299,7 @@ class NovaVpnService : VpnService() {
                     }
                     fx.toTransientProfile()
                 } else {
-                    settingsRepo.getActiveProfile()
+                    resolveActiveProfileWithTempOverride(settingsRepo.getActiveProfile())
                 }
                 reconnectMachine.updateConfig(settings.preferLastGoodGateway, profile.pingFailureLimit)
 
@@ -1459,7 +1459,7 @@ class NovaVpnService : VpnService() {
                 val rawProfile = if (isFx && fxOverride != null) {
                     fxOverride.toTransientProfile()
                 } else {
-                    settingsRepo.getActiveProfile()
+                    resolveActiveProfileWithTempOverride(settingsRepo.getActiveProfile())
                 }
                 configuredRouteAtConnect = rawProfile.routeChain
                 val profile = rawProfile
@@ -4674,6 +4674,31 @@ class NovaVpnService : VpnService() {
 
         @Volatile
         private var activeInstance: NovaVpnService? = null
+
+        @Volatile
+        private var temporaryDiagnosticsOverride: Pair<VpnProfile, Long>? = null
+
+        /** W5: Applies a time-bounded in-memory profile override for remedy verification without mutating disk profiles. */
+        fun setTemporaryDiagnosticsOverride(profile: VpnProfile, ttlMs: Long = 120_000L) {
+            temporaryDiagnosticsOverride = profile to (System.currentTimeMillis() + ttlMs.coerceAtLeast(1_000L))
+        }
+
+        fun clearTemporaryDiagnosticsOverride() {
+            temporaryDiagnosticsOverride = null
+        }
+
+        fun resolveActiveProfileWithTempOverride(
+            fallback: VpnProfile,
+            nowMs: Long = System.currentTimeMillis()
+        ): VpnProfile {
+            val pair = temporaryDiagnosticsOverride ?: return fallback
+            return if (nowMs <= pair.second) {
+                pair.first
+            } else {
+                temporaryDiagnosticsOverride = null
+                fallback
+            }
+        }
 
         fun markActiveStopRequested() {
             activeInstance?.markIntentionalStopImmediate()

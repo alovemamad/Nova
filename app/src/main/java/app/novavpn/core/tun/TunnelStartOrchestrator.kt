@@ -1266,7 +1266,15 @@ class TunnelStartOrchestrator(
         val reason = check.exceptionOrNull()?.message ?: "TrafficCheck failed: no expected HTTP response"
         val isWgCarrier = result.candidate.protocol == AetherProtocol.WIREGUARD ||
             result.candidate.protocol == AetherProtocol.WARP_IN_WARP
-        if (isWgCarrier) {
+        val slowNetForMark = app.novavpn.core.net.diag.DiagnosticsPlaybook.isVerySlowNetwork(
+            networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
+        )
+        if (slowNetForMark) {
+            LogRepository.i(
+                "TrafficCheck",
+                "NETWORK_VERY_SLOW: skipping suspicious mark route=${result.route} op=$networkOperatorKey reason=$reason"
+            )
+        } else if (isWgCarrier) {
             LearnedComboPolicy.markWgSuspicious(networkOperatorKey, nowMsProvider())
             LogRepository.w(
                 "TrafficCheck",
@@ -1533,12 +1541,41 @@ class TunnelStartOrchestrator(
                     onProbeProgress(blockedNotice)
                 }
                 val rawAttemptProfileBase = if (usesLadder) step.applyToProfile(activeProfileForRun) else activeProfileForRun
-                val rawAttemptProfile = if (!rawAttemptProfileBase.masqueOverH2 &&
-                    LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMsProvider())
+                val tempH3LockOverrideVia = if (
+                    app.novavpn.core.net.diag.DiagnosticsPlaybook.shouldTemporarilyOverrideH3Lock(
+                        profileMasqueOverH2 = activeProfileForRun.masqueOverH2,
+                        quicReachable = cachedNetProf?.quicReachable,
+                        plainH3Failed = h3BlockedInThisRun || cachedNetProf?.plainH3Failed == true,
+                        operatorId = operatorId
+                    ) &&
+                    !rawAttemptProfileBase.masqueOverH2 &&
+                    !isCountryRequested &&
+                    rawAttemptProfileBase.effectiveExitCountry.isBlank()
                 ) {
-                    rawAttemptProfileBase.copy(exitCountry = "", legacyExitCountryH3 = "")
+                    app.novavpn.core.net.diag.DiagnosticsPlaybook.resolveViaCountry(
+                        requestedExitCountry = "",
+                        learnedCombo = persistedLearnedCombo
+                    )
                 } else {
-                    rawAttemptProfileBase
+                    null
+                }
+                val rawAttemptProfile = when {
+                    tempH3LockOverrideVia != null -> {
+                        val overrideNotice = context?.getString(R.string.notice_h3_lock_temp_override)
+                            ?: app.novavpn.core.net.diag.DiagnosticsPlaybook.H3_LOCK_TEMP_OVERRIDE_NOTICE_FA
+                        LogRepository.i(
+                            "TunnelStart",
+                            "W5: H3 lock temporary override -> H3+handshake-via=$tempH3LockOverrideVia (profile untouched, lockChanged=false)"
+                        )
+                        onExitCountryFallbackNotice?.invoke(overrideNotice)
+                        onProbeProgress(overrideNotice)
+                        rawAttemptProfileBase.copy(exitCountry = tempH3LockOverrideVia, legacyExitCountryH3 = tempH3LockOverrideVia)
+                    }
+                    !rawAttemptProfileBase.masqueOverH2 &&
+                        LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMsProvider()) -> {
+                        rawAttemptProfileBase.copy(exitCountry = "", legacyExitCountryH3 = "")
+                    }
+                    else -> rawAttemptProfileBase
                 }
                 val attemptProfile = sanitizeProfileForPsiphonCountry(
                     attemptProfile = rawAttemptProfile,
@@ -1817,22 +1854,30 @@ class TunnelStartOrchestrator(
                             val nowBlockMs = nowMsProvider()
                             val probeMs = (elapsedMsProvider() - attemptStartWallMs).coerceAtLeast(0L)
                             h3BlockedInThisRun = true
-                            var updatedBlockedMap = settings.learnedMasqueCombos
-                            runCatching {
-                                settingsRepo.updateSettings { s ->
-                                    updatedBlockedMap = LearnedComboPolicy.markH3Blocked(
-                                        existing = s.learnedMasqueCombos,
-                                        networkOperatorKey = networkOperatorKey,
-                                        nowMs = nowBlockMs
-                                    )
-                                    s.copy(learnedMasqueCombos = updatedBlockedMap)
+                            val slowNow = app.novavpn.core.net.diag.DiagnosticsPlaybook.isVerySlowNetwork(cachedNetProf)
+                            if (slowNow) {
+                                LogRepository.i(
+                                    "TunnelStart",
+                                    "NETWORK_VERY_SLOW: skipping persistent H3 blocked mark on $networkOperatorKey (ms=$probeMs)"
+                                )
+                            } else {
+                                var updatedBlockedMap = settings.learnedMasqueCombos
+                                runCatching {
+                                    settingsRepo.updateSettings { s ->
+                                        updatedBlockedMap = LearnedComboPolicy.markH3Blocked(
+                                            existing = s.learnedMasqueCombos,
+                                            networkOperatorKey = networkOperatorKey,
+                                            nowMs = nowBlockMs
+                                        )
+                                        s.copy(learnedMasqueCombos = updatedBlockedMap)
+                                    }
                                 }
+                                activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
                             }
-                            activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
                             val fastFailReason = if (capThisH3DeadProbe) "h3_quic_dead_fast_fail" else "h3_no_gateway"
                             LogRepository.w(
                                 "TunnelStart",
-                                "H3 gateway blocked on $networkOperatorKey; marked H3 blocked for 6h and advancing ladder (reason=$fastFailReason ms=$probeMs)"
+                                "H3 gateway blocked on $networkOperatorKey; advancing ladder (reason=$fastFailReason slow=$slowNow ms=$probeMs)"
                             )
                             LogRepository.i(
                                 "ConnectBreakdown",

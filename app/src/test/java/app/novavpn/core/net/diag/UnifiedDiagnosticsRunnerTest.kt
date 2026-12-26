@@ -107,7 +107,7 @@ class UnifiedDiagnosticsRunnerTest {
         )
         val result = runner.run(executors, viaTunnel = false, onProgress = {})
         assertEquals(UnifiedDiagStepStatus.PASS, result.steps[1].status)
-        assertEquals(UnifiedDiagStepStatus.WARN, result.steps[2].status)
+        assertEquals(UnifiedDiagStepStatus.INCOMPLETE, result.steps[2].status)
         assertEquals(UnifiedDiagStepStatus.PASS, result.steps[3].status)
     }
 
@@ -247,7 +247,7 @@ class UnifiedDiagnosticsRunnerTest {
             onProgress = {}
         )
         val scanStep = result.steps.first { it.id == UnifiedDiagStepId.GATEWAY_SNI_SCAN }
-        assertEquals(UnifiedDiagStepStatus.WARN, scanStep.status)
+        assertEquals(UnifiedDiagStepStatus.INCOMPLETE, scanStep.status)
         assertTrue(scanStep.detail.contains("ناقص"))
         assertTrue(result.findings.any { it.remedy?.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON })
         assertTrue(result.findings.any { it.remedy?.kind == app.novavpn.core.antifilter.RemedyKind.USE_IN_TUNNEL_DNS && it.remedy?.params?.get("dnsMode") == "DOT" })

@@ -1109,6 +1109,10 @@
     <string name="udiag_status_fail">Problem</string>
     <string name="udiag_status_skipped">Skipped</string>
     <string name="udiag_status_cancelled">Cancelled</string>
+    <string name="udiag_status_incomplete">Incomplete</string>
+    <string name="udiag_slow_network_notice">Network is currently slow; retrying with longer timeouts</string>
+    <string name="udiag_reach_via_nova">Via Nova: %1$d/%2$d open</string>
+    <string name="udiag_firefox_limitations">Limit: best for web/proxy-compatible traffic; custom exit country is not guaranteed.</string>
     <string name="ports_auto_btn">Auto</string>
     <string name="settings_oem_bg_btn">Background stability (%1$s)</string>
     <string name="auto_connect_no_rules_banner">No auto-connect rule is enabled</string>
@@ -1176,6 +1180,7 @@
     <string name="udiag_mtu_finder_applied">Saved MTU %1$d for this network.</string>
     <string name="udiag_mtu_finder_reset_done">Per-network MTU reset to automatic.</string>
     <string name="notice_h3_blocked_on_network">H3 is blocked on this network.</string>
+    <string name="notice_h3_lock_temp_override">H3 lock did not work on this network; temporarily connected via another path.</string>
     <string name="wallpaper_black">Black</string>
     <string name="wallpaper_midnight">Midnight</string>
     <string name="wallpaper_emerald">Emerald</string>

@@ -160,20 +160,20 @@ class SmartAutoOrderTest {
             )
         )
         val summaryOnlyDns = app.novavpn.core.net.diag.UnifiedDiagnosticsSummaryBuilder.build(emptyList(), dnsOnly)
-        assertEquals(app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS, summaryOnlyDns.severity)
-        assertTrue(summaryOnlyDns.suggestedFixFa.contains("یادداشت"))
+        assertEquals(app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN, summaryOnlyDns.severity)
+        assertEquals("DNS سیستم پاسخ جعلی برمی‌گرداند", summaryOnlyDns.mainProblemFa)
 
-        val withRealWarn = dnsOnly + app.novavpn.core.net.diag.UnifiedDiagFinding(
+        val withRealFail = dnsOnly + app.novavpn.core.net.diag.UnifiedDiagFinding(
             id = "h3_dataplane_blocked",
             stepId = app.novavpn.core.net.diag.UnifiedDiagStepId.NETWORK_PROFILE,
             titleFa = "H3 با handshake از طریق Psiphon",
             causeFa = "داده مستقیم H3 عبور نمی‌کند",
             evidence = "quic=true",
             measuredValue = "via=US",
-            severity = app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN,
+            severity = app.novavpn.core.net.diag.UnifiedDiagStepStatus.FAIL,
             suggestedFixFa = "اعمال"
         )
-        val summaryWithReal = app.novavpn.core.net.diag.UnifiedDiagnosticsSummaryBuilder.build(emptyList(), withRealWarn)
+        val summaryWithReal = app.novavpn.core.net.diag.UnifiedDiagnosticsSummaryBuilder.build(emptyList(), withRealFail)
         assertEquals("داده مستقیم H3 عبور نمی‌کند", summaryWithReal.mainProblemFa)
     }
 }

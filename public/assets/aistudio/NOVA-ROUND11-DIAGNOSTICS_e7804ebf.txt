@@ -1,0 +1,41 @@
+NOVA ROUND 11 — عیب‌یابی واقعی (Playbook) (برای Google AI Studio). یک چت؛ بین آیتم‌ها build/test نزن؛ آخرش بررسی سبک + COMPLETION GATE (فایل+تابع، DONE/NOT DONE، بدون مدرک=NOT DONE). ادعای «بیلد سبز» نکن.
+قواعد ثابت: UI فارسی/انگلیسی (values + values-fa)؛ grep قبل از declaration جدید؛ به .github/workflows، Gradle، version.properties، نسخه‌ی هسته‌ها، GitHubUpdater.kt دست نزن؛ flag حدسی برای aether نده؛ لغو شکست نیست. از ماژول‌های موجود استفاده کن (UnifiedDiagnosticsRunner، RemedyExecutor، LastGoodConnectionPolicy، AutoSelectPolicy، DnsResolverCatalog، MtuOverhead، ProfileNaming)؛ کد موازی ننویس.
+
+گزارش واقعی MCI (بدون VPN): `auto_decisions=none` و هیچ راه‌حلی. ایرادهای منطقی خود گزارش:
+1) step_2 «زمان این مرحله تمام شد» (12.9s) به‌صورت WARN بدون نتیجه؛ 2) step_5 reachability «بدون VPN» (یوتیوب/اینستا/تلگرام BLOCKED) → WARN بی‌معنی چون بدون VPN انتظار همین است؛ ضمناً دو عدد متفاوت (1 باز/3 مسدود در step و ok=5 blocked=4 در بخش reachability)؛ 3) step_4 و x1 دو scan جدا با نتیجه‌ی متفاوت (`best_gw :8443 chatgpt[H3+via:DE]` در برابر `best_gw :8095 best_sni=none`)؛ هر دو gateway «IPv6» که روی MCI data-plane‌اش قبلاً شکست خورد؛ 4) `summary_fa: مشکل اصلی: UDP مستقیم 1.1.1.1` در حالی که `udp_dns_1.1.1.1=OK 148ms` (این یک remedy است نه مشکل؛ علت واقعی dns_poisoned + DoH/DoT بسته + شبکه خیلی کند بود)؛ 5) «بهترین مسیر: AETHER/H3 (chatgpt.com)» بدون via، در حالی که x1 می‌گوید H3+handshake-via و روی MCI H3 ساده data-plane‌اش بسته است؛ 6) `h3_dataplane=OK` از probe مستقیم است نه از تونل واقعی MASQUE؛ 7) `rtt_median=1107ms`, `tcp_443=839ms` یعنی شبکه در لحظه‌ی تست بسیار کند بوده و گزارش هیچ‌جا نگفت؛ 8) mtu=1420 در گزارش در برابر قانون ۱۲۸۰ برای H3.
+
+=== W1. مدل: Playbook «نشانه → تست واقعی → پادزهر» ===
+یک `DiagnosticsPlaybook` (enum Cause + لیست Remedy مرتب + تست تأیید) بساز؛ هر علت با داده‌ی واقعی تعیین شود و remedy با verify (tunnel کوتاه واقعی) اعمال و در صورت شکست rollback/بعدی:
+- QUIC_BLOCKED (NetProfile quic=false) → H2 (SNI چرخشی) → H2+Psiphon (اگر کشور خواسته) → WG → Firefox.
+- H3_DATAPLANE_NEEDS_VIA (QUIC باز ولی H3 ساده شکست/MCI) → H3+handshake-via(کشور) → H3+via+SNI دیگر → Firefox.
+- H2_STALL (keepalive timeout/PING) → H3+via اگر QUIC باز، وگرنه Psiphon، سپس WG.
+- IPV6_DATAPLANE_BAD (gateway v6 handshake OK ولی TrafficCheck fail) → فقط v4؛ هرگز gateway v6 پیشنهاد نشود مگر با تست واقعی.
+- DNS_POISONED / DOH_DOT_BLOCKED → resolver in-tunnel/UDP 1.1.1.1 از DnsResolverCatalog (فقط وقتی لازم است) + verify.
+- GATEWAY_CACHE_STALE → rescan.
+- SNI_THROTTLED (upload کند) → چرخش SNI (لیست per-operator).
+- MTU_BLACKHOLE (اتصال برقرار، data-plane با بسته‌ی بزرگ افت) → MtuOverhead.search؛ وگرنه اجرا نشود.
+- NETWORK_VERY_SLOW (rtt_median>600ms یا tcp443>600ms) → حالت «شبکه الان بسیار کند/پرتراکم»: timeout همه‌ی probeها ×2، هیچ mark «suspicious/blocked» ثبت نکن، به کاربر بگو «شبکه فعلاً کند است؛ دوباره تلاش می‌کنم»، و کوتاه‌ترین مسیر (LastGood) را امتحان کن.
+- CAPTIVE_PORTAL / CLOCK_SKEW / پورت ۵۳ دزدیده‌شده: همان بررسی‌های موجود با پیام شفاف.
+- هیچ‌کدام کار نکرد → Firefox core (در لاگ‌های MCI در ۲–۴s وصل شده) به‌عنوان آخرین پادزهر، با توضیح محدودیت‌هایش.
+
+=== W2. اجرای واقعی و خودکار ===
+- ترتیب: (۱) NetProfile (۲) knowledge base همین اپراتور (LastGood/learned) به‌عنوان اولین کاندید (۳) کاندیدهای Playbook. حداکثر ۳ کاندید + Firefox؛ هر کدام با tunnel کوتاه واقعی (≤25s؛ Psiphon ≤40s) + TrafficCheck + کشور واقعی (V1 از ROUND10)؛ اولین موفق = اعمال + ذخیره در LastGood + اتصال. بدون tap اضافه («اعمال» لازم نیست)؛ لغو در هر لحظه (شکست نیست).
+- اندازه‌گیری «بدون VPN» فقط برای NetProfile؛ reachability (یوتیوب/تلگرام/…) فقط بعد از اتصال از داخل مسیر انتخاب‌شده اجرا و نمایش داده شود («از طریق Nova: ۸/۹ باز»). بدون VPN فقط اطلاعاتی و بدون WARN.
+- مرحله‌ی timeout شده = «ناتمام» (خاکستری) با یک تلاش دوباره‌ی کوتاه‌تر؛ هرگز WARN بدون نتیجه.
+- یک scan واحد (حذف تکرار step_4 و x1)؛ خروجی واحد به همه‌ی بخش‌ها.
+- `h3_dataplane` فقط از تونل واقعی MASQUE حساب شود (نه probe مستقیم QUIC).
+
+=== W3. گزارش/خلاصه صادق ===
+- `summary_fa` از enum علت ساخته شود: «علت: DNS مسموم + DoH/DoT بسته + شبکه کند (۱۱۰۰ms)» / «اقدام: H3 با handshake از DE (تست‌شده، ۱۲s)» / «نتیجه: وصل شد». هرگز remedy را به‌عنوان «مشکل اصلی» ننویس.
+- گزارش کپی‌شدنی: فقط یک بخش scan، یک بخش reachability (بعد از اتصال)، بخش «اقدام‌های انجام‌شده + نتیجه‌ی واقعی هر کدام + ms».
+- UI: ۵ مرحله + نوار پیشرفت + یک خط نتیجه + دکمه «لغو». (DNS/MTU فقط شرطی، طبق ROUND10 V5.)
+
+=== W4. تست واحد ===
+سناریوهای لاگ‌های واقعی را به unit test تبدیل کن (pure Kotlin): (الف) MCI، QUIC باز، H3 ساده شکست → Cause=H3_DATAPLANE_NEEDS_VIA، remedy اول H3+via؛ (ب) Rightel QUIC مرده → H2/H2+Psiphon بدون H3؛ (ج) rtt_median=1107 → NETWORK_VERY_SLOW و بدون mark؛ (د) gateway v6 با TrafficCheck fail → فقط v4؛ (ه) summary هرگز remedy را به‌عنوان مشکل نمی‌نویسد.
+
+=== W5. «قفل H3» و هر قفل/پین دیگر: هرگز با عیب‌یابی ماندگار نشود ===
+مشکل گزارش‌شده توسط کاربر روی MCI: بعد از زدن عیب‌یابی/اعمال، VPN وصل نمی‌شود و فقط با برداشتن دستی «قفل H3» وصل می‌شود.
+- هیچ remedy/عیب‌یابی نباید carrier/SNI/via/کشور را داخل پروفایل کاربر «قفل» کند. نتیجه‌ی تست‌شده فقط در knowledge base همان اپراتور (LastGood/learned) با انقضا (مثلاً ۲۴ساعت و حذف بعد از ۲ شکست پیاپی) ذخیره شود؛ پروفایل کاربر دست‌نخورده بماند.
+- اگر پروفایلی از قبل قفل H3 دارد و NetProfile/تست واقعی نشان می‌دهد H3 ساده (بدون via) روی این شبکه data-plane ندارد: به‌جای شکست، قفل را موقتاً با «H3 + handshake-via» جایگزین کن (override زمان‌دار، نه تغییر پروفایل)، و اگر آن هم شکست خورد، ladder بعدی را برو. پیام: «قفل H3 روی این شبکه کار نکرد؛ موقتاً از مسیر دیگر وصل شدم».
+- هر remedy قبل از ذخیره: verify با tunnel کوتاه؛ شکست → rollback کامل به وضعیت قبل (شامل قفل‌ها) و ثبت «remedy failed» (نه نتیجه‌ی `connect_failed` بدون rollback).
+- در لاگ خطی بنویس: `Remedy applied=<…> persisted=knowledge_base|none lockChanged=false` تا قابل بررسی باشد.

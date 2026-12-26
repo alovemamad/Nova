@@ -9,6 +9,7 @@ import app.novavpn.core.antifilter.RemedyContext
 import app.novavpn.core.antifilter.RemedyKind
 import app.novavpn.core.net.DnsResolverCatalog
 import app.novavpn.core.net.H3DataplaneState
+import app.novavpn.core.net.H3ProbeState
 import app.novavpn.core.net.MtuOverhead
 import app.novavpn.core.net.NetworkProfile
 import app.novavpn.domain.model.AetherProtocol
@@ -35,6 +36,7 @@ enum class PlaybookCause(val labelFa: String, val labelEn: String) {
     CAPTIVE_PORTAL("نیاز به ورود شبکه (Captive Portal)", "Captive portal detected"),
     CLOCK_SKEW("اختلاف ساعت دستگاه", "Device clock skew"),
     PORT_53_HIJACKED("پورت ۵۳ ربوده شده", "Port 53 hijacked"),
+    UNKNOWN_FLAKY("نامشخص/نوسانی", "Unknown/Flaky"),
     ALL_FAILED_FIREFOX("تمام مسیرهای اصلی پاسخ ندادند", "All primary paths failed");
 
     fun formatWithDetail(rttMedianMs: Long? = null): String = when (this) {
@@ -154,11 +156,46 @@ data class PlaybookPlan(
 object DiagnosticsPlaybook {
     const val VERY_SLOW_RTT_MS = 600L
     const val KNOWLEDGE_BASE_TTL_MS = 24L * 60L * 60L * 1000L // 24h expiry
+    const val PROBE_HYPOTHESIS_TTL_MS = 30L * 60L * 1000L // 30m max for probe hypotheses (R8/R9)
     const val KNOWLEDGE_BASE_MAX_CONSEC_FAILS = 2
     const val MAX_PRIMARY_REMEDIES = 3
     const val SLOW_NETWORK_NOTICE_FA = "شبکه فعلاً کند است؛ دوباره تلاش می‌کنم"
     const val H3_LOCK_TEMP_OVERRIDE_NOTICE_FA = "قفل H3 روی این شبکه کار نکرد؛ موقتاً از مسیر دیگر وصل شدم"
     const val FIREFOX_LIMITATIONS_FA = "محدودیت: مناسب مرور وب و ترافیک سازگار با پروکسی؛ بدون تضمین انتخاب کشور دلخواه."
+
+    enum class EvidenceSource {
+        REAL_TUNNEL,
+        PROBE
+    }
+
+    data class KnowledgeHypothesis(
+        val key: String,
+        val value: String,
+        val source: EvidenceSource,
+        val timestampMs: Long,
+        val sampleCount: Int,
+        val expiresAtMs: Long
+    ) {
+        fun isExpired(nowMs: Long): Boolean = nowMs >= expiresAtMs
+    }
+
+    /**
+     * R9: Resolves a conflict between an existing hypothesis and a new observation.
+     * A [EvidenceSource.PROBE] result MUST NEVER override an unexpired [EvidenceSource.REAL_TUNNEL] result.
+     * When a real tunnel observation arrives, it always wins and replaces stale hypotheses.
+     */
+    fun resolveHypothesisConflict(
+        existing: KnowledgeHypothesis?,
+        incoming: KnowledgeHypothesis,
+        nowMs: Long
+    ): KnowledgeHypothesis {
+        if (existing == null || existing.isExpired(nowMs)) return incoming
+        if (incoming.source == EvidenceSource.REAL_TUNNEL) return incoming
+        if (existing.source == EvidenceSource.REAL_TUNNEL && incoming.source == EvidenceSource.PROBE) {
+            return existing
+        }
+        return if (incoming.timestampMs >= existing.timestampMs) incoming else existing
+    }
 
     /**
      * Evaluates real MASQUE plain-H3 data-plane state strictly from real tunnel history.
@@ -277,8 +314,13 @@ object DiagnosticsPlaybook {
             realH3State == H3DataplaneState.FAIL ||
             (learned != null && learned.plainH3BlockedUntilMs > nowMs)
 
-        val quicOpen = (scan?.quicReachable ?: net?.quicReachable) == true
-        val quicDead = (scan?.quicReachable == false) || (net?.quicReachable == false)
+        val h3ProbePartial = net?.h3ProbeState == H3ProbeState.PARTIAL
+        val h3ProbeClosed = net?.h3ProbeState == H3ProbeState.CLOSED
+        val quicOpen = h3ProbePartial || (scan?.quicReachable ?: net?.quicReachable) == true
+        val quicDead = !h3ProbePartial && (h3ProbeClosed || (scan?.quicReachable == false) || (net?.quicReachable == false))
+        if (h3ProbePartial) {
+            causes += PlaybookCause.UNKNOWN_FLAKY
+        }
 
         val requestedCc = input.requestedExitCountry.trim().uppercase(Locale.ROOT)
         val hasCountry = requestedCc.matches(Regex("^[A-Z]{2}$"))
@@ -309,7 +351,7 @@ object DiagnosticsPlaybook {
             emptyList()
         }
 
-        val h3NeedsVia = quicOpen && (plainH3Failed || input.operatorId == OperatorId.MCI)
+        val h3NeedsVia = !h3ProbePartial && quicOpen && (plainH3Failed || input.operatorId == OperatorId.MCI)
         if (quicDead) {
             causes += PlaybookCause.QUIC_BLOCKED
         } else if (h3NeedsVia) {
@@ -380,6 +422,50 @@ object DiagnosticsPlaybook {
 
         // Ordered Playbook remedies per cause
         when {
+            h3ProbePartial -> {
+                // R8/R9: Flaky/PARTIAL H3 -> try plain H3 (short timeout) AND H3+via without any lock.
+                candidates += PlaybookRemedy(
+                    id = "h3_partial_plain_short",
+                    cause = PlaybookCause.UNKNOWN_FLAKY,
+                    labelFa = "H3 ساده (تایم‌اوت کوتاه، نامشخص/نوسانی)",
+                    routeChain = RouteChain.AETHER,
+                    protocol = AetherProtocol.MASQUE,
+                    masqueOverH2 = false,
+                    sni = baseSni,
+                    gatewayEndpoint = bestV4Gateway,
+                    mtu = MtuOverhead.QUIC_H3_CAP_MTU,
+                    ipv4Only = ipv6DataPlaneBad,
+                    maxVerifyTimeoutMs = 12_000L,
+                    legacyRemedy = Remedy(
+                        kind = RemedyKind.SWITCH_H2_PSIPHON,
+                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
+                        params = mapOf("carrier" to "H3", "sni" to baseSni),
+                        evidence = net?.h3ProbeSummary ?: "h3_probe=PARTIAL",
+                        confidence = 0.70
+                    )
+                )
+                candidates += PlaybookRemedy(
+                    id = "h3_partial_via",
+                    cause = PlaybookCause.UNKNOWN_FLAKY,
+                    labelFa = "H3 با handshake از $viaCountry",
+                    routeChain = RouteChain.AETHER,
+                    protocol = AetherProtocol.MASQUE,
+                    masqueOverH2 = false,
+                    handshakeVia = viaCountry,
+                    sni = baseSni,
+                    gatewayEndpoint = bestV4Gateway,
+                    mtu = MtuOverhead.QUIC_H3_CAP_MTU,
+                    ipv4Only = ipv6DataPlaneBad,
+                    maxVerifyTimeoutMs = PlaybookRemedy.PSIPHON_VERIFY_TIMEOUT_MS,
+                    legacyRemedy = Remedy(
+                        kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
+                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
+                        params = mapOf("country" to viaCountry, "sni" to baseSni),
+                        evidence = net?.h3ProbeSummary ?: "h3_probe=PARTIAL",
+                        confidence = 0.80
+                    )
+                )
+            }
             h3NeedsVia -> {
                 candidates += PlaybookRemedy(
                     id = "h3_via_primary",

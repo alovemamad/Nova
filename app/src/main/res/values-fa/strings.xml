@@ -640,8 +640,8 @@
     <string name="settings_sni_fallback_list">لیست SNIهای جایگزین</string>
     <string name="settings_sni_fallback_list_desc">%1$d هاست به ترتیب هنگام خطای MASQUE امتحان می‌شوند</string>
     <string name="settings_sni_fallback_dialog_hint">هر خط یک دامنه (ابتدا روی H2، سپس H3 آزمایش می‌شود)</string>
-    <string name="settings_reset_learned">بازنشانی تنظیمات یادگرفته‌شده</string>
-    <string name="settings_reset_learned_desc">پاک کردن تاریخچه SNI، کریر، IPv6 و بهترین مسیر یادگرفته‌شده برای هر شبکه</string>
+    <string name="settings_reset_learned">ریست دانش شبکه</string>
+    <string name="settings_reset_learned_desc">پاک کردن مارک‌ها، کش و مسیرهای یادگرفته‌شده شبکه (پروفایل و تنظیمات حفظ می‌شوند)</string>
     <string name="msg_learned_settings_reset">تنظیمات یادگرفته‌شده شبکه و SNI پاک شد</string>
     <string name="msg_sni_fallback_updated">لیست SNIهای جایگزین ذخیره شد</string>
     <string name="fx_err_no_account">Firefox VPN به اکانت Firefox نیاز دارد. اول وارد شوید یا اکانت بسازید.</string>

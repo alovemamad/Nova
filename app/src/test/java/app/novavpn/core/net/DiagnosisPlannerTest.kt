@@ -39,7 +39,7 @@ class DiagnosisPlannerTest {
     )
 
     @Test
-    fun `proposes H3 6h block and H2 switch when QUIC is unreachable`() {
+    fun `proposes temporary H2 override without 6h persistent mark when QUIC is unreachable`() {
         val current = VpnProfile(id = "1", name = "Test", masqueOverH2 = false)
         val findings = DiagnosisPlanner.plan(
             profile = baseNetProfile(quicReachable = false),
@@ -51,7 +51,7 @@ class DiagnosisPlannerTest {
         assertEquals(DiagnosticSeverity.WARNING, h3Finding.severity)
         val fix = h3Finding.fix
         assertNotNull(fix)
-        assertTrue(fix!!.markH3Blocked6h)
+        assertFalse(fix!!.markH3Blocked6h)
         assertTrue(fix.modify(current).masqueOverH2)
     }
 

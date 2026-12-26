@@ -247,11 +247,12 @@ class MasqueFallbackLadderTest {
     }
 
     @Test
-    fun `6h h3Blocked flag skips H3 per networkOperatorKey, expires after 6h, and leaves other operators untouched`() {
+    fun `30m plainH3 block flag skips plain H3 per networkOperatorKey, expires after 30m, and leaves other operators untouched`() {
         val now = 1_750_000_000_000L
         val rightelKey = "mobile|rightel"
         val mciKey = "mobile|mci"
 
+        assertEquals(30L * 60L * 1000L, LearnedComboPolicy.H3_BLOCKED_COOLDOWN_MS)
         val blockedMap = LearnedComboPolicy.markH3Blocked(
             existing = emptyMap(),
             networkOperatorKey = rightelKey,
@@ -278,8 +279,8 @@ class MasqueFallbackLadderTest {
             networkOperatorKey = rightelKey,
             nowMs = now + 60_000L
         )
-        assertTrue("Rightel with active H3 block must skip all H3 attempts", rightelSeq.all { it.masqueOverH2 })
-        assertTrue("All H2 steps with exit country DE must route via Psiphon", rightelSeq.all { it.usesPsiphon })
+        assertTrue("Rightel with active H3 block must skip all plain H3 attempts", rightelSeq.none { !it.masqueOverH2 && it.handshakeVia.isBlank() })
+        assertTrue("All H2 steps with exit country DE must route via Psiphon", rightelSeq.filter { it.masqueOverH2 }.all { it.usesPsiphon })
 
         val mciSeq = MasqueFallbackLadder.buildSequence(
             profile = profile,
@@ -291,7 +292,7 @@ class MasqueFallbackLadderTest {
         )
         assertFalse("MCI must keep H3 first", mciSeq.first().masqueOverH2)
 
-        // After 6 hours, H3 block expires automatically and H3 is retried
+        // After 30 minutes, H3 block expires automatically and H3 is retried
         val expiredAt = now + LearnedComboPolicy.H3_BLOCKED_COOLDOWN_MS + 1L
         assertFalse(LearnedComboPolicy.isH3Blocked(blockedMap, rightelKey, expiredAt))
         val afterExpirySeq = MasqueFallbackLadder.buildSequence(

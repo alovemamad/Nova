@@ -1859,6 +1859,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             val opKey = withContext(Dispatchers.IO) {
                 ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
             }
+            // R4/R7: Silently reset scoped network knowledge (marks, last_good, gateway cache, prior overrides)
+            // for this network key only so diagnostics always starts neutral from zero without touching profiles/settings.
+            resetNetworkKnowledgeForKey(opKey, reason = "diag_reset")
             val sni = MasqueFallbackLadder.normalizeSniToken(prof.masqueSni)
             val scanRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.core.antifilter.AntiFilterScanResult?>(null)
             val partialScanRef = java.util.concurrent.atomic.AtomicReference<app.novavpn.core.antifilter.AntiFilterScanResult?>(null)
@@ -2852,8 +2855,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     if (lateConnectSucceeded || st == VpnState.CONNECTED || st == VpnState.DEGRADED) {
                         return
                     }
-                    // W5: Always clear temp override; user profile on disk was never mutated.
+                    // W5/R7: Always clear temp override; user profile on disk was never mutated.
                     NovaVpnService.clearTemporaryDiagnosticsOverride()
+                    LogRepository.i("AntiFilter", "Remedy rolled back")
                     if (wasConnectedAtStart && (st == VpnState.DISCONNECTED || st == VpnState.ERROR)) {
                         vpnController.connect(useFreshScan = false)
                     }
@@ -4246,6 +4250,85 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         return merged to allVerified
     }
 
+    private suspend fun resetNetworkKnowledgeForKey(opKey: String, reason: String = "diag_reset") {
+        if (opKey.isBlank()) return
+        val transport = NetworkProfiler.readActiveTransportLabel(appCtx)
+        val lastGoodKey = app.novavpn.core.tun.LastGoodConnectionPolicy.networkKey(opKey, transport)
+        settingsRepo.updateSettings { s ->
+            s.copy(
+                learnedMasqueCombos = LearnedComboPolicy.clearAllForKey(s.learnedMasqueCombos, opKey),
+                lastGoodConnections = s.lastGoodConnections - lastGoodKey,
+                lastKnownGoodEndpoint = if (s.lastKnownGoodEndpointNetworkKey.contains(opKey, ignoreCase = true)) "" else s.lastKnownGoodEndpoint,
+                lastKnownGoodEndpointSavedAtMs = if (s.lastKnownGoodEndpointNetworkKey.contains(opKey, ignoreCase = true)) 0L else s.lastKnownGoodEndpointSavedAtMs
+            )
+        }
+        networkProfiler.clearCache(opKey)
+        app.novavpn.core.net.H3MultiSampleProbe.clearPreviousRound(opKey)
+        NovaVpnService.clearTemporaryDiagnosticsOverride()
+        AetherCoreAdapter.clearAetherStateCacheFiles(File(appCtx.filesDir, "nova_core"))
+        LogRepository.i("AntiFilter", "Mark cleared key=$opKey reason=$reason")
+    }
+
+    /**
+     * R7: Verifies a temporary remedy override (TTL <= 10m) with a short real tunnel (<= 25s) + TrafficCheck.
+     * On failure, performs full rollback of the temporary override and logs "Remedy rolled back".
+     * Never mutates user VpnProfile or AppSettings on disk.
+     */
+    private suspend fun verifyTemporaryRemedyWithTunnel(
+        overrideProfile: VpnProfile,
+        remedyLabel: String
+    ): Boolean {
+        val wasConnected = runtimeStatus.value.state == VpnState.CONNECTED ||
+            runtimeStatus.value.state == VpnState.DEGRADED
+        NovaVpnService.setTemporaryDiagnosticsOverride(overrideProfile, ttlMs = 10L * 60_000L)
+        val curState = runtimeStatus.value.state
+        if (curState == VpnState.CONNECTED || curState == VpnState.DEGRADED || curState == VpnState.VALIDATING) {
+            vpnController.disconnect()
+            delay(300L)
+        }
+        vpnController.connect(useFreshScan = false)
+        val deadline = SystemClock.elapsedRealtime() + 25_000L
+        var connected = false
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val st = runtimeStatus.value.state
+            if (st == VpnState.CONNECTED || st == VpnState.DEGRADED) {
+                connected = true
+                break
+            }
+            if (st == VpnState.ERROR) {
+                break
+            }
+            delay(400L)
+        }
+        val trafficOk = if (connected) {
+            val st = runtimeStatus.value
+            val fxPort = if (st.isFirefoxSession || RouteChain.isFirefoxRoute(st.activeRoute)) {
+                Fx.session?.let { app.novavpn.core.firefox.FirefoxCore.parseUpstreamPort(it.listenAddress) }
+            } else null
+            val resolved = resolveSpeedTestTunnelProxy(st, vpnController.currentProxyAuth(), firefoxProxyPort = fxPort)
+            val port = resolved.first
+                ?: st.tunnelSocksPort.takeIf { it in 1..65535 }
+                ?: st.socksPort.takeIf { it in 1..65535 }
+            if (port != null) {
+                diagnosticsEngine.verifyRealHttpsConnectivity(port, resolved.second, timeoutMs = 8_000L).isSuccess
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        if (connected && trafficOk) {
+            LogRepository.i("AntiFilter", "Remedy applied=$remedyLabel persisted=knowledge_base lockChanged=false evidence=real_tunnel_ok")
+            return true
+        }
+        NovaVpnService.clearTemporaryDiagnosticsOverride()
+        LogRepository.i("AntiFilter", "Remedy rolled back (remedy=$remedyLabel connected=$connected trafficOk=$trafficOk)")
+        if (wasConnected) {
+            vpnController.connect(useFreshScan = false)
+        }
+        return false
+    }
+
     fun applyDiagnosticFinding(finding: Finding) {
         val change = finding.fix ?: return
         viewModelScope.launch {
@@ -4258,34 +4341,25 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 _undoDiagnosticProfile.value = currentProf
             }
             val updated = change.modify(currentProf)
-            if (updated != currentProf) {
-                // W5: Never persist diagnostics lock into user VpnProfile on disk.
-                NovaVpnService.setTemporaryDiagnosticsOverride(updated, ttlMs = 120_000L)
-                LogRepository.i("AntiFilter", "Remedy applied=${finding.id} persisted=knowledge_base lockChanged=false")
+            LogRepository.i(NetworkProfiler.LOG_TAG, "applied[${finding.id}]: ${change.summaryFa} evidence=temp_override_pending_tunnel")
+            // R1/R7: NEVER persist markH3Blocked or mutate VpnProfile from diagnostics!
+            // Apply ONLY as a temporary override (TTL <= 10m), verify with a short real tunnel (<= 25s) + TrafficCheck,
+            // and roll back cleanly on failure.
+            val tunnelVerified = if (updated != currentProf) {
+                verifyTemporaryRemedyWithTunnel(updated, finding.id)
+            } else {
+                true
             }
-            if (change.markH3Blocked6h) {
-                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
-                val opKey = withContext(Dispatchers.IO) {
-                    ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
-                }
-                val now = System.currentTimeMillis()
-                settingsRepo.updateSettings { s ->
-                    s.copy(
-                        learnedMasqueCombos = LearnedComboPolicy.markH3Blocked(
-                            existing = s.learnedMasqueCombos,
-                            networkOperatorKey = opKey,
-                            nowMs = now
-                        )
-                    )
-                }
+            val (_, verifiedFixed) = if (tunnelVerified) {
+                verifyAppliedFindings(
+                    appliedFindings = listOf(finding),
+                    updatedProfile = updated,
+                    h3BlockedInStore = false
+                )
+            } else {
+                _networkFindings.value to false
             }
-            LogRepository.i(NetworkProfiler.LOG_TAG, "applied[${finding.id}]: ${change.summaryFa}")
-            val (_, verifiedFixed) = verifyAppliedFindings(
-                appliedFindings = listOf(finding),
-                updatedProfile = updated,
-                h3BlockedInStore = change.markH3Blocked6h
-            )
-            _uiMessage.value = if (verifiedFixed) {
+            _uiMessage.value = if (tunnelVerified && verifiedFixed) {
                 appCtx.getString(R.string.diagnostic_applied_summary, change.summaryFa)
             } else {
                 appCtx.getString(R.string.diagnostic_fix_reprobe_failed, change.summaryFa)
@@ -4306,43 +4380,30 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 _undoDiagnosticProfile.value = currentProf
             }
             var nextProf = currentProf
-            var shouldBlockH3 = false
             val summaries = mutableListOf<String>()
             for (finding in actionable) {
                 val change = finding.fix ?: continue
                 nextProf = change.modify(nextProf)
-                if (change.markH3Blocked6h) shouldBlockH3 = true
                 summaries.add(change.summaryFa)
-                LogRepository.i(NetworkProfiler.LOG_TAG, "applied[${finding.id}]: ${change.summaryFa}")
+                LogRepository.i(NetworkProfiler.LOG_TAG, "applied[${finding.id}]: ${change.summaryFa} evidence=temp_override_pending_tunnel")
             }
-            if (nextProf != currentProf) {
-                // W5: Never persist diagnostics lock into user VpnProfile on disk.
-                NovaVpnService.setTemporaryDiagnosticsOverride(nextProf, ttlMs = 120_000L)
-                LogRepository.i("AntiFilter", "Remedy applied=batch(${actionable.size}) persisted=knowledge_base lockChanged=false")
+            // R1/R7: NEVER persist markH3Blocked or mutate VpnProfile from diagnostics!
+            val tunnelVerified = if (nextProf != currentProf) {
+                verifyTemporaryRemedyWithTunnel(nextProf, "batch(${actionable.size})")
+            } else {
+                true
             }
-            if (shouldBlockH3) {
-                val currentSettings = loadedSettings.value ?: settingsRepo.getSettings()
-                val opKey = withContext(Dispatchers.IO) {
-                    ConnectivityHelper.currentNetworkOperatorKey(appCtx, currentSettings.manualOperatorOverride)
-                }
-                val now = System.currentTimeMillis()
-                settingsRepo.updateSettings { s ->
-                    s.copy(
-                        learnedMasqueCombos = LearnedComboPolicy.markH3Blocked(
-                            existing = s.learnedMasqueCombos,
-                            networkOperatorKey = opKey,
-                            nowMs = now
-                        )
-                    )
-                }
+            val (_, allVerified) = if (tunnelVerified) {
+                verifyAppliedFindings(
+                    appliedFindings = actionable,
+                    updatedProfile = nextProf,
+                    h3BlockedInStore = false
+                )
+            } else {
+                _networkFindings.value to false
             }
-            val (_, allVerified) = verifyAppliedFindings(
-                appliedFindings = actionable,
-                updatedProfile = nextProf,
-                h3BlockedInStore = shouldBlockH3
-            )
             val combinedSummary = summaries.joinToString(" · ")
-            val note = if (allVerified) {
+            val note = if (tunnelVerified && allVerified) {
                 appCtx.getString(R.string.diagnostic_applied_summary, combinedSummary)
             } else {
                 appCtx.getString(R.string.diagnostic_fix_reprobe_failed, combinedSummary)

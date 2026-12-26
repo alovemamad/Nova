@@ -160,7 +160,9 @@ object MasqueFallbackLadder {
         nowMs: Long = System.currentTimeMillis(),
         operatorId: OperatorId = OperatorId.AUTO,
         allowCarrierAlternation: Boolean = true,
-        h2V6DataPlaneOk: Boolean = false
+        h2V6DataPlaneOk: Boolean = false,
+        ignoreH3MarkForFirstAttempt: Boolean = false,
+        h3ViaAvailable: Boolean = false
     ): List<MasqueAttemptSpec> {
         val allowIpv6 = hasGlobalIpv6 && h2V6DataPlaneOk
         val isReverse = profile.routeChain == RouteChain.PSIPHON_REVERSE ||
@@ -182,7 +184,11 @@ object MasqueFallbackLadder {
         val hasCustomProfileSni = !isDefaultOrAutoSni(profile.masqueSni)
         val cleanExitCountry = InputValidators.normalizeExitCountry(profile.effectiveExitCountry)
         val hasCountryExit = !isReverse && supportsAlternation && isTwoLetterCountryCode(cleanExitCountry)
-        val h3Blocked = LearnedComboPolicy.isH3Blocked(learnedCombo, nowMs)
+        val h3Blocked = LearnedComboPolicy.isPlainH3Blocked(learnedCombo, nowMs)
+        val h3ViaBlocked = LearnedComboPolicy.isHandshakeViaBlocked(learnedCombo, networkOperatorKey, nowMs)
+        val learnedViaCountry = InputValidators.normalizeExitCountry(learnedCombo?.lastHandshakeVia.orEmpty())
+            .ifBlank { cleanExitCountry }
+        val allowH3Via = !h3ViaBlocked && (h3ViaAvailable || learnedViaCountry.isNotEmpty())
         val unstableStats = learnedCombo?.unstableComboStats.orEmpty()
 
         val rawMergedFallback = if (operatorPreset != null) {
@@ -233,7 +239,10 @@ object MasqueFallbackLadder {
         val usableLearned = learnedCombo?.takeIf { lc ->
             val h2 = lc.masqueOverH2 || isReverse
             val carrierLockedMismatch = !allowCarrierAlternation && h2 != primaryH2
-            val blockedByH3Flag = h3Blocked && !h2
+            val isLearnedPlainH3 = !h2 && lc.lastHandshakeVia.isBlank()
+            val isLearnedViaH3 = !h2 && lc.lastHandshakeVia.isNotBlank()
+            val blockedByH3Flag = (h3Blocked && isLearnedPlainH3 && !ignoreH3MarkForFirstAttempt) ||
+                (h3ViaBlocked && isLearnedViaH3)
             val invalidPlainH2WithCountry = hasCountryExit && h2 && !lc.usesPsiphon
             val lcCarrier = when {
                 isReverse -> "h2"
@@ -274,21 +283,40 @@ object MasqueFallbackLadder {
                 val learnedSni = usableLearned.sni.trim()
                 val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
                 if (learnedIpUsable && learnedSniValid) {
+                    val savedVia = if (!usableLearned.masqueOverH2) usableLearned.lastHandshakeVia else ""
                     addUnique(
                         MasqueAttemptSpec(
                             sni = learnedSni,
                             masqueOverH2 = usableLearned.masqueOverH2,
                             ipVersion = usableLearned.ipVersion,
                             useFreshScan = initialFreshScan,
-                            suppressExitCountryH3 = !usableLearned.masqueOverH2 && primaryExitH3Unstable,
-                            usesPsiphon = hasCountryExit && usableLearned.masqueOverH2
+                            suppressExitCountryH3 = !usableLearned.masqueOverH2 && primaryExitH3Unstable && savedVia.isBlank(),
+                            usesPsiphon = (hasCountryExit && usableLearned.masqueOverH2) || savedVia.isNotBlank(),
+                            handshakeVia = savedVia
                         )
                     )
                 }
             }
 
-            // 2. MCI H3 IPv4 with opener stun + quic-v2 (skipped when H3 is blocked)
-            if (!h3Blocked) {
+            // R2: When plain H3 is blocked, H3+handshake-via MUST remain eligible (never skipped by plain-H3 mark).
+            if (h3Blocked && allowH3Via) {
+                val viaCc = learnedViaCountry.ifBlank { "DE" }
+                for (sni in sniOrder) {
+                    addUnique(
+                        MasqueAttemptSpec(
+                            sni = sni,
+                            masqueOverH2 = false,
+                            ipVersion = MasqueIpVersion.V4,
+                            useFreshScan = initialFreshScan,
+                            usesPsiphon = true,
+                            handshakeVia = viaCc
+                        )
+                    )
+                }
+            }
+
+            // 2. MCI H3 IPv4 with opener stun + quic-v2 (skipped when plain H3 is blocked unless manual first attempt)
+            if (!h3Blocked || ignoreH3MarkForFirstAttempt) {
                 val h3Openers = if (profile.opener.isBlank()) {
                     operatorPreset.preferredH3Openers.ifEmpty { listOf("stun", "quic-v2") }
                 } else {
@@ -688,12 +716,27 @@ object MasqueFallbackLadder {
             }
         }
 
-        if (unstableStats.isEmpty()) {
-            return steps
+        val finalOrdered = if (unstableStats.isEmpty()) {
+            steps
+        } else {
+            val stableFirst = steps.filterNot { isSpecUnstable(it) }
+            val unstableDemoted = steps.filter { isSpecUnstable(it) }
+            stableFirst + unstableDemoted
         }
-        val stableFirst = steps.filterNot { isSpecUnstable(it) }
-        val unstableDemoted = steps.filter { isSpecUnstable(it) }
-        return stableFirst + unstableDemoted
+        // R3: Manual user Connect always tries H3 on its very first attempt, ignoring any active H3 mark.
+        if (ignoreH3MarkForFirstAttempt && !isReverse && supportsAlternation && finalOrdered.firstOrNull()?.masqueOverH2 != false) {
+            val firstH3 = finalOrdered.firstOrNull { !it.masqueOverH2 && it.protocolOverride != AetherProtocol.WIREGUARD }
+                ?: MasqueAttemptSpec(
+                    sni = sniOrder.first(),
+                    masqueOverH2 = false,
+                    ipVersion = MasqueIpVersion.V4,
+                    useFreshScan = initialFreshScan,
+                    usesPsiphon = learnedViaCountry.isNotEmpty() && !h3ViaBlocked,
+                    handshakeVia = if (!h3ViaBlocked) learnedViaCountry else ""
+                )
+            return listOf(firstH3) + finalOrdered.filterNot { it.matchesCombo(firstH3) }
+        }
+        return finalOrdered
     }
 
     /**
@@ -751,7 +794,8 @@ object LearnedComboPolicy {
     const val UNSTABLE_EVENT_THRESHOLD = 3
     const val UNSTABLE_WINDOW_MS = 10L * 60L * 1000L // 10 minutes
     const val UNSTABLE_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
-    const val H3_BLOCKED_COOLDOWN_MS = 6L * 60L * 60L * 1000L // 6 hours
+    const val H3_BLOCKED_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes (R3)
+    const val FULL_LADDER_FAIL_CLEAR_THRESHOLD = 3
     const val H3_FRESH_HISTORY_MS = 24L * 60L * 60L * 1000L // 24 hours
     const val HANDSHAKE_VIA_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
     const val WG_SESSION_BLOCK_TTL_MS = 30L * 60L * 1000L // 30 minutes
@@ -762,6 +806,7 @@ object LearnedComboPolicy {
     private val inMemoryWgFailures = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
     private val inMemoryH2Suspicious = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val inMemoryWgSuspicious = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val inMemoryFullLadderFailures = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     private fun h2SuspiciousKey(networkOperatorKey: String, ipVersion: MasqueIpVersion?): String =
         if (ipVersion != null) "$networkOperatorKey|${ipVersion.logTag}" else networkOperatorKey
@@ -837,6 +882,35 @@ object LearnedComboPolicy {
         inMemoryWgFailures.clear()
         inMemoryH2Suspicious.clear()
         inMemoryWgSuspicious.clear()
+        inMemoryFullLadderFailures.clear()
+    }
+
+    /**
+     * R3: Records a full-ladder failure (all routes failed) on [networkOperatorKey].
+     * Returns true when consecutive full failures reach [FULL_LADDER_FAIL_CLEAR_THRESHOLD] (3),
+     * signaling that marks and learned combo for this key should be auto-cleared and retried fresh.
+     */
+    fun recordFullLadderFailure(networkOperatorKey: String): Boolean {
+        if (networkOperatorKey.isBlank()) return false
+        val next = inMemoryFullLadderFailures.compute(networkOperatorKey) { _, prev -> (prev ?: 0) + 1 } ?: 1
+        return next >= FULL_LADDER_FAIL_CLEAR_THRESHOLD
+    }
+
+    fun resetFullLadderFailures(networkOperatorKey: String) {
+        if (networkOperatorKey.isNotBlank()) inMemoryFullLadderFailures.remove(networkOperatorKey)
+    }
+
+    fun clearAllForKey(
+        existing: Map<String, LearnedMasqueCombo>,
+        networkOperatorKey: String
+    ): Map<String, LearnedMasqueCombo> {
+        if (networkOperatorKey.isBlank()) return existing
+        inMemoryHandshakeViaBlocks.remove(networkOperatorKey)
+        inMemoryWgFailures.remove(networkOperatorKey)
+        inMemoryWgSuspicious.remove(networkOperatorKey)
+        inMemoryFullLadderFailures.remove(networkOperatorKey)
+        clearH2Suspicious(networkOperatorKey, null)
+        return existing - networkOperatorKey
     }
 
     fun effectiveHandshakeViaForRetry(
@@ -1024,13 +1098,21 @@ object LearnedComboPolicy {
                     networkOperatorKey to current.copy(
                         masqueOverH2 = false,
                         h3BlockedUntilMs = 0L,
+                        plainH3BlockedUntilMs = 0L,
+                        lastH3PlainFailAtMs = 0L,
                         consecutiveFailures = CLEAR_AFTER_CONSECUTIVE_FAILURES,
                         lastWorkedAtMs = 0L
                     )
                 )
             }
         } else {
-            existing + (networkOperatorKey to current.copy(h3BlockedUntilMs = 0L))
+            existing + (
+                networkOperatorKey to current.copy(
+                    h3BlockedUntilMs = 0L,
+                    plainH3BlockedUntilMs = 0L,
+                    lastH3PlainFailAtMs = 0L
+                )
+            )
         }
     }
 
@@ -1155,12 +1237,14 @@ object LearnedComboPolicy {
         val preservedUnstable = prev?.unstableComboStats
             ?.filterValues { it.unstableUntilMs > nowMs || it.recentDeadEventsMs.any { ts -> nowMs - ts <= UNSTABLE_WINDOW_MS } }
             .orEmpty()
-        val preservedH3Blocked = if ((spec.masqueOverH2 || spec.handshakeVia.isNotBlank()) && prev != null && prev.h3BlockedUntilMs > nowMs) {
+        // R3: Any successful H3 connection (plain OR via) clears h3BlockedUntilMs and plainH3BlockedUntilMs.
+        val isH3Success = !spec.masqueOverH2
+        val preservedH3Blocked = if (!isH3Success && prev != null && prev.h3BlockedUntilMs > nowMs) {
             prev.h3BlockedUntilMs
         } else {
             0L
         }
-        val preservedPlainH3Blocked = if ((spec.masqueOverH2 || spec.handshakeVia.isNotBlank()) && prev != null && prev.plainH3BlockedUntilMs > nowMs) {
+        val preservedPlainH3Blocked = if (!isH3Success && prev != null && prev.plainH3BlockedUntilMs > nowMs) {
             prev.plainH3BlockedUntilMs
         } else {
             0L
@@ -1170,15 +1254,16 @@ object LearnedComboPolicy {
         } else {
             0L
         }
+        if (networkOperatorKey.isNotBlank()) resetFullLadderFailures(networkOperatorKey)
         val cleanTransport = transport.trim()
         val normVia = InputValidators.normalizeExitCountry(spec.handshakeVia)
-        val nextH3At = if (!spec.masqueOverH2) nowMs else (prev?.lastH3SuccessAtMs ?: 0L)
-        val nextH3ViaAt = if (!spec.masqueOverH2 && normVia.isNotEmpty()) nowMs else (prev?.lastH3ViaSuccessAtMs ?: 0L)
-        val nextHandshakeVia = if (!spec.masqueOverH2 && normVia.isNotEmpty()) normVia else (prev?.lastHandshakeVia.orEmpty())
-        val nextPlainFail = if (!spec.masqueOverH2 && normVia.isEmpty()) 0L else (prev?.lastH3PlainFailAtMs ?: 0L)
-        val nextH3Sub = if (!spec.masqueOverH2) simSubId else prev?.lastH3SimSubId
-        val nextH3Transport = if (!spec.masqueOverH2) cleanTransport else (prev?.lastH3Transport.orEmpty())
-        val nextH3OpKey = if (!spec.masqueOverH2) networkOperatorKey else (prev?.lastH3NetworkOperatorKey.orEmpty())
+        val nextH3At = if (isH3Success) nowMs else (prev?.lastH3SuccessAtMs ?: 0L)
+        val nextH3ViaAt = if (isH3Success && normVia.isNotEmpty()) nowMs else (prev?.lastH3ViaSuccessAtMs ?: 0L)
+        val nextHandshakeVia = if (isH3Success && normVia.isNotEmpty()) normVia else (prev?.lastHandshakeVia.orEmpty())
+        val nextPlainFail = if (isH3Success) 0L else (prev?.lastH3PlainFailAtMs ?: 0L)
+        val nextH3Sub = if (isH3Success) simSubId else prev?.lastH3SimSubId
+        val nextH3Transport = if (isH3Success) cleanTransport else (prev?.lastH3Transport.orEmpty())
+        val nextH3OpKey = if (isH3Success) networkOperatorKey else (prev?.lastH3NetworkOperatorKey.orEmpty())
         updated[networkOperatorKey] = LearnedMasqueCombo(
             sni = spec.sni,
             masqueOverH2 = spec.masqueOverH2,

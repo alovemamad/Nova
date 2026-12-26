@@ -56,7 +56,9 @@ class SmartAutoOrderTest {
             nowMs = now + 2_000L
         )
         assertEquals("US", saved[netKey]?.lastHandshakeVia)
-        assertTrue(LearnedComboPolicy.isPlainH3Blocked(saved[netKey], now + 3_000L))
+        assertFalse(LearnedComboPolicy.isPlainH3Blocked(saved[netKey], now + 3_000L))
+        assertEquals(0L, saved[netKey]?.h3BlockedUntilMs)
+        assertEquals(0L, saved[netKey]?.plainH3BlockedUntilMs)
         assertFalse(LearnedComboPolicy.isHandshakeViaBlocked(saved[netKey], netKey, now + 3_000L))
     }
 

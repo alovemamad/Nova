@@ -40,21 +40,21 @@ object DiagnosisPlanner {
     ): List<Finding> {
         val findings = mutableListOf<Finding>()
 
-        // 1. QUIC / H3 blocked
+        // 1. QUIC / H3 unreachable in direct probe (R1/R7/R8: never create persistent 6h mark from direct probe)
         if (!profile.quicReachable) {
             val needsH3BlockFix = !currentProfile.masqueOverH2 || !h3AlreadyBlocked
             findings.add(
                 Finding(
                     id = "h3_blocked",
                     severity = DiagnosticSeverity.WARNING,
-                    titleFa = "H3 مسدود است",
-                    causeFa = "دروازه‌های کلودفلر به بسته‌های QUIC روی UDP/443 پاسخ ندادند (امتیاز UDP=${profile.udpScore}/4).",
-                    actionFa = "مسدودسازی H3 برای ۶ ساعت و استفاده از اتصال پایدار H2.",
+                    titleFa = "H3 در تست مستقیم پاسخ نداد (نامشخص/نوسانی)",
+                    causeFa = "دروازه‌های کلودفلر به بسته‌های QUIC روی UDP/443 پاسخ ندادند (امتیاز UDP=${profile.udpScore}/4)؛ این فقط یک فرضیه موقت است و نیاز به تأیید با تونل واقعی دارد.",
+                    actionFa = "آزمایش موقت H2 (حداکثر ۱۰ دقیقه override، بدون مارک ۶ ساعته).",
                     fix = if (needsH3BlockFix) {
                         ProfileChange(
                             modify = { p -> if (p.masqueOverH2) p else p.copy(masqueOverH2 = true) },
-                            summaryFa = "H3 برای ۶ ساعت مسدود شد و H2 فعال گردید",
-                            markH3Blocked6h = true
+                            summaryFa = "override موقت H2 برای تست با تونل واقعی (بدون مارک دائمی H3)",
+                            markH3Blocked6h = false
                         )
                     } else null
                 )

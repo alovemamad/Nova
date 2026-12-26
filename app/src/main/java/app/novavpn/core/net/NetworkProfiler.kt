@@ -102,7 +102,9 @@ data class NetworkProfile(
     val mobileNetworkToken: String = "",
     val h3Dataplane: H3DataplaneState = H3DataplaneState.UNKNOWN,
     val plainH3Failed: Boolean = false,
-    val h3ViaSucceeded: Boolean = false
+    val h3ViaSucceeded: Boolean = false,
+    val h3ProbeState: H3ProbeState? = null,
+    val h3ProbeSummary: String? = null
 )
 
 @Serializable
@@ -309,6 +311,7 @@ class NetworkProfiler(
         val ipv6OkRef = AtomicReference<Boolean?>(null)
         val h2V6ResultRef = AtomicReference<Pair<Boolean, Long>?>(null)
         val tcpJitterRef = AtomicReference<String?>(null)
+        val h3MultiSampleRef = AtomicReference<H3MultiSampleReport?>(null)
 
         try {
             withTimeoutOrNull(TOTAL_CAP_MS) {
@@ -380,6 +383,13 @@ class NetworkProfiler(
                                     }
                                 }
                                 (plainJobs + stunJobs).awaitAll()
+                                val multiReport = H3MultiSampleProbe.run(
+                                    operatorKey = operatorKey,
+                                    network = underlyingNetwork,
+                                    registry = openSockets,
+                                    nowMs = nowMs()
+                                )
+                                h3MultiSampleRef.set(multiReport)
                             }
                         }
                     }
@@ -494,9 +504,16 @@ class NetworkProfiler(
         val finalUdpScore = (dnsScore.get() + ntpScore.get()).coerceIn(0, 4)
         val answeredList = synchronized(quicAnswered) { quicAnswered.distinct() }
         val stunAnsweredList = synchronized(quicStunAnswered) { quicStunAnswered.distinct() }
-        val plainQuicOk = answeredList.isNotEmpty() || quicAnyOk.get() > 0
+        val multiSample = h3MultiSampleRef.get()
+        val plainQuicOk = answeredList.isNotEmpty() || quicAnyOk.get() > 0 || multiSample?.state == H3ProbeState.OPEN
         val stunQuicOk = stunAnsweredList.isNotEmpty() || quicStunAnyOk.get() > 0
-        val finalQuic = plainQuicOk || stunQuicOk
+        // R8: Only CLOSED (two consecutive rounds <20%) may classify H3 as unreachable; PARTIAL stays viable.
+        val finalQuic = when (multiSample?.state) {
+            H3ProbeState.OPEN -> true
+            H3ProbeState.PARTIAL -> true
+            H3ProbeState.CLOSED -> stunQuicOk
+            null -> plainQuicOk || stunQuicOk
+        }
         val finalUdpOpen = classifyUdpOpen(finalUdpScore, finalQuic)
         val finalH2 = h2Result.get()
         val finalDnsPoisoned = dnsPoisonedRef.get() > 0
@@ -570,11 +587,27 @@ class NetworkProfiler(
         }
 
         val notes = buildList {
-            if (!plainQuicOk && !stunQuicOk) add("UDP به Cloudflare بسته است")
-            else if (!plainQuicOk && stunQuicOk) add("h3_needs_stun_opener")
-            if (!finalUdpOpen && !finalQuic) add("udp_blocked")
-            else if (finalUdpScore == 0 && finalQuic) add("udp_partial_quic_ok")
-            else if (finalUdpScore <= 1 && !finalQuic) add("udp_degraded_no_quic")
+            when (multiSample?.state) {
+                H3ProbeState.PARTIAL -> add("h3_partial_flaky (${multiSample.okCount}/${multiSample.totalCount})")
+                H3ProbeState.CLOSED -> add("h3_closed_2rounds (${multiSample.okCount}/${multiSample.totalCount})")
+                H3ProbeState.OPEN -> add("h3_open (${multiSample.okCount}/${multiSample.totalCount})")
+                null -> Unit
+            }
+            if (!plainQuicOk && !stunQuicOk && multiSample?.state != H3ProbeState.PARTIAL) {
+                add("UDP به Cloudflare پاسخ نداد (نیاز به تأیید با تونل واقعی)")
+            } else if (!plainQuicOk && stunQuicOk) {
+                add("h3_needs_stun_opener")
+            }
+            // R8: If UDP:53 timed out while NTP responded (ntpScore > 0), do NOT conclude UDP is completely blocked.
+            if (dnsScore.get() == 0 && ntpScore.get() > 0) {
+                add("udp53_timeout_but_ntp_ok")
+            } else if (!finalUdpOpen && !finalQuic && ntpScore.get() == 0) {
+                add("udp_blocked")
+            } else if (finalUdpScore == 0 && finalQuic) {
+                add("udp_partial_quic_ok")
+            } else if (finalUdpScore <= 1 && !finalQuic && ntpScore.get() == 0) {
+                add("udp_degraded_no_quic")
+            }
             if (finalH2 != null) add("h2_port_${finalH2.first}")
             if (finalH2V6?.first == true) add("h2_v6_ok")
             if (finalDnsPoisoned) {
@@ -612,7 +645,9 @@ class NetworkProfiler(
             rttMedianMs = finalRttMedian,
             quicAnsweredEndpoints = (answeredList + stunAnsweredList).distinct(),
             h3StunOpenerOk = stunQuicOk,
-            mobileNetworkToken = context?.let { readMobileNetworkToken(it) }.orEmpty()
+            mobileNetworkToken = context?.let { readMobileNetworkToken(it) }.orEmpty(),
+            h3ProbeState = multiSample?.state,
+            h3ProbeSummary = multiSample?.formatEvidence()
         )
 
         allProbeLines.forEach { line ->
@@ -1353,6 +1388,13 @@ class NetworkProfiler(
                     blockH3 = true,
                     disagreedWithHistory = false,
                     reason = if (verifyTrafficFailed) "verify_tunnel_traffic_failed" else "current_hard_failure"
+                )
+            }
+            if (profile?.h3ProbeState == H3ProbeState.PARTIAL) {
+                return H3PolicyDecision(
+                    blockH3 = false,
+                    disagreedWithHistory = false,
+                    reason = "h3_probe_partial_try_both"
                 )
             }
             if (LearnedComboPolicy.isH3Blocked(learnedCombo, nowMs)) {

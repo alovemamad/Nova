@@ -1152,10 +1152,15 @@ class TunnelStartOrchestrator(
         runCatching {
             settingsRepo.updateSettings { s ->
                 val nextCombos = if (usesLadder) {
+                    val prevCombo = s.learnedMasqueCombos[networkOperatorKey]
+                    val hadH3Mark = LearnedComboPolicy.isPlainH3Blocked(prevCombo, nowEpochMs)
                     val savedVia = if (!step.masqueOverH2) {
                         InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.effectiveExitCountry })
                     } else {
                         ""
+                    }
+                    if (!step.masqueOverH2 && hadH3Mark) {
+                        LogRepository.i("TunnelStart", "Mark cleared key=$networkOperatorKey reason=success")
                     }
                     LearnedComboPolicy.recordSuccess(
                         existing = s.learnedMasqueCombos,
@@ -1334,18 +1339,27 @@ class TunnelStartOrchestrator(
         var activeLearnedCombo = if (usesLadder && !dropCachedGatewayAndSni) settings.learnedMasqueCombos[networkOperatorKey] else null
         val persistedLearnedCombo = if (usesLadder) settings.learnedMasqueCombos[networkOperatorKey] else null
         val cachedNetProf = networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
-        val quicCompletelyDead = cachedNetProf != null &&
+        val h3ProbePartial = cachedNetProf?.h3ProbeState == app.novavpn.core.net.H3ProbeState.PARTIAL
+        val quicCompletelyDead = !h3ProbePartial && cachedNetProf != null &&
             !cachedNetProf.quicReachable &&
             cachedNetProf.quicAnsweredEndpoints.isEmpty() &&
             cachedNetProf.h3StunOpenerOk != true
-        // T1: Check per-network 6h H3 block mark up front (even for manual H3 profiles; clears on operator/SIM change).
-        var h3BlockedInThisRun = usesLadder && LearnedComboPolicy.isH3Blocked(persistedLearnedCombo, nowMsProvider())
-        if (h3BlockedInThisRun) {
+        // R2/R3: Plain-H3 mark skips ONLY plain H3 (never H3+via). Manual Connect ignores mark on attempt #1.
+        var h3BlockedInThisRun = usesLadder && LearnedComboPolicy.isPlainH3Blocked(persistedLearnedCombo, nowMsProvider())
+        val manualConnectIgnoresMark = !isAutomaticRestart && h3BlockedInThisRun
+        if (manualConnectIgnoresMark) {
             LogRepository.i(
                 "TunnelStart",
-                "H3 blocked mark active on $networkOperatorKey; skipping H3 immediately (reason=h3_blocked_mark ms=0)"
+                "Mark cleared key=$networkOperatorKey reason=manual_connect"
+            )
+        } else if (h3BlockedInThisRun) {
+            LogRepository.i(
+                "TunnelStart",
+                "Plain-H3 mark active on $networkOperatorKey; keeping H3+via eligible and skipping plain H3 only (reason=plain_h3_blocked_mark ms=0)"
             )
         }
+        var didManualFirstH3Attempt = false
+        var didFullResetRetry = false
         var didShortH3DeadProbe = false
         var h3CachedGatewayFailed = false
         var lastAttemptIpVersion: MasqueIpVersion? = null
@@ -1435,7 +1449,10 @@ class TunnelStartOrchestrator(
                     nowMs = nowMsProvider(),
                     operatorId = operatorId,
                     allowCarrierAlternation = !isManualRoute || h3BlockedInThisRun || quicCompletelyDead || dropCachedGatewayAndSni,
-                    h2V6DataPlaneOk = cachedNetProf?.h2V6Reachable == true
+                    h2V6DataPlaneOk = cachedNetProf?.h2V6Reachable == true,
+                    ignoreH3MarkForFirstAttempt = manualConnectIgnoresMark && cycleIndex == 0 && !didManualFirstH3Attempt,
+                    h3ViaAvailable = persistedLearnedCombo?.lastHandshakeVia?.isNotBlank() == true ||
+                        context?.let { File(it.applicationInfo.nativeLibraryDir, "libpsiphon.so").canExecute() } == true
                 )
                 if (cycleIndex == 0 && initialAttemptSpec != null && !isManualRoute) {
                     listOf(initialAttemptSpec) + baseSeq.filterNot { it.matchesCombo(initialAttemptSpec) }
@@ -1496,13 +1513,18 @@ class TunnelStartOrchestrator(
                 ) {
                     continue
                 }
-                if (isH3Step && (h3BlockedInThisRun || (isCountryRequested && (quicCompletelyDead || operatorId == OperatorId.RIGHTEL)))) {
+                val isPlainH3Step = isH3Step && step.handshakeVia.isBlank() && !step.usesPsiphon
+                val isFirstManualH3Override = manualConnectIgnoresMark && !didManualFirstH3Attempt && isH3Step && index == 0
+                if (isFirstManualH3Override) {
+                    didManualFirstH3Attempt = true
+                }
+                if (!isFirstManualH3Override && isPlainH3Step && (h3BlockedInThisRun || (isCountryRequested && (quicCompletelyDead || operatorId == OperatorId.RIGHTEL)))) {
                     continue
                 }
-                if (isH3Step && quicCompletelyDead && didShortH3DeadProbe) {
+                if (!isFirstManualH3Override && isPlainH3Step && quicCompletelyDead && didShortH3DeadProbe) {
                     continue
                 }
-                val capThisH3DeadProbe = isH3Step && quicCompletelyDead && !didShortH3DeadProbe
+                val capThisH3DeadProbe = isPlainH3Step && quicCompletelyDead && !didShortH3DeadProbe
                 val ipFamilyChanged = lastAttemptIpVersion != null && lastAttemptIpVersion != step.ipVersion
                 if (ipFamilyChanged) {
                     context?.filesDir?.let { AetherCoreAdapter.clearAetherStateCacheFiles(File(it, "nova_core")) }
@@ -1864,7 +1886,7 @@ class TunnelStartOrchestrator(
                                 var updatedBlockedMap = settings.learnedMasqueCombos
                                 runCatching {
                                     settingsRepo.updateSettings { s ->
-                                        updatedBlockedMap = LearnedComboPolicy.markH3Blocked(
+                                        updatedBlockedMap = LearnedComboPolicy.markPlainH3Blocked(
                                             existing = s.learnedMasqueCombos,
                                             networkOperatorKey = networkOperatorKey,
                                             nowMs = nowBlockMs
@@ -1872,6 +1894,10 @@ class TunnelStartOrchestrator(
                                         s.copy(learnedMasqueCombos = updatedBlockedMap)
                                     }
                                 }
+                                LogRepository.i(
+                                    "TunnelStart",
+                                    "Mark set key=$networkOperatorKey kind=plainH3 source=real_tunnel_failure ttl=30m"
+                                )
                                 activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
                             }
                             val fastFailReason = if (capThisH3DeadProbe) "h3_quic_dead_fast_fail" else "h3_no_gateway"
@@ -1978,6 +2004,23 @@ class TunnelStartOrchestrator(
                 cycleIndex++
                 cycleFreshScan = true
                 onProbeProgress("Fresh scan…")
+                continue
+            }
+
+            if (!hadBeenConnectedOnce && !didFullResetRetry &&
+                LearnedComboPolicy.recordFullLadderFailure(networkOperatorKey)
+            ) {
+                didFullResetRetry = true
+                h3BlockedInThisRun = false
+                activeLearnedCombo = null
+                runCatching {
+                    settingsRepo.updateSettings { s ->
+                        s.copy(learnedMasqueCombos = LearnedComboPolicy.clearAllForKey(s.learnedMasqueCombos, networkOperatorKey))
+                    }
+                }
+                LogRepository.i("TunnelStart", "Mark cleared key=$networkOperatorKey reason=diag_reset")
+                cycleFreshScan = true
+                onProbeProgress("Retrying fresh after clearing network marks…")
                 continue
             }
 
@@ -2233,7 +2276,14 @@ class TunnelStartOrchestrator(
         }
         var h3BlockedInThisRun = LearnedComboPolicy.isPlainH3Blocked(activeLearnedCombo, nowMs)
         var h3ViaBlockedInThisRun = LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMs)
-        val isH3NotViable = h3BlockedInThisRun || h3Policy.blockH3
+        val smartManualIgnoresMark = !isAutomaticRestart && h3BlockedInThisRun
+        if (smartManualIgnoresMark) {
+            LogRepository.i("TunnelStart", "Mark cleared key=$networkOperatorKey reason=manual_connect")
+        }
+        val h3ProbePartialSmart = cachedProf?.h3ProbeState == app.novavpn.core.net.H3ProbeState.PARTIAL
+        // R2: Plain-H3 mark blocks ONLY plain H3, never H3+via. PARTIAL probe stays unblocked.
+        val isH3NotViable = !h3ProbePartialSmart && (h3BlockedInThisRun || h3Policy.blockH3)
+        var didSmartFullResetRetry = false
         val wgBlockedInSession = LearnedComboPolicy.isWgBlockedInSession(networkOperatorKey, nowMs)
         val skipWireGuard = (cachedProf != null && cachedProf.udpScore == 0 && !cachedProf.quicReachable) || wgBlockedInSession
         val operatorId = context?.let {
@@ -2809,6 +2859,10 @@ class TunnelStartOrchestrator(
                                         s.copy(learnedMasqueCombos = updatedBlockedMap)
                                     }
                                 }
+                                LogRepository.i(
+                                    "SmartAuto",
+                                    "Mark set key=$networkOperatorKey kind=plainH3 source=real_tunnel_failure ttl=30m"
+                                )
                                 activeLearnedCombo = updatedBlockedMap[networkOperatorKey]
                                 LogRepository.w(
                                     "SmartAuto",
@@ -3165,6 +3219,35 @@ class TunnelStartOrchestrator(
                     initialStepPrepended = Triple(matchingCand, initProf, resolvedStep)
                 }
             }
+            if (initialStepPrepended == null && smartManualIgnoresMark && !forceFreshAll) {
+                val h3Entry = pass1Steps.firstOrNull { (c, _, _) ->
+                    MasqueFallbackLadder.usesMasqueLadder(c.route, c.protocol) && !c.masqueOverH2
+                }
+                if (h3Entry != null) {
+                    initialStepPrepended = h3Entry
+                } else {
+                    val h3Cand = SmartAutoCandidate(
+                        route = RouteChain.AETHER,
+                        protocol = AetherProtocol.MASQUE,
+                        masqueOverH2 = false,
+                        tlsFragment = activeProfileForRun.tlsFragment
+                    )
+                    val h3Step = MasqueAttemptSpec(
+                        sni = primarySni,
+                        masqueOverH2 = false,
+                        ipVersion = MasqueIpVersion.V4,
+                        useFreshScan = true
+                    )
+                    val h3Prof = h3Step.applyToProfile(
+                        activeProfileForRun.copy(
+                            routeChain = RouteChain.AETHER,
+                            aetherProtocol = AetherProtocol.MASQUE,
+                            masqueOverH2 = false
+                        )
+                    )
+                    initialStepPrepended = Triple(h3Cand, h3Prof, h3Step)
+                }
+            }
 
             val allAttempts = buildList {
                 initialStepPrepended?.let { add(it) }
@@ -3193,7 +3276,7 @@ class TunnelStartOrchestrator(
                     )
                 }
                 val (cand, candProf, step) = entry
-                val isForcedInitial = idx == 0 && initialStepPrepended != null
+                val isForcedInitial = idx == 0 && (initialStepPrepended != null || smartManualIgnoresMark)
                 val isPlainH3Step = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
                     !cand.masqueOverH2 && step.handshakeVia.isBlank()
                 val isViaH3Step = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
@@ -3207,6 +3290,22 @@ class TunnelStartOrchestrator(
 
             if (isCancelled()) {
                 return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
+            }
+
+            if (!hadBeenConnectedOnce && !didSmartFullResetRetry &&
+                LearnedComboPolicy.recordFullLadderFailure(networkOperatorKey)
+            ) {
+                didSmartFullResetRetry = true
+                h3BlockedInThisRun = false
+                activeLearnedCombo = null
+                runCatching {
+                    settingsRepo.updateSettings { s ->
+                        s.copy(learnedMasqueCombos = LearnedComboPolicy.clearAllForKey(s.learnedMasqueCombos, networkOperatorKey))
+                    }
+                }
+                LogRepository.i("SmartAuto", "Mark cleared key=$networkOperatorKey reason=diag_reset")
+                forceFreshAll = true
+                continue
             }
 
             if (!hadBeenConnectedOnce) {
@@ -3271,10 +3370,15 @@ class TunnelStartOrchestrator(
         runCatching {
             settingsRepo.updateSettings { s ->
                 val nextCombos = if (isMasque) {
+                    val prevCombo = s.learnedMasqueCombos[networkOperatorKey]
+                    val hadH3Mark = LearnedComboPolicy.isPlainH3Blocked(prevCombo, nowEpochMs)
                     val savedVia = if (!attemptSpec.masqueOverH2) {
                         InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.effectiveExitCountry })
                     } else {
                         ""
+                    }
+                    if (!attemptSpec.masqueOverH2 && hadH3Mark) {
+                        LogRepository.i("SmartAuto", "Mark cleared key=$networkOperatorKey reason=success")
                     }
                     LearnedComboPolicy.recordSuccess(
                         existing = s.learnedMasqueCombos,

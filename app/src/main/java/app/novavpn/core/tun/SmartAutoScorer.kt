@@ -130,19 +130,19 @@ object SmartAutoScorer {
         )
 
         // U1: When a specific exit country is requested, NEVER include WG or plain H2 (exit is IR).
+        // R2: Plain-H3 block (isH3Blocked) NEVER suppresses H3+handshake-via (only isH3ViaBlocked does).
         if (hasTwoLetterExit) {
-            if (!isRightel && quicReachable && !isH3Blocked && !isH3ViaBlocked && hasPsiphon) {
+            if (!isRightel && (quicReachable || preferH3WithVia) && !isH3ViaBlocked && hasPsiphon) {
                 list += h3ViaCand
             }
             if (hasPsiphon) {
                 list += h2PsiphonCand
                 list += h2WarpPsiphonCand
             }
-            if (isRightel || isH3Blocked || !quicReachable) {
-                // On Rightel / dead QUIC with explicit country, do NOT add H3 candidates at all (U4-4).
+            if (isRightel || (!quicReachable && !preferH3WithVia)) {
                 return list.distinct()
             }
-            if (!isH3Blocked && !isH3ViaBlocked && hasPsiphon && h3ViaCand !in list) {
+            if (!isH3ViaBlocked && hasPsiphon && h3ViaCand !in list) {
                 list += h3ViaCand
             }
             return list.distinct()

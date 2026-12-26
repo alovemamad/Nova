@@ -640,8 +640,8 @@
     <string name="settings_sni_fallback_list">SNI fallback list</string>
     <string name="settings_sni_fallback_list_desc">%1$d hostnames tried in order when MASQUE fails</string>
     <string name="settings_sni_fallback_dialog_hint">One hostname per line (tried on H2, then H3)</string>
-    <string name="settings_reset_learned">Reset learned settings</string>
-    <string name="settings_reset_learned_desc">Clear learned SNI, carrier, IPv6, and best-route history per network</string>
+    <string name="settings_reset_learned">Reset network knowledge</string>
+    <string name="settings_reset_learned_desc">Clear marks, cache, and learned routes (keeps profiles and settings)</string>
     <string name="msg_learned_settings_reset">Learned network and SNI settings reset</string>
     <string name="msg_sni_fallback_updated">Updated SNI fallback list</string>
     <string name="fx_err_no_account">Firefox VPN needs a Firefox account. Sign in or create one first.</string>

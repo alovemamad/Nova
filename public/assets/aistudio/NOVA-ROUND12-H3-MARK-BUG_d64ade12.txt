@@ -1,0 +1,56 @@
+NOVA ROUND12 — باگ قفل H3 بعد از عیب‌یابی (کوتاه، یک چت)
+قوانین ثابت: UI فارسی+انگلیسی، ورک‌فلو/Gradle/version دست نخورد، قبل از هر تعریف جدید grep، ادعای "build green" ممنوع، آخر کار COMPLETION GATE (فایل+تابع، DONE/NOT DONE).
+
+ریشه باگ (از کد واقعی):
+1) DiagnosisPlanner.kt (finding "h3_blocked", markH3Blocked6h=true) وقتی probe «مستقیم» QUIC جواب نگیرد، NovaVpnViewModel.applyAllDiagnosticFindings (~خط 4323) و خط ~4266 صدا می‌زنند LearnedComboPolicy.markH3Blocked(...) → h3BlockedUntilMs و plainH3BlockedUntilMs برای ۶ ساعت روی کلید شبکه (mobile|mci) ذخیره می‌شود.
+2) TunnelStartOrchestrator.kt ~خط 1340: h3BlockedInThisRun = isH3Blocked(...) → لاگ "H3 blocked mark active … skipping H3 immediately". یعنی H3 کلاً کنار می‌رود، حتی H3 + --handshake-via که روی همراه اول تنها مسیر سریعِ کار است، حتی برای پروفایل دستی H3.
+3) نتیجه: بعد از زدن عیب‌یابی، مسیر درست حذف می‌شود و اتصال خراب می‌شود؛ کاربر مجبور می‌شود قفل را بردارد یا کل داده را پاک کند.
+
+R1 — عیب‌یابی هرگز mark ماندگار نسازد
+- در applyAllDiagnosticFindings و خط ~4266 هر دو، فراخوانی markH3Blocked را حذف کن. فقط یک override موقت (TTL ≤ 10 دقیقه) یا نتیجه در حافظه.
+- مارک ۶ ساعته فقط از «شکست واقعی تونل» ثبت شود، نه از probe مستقیم.
+
+R2 — mark فقط plain-H3 را ببندد، نه H3+via
+- در TunnelStartOrchestrator ~1340: اگر mark فعال است ولی ladder مسیر H3 با handshakeVia/Psiphon helper دارد، آن مسیر را رد نکن؛ فقط plain H3 (بدون via) را skip کن.
+- ensure isH3NotViable (~خط 2236) همین تفاوت را رعایت کند.
+
+R3 — mark با شواهد متضاد باطل شود
+- هر اتصال موفق H3 (plain یا via) روی همان کلید: h3BlockedUntilMs و plainH3BlockedUntilMs را صفر کن (clear helper در MasqueFallbackLadder ~1026/1033 هست؛ وصلش کن).
+- اتصال دستیِ کاربر (دکمه Connect) همیشه اولین تلاشش را بدون احترام به mark انجام دهد (mark فقط برای تلاش‌های بعدی ladder).
+- اگر ≥۳ شکست کامل پشت‌سرهم (همه مسیرها) روی یک کلید: marks و learned آن کلید خودکار پاک شود و یک بار تازه امتحان شود.
+- TTL: ۶ ساعت → ۳۰ دقیقه.
+
+R4 — دکمه «ریست دانش شبکه» (بدون پاک کردن پروفایل/تنظیمات)
+- viewModel.resetLearnedSettings() از قبل هست (NovaVpnRoot.kt ~911). آن را در Settings → Advanced با یک ردیف ساده «ریست دانش شبکه» (EN: Reset network knowledge) نشان بده؛ متن توضیح یک خط. پروفایل‌ها، identity و تنظیمات دست نخورد.
+- همین ریست را اول «شروع عیب‌یابی» هم بی‌صدا اجرا کند (marks و last_good و gateway cache همان کلید)، تا عیب‌یابی همیشه از صفر و بی‌طرف شروع کند.
+
+R5 — لاگ
+- "Mark set key=<k> kind=plainH3 source=real_tunnel_failure ttl=30m" و "Mark cleared key=<k> reason=success|manual_connect|diag_reset".
+
+R6 — تست یونیت
+- scenario: probe مستقیم QUIC شکست + H3+via موفق ⇒ هیچ mark ماندگاری ساخته نشود؛ بعد از عیب‌یابی ladder باید H3+via را اول امتحان کند.
+- scenario: mark فعال + اتصال دستی ⇒ اولین تلاش H3 انجام شود.
+
+R7 — همین باگ روی ایرانسل/رایتل (فقط H3 نیست)
+علت مشترک: عیب‌یابی با probe مستقیم (بدون VPN) نتیجه می‌گیرد و remedy را روی پروفایل/تنظیمات اعمال می‌کند، بدون تست واقعی و بدون rollback. در لاگ قبلی: AntiFilter cause=DNS_POISONED remedy=USE_IN_TUNNEL_DNS result=connect_failed ms=25298 (remedy ماند، اتصال خراب شد).
+- در DiagnosisPlanner / applyAllDiagnosticFindings هر remedy (DoH/DoT، in-tunnel DNS، masqueOverH2، MTU، IPv6 و ...) فقط به‌صورت override موقت (TTL ≤ 10 دقیقه) اعمال شود، نه ذخیره در پروفایل یا settings.
+- بعد از هر remedy یک تونل کوتاه واقعی (≤25 s) + TrafficCheck. موفق شد ⇒ فقط همان نتیجه با انقضا در knowledge base همان اپراتور. شکست خورد ⇒ rollback کامل override و لاگ "Remedy rolled back".
+- شروع عیب‌یابی: قبل از هر چیز ریست بی‌صدای marks/last_good/gateway cache/override‌های قبلیِ همان کلید شبکه (مثل R4).
+- ایرانسل: QUIC واقعاً مرده؛ mark H2+Psiphon درست است ولی نباید DNS/DoH remedy بدون تایید واقعی ماندگار شود.
+
+R8 — probe چندنمونه‌ای به سبک Network Checker (mirarr-app/network-checker، GPL-3.0)
+مشاهده از گزارش واقعی همراه اول: تست HTTP/3 همان لحظه روی google.com موفق، روی cloudflare.com و dash.cloudflare.com به h2 برگشت، روی one.one.one.one و facebook.com تایم‌اوت؛ و کاربر سه بار اجرا کرد: یک بار «بسته»، دو بار «باز». یعنی H3/QUIC روی این خطوط «نوسانی و وابسته به مقصد» است، نه باز/بسته.
+- هیچ نتیجه‌ی H3/QUIC از یک probe تکی ساخته نشود. حداقل ۴ مقصد مختلف × ۲ نمونه (timeout هر کدام ~۴ s، موازی). خروجی سه‌حالته: OPEN (≥۶۰٪ موفق)، PARTIAL (۲۰–۶۰٪)، CLOSED (<۲۰٪ در دو دور پشت‌سرهم). فقط CLOSED می‌تواند نتیجه بدهد و آن هم فقط در حافظه/knowledge base با انقضا (≤30 min)، هرگز mark ۶ ساعته.
+- PARTIAL ⇒ ladder هر دو مسیر را امتحان کند (plain H3 با timeout کوتاه، بعد H3+via)، بدون هیچ lock.
+- از سورس network-checker آنچه مفید است پورت شود با هدر "// Adapted from mirarr-app/network-checker (GPL-3.0), <path>": lib/core/services/protocol_accessibility_service.dart (testHttp3Domain: تشخیص «به h2 برگشت» جدا از «تایم‌اوت»)، masque_scout_scanner.dart (testMasqueH3/testMasqueH2 روی endpoint؛ بسته‌ی QUIC Initial واقعی)، و همان ایده‌ی نتیجه‌ی per-endpoint. فقط ایده/منطق، نه UI و نه کل اسکن‌های اجتماعی/CDN.
+- نکته‌های دیگر همان گزارش برای پلی‌بوک: DNS سیستم بعضی دامنه‌ها را به 10.10.x.x می‌برد (poisoned) ⇒ DoH/DoT بسته؛ UDP:53 مستقیم به 1.1.1.1/8.8.8.8 timeout ولی NTP به time.windows.com جواب داد ⇒ «UDP کلاً بسته» نتیجه نگیر؛ IPv6 ممکن است «available» باشد ولی data-plane نه، پس بدون تایید تونل واقعی ترجیح داده نشود.
+- لاگ: "Probe h3 samples=<ok>/<n> state=OPEN|PARTIAL|CLOSED persisted=none".
+
+R9 — اصل طراحی: هیچ فرضی، فقط شواهدِ سنجیده‌شده در همان لحظه
+- هیچ قانون ثابتِ per-operator به‌عنوان «حقیقت» عمل نکند (مثلاً «MCI یعنی H3+via»، «ایرانسل یعنی H2+Psiphon»). این‌ها فقط «کاندید اول» هستند؛ هر کاندید قبل از استفاده با تونل واقعی و TrafficCheck تایید شود.
+- هر نتیجه‌ی ذخیره‌شده (knowledge base) یک «فرضیه با تاریخ انقضا» است: منبع (real_tunnel / probe)، زمان، تعداد نمونه. نتیجه‌ی probe هرگز بر نتیجه‌ی تونل واقعی غالب نشود؛ اگر تضاد داشتند تونل واقعی برنده است و فرضیه‌ی قدیمی حذف می‌شود.
+- ladder همیشه بر پایه‌ی آخرین شواهد مرتب شود (کاندید موفق اخیر اول، ناموفق اخیر آخر) ولی هیچ مسیری برای همیشه حذف نشود؛ هر مسیر حذف‌شده بعد از انقضا دوباره شانس بگیرد.
+- هر تصمیم عیب‌یابی در لاگ «چرا» داشته باشد: evidence=<نمونه‌ها/تونل>، نه فقط نتیجه.
+- اگر شواهد کافی نیست، به کاربر چیزی را قطعی نگوید؛ summary بگوید «نامشخص/نوسانی» و همه‌ی مسیرها را امتحان کند.
+
+شروع نکن به build/test؛ یک چک نهایی + COMPLETION GATE.

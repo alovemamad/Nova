@@ -91,15 +91,27 @@ object AutoSelectPolicy {
         val requestedCountry: String,
         val carrier: String,
         val sni: String,
-        val handshakeVia: String
+        val handshakeVia: String,
+        val ipVersion: String = "",
+        val variant: String = ""
     ) {
-        fun id(): String = listOf(
-            networkKey.trim().lowercase(),
-            requestedCountry.trim().uppercase().ifEmpty { "NONE" },
-            carrier.trim().lowercase(),
-            sni.trim().lowercase(),
-            handshakeVia.trim().uppercase().ifEmpty { "NONE" }
-        ).joinToString("|")
+        fun id(): String {
+            val base = listOf(
+                networkKey.trim().lowercase(),
+                requestedCountry.trim().uppercase().ifEmpty { "NONE" },
+                carrier.trim().lowercase(),
+                sni.trim().lowercase(),
+                handshakeVia.trim().uppercase().ifEmpty { "NONE" }
+            )
+            return if (ipVersion.isBlank() && variant.isBlank()) {
+                base.joinToString("|")
+            } else {
+                (base + listOf(
+                    ipVersion.trim().lowercase().ifEmpty { "any" },
+                    variant.trim().lowercase().ifEmpty { "default" }
+                )).joinToString("|")
+            }
+        }
     }
 
     data class CandidateStats(

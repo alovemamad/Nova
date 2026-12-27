@@ -32,6 +32,8 @@ class DiagnosticsEngineTest {
             auth = auth,
             route = "AETHER",
             languageCode = "en",
+            // C4: AETHER/MASQUE defaults to parallelFirstSuccess=true; test sequential retry order explicitly.
+            parallelFirstSuccess = false,
             endpointProber = TunnelTrafficEndpointProber { port, passedAuth, endpoint, timeoutMs ->
                 assertEquals(32123, port)
                 assertEquals(auth, passedAuth)
@@ -60,6 +62,7 @@ class DiagnosticsEngineTest {
             auth = null,
             route = "SMART_AUTO",
             languageCode = "fa",
+            parallelFirstSuccess = false,
             endpointProber = TunnelTrafficEndpointProber { _, _, endpoint, _ ->
                 attempts += endpoint
                 Result.failure(java.net.SocketTimeoutException("timeout"))
@@ -69,6 +72,61 @@ class DiagnosticsEngineTest {
         assertTrue(result.isFailure)
         assertEquals(4, attempts.size)
         assertTrue(result.exceptionOrNull()?.message?.contains("مهلت") == true)
+    }
+
+    @Test
+    fun `traffic check parallel mode returns first success and cancels slower sibling`() = runBlocking {
+        val attemptedCodes = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+        val gstaticStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val neverCompletes = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val siblingCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val result = DiagnosticsEngine().verifyTunnelTraffic(
+            socksPort = 32123,
+            auth = null,
+            route = "AETHER",
+            languageCode = "en",
+            endpointProber = TunnelTrafficEndpointProber { _, _, endpoint, _ ->
+                attemptedCodes += endpoint.expectedStatusCode
+                if (endpoint.expectedStatusCode == 204) {
+                    gstaticStarted.complete(Unit)
+                    try {
+                        neverCompletes.await()
+                        Result.failure(java.net.SocketTimeoutException("timeout"))
+                    } catch (ce: CancellationException) {
+                        siblingCancelled.set(true)
+                        throw ce
+                    }
+                } else {
+                    gstaticStarted.await()
+                    Result.success(TunnelTrafficProbeResponse(statusCode = 200, latencyMs = 42))
+                }
+            }
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(42, result.getOrThrow())
+        assertEquals(setOf(204, 200), attemptedCodes.toSet())
+        assertTrue("Slower sibling probe must be cancelled after first success", siblingCancelled.get())
+    }
+
+    @Test
+    fun `traffic check parallel mode returns failure when both endpoints fail`() = runBlocking {
+        val attemptedCodes = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+        val result = DiagnosticsEngine().verifyTunnelTraffic(
+            socksPort = 32123,
+            auth = null,
+            route = "AETHER",
+            languageCode = "en",
+            fastFailOnFirstTimeout = true,
+            endpointProber = TunnelTrafficEndpointProber { _, _, endpoint, _ ->
+                attemptedCodes += endpoint.expectedStatusCode
+                Result.failure(java.net.SocketTimeoutException("timeout"))
+            }
+        )
+
+        assertTrue(result.isFailure)
+        assertEquals(setOf(204, 200), attemptedCodes.toSet())
     }
 
     @Test

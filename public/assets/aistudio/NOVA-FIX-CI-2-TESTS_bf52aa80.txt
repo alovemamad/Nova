@@ -1,0 +1,20 @@
+NOVA FIX-CI — دو تست شکسته بعد از FINAL-PACKAGE + ROUND14 (کوتاه، یک چت)
+قوانین ثابت: به .github/workflows، Gradle، version.properties دست نزن؛ ادعای «build/test سبز» ممنوع (نمی‌توانی اجرا کنی)؛ تست را فقط وقتی تغییر بده که رفتار جدید عمدی و در پکیج مستند است، وگرنه کد را اصلاح کن؛ تست را برای سبز شدن ضعیف نکن. آخر کار COMPLETION GATE (فایل+تابع، DONE/NOT DONE).
+
+نتیجه‌ی CI (۴۸۷ تست، ۲ شکست؛ کامپایل سالم):
+1) DiagnosticsEngineTest.kt:27 «traffic check retries blocked endpoint then accepts expected response from alternate tunnel target»
+2) TunnelStartOrchestratorTest.kt:424 «executeSingleRouteRetry walks MASQUE SNI H2 then H3 then dual and v6 when IPv6 available and learns winner»
+(شماره‌ی خط هر دو، خط تعریف تست است؛ پیام assertion در لاگ CI نیست.)
+
+F1 — تست اول (علت مشخص): DiagnosticsEngine.verifyTunnelTraffic حالا پارامتر parallelFirstSuccess دارد که برای route شامل "AETHER"/"MASQUE" پیش‌فرض true است (بند C4: probe موازی gstatic و 1.1.1.1/trace، اولین موفق). تست با route="AETHER" و انتظار ترتیب ترتیبی listOf(204,204,200) نوشته شده؛ در حالت موازی ترتیب/تعداد attempts قطعی نیست.
+- تست را اصلاح کن: در این تست (و تست دوم همان فایل که ترتیب/تعداد attempt را چک می‌کند) صریحاً parallelFirstSuccess=false بده تا رفتار ترتیبی/retry تست شود.
+- یک تست جدید برای حالت موازی بنویس: gstatic timeout می‌شود و trace سریع OK؛ نتیجه موفق، latency همان trace، و ترتیب attempts را assert نکن (فقط مجموعه و موفقیت). یک تست هم: هر دو شکست ⇒ Failure.
+- تضمین کن در حالت موازی بعد از اولین موفقیت probeهای باقی‌مانده cancel می‌شوند و روی نتیجه اثر ندارند.
+
+F2 — تست دوم (علت را خودت از کد پیدا کن، حدس نزن): مسیر executeSingleRouteRetry در TunnelStartOrchestrator.kt در commit 752850a بازنویسی بزرگ شده (attemptJob با بودجه‌ی نرم/RouteTimeoutBudgets، effectiveLadderDurationMs با LinkQualityProbe.scaleTimeoutMs، شرط exitMatchesOrUnrequested، CountryFallbackPolicy، ثبت شکست‌ها در NetworkKnowledgeStore/AutoSelectPolicy، حذف شرط activeLearnedCombo!=null در ثبت شکست).
+- تست انتظار دارد (profile masqueOverH2=true، sni=chatgpt.com، hasGlobalIpv6=true، elapsedMsProvider ثابت 1000): attemptedCombos = ["chatgpt.com|h2|4","www.cloudflare.com|h2|4","chatgpt.com|h2|dual","chatgpt.com|h2|6"] و در پایان learnedMasqueCombos["wifi:home|irancell"] = sni chatgpt.com، ipVersion V6، consecutiveFailures 0.
+- ردیابی کن: (الف) آیا لیست attempts تغییر کرده (ترتیب ladder، حذف dual/v6، سقف attempt)؟ (ب) آیا learned در انتها دیگر ذخیره نمی‌شود چون ذخیره‌ی learned به NetworkKnowledgeStore منتقل شد و تست هنوز repo.getSettings().learnedMasqueCombos را می‌خواند؟ (ج) آیا کنترل بودجه با elapsedMsProvider ثابت (1000) و deadline/delayFn خالی، attemptJob را زود cancel می‌کند؟
+- قاعده‌ی تصمیم: اگر تغییر عمدی و مطابق پکیج است (مثلاً ذخیره‌ی learned در NetworkKnowledgeStore یا ladder IPv4-first با ip=6 فقط وقتی تایید شده، ROUND10 V2) تست را با همان رفتار جدید به‌روز کن و دلیلش را در یک کامنت بنویس؛ اگر رفتار ناخواسته است (مثلاً learned بعد از موفقیت ذخیره نمی‌شود، یا ladder زود قطع می‌شود) کد را اصلاح کن. در هر دو حالت یک خط توضیح در خروجی بنویس: «علت: …، تصمیم: تست/کد».
+
+F3 — بررسی کد مرده (فقط گزارش، تغییر نده مگر کم‌وکاست پیدا شد): برای هر کلاس جدید (NetworkKnowledgeStore، SniUploadRanker، LinkQualityProbe، AutoSelectPolicy.rankCandidates، CountryFallbackPolicy، RouteTimeoutBudgets، DiagnosticReportBuilder، PsiphonHandshakeWatchdog/PsiphonHealthTracker) فهرست بده کجا از مسیر واقعی اتصال/عیب‌یابی/UI صدا زده می‌شود (فایل:خط). اگر فقط در تست صدا زده می‌شود، در جدول بنویس «NOT WIRED» و وصلش کن.
+build/test نزن؛ یک چک نهایی + COMPLETION GATE.

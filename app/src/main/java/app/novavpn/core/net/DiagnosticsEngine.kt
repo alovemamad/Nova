@@ -542,6 +542,7 @@ class DiagnosticsEngine {
             val firstWinLatency = kotlinx.coroutines.coroutineScope {
                 val winner = kotlinx.coroutines.CompletableDeferred<Pair<TunnelTrafficEndpoint, Int>?>()
                 val remaining = java.util.concurrent.atomic.AtomicInteger(endpoints.size)
+                val jobsRef = java.util.concurrent.atomic.AtomicReference<List<kotlinx.coroutines.Job>?>(null)
                 val jobs = endpoints.map { endpoint ->
                     launch {
                         try {
@@ -562,8 +563,12 @@ class DiagnosticsEngine {
                                         "TrafficCheck",
                                         "ok(parallel) route=$route port=$activePort endpoint=${endpoint.label} ${response.latencyMs}ms HTTP ${response.statusCode}"
                                     )
+                                    val selfJob = coroutineContext[kotlinx.coroutines.Job]
+                                    jobsRef.get()?.forEach { job ->
+                                        if (job !== selfJob) job.cancel()
+                                    }
                                 }
-                            } else {
+                            } else if (!winner.isCompleted) {
                                 val err = res.exceptionOrNull()
                                     ?: IOException("HTTP ${res.getOrThrow().statusCode}; expected ${endpoint.expectedStatusCode}")
                                 parallelErrors += endpoint to err
@@ -575,11 +580,13 @@ class DiagnosticsEngine {
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (t: Throwable) {
-                            parallelErrors += endpoint to t
-                            LogRepository.i(
-                                "TrafficCheck",
-                                "endpoint_failed(parallel) route=$route endpoint=${endpoint.label} reason=${t.message}"
-                            )
+                            if (!winner.isCompleted) {
+                                parallelErrors += endpoint to t
+                                LogRepository.i(
+                                    "TrafficCheck",
+                                    "endpoint_failed(parallel) route=$route endpoint=${endpoint.label} reason=${t.message}"
+                                )
+                            }
                         } finally {
                             if (remaining.decrementAndGet() == 0) {
                                 winner.complete(null)
@@ -587,6 +594,7 @@ class DiagnosticsEngine {
                         }
                     }
                 }
+                jobsRef.set(jobs)
                 val won = winner.await()
                 jobs.forEach { it.cancel() }
                 won

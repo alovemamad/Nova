@@ -1457,7 +1457,13 @@ class TunnelStartOrchestrator(
                     requestedCountry = reqCc,
                     carrier = carrierTag,
                     sni = sniLabel,
-                    handshakeVia = step.handshakeVia
+                    handshakeVia = step.handshakeVia,
+                    ipVersion = step.ipVersion.logTag,
+                    variant = listOfNotNull(
+                        step.opener.takeIf { it.isNotBlank() },
+                        step.protocolOverride?.name,
+                        if (step.suppressExitCountryH3) "noexit" else null
+                    ).joinToString(",")
                 ),
                 ok = true,
                 durationMs = res.connectElapsedMs,
@@ -1686,27 +1692,30 @@ class TunnelStartOrchestrator(
                 }
                 // E3 + E5: Reorder candidates via short-memory score (with 1-in-10 exploration) and record evidence.
                 val reqCcForScore = CountryFallbackPolicy.normalizeRequestedCountry(activeProfileForRun.effectiveExitCountry)
-                val keyBySpec = orderedSeq.associateBy { spec ->
+                fun candidateKeyOf(spec: MasqueAttemptSpec): AutoSelectPolicy.CandidateKey =
                     AutoSelectPolicy.CandidateKey(
                         networkKey = networkOperatorKey,
                         requestedCountry = reqCcForScore,
                         carrier = spec.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain),
-                        sni = spec.sni,
-                        handshakeVia = spec.handshakeVia
-                    ).id()
+                        sni = spec.sni.ifEmpty { "default" },
+                        handshakeVia = spec.handshakeVia,
+                        ipVersion = spec.ipVersion.logTag,
+                        variant = listOfNotNull(
+                            spec.opener.takeIf { it.isNotBlank() },
+                            spec.protocolOverride?.name,
+                            if (spec.suppressExitCountryH3) "noexit" else null
+                        ).joinToString(",")
+                    )
+                val specsByKey = mutableMapOf<String, ArrayDeque<MasqueAttemptSpec>>()
+                val candidateKeys = orderedSeq.map { spec ->
+                    val key = candidateKeyOf(spec)
+                    specsByKey.getOrPut(key.id()) { ArrayDeque() }.addLast(spec)
+                    key
                 }
                 val (rankedKeys, topEvidence) = AutoSelectPolicy.rankCandidates(
                     networkKey = networkOperatorKey,
                     requestedCountry = reqCcForScore,
-                    candidates = orderedSeq.map { spec ->
-                        AutoSelectPolicy.CandidateKey(
-                            networkKey = networkOperatorKey,
-                            requestedCountry = reqCcForScore,
-                            carrier = spec.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain),
-                            sni = spec.sni,
-                            handshakeVia = spec.handshakeVia
-                        )
-                    },
+                    candidates = candidateKeys,
                     nowMs = nowMsProvider()
                 )
                 topEvidence?.let { ev ->
@@ -1715,7 +1724,7 @@ class TunnelStartOrchestrator(
                 val scoredSeq = if (initialAttemptSpec != null && !isManualRoute && cycleIndex == 0) {
                     orderedSeq
                 } else {
-                    rankedKeys.mapNotNull { keyBySpec[it.id()] }.ifEmpty { orderedSeq }
+                    rankedKeys.mapNotNull { specsByKey[it.id()]?.removeFirstOrNull() }.ifEmpty { orderedSeq }
                 }
                 // E4: If Psiphon startup median > 8s and H2+Psiphon is faster than H3+via, promote H2+Psiphon first.
                 if (reqCcForScore.isNotEmpty()) {
@@ -1723,13 +1732,7 @@ class TunnelStartOrchestrator(
                         .firstOrNull { it.usesPsiphon && it.masqueOverH2 }
                         ?.let { spec ->
                             AutoSelectPolicy.scoreCandidate(
-                                AutoSelectPolicy.CandidateKey(
-                                    networkKey = networkOperatorKey,
-                                    requestedCountry = reqCcForScore,
-                                    carrier = spec.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain),
-                                    sni = spec.sni,
-                                    handshakeVia = spec.handshakeVia
-                                ),
+                                candidateKeyOf(spec),
                                 nowMsProvider()
                             ).medianDurationMs
                         }
@@ -1737,13 +1740,7 @@ class TunnelStartOrchestrator(
                         .firstOrNull { !it.masqueOverH2 && it.handshakeVia.isNotBlank() }
                         ?.let { spec ->
                             AutoSelectPolicy.scoreCandidate(
-                                AutoSelectPolicy.CandidateKey(
-                                    networkKey = networkOperatorKey,
-                                    requestedCountry = reqCcForScore,
-                                    carrier = spec.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain),
-                                    sni = spec.sni,
-                                    handshakeVia = spec.handshakeVia
-                                ),
+                                candidateKeyOf(spec),
                                 nowMsProvider()
                             ).medianDurationMs
                         }
@@ -2231,7 +2228,13 @@ class TunnelStartOrchestrator(
                                     requestedCountry = reqCcFail,
                                     carrier = carrierTag,
                                     sni = sniLabel,
-                                    handshakeVia = step.handshakeVia
+                                    handshakeVia = step.handshakeVia,
+                                    ipVersion = step.ipVersion.logTag,
+                                    variant = listOfNotNull(
+                                        step.opener.takeIf { it.isNotBlank() },
+                                        step.protocolOverride?.name,
+                                        if (step.suppressExitCountryH3) "noexit" else null
+                                    ).joinToString(",")
                                 ),
                                 ok = false,
                                 durationMs = (elapsedMsProvider() - attemptStartWallMs).coerceAtLeast(0L),

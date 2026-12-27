@@ -256,7 +256,8 @@ class CoreProcessManager(
         allowAutoReplacePorts: Boolean = true,
         rebuildPlanWithPorts: ((socksPort: Int, httpPort: Int?, internalChainPort: Int?) -> Result<BuiltLaunchPlan>)? = null,
         h3NoGatewayAbortThreshold: Int = NO_GATEWAY_ABORT_THRESHOLD,
-        isPhysicalLinkHealthy: () -> Boolean = { true }
+        isPhysicalLinkHealthy: () -> Boolean = { true },
+        onHandoffProgress: ((String) -> Unit)? = null
     ): CoreStartResult = mutex.withLock {
         shuttingDown = true
         stopInternal(killOrphans = cleanupOrphans)
@@ -468,7 +469,7 @@ class CoreProcessManager(
             }
 
             val resetTracker = if (debugConnections) ConnectionResetTracker() else null
-            val handshakeWatchdog = PsiphonHandshakeWatchdog(timeoutMs = 15_000L)
+            val handshakeWatchdog = PsiphonHandshakeWatchdog(initialTimeoutMs = 15_000L)
             var handshakeTimerJob: Job? = null
             val job = scope.launch(Dispatchers.IO) {
                 var readySignaled = false
@@ -488,28 +489,63 @@ class CoreProcessManager(
                                 HandshakeWatchdogAction.START_TIMER -> {
                                     handshakeTimerJob?.cancel()
                                     handshakeTimerJob = scope.launch(Dispatchers.IO) {
-                                        delayFn(15_000L)
-                                        if (handshakeWatchdog.onTimerExpired() == HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA) {
-                                            LogRepository.w(
-                                                "CoreProcess",
-                                                "Psiphon handshake helper not up in 15 s; retrying without --handshake-via"
-                                            )
-                                            readyDeferred.complete(
-                                                Result.failure(HandshakeViaFailedException("Psiphon handshake helper not up in 15 s"))
-                                            )
+                                        while (isActive) {
+                                            val rem = handshakeWatchdog.remainingBudgetMs(elapsedMsFn())
+                                            if (rem > 0L) {
+                                                delayFn(rem)
+                                                continue
+                                            }
+                                            if (handshakeWatchdog.onTimerExpired(elapsedMsFn()) == HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA) {
+                                                val effSec = handshakeWatchdog.effectiveTimeoutMs / 1000L
+                                                app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonSlow(
+                                                    key = effectivePlan.effectiveRoute.name,
+                                                    evidence = "helper_timeout_${effSec}s"
+                                                )
+                                                LogRepository.w(
+                                                    "CoreProcess",
+                                                    "Psiphon handshake helper not up in ${effSec}s; triggering country-first fallback"
+                                                )
+                                                readyDeferred.complete(
+                                                    Result.failure(HandshakeViaFailedException("Psiphon handshake helper not up in ${effSec}s"))
+                                                )
+                                            }
+                                            break
                                         }
                                     }
                                 }
+                                HandshakeWatchdogAction.EXTEND_TIMER -> {
+                                    LogRepository.i(
+                                        "CoreProcess",
+                                        "Budget extended reason=handoff_progress stage=psiphon_can_leave_from newBudgetMs=${handshakeWatchdog.effectiveTimeoutMs}"
+                                    )
+                                }
                                 HandshakeWatchdogAction.CANCEL_TIMER -> {
+                                    handshakeWatchdog.elapsedSinceStart(elapsedMsFn())?.let { startupMs ->
+                                        PsiphonHealthTracker.recordStartupMs(effectivePlan.effectiveRoute.name, startupMs)
+                                        if (startupMs > PsiphonHealthTracker.SLOW_THRESHOLD_MS) {
+                                            app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonSlow(
+                                                key = effectivePlan.effectiveRoute.name,
+                                                evidence = "helper_up_${startupMs}ms"
+                                            )
+                                        }
+                                        LogRepository.i(
+                                            "CoreProcess",
+                                            "Psiphon startup recorded ms=$startupMs medianMs=${PsiphonHealthTracker.medianStartupMs(effectivePlan.effectiveRoute.name)} slow=${PsiphonHealthTracker.isSlow(effectivePlan.effectiveRoute.name)}"
+                                        )
+                                    }
                                     handshakeTimerJob?.cancel()
                                     handshakeTimerJob = null
                                 }
                                 HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA -> {
                                     handshakeTimerJob?.cancel()
                                     handshakeTimerJob = null
+                                    app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonSlow(
+                                        key = effectivePlan.effectiveRoute.name,
+                                        evidence = "helper_fetch_failed"
+                                    )
                                     LogRepository.w(
                                         "CoreProcess",
-                                        "Psiphon handshake helper not up in 15 s; retrying without --handshake-via"
+                                        "Psiphon handshake helper failed to fetch server list; triggering country-first fallback"
                                     )
                                     readyDeferred.complete(
                                         Result.failure(HandshakeViaFailedException("Psiphon handshake helper failed to fetch server list"))
@@ -584,6 +620,11 @@ class CoreProcessManager(
                             }
 
                             if (!readySignaled) {
+                                if (onHandoffProgress != null) {
+                                    app.novavpn.core.tun.RouteTimeoutBudgets.detectHandoffProgressStage(line)?.let { progressStage ->
+                                        onHandoffProgress(progressStage)
+                                    }
+                                }
                                 if (isH3Stage) {
                                     if (AetherCoreAdapter.isValidationProgressLine(line)) {
                                         noGatewayCount.set(0)

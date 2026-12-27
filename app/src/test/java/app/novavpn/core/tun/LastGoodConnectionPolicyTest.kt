@@ -49,14 +49,16 @@ class LastGoodConnectionPolicyTest {
     }
 
     @Test
-    fun `budgetMsFor uses 30s for H3 and 15s for H2`() {
-        val h3Via = sampleEntry(masqueOverH2 = false, handshakeVia = "DE")
-        val h2 = sampleEntry(masqueOverH2 = true, handshakeVia = "")
+    fun `budgetMsFor uses centralized RouteTimeoutBudgets (H3 30s, H2 20s, H2+Psiphon 40s, WG 10s)`() {
+        val h3Via = sampleEntry(masqueOverH2 = false, handshakeVia = "DE").copy(route = RouteChain.AETHER)
+        val h2 = sampleEntry(masqueOverH2 = true, handshakeVia = "").copy(route = RouteChain.AETHER)
+        val h2Psiphon = sampleEntry(masqueOverH2 = true, handshakeVia = "")
         val wg = sampleEntry(masqueOverH2 = false).copy(protocol = AetherProtocol.WIREGUARD)
 
         assertEquals(30_000L, LastGoodConnectionPolicy.budgetMsFor(h3Via))
-        assertEquals(15_000L, LastGoodConnectionPolicy.budgetMsFor(h2))
-        assertEquals(15_000L, LastGoodConnectionPolicy.budgetMsFor(wg))
+        assertEquals(20_000L, LastGoodConnectionPolicy.budgetMsFor(h2))
+        assertEquals(40_000L, LastGoodConnectionPolicy.budgetMsFor(h2Psiphon))
+        assertEquals(10_000L, LastGoodConnectionPolicy.budgetMsFor(wg))
     }
 
     @Test

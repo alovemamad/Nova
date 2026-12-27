@@ -1218,4 +1218,7 @@
     <string name="profiles_real_test_label">Real test · %1$dm ago</string>
     <string name="profiles_real_test_stale">Outdated — retest</string>
     <string name="profiles_connect_best_real_btn">Connect to best: %1$s (%2$ss · %3$dms%4$s)</string>
+    <string name="psiphon_slow_notice">Psiphon is currently slow</string>
+    <string name="country_fallback_iran_notice">%1$s wasn\'t reachable right now; connected with an Iran IP</string>
+    <string name="country_fallback_retry_btn">Retry %1$s</string>
 </resources>

@@ -274,12 +274,12 @@ fun UnifiedDiagnosticsScreen(
                                             .testTag("udiag_save_network_button")
                                     )
                                 }
-                                if (state.technicalReport.isNotBlank()) {
+                                if (state.compactReport.isNotBlank() || state.technicalReport.isNotBlank()) {
                                     GlassCapsuleButton(
                                         text = stringResource(R.string.udiag_copy_report_btn),
                                         icon = GlassIcons.Copy,
                                         onClick = {
-                                            clipboard.setText(AnnotatedString(state.technicalReport))
+                                            clipboard.setText(AnnotatedString(state.compactReport.ifBlank { state.technicalReport }))
                                             onCopyReportToast()
                                         },
                                         modifier = Modifier

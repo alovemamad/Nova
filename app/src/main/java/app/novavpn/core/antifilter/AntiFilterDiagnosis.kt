@@ -49,13 +49,9 @@ object AntiFilterDiagnosis {
         if (quicOpen) {
             val viaCountry = ctx.lastHandshakeViaCountry.trim().uppercase().ifBlank { "US" }
             remedies.add(
-                Remedy(
-                    kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-                    cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                    params = mapOf(
-                        "country" to viaCountry,
-                        "sni" to "auto"
-                    ),
+                app.novavpn.core.net.diag.DiagnosticsPlaybook.buildH3DataplaneRemedy(
+                    viaCountry = viaCountry,
+                    sni = "auto",
                     evidence = "quic=${scan.quicReachable}, stunOpener=${scan.h3StunOpenerOk}",
                     confidence = 0.96
                 )
@@ -64,13 +60,9 @@ object AntiFilterDiagnosis {
             val viaCandidate = ctx.lastHandshakeViaCountry.trim().uppercase()
             if (viaCandidate.isNotEmpty() && scan.h3StunOpenerOk != false) {
                 remedies.add(
-                    Remedy(
-                        kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                        params = mapOf(
-                            "country" to viaCandidate,
-                            "sni" to "auto"
-                        ),
+                    app.novavpn.core.net.diag.DiagnosticsPlaybook.buildH3DataplaneRemedy(
+                        viaCountry = viaCandidate,
+                        sni = "auto",
                         evidence = "quic=${scan.quicReachable}, stunOpener=${scan.h3StunOpenerOk}, lastVia=$viaCandidate",
                         confidence = 0.94
                     )

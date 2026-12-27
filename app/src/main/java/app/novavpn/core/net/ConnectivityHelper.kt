@@ -183,6 +183,10 @@ object ConnectivityHelper {
         manualOverride: app.novavpn.domain.model.OperatorId = app.novavpn.domain.model.OperatorId.AUTO
     ): String {
         val netKey = currentNetworkKey(context)
+        // D2: Wi-Fi network key must be independent of mobile SIM operator (no raw SSID stored).
+        if (netKey == "wifi" && manualOverride == app.novavpn.domain.model.OperatorId.AUTO) {
+            return "wifi"
+        }
         val detected = OperatorDetector.detect(context, manualOverride)
         val token = detected.cacheKeyToken()
         if (token.startsWith("sim=") && token != lastMismatchLogToken) {

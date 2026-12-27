@@ -7,7 +7,7 @@ class PsiphonHandshakeWatchdogTest {
 
     @Test
     fun `cancels timer when psiphon helper comes up in time`() {
-        val watchdog = PsiphonHandshakeWatchdog(timeoutMs = 15_000L)
+        val watchdog = PsiphonHandshakeWatchdog(initialTimeoutMs = 15_000L)
         assertEquals(
             HandshakeWatchdogAction.START_TIMER,
             watchdog.onLine("[handoff] starting psiphon in DE", nowMs = 1_000L)
@@ -25,7 +25,7 @@ class PsiphonHandshakeWatchdogTest {
 
     @Test
     fun `triggers retry without handshake-via immediately when remote server list fetch fails`() {
-        val watchdog = PsiphonHandshakeWatchdog(timeoutMs = 15_000L)
+        val watchdog = PsiphonHandshakeWatchdog(initialTimeoutMs = 15_000L)
         assertEquals(
             HandshakeWatchdogAction.START_TIMER,
             watchdog.onLine("[handoff] starting psiphon in DE", nowMs = 1_000L)
@@ -40,7 +40,7 @@ class PsiphonHandshakeWatchdogTest {
 
     @Test
     fun `triggers retry without handshake-via after 15s timeout elapses`() {
-        val watchdog = PsiphonHandshakeWatchdog(timeoutMs = 15_000L)
+        val watchdog = PsiphonHandshakeWatchdog(initialTimeoutMs = 15_000L)
         assertEquals(
             HandshakeWatchdogAction.START_TIMER,
             watchdog.onLine("[handoff] starting psiphon in DE", nowMs = 1_000L)
@@ -57,7 +57,7 @@ class PsiphonHandshakeWatchdogTest {
 
     @Test
     fun `onTimerExpired triggers retry while still waiting`() {
-        val watchdog = PsiphonHandshakeWatchdog(timeoutMs = 15_000L)
+        val watchdog = PsiphonHandshakeWatchdog(initialTimeoutMs = 15_000L)
         watchdog.onLine("[handoff] starting psiphon in DE", nowMs = 0L)
         assertEquals(
             HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA,

@@ -199,6 +199,7 @@ object H3MultiSampleProbe {
             }
         }
         val report = classifyForKey(operatorKey, collected, nowMs)
+        app.novavpn.core.net.diag.DiagnosticReportBuilder.recordProbeReport(report)
         LogRepository.i(NetworkProfiler.LOG_TAG, report.formatLogLine())
         return report
     }

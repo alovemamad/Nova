@@ -17,14 +17,38 @@ object LastGoodConnectionPolicy {
     const val TTL_MS: Long = 6L * 60L * 60L * 1000L
     const val COOLDOWN_MS: Long = 10L * 60L * 1000L
     const val MAX_CONSECUTIVE_FAILURES: Int = 2
-    const val H3_VIA_BUDGET_MS: Long = 30_000L
-    const val H2_BUDGET_MS: Long = 15_000L
+    const val H3_VIA_BUDGET_MS: Long = RouteTimeoutBudgets.H3_VIA_INITIAL_MS
+    const val H2_BUDGET_MS: Long = RouteTimeoutBudgets.H2_MS
     private const val MAX_STORED_ENTRIES: Int = 24
 
     fun networkKey(operatorKey: String, transport: String): String {
         val op = operatorKey.trim().lowercase(Locale.US).ifBlank { "unknown" }
         val tr = transport.trim().lowercase(Locale.US).ifBlank { "unknown" }
         return "$op|$tr"
+    }
+
+    /**
+     * Y3: Country-scoped knowledge key = `operator|transport|country` (where country is `none`
+     * when unrequested). Prevents `IR`/`NONE` learned entries from overwriting or being reused
+     * for an explicit `US` request (and vice versa).
+     */
+    fun networkKey(operatorKey: String, transport: String, requestedCountry: String): String {
+        val base = networkKey(operatorKey, transport)
+        val cc = CountryFallbackPolicy.normalizeRequestedCountry(requestedCountry)
+            .lowercase(Locale.US)
+            .ifBlank { "none" }
+        return "$base|$cc"
+    }
+
+    fun isCompatibleWithRequestedCountry(entry: LastGoodConnection, requestedCountry: String): Boolean {
+        val req = CountryFallbackPolicy.normalizeRequestedCountry(requestedCountry)
+        val entryExit = CountryFallbackPolicy.normalizeRequestedCountry(entry.exitCountry)
+        val entryVia = CountryFallbackPolicy.normalizeRequestedCountry(entry.handshakeVia)
+        if (req.isEmpty()) {
+            // Do not reuse a country-pinned entry for a NONE request.
+            return entryExit.isEmpty() && entryVia.isEmpty()
+        }
+        return entryExit.equals(req, ignoreCase = true) || entryVia.equals(req, ignoreCase = true)
     }
 
     fun isEligible(entry: LastGoodConnection?, nowMs: Long): Boolean {
@@ -51,10 +75,13 @@ object LastGoodConnectionPolicy {
         return savedEp.isNotBlank() && savedEp.equals(candidateEp, ignoreCase = true)
     }
 
-    fun budgetMsFor(entry: LastGoodConnection): Long {
-        val isH3Masque = MasqueFallbackLadder.usesMasqueLadder(entry.route, entry.protocol) && !entry.masqueOverH2
-        return if (isH3Masque) H3_VIA_BUDGET_MS else H2_BUDGET_MS
-    }
+    fun budgetMsFor(entry: LastGoodConnection): Long =
+        RouteTimeoutBudgets.budgetMsFor(
+            route = entry.route,
+            protocol = entry.protocol,
+            masqueOverH2 = entry.masqueOverH2,
+            hasHandshakeVia = entry.handshakeVia.isNotBlank()
+        )
 
     fun endpointOverrideFor(entry: LastGoodConnection): String? {
         val clean = entry.gatewayEndpoint.trim()

@@ -1218,4 +1218,7 @@
     <string name="profiles_real_test_label">تست واقعی · %1$d دقیقه پیش</string>
     <string name="profiles_real_test_stale">قدیمی — دوباره تست کنید</string>
     <string name="profiles_connect_best_real_btn">اتصال به بهترین: %1$s (%2$sث · %3$dms%4$s)</string>
+    <string name="psiphon_slow_notice">Psiphon الان کند است</string>
+    <string name="country_fallback_iran_notice">%1$s الان در دسترس نبود؛ با IP ایران وصل شدم</string>
+    <string name="country_fallback_retry_btn">دوباره %1$s</string>
 </resources>

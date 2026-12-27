@@ -594,6 +594,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleFirefoxConnect() {
+        val st = runtimeStatus.value
+        if (st.isFirefoxSession && st.state != VpnState.DISCONNECTED && st.state != VpnState.ERROR) {
+            Fx.markSignIn(false)
+        }
         vpnController.toggleFirefoxConnect(firefoxSettings.value)
     }
 
@@ -2339,10 +2343,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                                     measuredValue = "country=$viaCc",
                                     severity = app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN,
                                     suggestedFixFa = "با زدن «اعمال»، تنظیم First handshake via ($viaCc) فعال می‌شود.",
-                                    remedy = app.novavpn.core.antifilter.Remedy(
-                                        kind = app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA,
-                                        cause = app.novavpn.core.antifilter.AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                                        params = mapOf("country" to viaCc),
+                                    remedy = app.novavpn.core.net.diag.DiagnosticsPlaybook.buildH3DataplaneRemedy(
+                                        viaCountry = viaCc,
+                                        sni = "",
                                         evidence = "quic=true plain_h3=FAIL",
                                         confidence = 0.95
                                     )
@@ -2584,7 +2587,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                             slowNetworkNoticeFa = prevUi.slowNetworkNoticeFa,
                             h3LockOverrideNoticeFa = prevUi.h3LockOverrideNoticeFa,
                             postConnectReachabilityLineFa = prevUi.postConnectReachabilityLineFa,
-                            appliedActionsLines = prevUi.appliedActionsLines
+                            appliedActionsLines = prevUi.appliedActionsLines,
+                            compactReport = prevUi.compactReport
                         )
                     }
                 )
@@ -2618,6 +2622,18 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         suggestedFixFa = plan.remedies.firstOrNull()?.labelFa ?: "بررسی مجدد شبکه",
                         severity = if (plan.causes.isEmpty()) app.novavpn.core.net.diag.UnifiedDiagStepStatus.PASS else app.novavpn.core.net.diag.UnifiedDiagStepStatus.WARN
                     )
+                    val compactReportNow = app.novavpn.core.net.diag.DiagnosticReportBuilder.buildCompactReport(
+                        operatorKey = opKey,
+                        lastGood = currentSettings.lastGoodConnections[
+                            app.novavpn.core.tun.LastGoodConnectionPolicy.networkKey(
+                                opKey,
+                                NetworkProfiler.readActiveTransportLabel(appCtx)
+                            )
+                        ],
+                        appVersion = com.example.BuildConfig.VERSION_NAME,
+                        aetherVersion = AetherCoreAdapter.displayVersion(),
+                        nowMs = System.currentTimeMillis()
+                    )
                     _unifiedDiagState.value = _unifiedDiagState.value.copy(
                         verifiedProfile = savedVerifiedNow,
                         verifiedScopeKey = verifiedScopeNow,
@@ -2625,7 +2641,8 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         summary = honestSummary,
                         threeLineSummaryFa = summaryLines,
                         momentaryThrottleDetected = momentaryThrottle,
-                        slowNetworkNoticeFa = plan.userNoticeFa
+                        slowNetworkNoticeFa = plan.userNoticeFa,
+                        compactReport = compactReportNow
                     )
                     val ts = finalState.lastRunTimestampMs ?: System.currentTimeMillis()
                     app.novavpn.core.net.diag.UnifiedDiagnosticsStore.recordRun(
@@ -2760,10 +2777,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 addAll(rawRemedies)
                 if (none { it.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA } && quicOpen) {
                     add(
-                        app.novavpn.core.antifilter.Remedy(
-                            kind = app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA,
-                            cause = app.novavpn.core.antifilter.AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                            params = mapOf("country" to learnedViaCountry, "sni" to baseProf.masqueSni.ifBlank { "auto" }),
+                        app.novavpn.core.net.diag.DiagnosticsPlaybook.buildH3DataplaneRemedy(
+                            viaCountry = learnedViaCountry,
+                            sni = baseProf.masqueSni.ifBlank { "auto" },
                             evidence = "autofix_quic_open=true",
                             confidence = 0.96
                         )
@@ -2894,12 +2910,13 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     )
                     settingsRepo.updateSettings { s ->
                         s.copy(
-                            learnedMasqueCombos = LearnedComboPolicy.recordSuccess(
+                            learnedMasqueCombos = app.novavpn.core.net.diag.NetworkKnowledgeStore.recordSuccess(
                                 existing = s.learnedMasqueCombos,
-                                networkOperatorKey = opKey,
+                                key = opKey,
                                 spec = spec,
                                 nowMs = System.currentTimeMillis(),
-                                transport = NetworkProfiler.readActiveTransportLabel(appCtx)
+                                transport = NetworkProfiler.readActiveTransportLabel(appCtx),
+                                logTag = "AntiFilter"
                             )
                         )
                     }
@@ -4256,8 +4273,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         val lastGoodKey = app.novavpn.core.tun.LastGoodConnectionPolicy.networkKey(opKey, transport)
         settingsRepo.updateSettings { s ->
             s.copy(
-                learnedMasqueCombos = LearnedComboPolicy.clearAllForKey(s.learnedMasqueCombos, opKey),
-                lastGoodConnections = s.lastGoodConnections - lastGoodKey,
+                learnedMasqueCombos = app.novavpn.core.net.diag.NetworkKnowledgeStore.clearKey(
+                    existing = s.learnedMasqueCombos,
+                    key = opKey,
+                    reason = reason,
+                    logTag = "AntiFilter"
+                ),
+                lastGoodConnections = app.novavpn.core.net.diag.NetworkKnowledgeStore.removeLastGood(
+                    s.lastGoodConnections,
+                    lastGoodKey
+                ),
                 lastKnownGoodEndpoint = if (s.lastKnownGoodEndpointNetworkKey.contains(opKey, ignoreCase = true)) "" else s.lastKnownGoodEndpoint,
                 lastKnownGoodEndpointSavedAtMs = if (s.lastKnownGoodEndpointNetworkKey.contains(opKey, ignoreCase = true)) 0L else s.lastKnownGoodEndpointSavedAtMs
             )
@@ -4266,7 +4291,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         app.novavpn.core.net.H3MultiSampleProbe.clearPreviousRound(opKey)
         NovaVpnService.clearTemporaryDiagnosticsOverride()
         AetherCoreAdapter.clearAetherStateCacheFiles(File(appCtx.filesDir, "nova_core"))
-        LogRepository.i("AntiFilter", "Mark cleared key=$opKey reason=$reason")
     }
 
     /**
@@ -4445,9 +4469,17 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 networkProfiler.clearCache(latestOpKey)
             }
             settingsRepo.updateSettings { s ->
-                var updated = LearnedComboPolicy.clearH3Blocked(s.learnedMasqueCombos, opKey)
+                var updated = app.novavpn.core.net.diag.NetworkKnowledgeStore.clearH3Blocked(
+                    existing = s.learnedMasqueCombos,
+                    key = opKey,
+                    reason = app.novavpn.core.net.diag.NetworkKnowledgeStore.REASON_DIAG_RESET
+                )
                 if (!latestOpKey.isNullOrBlank() && latestOpKey != opKey) {
-                    updated = LearnedComboPolicy.clearH3Blocked(updated, latestOpKey)
+                    updated = app.novavpn.core.net.diag.NetworkKnowledgeStore.clearH3Blocked(
+                        existing = updated,
+                        key = latestOpKey,
+                        reason = app.novavpn.core.net.diag.NetworkKnowledgeStore.REASON_DIAG_RESET
+                    )
                 }
                 s.copy(learnedMasqueCombos = updated)
             }
@@ -4727,9 +4759,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     val networkOpKey = runCatching { ConnectivityHelper.currentNetworkOperatorKey(appCtx) }.getOrNull().orEmpty()
                     if (networkOpKey.isNotBlank()) {
                         settingsRepo.updateSettings { s ->
-                            val nextCombos = LearnedComboPolicy.recordSuccess(
+                            val nextCombos = app.novavpn.core.net.diag.NetworkKnowledgeStore.recordSuccess(
                                 existing = s.learnedMasqueCombos,
-                                networkOperatorKey = networkOpKey,
+                                key = networkOpKey,
                                 spec = MasqueAttemptSpec(
                                     sni = updated.masqueSni,
                                     masqueOverH2 = updated.masqueOverH2,
@@ -4775,18 +4807,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     fun resetLearnedSettings() {
         viewModelScope.launch {
             settingsRepo.updateSettings { s ->
-                s.copy(
-                    learnedMasqueCombos = emptyMap(),
-                    smartAutoScores = emptyMap(),
-                    bestRoutePerNetwork = emptyMap(),
-                    bestCarrierPerNetwork = emptyMap(),
-                    networkCacheFailureStates = emptyMap(),
-                    lastKnownGoodEndpoint = "",
-                    lastKnownGoodEndpointProtocol = null,
-                    lastKnownGoodEndpointNetworkKey = "",
-                    lastKnownGoodEndpointSavedAtMs = 0L,
-                    lastSmartAutoDecisionReason = ""
-                )
+                app.novavpn.core.net.diag.NetworkKnowledgeStore.resetAll(s)
             }
             AetherCoreAdapter.clearAetherStateCacheFiles(File(appCtx.filesDir, "nova_core"))
             _uiMessage.value = appCtx.getString(R.string.msg_learned_settings_reset)

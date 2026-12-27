@@ -118,7 +118,8 @@ class RemedyApplier(
                             store.recordOutcome(scope, remedy, worked = false, routeConfigKey = routeConfigKey)
                         }
                         attempts.add(AntiFilterAttemptLog(remedy.cause, remedy.kind, "remedy failed", ms, "connect_failed"))
-                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=remedy failed (connect_failed) ms=$ms")
+                        LogRepository.i(LOG_TAG, "Remedy rolled back cause=${remedy.cause} remedy=${remedy.kind} reason=connect_failed evidence=${remedy.evidence}")
+                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=remedy failed (connect_failed) ms=$ms evidence=${remedy.evidence}")
                         LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
                         continue
                     }
@@ -134,8 +135,8 @@ class RemedyApplier(
                         val latencyMs = verify.getOrNull()
                         store.recordOutcome(scope, remedy, worked = true, routeConfigKey = routeConfigKey)
                         attempts.add(AntiFilterAttemptLog(remedy.cause, remedy.kind, "ok", ms, "latency=${latencyMs}ms"))
-                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=ok ms=$ms")
-                        LogRepository.i(LOG_TAG, "Remedy applied=${remedy.kind} persisted=knowledge_base lockChanged=false")
+                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=ok ms=$ms evidence=${remedy.evidence}")
+                        LogRepository.i(LOG_TAG, "Remedy applied=${remedy.kind} persisted=knowledge_base lockChanged=false evidence=${remedy.evidence}")
                         return@withTimeoutOrNull RemedyRunSummary(
                             appliedRemedy = remedy,
                             succeeded = true,
@@ -159,7 +160,8 @@ class RemedyApplier(
                                 verify.exceptionOrNull()?.message.orEmpty().ifBlank { "verify_failed" }
                             )
                         )
-                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=remedy failed (verify_failed) ms=$ms")
+                        LogRepository.i(LOG_TAG, "Remedy rolled back cause=${remedy.cause} remedy=${remedy.kind} reason=verify_failed evidence=${remedy.evidence}")
+                        LogRepository.i(LOG_TAG, "cause=${remedy.cause} remedy=${remedy.kind} result=remedy failed (verify_failed) ms=$ms evidence=${remedy.evidence}")
                         LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
                     }
                 }
@@ -171,6 +173,7 @@ class RemedyApplier(
             withContext(NonCancellable) {
                 runCatching { executor.rollback(initialState) }
             }
+            LogRepository.i(LOG_TAG, "Remedy rolled back reason=cancelled lockChanged=false")
             LogRepository.i(LOG_TAG, "result=cancelled ms=${nowMs() - startedAt} lockChanged=false")
             LogRepository.i(LOG_TAG, "Remedy applied=none persisted=none lockChanged=false")
             throw ce

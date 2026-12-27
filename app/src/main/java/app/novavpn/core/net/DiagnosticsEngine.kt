@@ -503,7 +503,9 @@ class DiagnosticsEngine {
         endpointProber: TunnelTrafficEndpointProber? = null,
         retryPortProvider: (suspend () -> Int?)? = null,
         maxAttemptsPerEndpoint: Int = TUNNEL_TRAFFIC_MAX_ATTEMPTS,
-        fastFailOnFirstTimeout: Boolean = false
+        fastFailOnFirstTimeout: Boolean = false,
+        parallelFirstSuccess: Boolean = route.contains("AETHER", ignoreCase = true) ||
+            route.contains("MASQUE", ignoreCase = true)
     ): Result<Int> {
         val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
         if (socksPort == null || socksPort !in 1..65535) {
@@ -533,6 +535,78 @@ class DiagnosticsEngine {
         var latencyMs: Int? = null
         var activePort: Int = socksPort
         var didPortRefreshRetry = false
+
+        // C4: On AETHER/MASQUE initial check, probe both endpoints concurrently; first success wins.
+        if (parallelFirstSuccess && endpoints.size >= 2) {
+            val parallelErrors = java.util.Collections.synchronizedList(mutableListOf<Pair<TunnelTrafficEndpoint, Throwable>>())
+            val firstWinLatency = kotlinx.coroutines.coroutineScope {
+                val winner = kotlinx.coroutines.CompletableDeferred<Pair<TunnelTrafficEndpoint, Int>?>()
+                val remaining = java.util.concurrent.atomic.AtomicInteger(endpoints.size)
+                val jobs = endpoints.map { endpoint ->
+                    launch {
+                        try {
+                            LogRepository.i(
+                                "TrafficCheck",
+                                "probe(parallel) route=$route port=$activePort endpoint=${endpoint.label}"
+                            )
+                            val res = prober.execute(
+                                socksPort = activePort,
+                                auth = auth,
+                                endpoint = endpoint,
+                                timeoutMs = TUNNEL_TRAFFIC_TIMEOUT_MS
+                            )
+                            if (res.isSuccess && res.getOrThrow().statusCode == endpoint.expectedStatusCode) {
+                                val response = res.getOrThrow()
+                                if (winner.complete(endpoint to response.latencyMs)) {
+                                    LogRepository.i(
+                                        "TrafficCheck",
+                                        "ok(parallel) route=$route port=$activePort endpoint=${endpoint.label} ${response.latencyMs}ms HTTP ${response.statusCode}"
+                                    )
+                                }
+                            } else {
+                                val err = res.exceptionOrNull()
+                                    ?: IOException("HTTP ${res.getOrThrow().statusCode}; expected ${endpoint.expectedStatusCode}")
+                                parallelErrors += endpoint to err
+                                LogRepository.i(
+                                    "TrafficCheck",
+                                    "endpoint_failed(parallel) route=$route endpoint=${endpoint.label} reason=${err.message}"
+                                )
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            parallelErrors += endpoint to t
+                            LogRepository.i(
+                                "TrafficCheck",
+                                "endpoint_failed(parallel) route=$route endpoint=${endpoint.label} reason=${t.message}"
+                            )
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) {
+                                winner.complete(null)
+                            }
+                        }
+                    }
+                }
+                val won = winner.await()
+                jobs.forEach { it.cancel() }
+                won
+            }
+            if (firstWinLatency != null) {
+                return Result.success(firstWinLatency.second.coerceAtLeast(1))
+            }
+            errors.addAll(parallelErrors)
+            if (fastFailOnFirstTimeout) {
+                val failedTargets = errors.map { it.first.label }.distinct().joinToString()
+                val lastError = errors.lastOrNull()?.second
+                val reason = if (isFa) {
+                    "بررسی ترافیک تونل ناموفق بود ($failedTargets): مهلت اتصال یا دریافت پاسخ به پایان رسید"
+                } else {
+                    "TrafficCheck failed ($failedTargets): ${lastError?.message ?: "no expected HTTP response"}"
+                }
+                LogRepository.w("TrafficCheck", "failed route=$route port=$socksPort endpoints=$failedTargets")
+                return Result.failure(IOException(reason, lastError))
+            }
+        }
 
         var abortFastOnTimeout = false
         val effectiveAttempts = maxAttemptsPerEndpoint.coerceIn(1, TUNNEL_TRAFFIC_MAX_ATTEMPTS)

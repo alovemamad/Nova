@@ -73,8 +73,8 @@ data class PlaybookRemedy(
     val legacyRemedy: Remedy? = null
 ) {
     companion object {
-        const val DEFAULT_VERIFY_TIMEOUT_MS = 25_000L
-        const val PSIPHON_VERIFY_TIMEOUT_MS = 40_000L
+        const val DEFAULT_VERIFY_TIMEOUT_MS = app.novavpn.core.tun.RouteTimeoutBudgets.H2_MS
+        const val PSIPHON_VERIFY_TIMEOUT_MS = app.novavpn.core.tun.RouteTimeoutBudgets.H2_PSIPHON_MS
     }
 }
 
@@ -226,6 +226,37 @@ object DiagnosticsPlaybook {
         if (learnedCombo == null) return false
         return learnedCombo.lastH3ViaSuccessAtMs > 0L &&
             (nowMs - learnedCombo.lastH3ViaSuccessAtMs) in 0L..ttlMs
+    }
+
+    /**
+     * Single canonical producer for [AntiFilterCause.H3_DATAPLANE_BLOCKED] remedies.
+     * Consumers (AntiFilterDiagnosis, NovaVpnViewModel, DiagnosticsPlaybook) reuse this helper
+     * instead of constructing duplicate H3_DATAPLANE_BLOCKED diagnoses inline.
+     */
+    fun buildH3DataplaneRemedy(
+        viaCountry: String,
+        sni: String = "auto",
+        evidence: String,
+        confidence: Double = 0.96,
+        kind: RemedyKind = RemedyKind.ENABLE_HANDSHAKE_VIA,
+        carrier: String? = null
+    ): Remedy {
+        val normCountry = viaCountry.trim().uppercase(Locale.ROOT).ifBlank { "US" }
+        val params = buildMap {
+            if (carrier != null) {
+                put("carrier", carrier)
+            } else {
+                put("country", normCountry)
+            }
+            if (sni.isNotBlank()) put("sni", sni.trim())
+        }
+        return Remedy(
+            kind = kind,
+            cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
+            params = params,
+            evidence = evidence,
+            confidence = confidence
+        )
     }
 
     /**
@@ -398,10 +429,9 @@ object DiagnosticsPlaybook {
                 maxVerifyTimeoutMs = if (isVia || validLearned.usesPsiphon) PlaybookRemedy.PSIPHON_VERIFY_TIMEOUT_MS else PlaybookRemedy.DEFAULT_VERIFY_TIMEOUT_MS,
                 sourceTag = "knowledge_base",
                 legacyRemedy = if (isVia) {
-                    Remedy(
-                        kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                        params = mapOf("country" to validLearned.lastHandshakeVia, "sni" to validLearned.sni.ifBlank { baseSni }),
+                    buildH3DataplaneRemedy(
+                        viaCountry = validLearned.lastHandshakeVia,
+                        sni = validLearned.sni.ifBlank { baseSni },
                         evidence = "knowledge_base_last_good",
                         confidence = 0.98
                     )
@@ -436,12 +466,13 @@ object DiagnosticsPlaybook {
                     mtu = MtuOverhead.QUIC_H3_CAP_MTU,
                     ipv4Only = ipv6DataPlaneBad,
                     maxVerifyTimeoutMs = 12_000L,
-                    legacyRemedy = Remedy(
-                        kind = RemedyKind.SWITCH_H2_PSIPHON,
-                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                        params = mapOf("carrier" to "H3", "sni" to baseSni),
+                    legacyRemedy = buildH3DataplaneRemedy(
+                        viaCountry = viaCountry,
+                        sni = baseSni,
                         evidence = net?.h3ProbeSummary ?: "h3_probe=PARTIAL",
-                        confidence = 0.70
+                        confidence = 0.70,
+                        kind = RemedyKind.SWITCH_H2_PSIPHON,
+                        carrier = "H3"
                     )
                 )
                 candidates += PlaybookRemedy(
@@ -457,10 +488,9 @@ object DiagnosticsPlaybook {
                     mtu = MtuOverhead.QUIC_H3_CAP_MTU,
                     ipv4Only = ipv6DataPlaneBad,
                     maxVerifyTimeoutMs = PlaybookRemedy.PSIPHON_VERIFY_TIMEOUT_MS,
-                    legacyRemedy = Remedy(
-                        kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                        params = mapOf("country" to viaCountry, "sni" to baseSni),
+                    legacyRemedy = buildH3DataplaneRemedy(
+                        viaCountry = viaCountry,
+                        sni = baseSni,
                         evidence = net?.h3ProbeSummary ?: "h3_probe=PARTIAL",
                         confidence = 0.80
                     )
@@ -480,10 +510,9 @@ object DiagnosticsPlaybook {
                     mtu = MtuOverhead.QUIC_H3_CAP_MTU,
                     ipv4Only = ipv6DataPlaneBad,
                     maxVerifyTimeoutMs = PlaybookRemedy.PSIPHON_VERIFY_TIMEOUT_MS,
-                    legacyRemedy = Remedy(
-                        kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                        params = mapOf("country" to viaCountry, "sni" to baseSni),
+                    legacyRemedy = buildH3DataplaneRemedy(
+                        viaCountry = viaCountry,
+                        sni = baseSni,
                         evidence = "quic=true plain_h3=FAIL",
                         confidence = 0.96
                     )
@@ -501,10 +530,9 @@ object DiagnosticsPlaybook {
                     mtu = MtuOverhead.QUIC_H3_CAP_MTU,
                     ipv4Only = ipv6DataPlaneBad,
                     maxVerifyTimeoutMs = PlaybookRemedy.PSIPHON_VERIFY_TIMEOUT_MS,
-                    legacyRemedy = Remedy(
-                        kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-                        cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                        params = mapOf("country" to viaCountry, "sni" to altSni),
+                    legacyRemedy = buildH3DataplaneRemedy(
+                        viaCountry = viaCountry,
+                        sni = altSni,
                         evidence = "quic=true plain_h3=FAIL alt_sni=$altSni",
                         confidence = 0.90
                     )
@@ -585,10 +613,9 @@ object DiagnosticsPlaybook {
                         mtu = MtuOverhead.QUIC_H3_CAP_MTU,
                         ipv4Only = ipv6DataPlaneBad,
                         maxVerifyTimeoutMs = PlaybookRemedy.PSIPHON_VERIFY_TIMEOUT_MS,
-                        legacyRemedy = Remedy(
-                            kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-                            cause = AntiFilterCause.H3_DATAPLANE_BLOCKED,
-                            params = mapOf("country" to viaCountry, "sni" to baseSni),
+                        legacyRemedy = buildH3DataplaneRemedy(
+                            viaCountry = viaCountry,
+                            sni = baseSni,
                             evidence = "h2_stall quic=true",
                             confidence = 0.90
                         )

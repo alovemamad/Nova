@@ -1,0 +1,34 @@
+NOVA ROUND14 — کشور انتخابی (آمریکا و ...) و Firefox (کوتاه، یک چت؛ بعد از FINAL-PACKAGE)
+قوانین ثابت: UI فارسی+انگلیسی، workflow/Gradle/version/نسخه‌ی هسته‌ها دست نخورد، قبل از declaration جدید grep، flag حدسی برای aether ممنوع، ادعای build green ممنوع، آخر کار COMPLETION GATE (فایل+تابع، DONE/NOT DONE).
+
+شواهد (MCI، ۲۷ دسامبر ۲۰:۱۱، کشور خواسته‌شده US، مسیر H3_VIA):
+- "[handoff] starting psiphon in US" ولی هیچ "psiphon in US is up" نیامد. Nova بعد از ۱۵s: "Psiphon handshake helper not up in 15 s; retrying without --handshake-via" و بعد ExitCountry requested=NONE.
+- از آن لحظه تلاش‌های بعدی (attempt 2، sni=grok.com) هم requested=NONE ساده‌ی H3 بودند، وصل شد با «masque exit … IR via FRA»؛ و learned: sni=grok.com carrier=h3 handshakeVia=none ذخیره شد. یعنی کاربر آمریکا خواست و بی‌صدا ایران گرفت.
+- همان روز ساعت ۲۰:۰۹ در مسیر H2+Psiphon هم psiphon حدود ۲۳s طول کشید تا بالا بیاید (قبلاً ۲–۴s). یعنی Psiphon همین الان روی این خط کند/ناپایدار است (علت بیرونی)، ولی رفتار Nova بعد از آن مشکل دارد.
+- ۱۲s اضافه: TrafficCheck روی gstatic و بعد trace هرکدام ۶s تایم‌اوت (پشت‌سرهم).
+
+Y1 — کشور انتخابی هرگز بی‌صدا حذف نشود
+- بعد از شکست helper (psiphon not up) به‌جای «retry بدون via و requested=NONE» زنجیره‌ی کشور-محور: (۱) یک retry همان H3+via با state تازه‌ی psiphon (پوشه‌ی state پاک/تازه، بدون flag حدسی)، (۲) H2+Psiphon با همان کشور (psiphon-region)، (۳) فقط اگر هیچ‌کدام: fallback به «IP ایران» (همان رفتار فعلی) ولی با اعلام صریح.
+- fallback به ایران باید یک notice واضح داشته باشد: «آمریکا الان در دسترس نبود؛ با IP ایران وصل شدم» (EN: "US wasn't reachable right now; connected with an Iran IP"). chip کشور واقعی (IR) را نشان دهد؛ و دکمه‌ی «دوباره آمریکا» روی همان notice.
+- fallback موقت است: اتصال بعدی دوباره کشور خواسته‌شده را از اول امتحان کند (requestedCountry از بین نرود، در یک flag محلی نشست نگه داشته شود).
+- لاگ: "Country fallback requested=US stage=<via_retry|h2_psiphon|iran> reason=helper_timeout".
+
+Y2 — بودجه‌ی helper وابسته به پیشرفت
+- ۱۵s ثابت را نرم کن: اگر "psiphon … can leave from" دیده شده و هنوز "is up" نیامده، تا ۳۰s صبر (یک‌بار)؛ اگر در همین بازه لاگ پیشرفت دیگری آمد تمدید نشود بیش از ۴۰s. نتیجه‌ی کندی Psiphon را در knowledge base با انقضا ≤۳۰ دقیقه (kind=psiphon_slow, source=real_tunnel) ثبت کن تا تلاش بعدی از همان ابتدا ترتیب را عوض کند (H2+Psiphon اول اگر آن سریع‌تر بود).
+
+Y3 — learned/last_good به ازای کشور خواسته‌شده
+- کلید learned/last_good = (کلید شبکه + کشور خواسته‌شده). آنچه با requested=NONE یا خروجی IR یاد گرفته شد (sni=grok.com handshakeVia=none) هرگز برای درخواست US استفاده یا آن را بازنویسی نکند، و برعکس.
+- کشور واقعی خروجی (از خط psiphon برای مسیرهای Psiphon) ≠ کشور خواسته‌شده ⇒ ذخیره به‌عنوان last_good برای آن کشور ممنوع.
+
+Y4 — probe موازی (همان C4 در FINAL-PACKAGE)
+- اگر هنوز انجام نشده: gstatic و 1.1.1.1/cdn-cgi/trace همزمان، اولین موفق.
+
+Y5 — Firefox: بعد از خاموش کردن دستیِ Firefox نمی‌شود به «خانه» رفت (ناوبری، نه وضعیت VPN)
+علامت (دقیق از کاربر): بعضی وقت‌ها وقتی Firefox را دستی خاموش می‌کنم و می‌خواهم به خانه بروم، روی صفحه‌ی Firefox می‌ماند.
+- محل مشکوک اول: NovaVpnRoot.kt ~۵۶۳–۵۸۸ (navigateTo با remember(navController, currentDest) و navigate{popUpTo<Home>{saveState=!leavingSubScreen}; launchSingleTop=true; restoreState=…}). وقتی مقصد Home است و Firefox به‌عنوان تب state ذخیره/بازیابی می‌شود، ترکیب launchSingleTop + restoreState ممکن است به‌جای رفتن به Home، entry ذخیره‌شده‌ی Firefox را برگرداند یا هیچ تغییری نکند. بررسی کن و ساده‌ترین اصلاح را بده (مثلاً برای تب‌های اصلی از popUpTo<Home>{inclusive=false} با saveState/restoreState یکدست استفاده کن یا برای target==Home فقط popBackStack<Home>(inclusive=false) صدا بزن؛ مراقب Settings/Firefox باش که state‌شان ذخیره می‌شود).
+- محل مشکوک دوم: FxBrowserPage.kt ~۲۱۹ (BackHandler(enabled=true)) و FirefoxScreen ~۸۵ (BackHandler{onBack()}) و Fx.signInActive: اگر صفحه‌ی مرورگر/ورود Firefox باز یا signInActive=true بماند، دکمه‌ی برگشت و تب‌بار می‌توانند بی‌اثر شوند. وقتی Firefox خاموش می‌شود (toggleFirefoxConnect) و کاربر تب خانه را می‌زند، هر overlay/نشست باز Firefox و signInActive بسته/ریست شود.
+- محل مشکوک سوم: tabBarShrunk / GlassTabBar (کوچک‌شدن تب‌بار) نباید ضربه‌ی تب خانه را نخورد؛ اگر در Firefox لیست طولانی هست، تب‌بار همچنان قابل لمس باشد.
+- هر مورد را با کد واقعی تأیید کن؛ اگر ریشه را مطمئن پیدا نکردی بنویس NOT DONE + دلیل، نه حدس. لاگ یک خط: "Nav request target=<dest> currentDest=<dest> result=<navigated|ignored> reason=<…>".
+
+تست یونیت: (الف) helper timeout با US ⇒ مرحله‌ی بعد H2+Psiphon(US) و نه requested=NONE؛ (ب) همه شکست ⇒ fallback ایران با notice و chip=IR؛ (ج) learned با IR برای درخواست US استفاده نشود.
+build/test نزن؛ یک چک نهایی + COMPLETION GATE.

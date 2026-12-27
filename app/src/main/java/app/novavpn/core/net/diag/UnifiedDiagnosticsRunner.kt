@@ -89,7 +89,8 @@ data class UnifiedDiagState(
     val slowNetworkNoticeFa: String? = null,
     val h3LockOverrideNoticeFa: String? = null,
     val postConnectReachabilityLineFa: String? = null,
-    val appliedActionsLines: List<String> = emptyList()
+    val appliedActionsLines: List<String> = emptyList(),
+    val compactReport: String = ""
 )
 
 /**

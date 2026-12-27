@@ -350,6 +350,41 @@ fun HomeScreen(
                             modifier = Modifier.testTag("home_applying_changes_badge")
                         )
                     }
+                    if (status.psiphonSlow) {
+                        GlassBadge(
+                            text = stringResource(R.string.psiphon_slow_notice),
+                            color = look.warning,
+                            modifier = Modifier.testTag("home_psiphon_slow_badge")
+                        )
+                    }
+                }
+
+                val fallbackReqCc = status.exitCountryRequested?.trim()?.uppercase().orEmpty()
+                if (!status.exitCountryNotice.isNullOrBlank() && fallbackReqCc.isNotEmpty() && status.state == VpnState.CONNECTED) {
+                    val countryLabel = app.novavpn.core.tun.CountryFallbackPolicy.displayCountryName(fallbackReqCc, isPersian = faUi)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                            .testTag("home_country_fallback_notice")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.country_fallback_iran_notice, countryLabel),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.warning
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = { onSelectCountryAndConnect(fallbackReqCc) },
+                            modifier = Modifier.testTag("home_country_fallback_retry_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.country_fallback_retry_btn, countryLabel),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = look.accent
+                            )
+                        }
+                    }
                 }
 
                 AnimatedVisibility(

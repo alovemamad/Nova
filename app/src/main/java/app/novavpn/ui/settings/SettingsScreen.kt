@@ -247,18 +247,7 @@ fun SettingsScreen(
     onForgetAntiFilter: () -> Unit = {},
     onResetLearnedSettings: () -> Unit = {
         onUpdateSettings {
-            it.copy(
-                learnedMasqueCombos = emptyMap(),
-                smartAutoScores = emptyMap(),
-                bestRoutePerNetwork = emptyMap(),
-                bestCarrierPerNetwork = emptyMap(),
-                networkCacheFailureStates = emptyMap(),
-                lastKnownGoodEndpoint = "",
-                lastKnownGoodEndpointProtocol = null,
-                lastKnownGoodEndpointNetworkKey = "",
-                lastKnownGoodEndpointSavedAtMs = 0L,
-                lastSmartAutoDecisionReason = ""
-            )
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.resetAll(it)
         }
     },
     onTestAutoConnect: (suspend (app.novavpn.domain.model.AutoConnectSettings) -> app.novavpn.service.AutoConnectDecision)? = null,

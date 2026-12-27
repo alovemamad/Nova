@@ -78,6 +78,7 @@ import androidx.navigation.compose.rememberNavController
 import app.novavpn.core.BatteryExemptResolution
 import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
+import app.novavpn.data.log.LogRepository
 import app.novavpn.core.FirstRunPermissionsPlanner
 import app.novavpn.core.FirstRunStep
 import app.novavpn.core.firefox.Fx
@@ -563,12 +564,45 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
 
                         val navigateTo: (NovaDestination) -> Unit = remember(navController, currentDest) {
                             { target ->
+                                val curName = currentDest?.let { it::class.simpleName } ?: "null"
+                                val tgtName = target::class.simpleName ?: "unknown"
+                                tabBarShrunk = false
+                                if (
+                                    (currentDest == NovaDestination.Firefox || currentDest == NovaDestination.FirefoxAccount) &&
+                                    target != NovaDestination.Firefox &&
+                                    target != NovaDestination.FirefoxAccount &&
+                                    Fx.signInActive
+                                ) {
+                                    Fx.markSignIn(false)
+                                }
                                 when {
+                                    target == NovaDestination.Home -> {
+                                        if (currentDest == NovaDestination.Home) {
+                                            LogRepository.i("Nav", "Nav request target=$tgtName currentDest=$curName result=ignored reason=already_on_home")
+                                        } else {
+                                            val popped = navController.popBackStack<NovaDestination.Home>(inclusive = false)
+                                            if (!popped) {
+                                                navController.navigate(NovaDestination.Home) {
+                                                    popUpTo(0) { inclusive = true }
+                                                    launchSingleTop = true
+                                                }
+                                            }
+                                            LogRepository.i(
+                                                "Nav",
+                                                "Nav request target=$tgtName currentDest=$curName result=navigated reason=${if (popped) "pop_back_to_home" else "reset_to_home"}"
+                                            )
+                                        }
+                                    }
                                     currentDest == NovaDestination.Extensions && target == NovaDestination.Settings -> {
                                         navController.popBackStack<NovaDestination.Settings>(inclusive = false)
+                                        LogRepository.i("Nav", "Nav request target=$tgtName currentDest=$curName result=navigated reason=pop_subscreen")
                                     }
                                     currentDest == NovaDestination.FirefoxAccount && target == NovaDestination.Firefox -> {
                                         navController.popBackStack<NovaDestination.Firefox>(inclusive = false)
+                                        LogRepository.i("Nav", "Nav request target=$tgtName currentDest=$curName result=navigated reason=pop_fx_account")
+                                    }
+                                    currentDest == target -> {
+                                        LogRepository.i("Nav", "Nav request target=$tgtName currentDest=$curName result=ignored reason=already_on_target")
                                     }
                                     else -> {
                                         val leavingSubScreen = currentDest == NovaDestination.Extensions ||
@@ -582,6 +616,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                             restoreState = !leavingSubScreen ||
                                                 (target != NovaDestination.Settings && target != NovaDestination.Firefox)
                                         }
+                                        LogRepository.i("Nav", "Nav request target=$tgtName currentDest=$curName result=navigated reason=tab_switch")
                                     }
                                 }
                             }

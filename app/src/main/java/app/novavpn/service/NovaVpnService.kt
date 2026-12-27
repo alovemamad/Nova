@@ -1550,16 +1550,24 @@ class NovaVpnService : VpnService() {
                         activeSessionDetectedEndpoint = outcome.detectedEndpoint
                         activeSessionMasqueOverH2 = outcome.activeMasqueOverH2 ?: outcome.sessionProfile?.masqueOverH2
                         nextAttemptSpecOverride = null
-                        val reqCc = InputValidators.normalizeExitCountry(
-                            (outcome.sessionProfile ?: profile).effectiveExitCountry
-                        )
+                        val fallbackReqCc = outcome.exitCountryFallbackRequested?.trim()?.uppercase().orEmpty()
+                        val reqCc = fallbackReqCc.ifEmpty {
+                            InputValidators.normalizeExitCountry(
+                                (outcome.sessionProfile ?: profile).effectiveExitCountry
+                            )
+                        }
                         val actualCc = outcome.detectedExitCountry?.trim()?.uppercase().orEmpty()
-                        if (actualCc.isNotEmpty() || reqCc.isNotEmpty()) {
+                            .ifEmpty { if (fallbackReqCc.isNotEmpty()) "IR" else "" }
+                        val slowNow = outcome.psiphonSlow ||
+                            app.novavpn.core.process.PsiphonHealthTracker.isSlow(outcome.route.name)
+                        if (actualCc.isNotEmpty() || reqCc.isNotEmpty() || !outcome.exitCountryFallbackNotice.isNullOrBlank() || slowNow) {
                             controller.updateRuntimeStatus { st ->
                                 st.copy(
                                     exitCountryCode = actualCc.ifBlank { st.exitCountryCode },
                                     exitCountryVerified = actualCc.isNotEmpty() || st.exitCountryVerified,
                                     exitCountryRequested = reqCc.ifBlank { null },
+                                    exitCountryNotice = outcome.exitCountryFallbackNotice,
+                                    psiphonSlow = slowNow,
                                     connectionExit = app.novavpn.domain.model.ConnectionExit(
                                         actualCountry = actualCc,
                                         requestedCountry = reqCc,
@@ -2209,6 +2217,8 @@ class NovaVpnService : VpnService() {
                         trafficStatsAvailable = false,
                         trafficStatsSource = "",
                         exitCountryVerified = false,
+                        exitCountryNotice = null,
+                        psiphonSlow = false,
                         tunnelValidationNote = null,
                         deadTunnelRepairing = false,
                         unstableRouteNotice = null,
@@ -2838,9 +2848,9 @@ class NovaVpnService : VpnService() {
                     runCatching {
                         ServiceLocator.settingsRepository.updateSettings { s ->
                             s.copy(
-                                learnedMasqueCombos = LearnedComboPolicy.recordFailure(
+                                learnedMasqueCombos = app.novavpn.core.net.diag.NetworkKnowledgeStore.recordFailure(
                                     existing = s.learnedMasqueCombos,
-                                    networkOperatorKey = networkOpKey,
+                                    key = networkOpKey,
                                     failedSpec = currentAttempt
                                 )
                             )
@@ -4150,9 +4160,9 @@ class NovaVpnService : VpnService() {
         var becameUnstable = false
         runCatching {
             ServiceLocator.settingsRepository.updateSettings { s ->
-                val (updatedMap, markedUnstable) = LearnedComboPolicy.recordDeadTunnelEvent(
+                val (updatedMap, markedUnstable) = app.novavpn.core.net.diag.NetworkKnowledgeStore.recordDeadTunnelEvent(
                     existing = s.learnedMasqueCombos,
-                    networkOperatorKey = opKey,
+                    key = opKey,
                     carrier = carrier,
                     sni = sni,
                     exitCountry = exitCountry,

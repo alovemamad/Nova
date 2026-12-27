@@ -605,7 +605,8 @@ data class VpnRuntimeStatus(
     val canRetryPreferredRoute: Boolean = false,
     val activeMasqueOverH2: Boolean? = null,
     val autoSwitchedCarrier: Boolean = false,
-    val connectionExit: ConnectionExit? = null
+    val connectionExit: ConnectionExit? = null,
+    val psiphonSlow: Boolean = false
 )
 
 @Serializable

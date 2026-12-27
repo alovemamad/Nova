@@ -1,0 +1,336 @@
+package app.novavpn.core.net.diag
+
+import app.novavpn.core.tun.LastGoodConnectionPolicy
+import app.novavpn.core.tun.LearnedComboPolicy
+import app.novavpn.core.tun.MasqueAttemptSpec
+import app.novavpn.data.log.LogRepository
+import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.LastGoodConnection
+import app.novavpn.domain.model.LearnedMasqueCombo
+import app.novavpn.domain.model.MasqueIpVersion
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Single authoritative write point for all expiring network knowledge, block marks,
+ * learned MASQUE combos, and [LastGoodConnection] records.
+ *
+ * Design rules:
+ * - Every mark carries [key], [kind], [source], [timestampMs], [sampleCount], [ttlMs], [expiresAtMs].
+ * - Only [DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL] may create persistent block marks
+ *   (enforced with `require(...)`; probe failures throw [IllegalArgumentException]).
+ * - Persistent block mark TTL is capped at 30 minutes ([MAX_MARK_TTL_MS]).
+ * - Structured mark lifecycle logs use exact reasons: `success|manual_connect|diag_reset|self_heal`.
+ */
+object NetworkKnowledgeStore {
+    const val LOG_TAG = "NetworkKnowledge"
+    const val MAX_MARK_TTL_MS = LearnedComboPolicy.H3_BLOCKED_COOLDOWN_MS // 30m
+
+    const val KIND_PLAIN_H3 = "plainH3"
+    const val KIND_H3_VIA = "h3Via"
+    const val KIND_H2 = "h2"
+    const val KIND_WG = "wg"
+    const val KIND_IPV6 = "ipv6"
+    const val KIND_PSIPHON_SLOW = "psiphon_slow"
+
+    const val REASON_SUCCESS = "success"
+    const val REASON_MANUAL_CONNECT = "manual_connect"
+    const val REASON_DIAG_RESET = "diag_reset"
+    const val REASON_SELF_HEAL = "self_heal"
+
+    data class KnowledgeMarkRecord(
+        val key: String,
+        val kind: String,
+        val source: DiagnosticsPlaybook.EvidenceSource,
+        val timestampMs: Long,
+        val sampleCount: Int,
+        val ttlMs: Long,
+        val expiresAtMs: Long,
+        val evidence: String = ""
+    ) {
+        fun isExpired(nowMs: Long): Boolean = nowMs >= expiresAtMs
+    }
+
+    private val activeMarks = ConcurrentHashMap<String, KnowledgeMarkRecord>()
+
+    private fun markRegistryKey(key: String, kind: String): String =
+        "${key.trim().lowercase()}|${kind.trim().lowercase()}"
+
+    private fun validateRealTunnelMark(
+        source: DiagnosticsPlaybook.EvidenceSource,
+        ttlMs: Long,
+        kind: String
+    ): Long {
+        require(source == DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL) {
+            "Probe evidence must not create persistent mark (kind=$kind, source=$source)"
+        }
+        return ttlMs.coerceIn(1L, MAX_MARK_TTL_MS)
+    }
+
+    private fun formatTtlLabel(ttlMs: Long): String {
+        val minutes = (ttlMs / 60_000L).coerceAtLeast(1L)
+        return "${minutes}m"
+    }
+
+    fun markPlainH3Blocked(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        nowMs: Long,
+        source: DiagnosticsPlaybook.EvidenceSource = DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL,
+        sampleCount: Int = 1,
+        ttlMs: Long = MAX_MARK_TTL_MS,
+        evidence: String = "real_tunnel_failure",
+        logTag: String = LOG_TAG
+    ): Map<String, LearnedMasqueCombo> {
+        val effectiveTtl = validateRealTunnelMark(source, ttlMs, KIND_PLAIN_H3)
+        if (key.isBlank()) return existing
+        val updated = LearnedComboPolicy.markPlainH3Blocked(existing, key, nowMs)
+        activeMarks[markRegistryKey(key, KIND_PLAIN_H3)] = KnowledgeMarkRecord(
+            key = key,
+            kind = KIND_PLAIN_H3,
+            source = source,
+            timestampMs = nowMs,
+            sampleCount = sampleCount.coerceAtLeast(1),
+            ttlMs = effectiveTtl,
+            expiresAtMs = nowMs + effectiveTtl,
+            evidence = evidence
+        )
+        LogRepository.i(
+            logTag,
+            "Mark set key=$key kind=$KIND_PLAIN_H3 source=real_tunnel_failure ttl=${formatTtlLabel(effectiveTtl)} evidence=$evidence"
+        )
+        return updated
+    }
+
+    fun markHandshakeViaBlocked(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        nowMs: Long,
+        source: DiagnosticsPlaybook.EvidenceSource = DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL,
+        sampleCount: Int = 1,
+        ttlMs: Long = LearnedComboPolicy.HANDSHAKE_VIA_COOLDOWN_MS,
+        evidence: String = "real_tunnel_failure",
+        logTag: String = LOG_TAG
+    ): Map<String, LearnedMasqueCombo> {
+        val effectiveTtl = validateRealTunnelMark(source, ttlMs, KIND_H3_VIA)
+        if (key.isBlank()) return existing
+        val updated = LearnedComboPolicy.markHandshakeViaBlocked(existing, key, nowMs)
+        activeMarks[markRegistryKey(key, KIND_H3_VIA)] = KnowledgeMarkRecord(
+            key = key,
+            kind = KIND_H3_VIA,
+            source = source,
+            timestampMs = nowMs,
+            sampleCount = sampleCount.coerceAtLeast(1),
+            ttlMs = effectiveTtl,
+            expiresAtMs = nowMs + effectiveTtl,
+            evidence = evidence
+        )
+        LogRepository.i(
+            logTag,
+            "Mark set key=$key kind=$KIND_H3_VIA source=real_tunnel_failure ttl=${formatTtlLabel(effectiveTtl)} evidence=$evidence"
+        )
+        return updated
+    }
+
+    fun recordSuccess(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        spec: MasqueAttemptSpec,
+        nowMs: Long,
+        simSubId: Int? = null,
+        transport: String = "",
+        logTag: String = LOG_TAG
+    ): Map<String, LearnedMasqueCombo> {
+        if (key.isBlank()) return existing
+        val prev = existing[key]
+        val hadH3Mark = LearnedComboPolicy.isPlainH3Blocked(prev, nowMs) ||
+            activeMarks[markRegistryKey(key, KIND_PLAIN_H3)]?.let { !it.isExpired(nowMs) } == true
+        val hadViaMark = LearnedComboPolicy.isHandshakeViaBlocked(prev, key, nowMs) ||
+            activeMarks[markRegistryKey(key, KIND_H3_VIA)]?.let { !it.isExpired(nowMs) } == true
+        val updated = LearnedComboPolicy.recordSuccess(
+            existing = existing,
+            networkOperatorKey = key,
+            spec = spec,
+            nowMs = nowMs,
+            simSubId = simSubId,
+            transport = transport
+        )
+        if (!spec.masqueOverH2) {
+            activeMarks.remove(markRegistryKey(key, KIND_PLAIN_H3))
+            if (spec.handshakeVia.isNotBlank()) {
+                activeMarks.remove(markRegistryKey(key, KIND_H3_VIA))
+            }
+            if (hadH3Mark || (spec.handshakeVia.isNotBlank() && hadViaMark)) {
+                LogRepository.i(logTag, "Mark cleared key=$key reason=$REASON_SUCCESS")
+            }
+        }
+        return updated
+    }
+
+    fun recordFailure(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        failedSpec: MasqueAttemptSpec? = null
+    ): Map<String, LearnedMasqueCombo> =
+        LearnedComboPolicy.recordFailure(
+            existing = existing,
+            networkOperatorKey = key,
+            failedSpec = failedSpec
+        )
+
+    fun recordDeadTunnelEvent(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        carrier: String,
+        sni: String,
+        exitCountry: String,
+        ipVersion: MasqueIpVersion = MasqueIpVersion.V4,
+        masqueOverH2: Boolean = true,
+        nowMs: Long
+    ): Pair<Map<String, LearnedMasqueCombo>, Boolean> =
+        LearnedComboPolicy.recordDeadTunnelEvent(
+            existing = existing,
+            networkOperatorKey = key,
+            carrier = carrier,
+            sni = sni,
+            exitCountry = exitCountry,
+            ipVersion = ipVersion,
+            masqueOverH2 = masqueOverH2,
+            nowMs = nowMs
+        )
+
+    fun clearH3Blocked(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        reason: String = REASON_DIAG_RESET,
+        logTag: String = LOG_TAG
+    ): Map<String, LearnedMasqueCombo> {
+        if (key.isBlank()) return existing
+        activeMarks.remove(markRegistryKey(key, KIND_PLAIN_H3))
+        activeMarks.remove(markRegistryKey(key, KIND_H3_VIA))
+        val updated = LearnedComboPolicy.clearH3Blocked(existing, key)
+        LogRepository.i(logTag, "Mark cleared key=$key reason=$reason")
+        return updated
+    }
+
+    fun clearUnstableForNetwork(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String
+    ): Map<String, LearnedMasqueCombo> =
+        LearnedComboPolicy.clearUnstableForNetwork(existing, key)
+
+    fun clearKey(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        reason: String = REASON_DIAG_RESET,
+        logTag: String = LOG_TAG
+    ): Map<String, LearnedMasqueCombo> {
+        if (key.isBlank()) return existing
+        val prefix = "${key.trim().lowercase()}|"
+        activeMarks.keys.removeAll { it.startsWith(prefix) }
+        val updated = LearnedComboPolicy.clearAllForKey(existing, key)
+        LogRepository.i(logTag, "Mark cleared key=$key reason=$reason")
+        return updated
+    }
+
+    fun recordLastGoodSuccess(
+        existing: Map<String, LastGoodConnection>,
+        key: String,
+        entry: LastGoodConnection,
+        nowMs: Long
+    ): Map<String, LastGoodConnection> =
+        LastGoodConnectionPolicy.recordSuccess(existing, key, entry, nowMs)
+
+    fun recordLastGoodFailure(
+        existing: Map<String, LastGoodConnection>,
+        key: String,
+        nowMs: Long
+    ): Map<String, LastGoodConnection> =
+        LastGoodConnectionPolicy.recordFailure(existing, key, nowMs)
+
+    fun removeLastGood(
+        existing: Map<String, LastGoodConnection>,
+        key: String
+    ): Map<String, LastGoodConnection> =
+        existing - key
+
+    /**
+     * Resets all learned network knowledge and block marks while preserving user profiles,
+     * identity settings, and manual preferences.
+     */
+    fun resetAll(settings: AppSettings, reason: String = REASON_DIAG_RESET): AppSettings {
+        activeMarks.clear()
+        LearnedComboPolicy.clearInMemoryBlocks()
+        LogRepository.i(LOG_TAG, "Mark cleared key=* reason=$reason")
+        return settings.copy(
+            learnedMasqueCombos = emptyMap(),
+            lastGoodConnections = emptyMap(),
+            smartAutoScores = emptyMap(),
+            bestRoutePerNetwork = emptyMap(),
+            bestCarrierPerNetwork = emptyMap(),
+            networkCacheFailureStates = emptyMap(),
+            lastKnownGoodEndpoint = "",
+            lastKnownGoodEndpointProtocol = null,
+            lastKnownGoodEndpointNetworkKey = "",
+            lastKnownGoodEndpointSavedAtMs = 0L,
+            lastSmartAutoDecisionReason = ""
+        )
+    }
+
+    /**
+     * Returns unexpired marks currently registered for [key] (or all keys if null/blank).
+     * Useful for diagnostics copy reports and unit tests.
+     */
+    fun snapshotActiveMarks(key: String? = null, nowMs: Long = System.currentTimeMillis()): List<KnowledgeMarkRecord> {
+        val prefix = key?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { "$it|" }
+        return activeMarks.values
+            .filter { !it.isExpired(nowMs) && (prefix == null || "${it.key.trim().lowercase()}|" == prefix) }
+            .sortedByDescending { it.timestampMs }
+    }
+
+    /**
+     * Y2: Records Psiphon helper slowness/timeout from a real tunnel attempt (TTL <= 30m).
+     * Never accepts `source=probe`.
+     */
+    fun markPsiphonSlow(
+        key: String,
+        nowMs: Long = System.currentTimeMillis(),
+        source: DiagnosticsPlaybook.EvidenceSource = DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL,
+        ttlMs: Long = MAX_MARK_TTL_MS,
+        evidence: String = "helper_slow"
+    ) {
+        if (key.isBlank()) return
+        val cappedTtl = validateRealTunnelMark(source, ttlMs, KIND_PSIPHON_SLOW)
+        val regKey = markRegistryKey(key, KIND_PSIPHON_SLOW)
+        val prev = activeMarks[regKey]
+        val nextSamples = if (prev != null && !prev.isExpired(nowMs)) prev.sampleCount + 1 else 1
+        activeMarks[regKey] = KnowledgeMarkRecord(
+            key = key,
+            kind = KIND_PSIPHON_SLOW,
+            source = source,
+            timestampMs = nowMs,
+            sampleCount = nextSamples,
+            ttlMs = cappedTtl,
+            expiresAtMs = nowMs + cappedTtl,
+            evidence = evidence
+        )
+        LogRepository.i(
+            LOG_TAG,
+            "Mark set key=$key kind=$KIND_PSIPHON_SLOW source=real_tunnel_failure ttl=${formatTtlLabel(cappedTtl)} samples=$nextSamples evidence=$evidence"
+        )
+    }
+
+    fun isPsiphonSlow(key: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (key.isBlank()) return false
+        val rec = activeMarks[markRegistryKey(key, KIND_PSIPHON_SLOW)] ?: return false
+        if (rec.isExpired(nowMs)) {
+            activeMarks.remove(markRegistryKey(key, KIND_PSIPHON_SLOW))
+            return false
+        }
+        return true
+    }
+
+    /** Clears only the in-memory mark registry (for test isolation). */
+    internal fun clearRegistryForTests() {
+        activeMarks.clear()
+    }
+}

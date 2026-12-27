@@ -447,9 +447,9 @@ class VpnController(
             runCatching {
                 settingsRepo.updateSettings { s ->
                     s.copy(
-                        learnedMasqueCombos = app.novavpn.core.tun.LearnedComboPolicy.clearUnstableForNetwork(
+                        learnedMasqueCombos = app.novavpn.core.net.diag.NetworkKnowledgeStore.clearUnstableForNetwork(
                             existing = s.learnedMasqueCombos,
-                            networkOperatorKey = opKey
+                            key = opKey
                         )
                     )
                 }

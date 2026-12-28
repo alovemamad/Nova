@@ -38,8 +38,11 @@ data class AttemptState(
             sni = remedy.params["sni"].orEmpty().ifBlank { sni }
         )
         RemedyKind.FALLBACK_ROUTE -> copy(
+            masqueOverH2 = remedy.params["masqueOverH2"]?.toBooleanStrictOrNull() ?: masqueOverH2,
+            usePsiphon = remedy.params["usePsiphon"]?.toBooleanStrictOrNull() ?: usePsiphon,
             routeName = remedy.params["route"].orEmpty().ifBlank { routeName },
-            protocolName = remedy.params["protocol"].orEmpty().ifBlank { protocolName }
+            protocolName = remedy.params["protocol"].orEmpty().ifBlank { protocolName },
+            exitCountry = remedy.params["country"].orEmpty().ifBlank { exitCountry }
         )
         RemedyKind.USE_IN_TUNNEL_DNS -> copy(useInTunnelDns = true)
         RemedyKind.SET_MTU -> copy(
@@ -111,9 +114,25 @@ class RemedyApplier(
                         false
                     }
                     if (!connected) {
+                        val ms = (nowMs() - stepStart).coerceAtLeast(0L)
+                        if (isInstantKnowledgeBaseSkip(remedy, ms)) {
+                            attempts.add(
+                                AntiFilterAttemptLog(
+                                    remedy.cause,
+                                    remedy.kind,
+                                    "skipped",
+                                    ms,
+                                    "instant_kb_not_tested"
+                                )
+                            )
+                            LogRepository.i(
+                                LOG_TAG,
+                                "cause=${remedy.cause} remedy=${remedy.kind} result=skipped (instant_kb_not_tested) ms=$ms evidence=${remedy.evidence}"
+                            )
+                            continue
+                        }
                         executor.rollback(initialState)
                         rolledBack = true
-                        val ms = (nowMs() - stepStart).coerceAtLeast(0L)
                         if (!skipNegativeLearning) {
                             store.recordOutcome(scope, remedy, worked = false, routeConfigKey = routeConfigKey)
                         }
@@ -193,5 +212,9 @@ class RemedyApplier(
         const val LOG_TAG = "AntiFilter"
         const val DEFAULT_MAX_REMEDIES = 4
         const val DEFAULT_TOTAL_BUDGET_MS = 60_000L
+        const val INSTANT_KB_SKIP_THRESHOLD_MS = 50L
+
+        fun isInstantKnowledgeBaseSkip(remedy: Remedy, durationMs: Long): Boolean =
+            remedy.evidence.startsWith("knowledge_base_") && durationMs <= INSTANT_KB_SKIP_THRESHOLD_MS
     }
 }

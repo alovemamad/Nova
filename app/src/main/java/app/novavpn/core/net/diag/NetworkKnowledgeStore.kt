@@ -31,6 +31,9 @@ object NetworkKnowledgeStore {
     const val KIND_WG = "wg"
     const val KIND_IPV6 = "ipv6"
     const val KIND_PSIPHON_SLOW = "psiphon_slow"
+    const val KIND_PSIPHON_NO_TRAFFIC = "psiphon_no_traffic"
+
+    const val H3_NETWORK_SUCCESS_TTL_MS = 6L * 60L * 60L * 1_000L // 6h
 
     const val REASON_SUCCESS = "success"
     const val REASON_MANUAL_CONNECT = "manual_connect"
@@ -50,10 +53,25 @@ object NetworkKnowledgeStore {
         fun isExpired(nowMs: Long): Boolean = nowMs >= expiresAtMs
     }
 
+    data class RecentCarrierSuccess(
+        val networkKey: String,
+        val country: String,
+        val carrier: String,
+        val timestampMs: Long
+    ) {
+        fun isFresh(nowMs: Long, ttlMs: Long = H3_NETWORK_SUCCESS_TTL_MS): Boolean =
+            timestampMs > 0L && nowMs >= timestampMs && (nowMs - timestampMs) <= ttlMs
+    }
+
     private val activeMarks = ConcurrentHashMap<String, KnowledgeMarkRecord>()
+    private val recentCarrierSuccessByNetwork = ConcurrentHashMap<String, RecentCarrierSuccess>()
+    private val recentH3SuccessByNetwork = ConcurrentHashMap<String, RecentCarrierSuccess>()
 
     private fun markRegistryKey(key: String, kind: String): String =
         "${key.trim().lowercase()}|${kind.trim().lowercase()}"
+
+    private fun psiphonNoTrafficRegistryKey(key: String, country: String, carrier: String): String =
+        "${key.trim().lowercase()}|$KIND_PSIPHON_NO_TRAFFIC|${country.trim().uppercase().ifEmpty { "NONE" }}|${carrier.trim().lowercase().ifEmpty { "any" }}"
 
     private fun validateRealTunnelMark(
         source: DiagnosticsPlaybook.EvidenceSource,
@@ -225,8 +243,11 @@ object NetworkKnowledgeStore {
         logTag: String = LOG_TAG
     ): Map<String, LearnedMasqueCombo> {
         if (key.isBlank()) return existing
-        val prefix = "${key.trim().lowercase()}|"
+        val normKey = key.trim().lowercase()
+        val prefix = "$normKey|"
         activeMarks.keys.removeAll { it.startsWith(prefix) }
+        recentCarrierSuccessByNetwork.remove(normKey)
+        recentH3SuccessByNetwork.remove(normKey)
         val updated = LearnedComboPolicy.clearAllForKey(existing, key)
         LogRepository.i(logTag, "Mark cleared key=$key reason=$reason")
         return updated
@@ -259,6 +280,8 @@ object NetworkKnowledgeStore {
      */
     fun resetAll(settings: AppSettings, reason: String = REASON_DIAG_RESET): AppSettings {
         activeMarks.clear()
+        recentCarrierSuccessByNetwork.clear()
+        recentH3SuccessByNetwork.clear()
         LearnedComboPolicy.clearInMemoryBlocks()
         LogRepository.i(LOG_TAG, "Mark cleared key=* reason=$reason")
         return settings.copy(
@@ -329,8 +352,135 @@ object NetworkKnowledgeStore {
         return true
     }
 
+    /**
+     * P2: Records the last real carrier success on [networkKey] (for any country, 6h TTL).
+     * When an H3 carrier succeeds, also records it in [recentH3SuccessByNetwork] so another
+     * country on the same network key prioritizes H3 over learned H2 while QUIC is open.
+     */
+    fun recordCarrierNetworkSuccess(
+        networkKey: String,
+        country: String,
+        carrier: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (networkKey.isBlank()) return
+        val normKey = networkKey.trim().lowercase()
+        val normCc = country.trim().uppercase()
+        val normCarrier = carrier.trim().lowercase()
+        val record = RecentCarrierSuccess(
+            networkKey = normKey,
+            country = normCc,
+            carrier = normCarrier,
+            timestampMs = nowMs
+        )
+        recentCarrierSuccessByNetwork[normKey] = record
+        if (normCarrier.startsWith("h3")) {
+            recentH3SuccessByNetwork[normKey] = record
+        }
+    }
+
+    fun recordH3NetworkSuccess(
+        networkKey: String,
+        country: String,
+        carrier: String = "h3+psiphon",
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val normCarrier = carrier.trim().lowercase().ifEmpty { "h3+psiphon" }
+        recordCarrierNetworkSuccess(
+            networkKey = networkKey,
+            country = country,
+            carrier = if (normCarrier.startsWith("h3")) normCarrier else "h3+$normCarrier",
+            nowMs = nowMs
+        )
+    }
+
+    fun hasRecentH3Success(
+        networkKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = H3_NETWORK_SUCCESS_TTL_MS
+    ): Boolean {
+        if (networkKey.isBlank()) return false
+        val normKey = networkKey.trim().lowercase()
+        val rec = recentH3SuccessByNetwork[normKey] ?: return false
+        if (!rec.isFresh(nowMs, ttlMs)) {
+            recentH3SuccessByNetwork.remove(normKey)
+            return false
+        }
+        return true
+    }
+
+    fun lastNetworkCarrierSuccess(
+        networkKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = H3_NETWORK_SUCCESS_TTL_MS
+    ): RecentCarrierSuccess? {
+        if (networkKey.isBlank()) return null
+        val normKey = networkKey.trim().lowercase()
+        val rec = recentCarrierSuccessByNetwork[normKey] ?: return null
+        if (!rec.isFresh(nowMs, ttlMs)) {
+            recentCarrierSuccessByNetwork.remove(normKey)
+            return null
+        }
+        return rec
+    }
+
+    /**
+     * P5: Records a Psiphon-port TrafficCheck failure scoped to (key, country, carrier)
+     * instead of marking generic H2 suspicious across the entire network.
+     */
+    fun markPsiphonNoTraffic(
+        key: String,
+        country: String,
+        carrier: String,
+        nowMs: Long = System.currentTimeMillis(),
+        source: DiagnosticsPlaybook.EvidenceSource = DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL,
+        ttlMs: Long = MAX_MARK_TTL_MS,
+        evidence: String = "psiphon_no_traffic",
+        logTag: String = LOG_TAG
+    ) {
+        if (key.isBlank()) return
+        val cappedTtl = validateRealTunnelMark(source, ttlMs, KIND_PSIPHON_NO_TRAFFIC)
+        val normCc = country.trim().uppercase().ifEmpty { "NONE" }
+        val normCarrier = carrier.trim().lowercase().ifEmpty { "any" }
+        val regKey = psiphonNoTrafficRegistryKey(key, normCc, normCarrier)
+        val prev = activeMarks[regKey]
+        val nextSamples = if (prev != null && !prev.isExpired(nowMs)) prev.sampleCount + 1 else 1
+        activeMarks[regKey] = KnowledgeMarkRecord(
+            key = key,
+            kind = KIND_PSIPHON_NO_TRAFFIC,
+            source = source,
+            timestampMs = nowMs,
+            sampleCount = nextSamples,
+            ttlMs = cappedTtl,
+            expiresAtMs = nowMs + cappedTtl,
+            evidence = "country=$normCc carrier=$normCarrier $evidence"
+        )
+        LogRepository.w(
+            logTag,
+            "Mark set key=$key kind=$KIND_PSIPHON_NO_TRAFFIC country=$normCc carrier=$normCarrier source=real_tunnel_failure ttl=${formatTtlLabel(cappedTtl)} samples=$nextSamples evidence=$evidence"
+        )
+    }
+
+    fun isPsiphonNoTraffic(
+        key: String,
+        country: String,
+        carrier: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (key.isBlank()) return false
+        val regKey = psiphonNoTrafficRegistryKey(key, country, carrier)
+        val rec = activeMarks[regKey] ?: return false
+        if (rec.isExpired(nowMs)) {
+            activeMarks.remove(regKey)
+            return false
+        }
+        return true
+    }
+
     /** Clears only the in-memory mark registry (for test isolation). */
     internal fun clearRegistryForTests() {
         activeMarks.clear()
+        recentCarrierSuccessByNetwork.clear()
+        recentH3SuccessByNetwork.clear()
     }
 }

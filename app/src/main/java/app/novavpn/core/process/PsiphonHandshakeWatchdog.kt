@@ -19,8 +19,8 @@ enum class HandshakeWatchdogAction {
  */
 class PsiphonHandshakeWatchdog(
     private val initialTimeoutMs: Long = 15_000L,
-    private val extendedTimeoutMs: Long = 30_000L,
-    private val maxTimeoutMs: Long = 40_000L
+    private val extendedTimeoutMs: Long = 18_000L,
+    private val maxTimeoutMs: Long = 18_000L
 ) {
     private var timerStartedAtMs: Long = 0L
     private var currentTimeoutMs: Long = initialTimeoutMs
@@ -118,6 +118,12 @@ object PsiphonHealthTracker {
 
     private val startupsByNetwork = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<Long>>()
 
+    private fun scopedKey(networkKey: String, country: String): String {
+        val net = networkKey.trim().lowercase().ifEmpty { "default" }
+        val cc = country.trim().uppercase().ifEmpty { "NONE" }
+        return "$net|$cc"
+    }
+
     fun recordStartupMs(networkKey: String, durationMs: Long) {
         if (durationMs <= 0L) return
         val key = networkKey.trim().lowercase().ifEmpty { "default" }
@@ -128,6 +134,12 @@ object PsiphonHealthTracker {
                 deque.removeFirst()
             }
         }
+    }
+
+    fun recordStartupMs(networkKey: String, country: String, durationMs: Long) {
+        if (durationMs <= 0L) return
+        recordStartupMs(scopedKey(networkKey, country), durationMs)
+        recordStartupMs(networkKey, durationMs)
     }
 
     fun medianStartupMs(networkKey: String): Long? {
@@ -141,8 +153,16 @@ object PsiphonHealthTracker {
         return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2L
     }
 
+    fun medianStartupMs(networkKey: String, country: String): Long? =
+        medianStartupMs(scopedKey(networkKey, country))
+
     fun isSlow(networkKey: String): Boolean {
         val median = medianStartupMs(networkKey) ?: return false
+        return median > SLOW_THRESHOLD_MS
+    }
+
+    fun isSlow(networkKey: String, country: String): Boolean {
+        val median = medianStartupMs(networkKey, country) ?: return false
         return median > SLOW_THRESHOLD_MS
     }
 
@@ -153,9 +173,11 @@ object PsiphonHealthTracker {
     fun shouldPreferH2PsiphonOverH3Via(
         networkKey: String,
         h2PsiphonMedianMs: Long?,
-        h3ViaMedianMs: Long?
+        h3ViaMedianMs: Long?,
+        country: String = ""
     ): Boolean {
-        if (!isSlow(networkKey)) return false
+        val slow = if (country.isNotBlank()) isSlow(networkKey, country) else isSlow(networkKey)
+        if (!slow) return false
         if (h2PsiphonMedianMs == null || h2PsiphonMedianMs <= 0L) return false
         if (h3ViaMedianMs == null || h3ViaMedianMs <= 0L) return true
         return h2PsiphonMedianMs < h3ViaMedianMs

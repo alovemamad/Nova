@@ -1447,10 +1447,18 @@ class TunnelStartOrchestrator(
             exitCountryFallbackNotice = fallbackNotice,
             exitCountryFallbackRequested = fallbackRequestedCountry,
             psiphonSlow = app.novavpn.core.process.PsiphonHealthTracker.isSlow(res.route.name)
-        ).also {
-            // E3: Record winning candidate outcome for short-memory scoring (half-life 6h).
+        }.also {
+            // P2: Record real carrier success on this network key (any country, 6h TTL).
             val reqCc = fallbackRequestedCountry?.takeIf { c -> c.isNotBlank() }
                 ?: CountryFallbackPolicy.normalizeRequestedCountry(winningProfile.effectiveExitCountry)
+            val saveCc = res.detectedExitCountry?.trim()?.uppercase().orEmpty().ifEmpty { reqCc }
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.recordCarrierNetworkSuccess(
+                networkKey = networkOperatorKey,
+                country = saveCc,
+                carrier = carrierTag,
+                nowMs = nowMsProvider()
+            )
+            // E3: Record winning candidate outcome for short-memory scoring (half-life 6h).
             AutoSelectPolicy.recordCandidateOutcome(
                 key = AutoSelectPolicy.CandidateKey(
                     networkKey = networkOperatorKey,
@@ -1478,7 +1486,10 @@ class TunnelStartOrchestrator(
         isCancelled: () -> Boolean,
         stopAttempt: suspend () -> Unit,
         networkOperatorKey: String = "",
-        ipVersion: MasqueIpVersion? = null
+        ipVersion: MasqueIpVersion? = null,
+        usesPsiphon: Boolean = false,
+        requestedCountry: String = "",
+        carrierTag: String = ""
     ): SmartCandidateResult {
         if (!enabled || isCancelled()) return result
         val check = diagnostics.verifyTunnelTraffic(
@@ -1495,6 +1506,10 @@ class TunnelStartOrchestrator(
         val reason = check.exceptionOrNull()?.message ?: "TrafficCheck failed: no expected HTTP response"
         val isWgCarrier = result.candidate.protocol == AetherProtocol.WIREGUARD ||
             result.candidate.protocol == AetherProtocol.WARP_IN_WARP
+        val isPsiphonRoute = usesPsiphon ||
+            result.route == RouteChain.AETHER_PSIPHON ||
+            result.route == RouteChain.PSIPHON_ONLY ||
+            result.route == RouteChain.PSIPHON_REVERSE
         val slowNetForMark = app.novavpn.core.net.diag.DiagnosticsPlaybook.isVerySlowNetwork(
             networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
         )
@@ -1508,6 +1523,24 @@ class TunnelStartOrchestrator(
             LogRepository.w(
                 "TrafficCheck",
                 "WG data-plane suspicious (aether validated but TrafficCheck failed; marked 30m) route=${result.route} op=$networkOperatorKey reason=$reason"
+            )
+        } else if (isPsiphonRoute) {
+            val normCc = CountryFallbackPolicy.normalizeRequestedCountry(requestedCountry)
+            val effCarrier = carrierTag.ifBlank {
+                if (result.candidate.masqueOverH2) "h2+psiphon" else "h3+psiphon"
+            }
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonNoTraffic(
+                key = networkOperatorKey,
+                country = normCc,
+                carrier = effCarrier,
+                nowMs = nowMsProvider(),
+                source = app.novavpn.core.net.diag.DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL,
+                evidence = reason,
+                logTag = "TrafficCheck"
+            )
+            LogRepository.w(
+                "TrafficCheck",
+                "Psiphon no traffic (route=${result.route} country=${normCc.ifEmpty { "NONE" }} carrier=$effCarrier op=$networkOperatorKey reason=$reason)"
             )
         } else if (result.candidate.masqueOverH2) {
             val ipTag = ipVersion?.logTag ?: "unknown"
@@ -1639,13 +1672,26 @@ class TunnelStartOrchestrator(
                 )
             }
             if (result !is SmartCandidateResult.Success) return result
+            val attemptUsesPsiphon = attemptProfile.routeChain == RouteChain.AETHER_PSIPHON ||
+                attemptProfile.routeChain == RouteChain.PSIPHON_ONLY ||
+                attemptProfile.routeChain == RouteChain.PSIPHON_REVERSE
+            val attemptCarrierTag = when {
+                attemptUsesPsiphon && attemptProfile.masqueOverH2 -> "h2+psiphon"
+                attemptUsesPsiphon && !attemptProfile.masqueOverH2 -> "h3+psiphon"
+                !attemptProfile.masqueOverH2 && attemptProfile.effectiveExitCountry.isNotBlank() -> "h3+via"
+                attemptProfile.masqueOverH2 -> "h2"
+                else -> "h3"
+            }
             return verifyCandidateTraffic(
                 result = result,
                 enabled = verifyHttpsAfterCoreStart,
                 isCancelled = isCancelled,
                 stopAttempt = { backend.stopAll(killOrphans = true) },
                 networkOperatorKey = networkOperatorKey,
-                ipVersion = ipVersion
+                ipVersion = ipVersion,
+                usesPsiphon = attemptUsesPsiphon,
+                requestedCountry = attemptProfile.effectiveExitCountry,
+                carrierTag = attemptCarrierTag
             )
         }
 
@@ -1665,6 +1711,16 @@ class TunnelStartOrchestrator(
         var sniRankTriggeredInRun = false
 
         while (true) {
+            val reqCcForRun = CountryFallbackPolicy.normalizeRequestedCountry(activeProfileForRun.effectiveExitCountry)
+            val hasRecentH3OnNet = app.novavpn.core.net.diag.NetworkKnowledgeStore.hasRecentH3Success(
+                networkKey = networkOperatorKey,
+                nowMs = nowMsProvider()
+            )
+            val preferH3ForCountry = CountryFallbackPolicy.shouldPreferH3OverLearnedH2(
+                netProfileQuicReachable = cachedNetProf?.quicReachable,
+                hasRecentH3SuccessOnNetwork = hasRecentH3OnNet,
+                requestedCountry = reqCcForRun
+            )
             val steps: List<MasqueAttemptSpec> = if (usesLadder) {
                 val baseSeq = MasqueFallbackLadder.buildSequence(
                     profile = activeProfileForRun,
@@ -1683,15 +1739,17 @@ class TunnelStartOrchestrator(
                     h2V6DataPlaneOk = cachedNetProf?.h2V6Reachable == true,
                     ignoreH3MarkForFirstAttempt = manualConnectIgnoresMark && cycleIndex == 0 && !didManualFirstH3Attempt,
                     h3ViaAvailable = persistedLearnedCombo?.lastHandshakeVia?.isNotBlank() == true ||
-                        context?.let { File(it.applicationInfo.nativeLibraryDir, "libpsiphon.so").canExecute() } == true
+                        context?.let { File(it.applicationInfo.nativeLibraryDir, "libpsiphon.so").canExecute() } == true,
+                    preferH3PsiphonFirst = preferH3ForCountry
                 )
-                val orderedSeq = if (cycleIndex == 0 && initialAttemptSpec != null && !isManualRoute) {
+                val skipInitialH2ForEvidence = preferH3ForCountry && initialAttemptSpec?.masqueOverH2 == true
+                val orderedSeq = if (cycleIndex == 0 && initialAttemptSpec != null && !isManualRoute && !skipInitialH2ForEvidence) {
                     listOf(initialAttemptSpec) + baseSeq.filterNot { it.matchesCombo(initialAttemptSpec) }
                 } else {
                     baseSeq
                 }
                 // E3 + E5: Reorder candidates via short-memory score (with 1-in-10 exploration) and record evidence.
-                val reqCcForScore = CountryFallbackPolicy.normalizeRequestedCountry(activeProfileForRun.effectiveExitCountry)
+                val reqCcForScore = reqCcForRun
                 fun candidateKeyOf(spec: MasqueAttemptSpec): AutoSelectPolicy.CandidateKey =
                     AutoSelectPolicy.CandidateKey(
                         networkKey = networkOperatorKey,
@@ -1721,13 +1779,58 @@ class TunnelStartOrchestrator(
                 topEvidence?.let { ev ->
                     app.novavpn.core.net.diag.DiagnosticReportBuilder.recordSelectionEvidence(ev.formatCompact())
                 }
-                val scoredSeq = if (initialAttemptSpec != null && !isManualRoute && cycleIndex == 0) {
+                val baseScoredSeq = if (initialAttemptSpec != null && !isManualRoute && cycleIndex == 0 && !skipInitialH2ForEvidence) {
                     orderedSeq
                 } else {
                     rankedKeys.mapNotNull { specsByKey[it.id()]?.removeFirstOrNull() }.ifEmpty { orderedSeq }
                 }
-                // E4: If Psiphon startup median > 8s and H2+Psiphon is faster than H3+via, promote H2+Psiphon first.
-                if (reqCcForScore.isNotEmpty()) {
+                // P5: Demote ONLY (networkKey, country, carrier) pairs marked psiphon_no_traffic.
+                val psiphonPenalizedSeq = if (reqCcForScore.isNotEmpty()) {
+                    val nowCheck = nowMsProvider()
+                    val clean = baseScoredSeq.filterNot { spec ->
+                        val cTag = spec.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain)
+                        app.novavpn.core.net.diag.NetworkKnowledgeStore.isPsiphonNoTraffic(
+                            key = networkOperatorKey,
+                            country = reqCcForScore,
+                            carrier = cTag,
+                            nowMs = nowCheck
+                        )
+                    }
+                    val demoted = baseScoredSeq.filter { spec ->
+                        val cTag = spec.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain)
+                        app.novavpn.core.net.diag.NetworkKnowledgeStore.isPsiphonNoTraffic(
+                            key = networkOperatorKey,
+                            country = reqCcForScore,
+                            carrier = cTag,
+                            nowMs = nowCheck
+                        )
+                    }
+                    clean + demoted
+                } else {
+                    baseScoredSeq
+                }
+                // P2: When QUIC is open and H3 succeeded on this network key in last 6h (any country),
+                // ensure H3+psiphon is tried BEFORE learned H2+psiphon (unless H3+psiphon itself is marked no-traffic).
+                val scoredSeq = if (preferH3ForCountry) {
+                    val h3PsiphonFirst = psiphonPenalizedSeq.filter { !it.masqueOverH2 && it.usesPsiphon && it.handshakeVia.isBlank() }
+                    val h3PsiphonMarked = h3PsiphonFirst.isNotEmpty() && app.novavpn.core.net.diag.NetworkKnowledgeStore.isPsiphonNoTraffic(
+                        key = networkOperatorKey,
+                        country = reqCcForScore,
+                        carrier = "h3+psiphon",
+                        nowMs = nowMsProvider()
+                    )
+                    if (h3PsiphonFirst.isNotEmpty() && !h3PsiphonMarked) {
+                        val rest = psiphonPenalizedSeq.filterNot { !it.masqueOverH2 && it.usesPsiphon && it.handshakeVia.isBlank() }
+                        h3PsiphonFirst + rest
+                    } else {
+                        psiphonPenalizedSeq
+                    }
+                } else {
+                    psiphonPenalizedSeq
+                }
+                // E4: If Psiphon startup median > 8s and H2+Psiphon is faster than H3+via, promote H2+Psiphon first
+                // (never overriding P2 when H3 succeeded recently with quic=true).
+                if (reqCcForScore.isNotEmpty() && !preferH3ForCountry) {
                     val h2Med = scoredSeq
                         .firstOrNull { it.usesPsiphon && it.masqueOverH2 }
                         ?.let { spec ->
@@ -1747,6 +1850,7 @@ class TunnelStartOrchestrator(
                     if (
                         app.novavpn.core.process.PsiphonHealthTracker.shouldPreferH2PsiphonOverH3Via(
                             networkKey = RouteChain.AETHER_PSIPHON.name,
+                            country = reqCcForScore,
                             h2PsiphonMedianMs = h2Med,
                             h3ViaMedianMs = h3ViaMed
                         )
@@ -1772,12 +1876,27 @@ class TunnelStartOrchestrator(
 
             val totalAttempts = steps.size.coerceAtLeast(1)
             val displayCap = totalAttempts.coerceAtMost(MAX_ATTEMPTS_WITHOUT_PROGRESS)
+            val skipCarriersInRun = mutableSetOf<String>()
+            val triedCountryCarriers = mutableSetOf<String>()
             for ((index, step) in steps.withIndex()) {
+                if (isCountryRequested && usesLadder) {
+                    val normStepCarrier = CountryFallbackPolicy.normalizeCarrierTag(
+                        step.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain)
+                    )
+                    if (normStepCarrier in skipCarriersInRun) {
+                        continue
+                    }
+                }
                 val elapsedLadderMs = (elapsedMsProvider() - ladderStartMs).coerceAtLeast(0L)
-                val effectiveLadderDurationMs = app.novavpn.core.net.diag.LinkQualityProbe.scaleTimeoutMs(
+                val scaledLadderDurationMs = app.novavpn.core.net.diag.LinkQualityProbe.scaleTimeoutMs(
                     baseTimeoutMs = MAX_LADDER_DURATION_MS,
                     quality = lastLinkQuality
                 ).coerceAtMost(MAX_LADDER_DURATION_MS * 3L / 2L)
+                val effectiveLadderDurationMs = if (isCountryRequested) {
+                    scaledLadderDurationMs.coerceAtMost(COUNTRY_REQUEST_LADDER_CAP_MS)
+                } else {
+                    scaledLadderDurationMs
+                }
                 if (!hadBeenConnectedOnce && usesLadder &&
                     (attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS || elapsedLadderMs >= effectiveLadderDurationMs)
                 ) {
@@ -2254,12 +2373,46 @@ class TunnelStartOrchestrator(
                                 if (gwHost.isNotBlank()) {
                                     sniRankTriggeredInRun = true
                                     runCatching {
-                                        app.novavpn.core.net.diag.SniUploadRanker.measureAndStore(
-                                            networkKey = networkOperatorKey,
-                                            gatewayHost = gwHost,
-                                            gatewayPort = gwPort,
-                                            candidates = effectiveFallbackSnis,
-                                            nowMs = nowMsProvider()
+                                        // P6: wait 2s after core stop and confirm network readiness before probing SNIs
+                                        delayFn(2_000L)
+                                        if (!isCancelled() && isNetworkOnline()) {
+                                            app.novavpn.core.net.diag.SniUploadRanker.measureAndStore(
+                                                networkKey = networkOperatorKey,
+                                                gatewayHost = gwHost,
+                                                gatewayPort = gwPort,
+                                                candidates = effectiveFallbackSnis,
+                                                nowMs = nowMsProvider()
+                                            )
+                                        } else {
+                                            LogRepository.i("SniRank", "SNI rank skipped reason=network_not_ready")
+                                        }
+                                    }
+                                }
+                            }
+                            // P1: On country request Psiphon failure (no traffic / not ready / refused),
+                            // skip remaining same-carrier SNI attempts and rotate to the next distinct carrier.
+                            if (isCountryRequested && reqCcFail.isNotEmpty()) {
+                                val normFailedCarrier = CountryFallbackPolicy.normalizeCarrierTag(carrierTag)
+                                triedCountryCarriers.add(normFailedCarrier)
+                                val rotReason = CountryFallbackPolicy.classifyPsiphonFailureReason(
+                                    reason = res.reason,
+                                    isVerifyTrafficFailed = res.isVerifyTrafficFailed
+                                )
+                                if (rotReason != null) {
+                                    skipCarriersInRun.add(normFailedCarrier)
+                                    val nextCarrier = CountryFallbackPolicy.nextUntriedCarrier(
+                                        failedCarrierTag = normFailedCarrier,
+                                        triedCarriers = triedCountryCarriers + skipCarriersInRun
+                                    )
+                                    if (nextCarrier != null) {
+                                        LogRepository.i(
+                                            "TunnelStart",
+                                            CountryFallbackPolicy.formatCarrierRotateLog(
+                                                country = reqCcFail,
+                                                fromCarrier = carrierTag,
+                                                toCarrier = nextCarrier.tag,
+                                                reason = rotReason
+                                            )
                                         )
                                     }
                                 }
@@ -2844,13 +2997,26 @@ class TunnelStartOrchestrator(
                 endpointOverride = endpointOverride
             )
             if (result !is SmartCandidateResult.Success) return result
+            val smartUsesPsiphon = attemptProfile.routeChain == RouteChain.AETHER_PSIPHON ||
+                attemptProfile.routeChain == RouteChain.PSIPHON_ONLY ||
+                attemptProfile.routeChain == RouteChain.PSIPHON_REVERSE
+            val smartCarrierTag = when {
+                smartUsesPsiphon && attemptProfile.masqueOverH2 -> "h2+psiphon"
+                smartUsesPsiphon && !attemptProfile.masqueOverH2 -> "h3+psiphon"
+                !attemptProfile.masqueOverH2 && attemptProfile.effectiveExitCountry.isNotBlank() -> "h3+via"
+                attemptProfile.masqueOverH2 -> "h2"
+                else -> "h3"
+            }
             return verifyCandidateTraffic(
                 result = result,
                 enabled = verifyHttpsAfterCoreStart,
                 isCancelled = isCancelled,
                 stopAttempt = { backend.stopAll(killOrphans = true) },
                 networkOperatorKey = networkOperatorKey,
-                ipVersion = ipVersion
+                ipVersion = ipVersion,
+                usesPsiphon = smartUsesPsiphon,
+                requestedCountry = attemptProfile.effectiveExitCountry,
+                carrierTag = smartCarrierTag
             )
         }
 
@@ -3966,12 +4132,21 @@ class TunnelStartOrchestrator(
             }
         }
         if (isMasque) {
+            val smartSuccessCarrier = attemptSpec.carrierTag(candidateProfile.aetherProtocol, result.route)
+            val smartSuccessCc = result.detectedExitCountry?.trim()?.uppercase().orEmpty()
+                .ifEmpty { CountryFallbackPolicy.normalizeRequestedCountry(candidateProfile.effectiveExitCountry) }
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.recordCarrierNetworkSuccess(
+                networkKey = networkOperatorKey,
+                country = smartSuccessCc,
+                carrier = smartSuccessCarrier,
+                nowMs = nowEpochMs
+            )
             val viaLog = if (!attemptSpec.masqueOverH2) {
                 InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.effectiveExitCountry }).ifBlank { "none" }
             } else "none"
             LogRepository.i(
                 "SmartAuto",
-                "learned: sni=${attemptSpec.sni.ifEmpty { "default" }} carrier=${attemptSpec.carrierTag(candidateProfile.aetherProtocol, result.route)} handshakeVia=$viaLog ip=${attemptSpec.ipVersion.logTag} net=$networkOperatorKey"
+                "learned: sni=${attemptSpec.sni.ifEmpty { "default" }} carrier=$smartSuccessCarrier handshakeVia=$viaLog ip=${attemptSpec.ipVersion.logTag} net=$networkOperatorKey"
             )
         }
 
@@ -4511,6 +4686,7 @@ class TunnelStartOrchestrator(
         const val ATTEMPTS_PER_CYCLE = 3
         const val MAX_ATTEMPTS_WITHOUT_PROGRESS = 8
         const val MAX_LADDER_DURATION_MS = 60_000L
+        const val COUNTRY_REQUEST_LADDER_CAP_MS = 60_000L
         const val RETRY_PAUSE_MS = 1_000L
         const val KEEP_TRYING_WAIT_MS = 20_000L
         const val SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS = 90_000L

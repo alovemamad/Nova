@@ -1,0 +1,26 @@
+NOVA ROUND16 — چرا کشور انتخابی (آمریکا) روی همراه اول وصل نمی‌شود (کوتاه، یک چت)
+قوانین ثابت: UI فارسی+انگلیسی، workflow/Gradle/version/نسخه‌ی هسته‌ها دست نخورد، قبل از declaration جدید grep، flag حدسی برای aether ممنوع، ادعای build green ممنوع، آخر کار COMPLETION GATE (فایل+تابع، DONE/NOT DONE). تست یونیت جدید بنویس؛ تست موجود را ضعیف نکن.
+
+شواهد (MCI، ۲۸ دسامبر ۱۶:۰۰، لاگ واقعی):
+- ۱۵:۵۹ درخواست BE: `--psiphon --psiphon-region BE --masque --h3` (H3 + Psiphon از داخل تونل) ⇒ ۴.۹s، خروجی BE، TrafficCheck موفق.
+- ۱۶:۰۰ درخواست US: attempt 1 «carrier=h2+psiphon (quick reconnect)» با `--masque --h2`؛ تونل H2 validate شد ولی Psiphon تا ۲۵s آماده نشد و بعد TrafficCheck روی پورت Psiphon (هر دو endpoint) تایم‌اوت. attempt 2 هم دوباره h2+psiphon فقط با SNI دیگر (grok.com): gateway یک‌بار Connection refused، آماده‌شدن ۳۰s، دوباره تایم‌اوت. «Connect ladder stopped after 2 attempts (70s)». هیچ‌کدام H3+psiphon یا H3+via را برای US امتحان نکردند، در حالی که NetProfile همان لحظه quic=true (28 پاسخ)، plan=H3 بود و یک دقیقه قبل H3+psiphon برای BE جواب داده بود.
+- عیب‌یابی: «Remedy rolled back cause=H3_DATAPLANE_BLOCKED remedy=ENABLE_HANDSHAKE_VIA reason=connect_failed evidence=knowledge_base_last_good … ms=1»؛ یعنی remedy در ۱ میلی‌ثانیه «شکست‌خورده» اعلام شد و هیچ تونل واقعی امتحان نشد (فقط evidence ذخیره‌شده). بلافاصله Last resort = Firefox (US از Mozilla، موفق).
+- SniRanker: "kbps=0,0,0,0 persisted=order_only" ⇒ هیچ اندازه‌گیری موفق نبود ولی ترتیب به‌روز شد.
+
+P1 — carrier باید در ladder کشور-محور چرخش کند
+- بعد از شکستِ «تونل validated ولی TrafficCheck روی پورت Psiphon تایم‌اوت» (یا Psiphon آماده نشد) تلاش بعدی همان carrier با SNI دیگر نباشد. ترتیب چرخش برای درخواست کشور: (1) H3+psiphon-through-tunnel، (2) H3+--handshake-via، (3) H2+psiphon، (4) H2+handshake؟ فقط اگر در کد موجود باشد؛ بدون flag جدید.
+- برای هر چرخش لاگ: "Carrier rotate country=<cc> from=<old> to=<new> reason=<psiphon_no_traffic|psiphon_not_ready|refused>".
+P2 — انتخاب carrier اول بر اساس شواهد فعلی، نه فقط quick-reconnect/learned
+- learned/quick-reconnect از نوع H2 برای یک کشور وقتی NetProfile همین لحظه quic=true و H3 در ۶ ساعت اخیر روی همین کلید (برای هر کشور) موفق بوده، نباید بر H3 مقدم شود. ترتیب: آخرین موفقیت واقعی روی این کلید (هر کشور) > NetProfile فعلی > learned برای همان کشور > پیش‌فرض.
+- شاهد: BE با H3+psiphon در ۴.۹s موفق، پس US هم باید اول H3+psiphon امتحان شود (قبل از H2).
+P3 — بودجه‌ی Psiphon
+- اگر Psiphon "psiphon can leave from" را چاپ کرد ولی ready نشد، در ۱۸s (نه ۲۵–۳۰s) آن carrier را کنار بگذار و به P1 برو؛ سقف کل برای هر کشور خواسته‌شده ≈ ۶۰s. زمان آماده‌شدن Psiphon را در PsiphonHealthTracker (E4) با کلید (شبکه، کشور) ثبت کن.
+P4 — عیب‌یابی همیشه تست واقعی
+- remedy که فقط از «evidence=knowledge_base_*» تصمیم می‌گیرد و ms≈۰ برمی‌گرداند نباید «شکست» حساب شود؛ evidence ذخیره‌شده فقط ترتیب کاندیدها را تعیین می‌کند. هر کاندید باید تونل کوتاه واقعی (≤۲۵s؛ Psiphon ≤۳۵s) + TrafficCheck + کشور واقعی (از خط psiphon) داشته باشد.
+- برای درخواست کشور، کاندیدهای عیب‌یابی به ترتیب P1 (حداکثر ۳) و بعد Firefox با آن کشور. وقتی Firefox انتخاب شد: notice «با Firefox به <کشور> وصل شدی (مسیر Nova کار نکرد)» و chip کشور واقعی.
+P5 — mark مبهم
+- «H2 data-plane suspicious … marked 30m» وقتی route شامل Psiphon است و شکست از TrafficCheck روی پورت Psiphon آمده، kind را psiphon_no_traffic (با کشور) ثبت کن، نه H2 عمومی؛ و فقط ترکیب (کلید، کشور، carrier) را کم‌امتیاز کند، نه همه‌ی H2 را روی آن شبکه.
+P6 — SniRanker بدون داده نرود
+- اگر همه‌ی kbps=0 (اندازه‌گیری شکست)، ترتیب SNI را به‌روز نکن و "SNI rank skipped reason=no_measurements" لاگ کن. (شاهد: ۱۶:۰۱:۱۶.) همچنین probe نباید درست بعد از stop هسته و بدون شبکه‌ی آماده اجرا شود؛ ۲ ثانیه تأخیر/چک آماده بودن شبکه.
+تست یونیت: (الف) US با شکست h2+psiphon ⇒ attempt بعدی H3+psiphon؛ (ب) NetProfile quic=true + آخرین موفقیت BE با H3 ⇒ US اول H3+psiphon؛ (ج) remedy با evidence ذخیره‌شده و ms=0 ⇒ شکست حساب نشود، تونل واقعی اجرا شود؛ (د) kbps=0 همه ⇒ ترتیب عوض نشود.
+build/test نزن؛ یک چک نهایی + COMPLETION GATE.

@@ -469,7 +469,23 @@ class CoreProcessManager(
             }
 
             val resetTracker = if (debugConnections) ConnectionResetTracker() else null
-            val handshakeWatchdog = PsiphonHandshakeWatchdog(initialTimeoutMs = 15_000L)
+            val psiphonCountryForHealth = run {
+                var cc = ""
+                var i = 0
+                while (i + 1 < rawArgs.size) {
+                    if (rawArgs[i] == "--psiphon-region" || rawArgs[i] == "--handshake-via") {
+                        cc = rawArgs[i + 1].trim().uppercase()
+                        break
+                    }
+                    i++
+                }
+                cc
+            }
+            val handshakeWatchdog = PsiphonHandshakeWatchdog(
+                initialTimeoutMs = 15_000L,
+                extendedTimeoutMs = 18_000L,
+                maxTimeoutMs = 18_000L
+            )
             var handshakeTimerJob: Job? = null
             val job = scope.launch(Dispatchers.IO) {
                 var readySignaled = false
@@ -521,7 +537,11 @@ class CoreProcessManager(
                                 }
                                 HandshakeWatchdogAction.CANCEL_TIMER -> {
                                     handshakeWatchdog.elapsedSinceStart(elapsedMsFn())?.let { startupMs ->
-                                        PsiphonHealthTracker.recordStartupMs(effectivePlan.effectiveRoute.name, startupMs)
+                                        PsiphonHealthTracker.recordStartupMs(
+                                            networkKey = effectivePlan.effectiveRoute.name,
+                                            country = psiphonCountryForHealth,
+                                            durationMs = startupMs
+                                        )
                                         if (startupMs > PsiphonHealthTracker.SLOW_THRESHOLD_MS) {
                                             app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonSlow(
                                                 key = effectivePlan.effectiveRoute.name,
@@ -530,7 +550,7 @@ class CoreProcessManager(
                                         }
                                         LogRepository.i(
                                             "CoreProcess",
-                                            "Psiphon startup recorded ms=$startupMs medianMs=${PsiphonHealthTracker.medianStartupMs(effectivePlan.effectiveRoute.name)} slow=${PsiphonHealthTracker.isSlow(effectivePlan.effectiveRoute.name)}"
+                                            "Psiphon startup recorded country=${psiphonCountryForHealth.ifEmpty { "NONE" }} ms=$startupMs medianMs=${PsiphonHealthTracker.medianStartupMs(effectivePlan.effectiveRoute.name, psiphonCountryForHealth)} slow=${PsiphonHealthTracker.isSlow(effectivePlan.effectiveRoute.name, psiphonCountryForHealth)}"
                                         )
                                     }
                                     handshakeTimerJob?.cancel()

@@ -1228,4 +1228,5 @@
     <string name="msg_log_save_failed">Failed to save log file.</string>
     <string name="process_kill_notice">The system closed the app. Remove battery limits for stability.</string>
     <string name="process_kill_notice_action">Battery guide</string>
+    <string name="country_fallback_firefox_notice">Connected to %1$s via Firefox (Nova route did not work)</string>
 </resources>

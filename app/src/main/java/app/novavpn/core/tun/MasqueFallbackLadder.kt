@@ -32,10 +32,10 @@ data class MasqueAttemptSpec(
             AetherProtocol.WIREGUARD, AetherProtocol.WARP_IN_WARP -> "wg"
             else -> if (masqueOverH2) "h2" else "h3"
         }
-        return if ((usesPsiphon || routeChain == RouteChain.AETHER_PSIPHON) && base != "wg") {
-            "$base+psiphon"
-        } else {
-            base
+        return when {
+            (usesPsiphon || routeChain == RouteChain.AETHER_PSIPHON) && base != "wg" -> "$base+psiphon"
+            base == "h3" && handshakeVia.isNotBlank() -> "h3+via"
+            else -> base
         }
     }
 
@@ -45,10 +45,12 @@ data class MasqueAttemptSpec(
         val isReverse = base.routeChain == RouteChain.PSIPHON_REVERSE ||
             base.routeChain == RouteChain.TOR_REVERSE
         val effectiveH2 = if (isReverse) true else masqueOverH2
-        val effectiveRoute = if (usesPsiphon && !isReverse && effProtocol != AetherProtocol.WIREGUARD) {
-            RouteChain.AETHER_PSIPHON
-        } else {
-            base.routeChain
+        val effectiveRoute = when {
+            usesPsiphon && !isReverse && effProtocol != AetherProtocol.WIREGUARD ->
+                RouteChain.AETHER_PSIPHON
+            !effectiveH2 && handshakeVia.isNotBlank() && !isReverse && effProtocol != AetherProtocol.WIREGUARD ->
+                RouteChain.AETHER
+            else -> base.routeChain
         }
         val (ipv4, ipv6) = when (ipVersion) {
             MasqueIpVersion.V4 -> true to base.ipv6Enabled
@@ -162,7 +164,8 @@ object MasqueFallbackLadder {
         allowCarrierAlternation: Boolean = true,
         h2V6DataPlaneOk: Boolean = false,
         ignoreH3MarkForFirstAttempt: Boolean = false,
-        h3ViaAvailable: Boolean = false
+        h3ViaAvailable: Boolean = false,
+        preferH3PsiphonFirst: Boolean = false
     ): List<MasqueAttemptSpec> {
         val allowIpv6 = hasGlobalIpv6 && h2V6DataPlaneOk
         val isReverse = profile.routeChain == RouteChain.PSIPHON_REVERSE ||
@@ -276,9 +279,53 @@ object MasqueFallbackLadder {
             !primaryH2 &&
             isSpecUnstable(primarySpec.copy(usesPsiphon = false))
 
+        // Round 16 (P1 + P2): When QUIC is open and H3 recently succeeded on this network key
+        // (for any country), prioritize H3+psiphon -> H3+handshake-via -> H2+psiphon ahead of learned H2.
+        if (hasCountryExit && preferH3PsiphonFirst) {
+            for (sni in sniOrder) {
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = sni,
+                        masqueOverH2 = false,
+                        ipVersion = MasqueIpVersion.V4,
+                        useFreshScan = initialFreshScan,
+                        usesPsiphon = true,
+                        handshakeVia = ""
+                    )
+                )
+            }
+            if (allowH3Via) {
+                for (sni in sniOrder) {
+                    addUnique(
+                        MasqueAttemptSpec(
+                            sni = sni,
+                            masqueOverH2 = false,
+                            ipVersion = MasqueIpVersion.V4,
+                            useFreshScan = initialFreshScan,
+                            usesPsiphon = false,
+                            handshakeVia = cleanExitCountry
+                        )
+                    )
+                }
+            }
+            for (sni in sniOrder) {
+                addUnique(
+                    MasqueAttemptSpec(
+                        sni = sni,
+                        masqueOverH2 = true,
+                        ipVersion = MasqueIpVersion.V4,
+                        useFreshScan = initialFreshScan,
+                        usesPsiphon = true,
+                        handshakeVia = ""
+                    )
+                )
+            }
+        }
+
         if (operatorPreset?.id == OperatorId.MCI && !isReverse && supportsAlternation) {
             // 1. Learned per-network combo still wins over operator preset start order
-            if (usableLearned != null) {
+            //    (unless P2 evidence forces H3+psiphon ahead of learned H2).
+            if (usableLearned != null && !(preferH3PsiphonFirst && hasCountryExit && usableLearned.masqueOverH2)) {
                 val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                 val learnedSni = usableLearned.sni.trim()
                 val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
@@ -478,7 +525,8 @@ object MasqueFallbackLadder {
             }
         } else if (hasCountryExit) {
             // 1. Valid learned combo supporting the requested exit country
-            if (usableLearned != null) {
+            //    (unless P2 evidence forces H3+psiphon ahead of learned H2).
+            if (usableLearned != null && !(preferH3PsiphonFirst && usableLearned.masqueOverH2)) {
                 val learnedIpUsable = usableLearned.ipVersion == MasqueIpVersion.V4 || allowIpv6
                 val learnedSni = usableLearned.sni.trim()
                 val learnedSniValid = learnedSni.isEmpty() || InputValidators.validateMasqueSni(learnedSni, allowEmpty = true).isValid
@@ -524,8 +572,36 @@ object MasqueFallbackLadder {
                     }
                 }
             } else {
-                // 2. H3 (only if not flagged H3-blocked on this network+operator)
+                // 2. H3+psiphon, H3+--handshake-via (when available)
                 if (!h3Blocked) {
+                    for (sni in sniOrder) {
+                        addUnique(
+                            MasqueAttemptSpec(
+                                sni = sni,
+                                masqueOverH2 = false,
+                                ipVersion = MasqueIpVersion.V4,
+                                useFreshScan = initialFreshScan,
+                                suppressExitCountryH3 = primaryExitH3Unstable,
+                                usesPsiphon = true,
+                                handshakeVia = ""
+                            )
+                        )
+                    }
+                    if (allowH3Via) {
+                        for (sni in sniOrder) {
+                            addUnique(
+                                MasqueAttemptSpec(
+                                    sni = sni,
+                                    masqueOverH2 = false,
+                                    ipVersion = MasqueIpVersion.V4,
+                                    useFreshScan = initialFreshScan,
+                                    suppressExitCountryH3 = primaryExitH3Unstable,
+                                    usesPsiphon = false,
+                                    handshakeVia = cleanExitCountry
+                                )
+                            )
+                        }
+                    }
                     for (sni in sniOrder) {
                         addUnique(
                             MasqueAttemptSpec(

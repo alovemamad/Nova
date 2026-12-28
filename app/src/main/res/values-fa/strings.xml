@@ -1228,4 +1228,5 @@
     <string name="msg_log_save_failed">ذخیره فایل لاگ ناموفق بود.</string>
     <string name="process_kill_notice">سیستم برنامه را بسته بود. برای پایداری، محدودیت باتری را بردار</string>
     <string name="process_kill_notice_action">راهنمای باتری</string>
+    <string name="country_fallback_firefox_notice">با Firefox به %1$s وصل شدی (مسیر Nova کار نکرد)</string>
 </resources>

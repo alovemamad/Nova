@@ -163,6 +163,10 @@ object SniUploadRanker {
         } ?: return null
 
         val ranked = rankResults(results)
+        if (!hasValidMeasurements(ranked)) {
+            LogRepository.i(LOG_TAG, "SNI rank skipped reason=no_measurements")
+            return null
+        }
         val ordered = ranked.map { it.sni }
         val record = SniRankRecord(
             networkKey = normKey,
@@ -180,6 +184,9 @@ object SniUploadRanker {
         )
         return record
     }
+
+    fun hasValidMeasurements(results: List<SniRankResult>): Boolean =
+        results.any { it.uploadKbps > 0.0 }
 
     /**
      * Pure deterministic ranking: passing Cloudflare + minUploadKbps first,

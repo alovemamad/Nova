@@ -2773,32 +2773,70 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             )
             val quicOpen = networkProfile.value?.quicReachable == true
 
-            val orderedRemedies = buildList {
-                addAll(rawRemedies)
-                if (none { it.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA } && quicOpen) {
-                    add(
-                        app.novavpn.core.net.diag.DiagnosticsPlaybook.buildH3DataplaneRemedy(
-                            viaCountry = learnedViaCountry,
-                            sni = baseProf.masqueSni.ifBlank { "auto" },
-                            evidence = "autofix_quic_open=true",
-                            confidence = 0.96
-                        )
+            val requestedCountry = app.novavpn.core.tun.CountryFallbackPolicy.normalizeRequestedCountry(
+                baseProf.effectiveExitCountry
+            )
+            val firefoxFallbackRemedy = app.novavpn.core.antifilter.Remedy(
+                kind = app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE,
+                cause = app.novavpn.core.antifilter.AntiFilterCause.TCP443_CF_BLOCKED,
+                params = buildMap {
+                    put("route", RouteChain.FIREFOX.name)
+                    if (requestedCountry.isNotEmpty()) put("country", requestedCountry)
+                },
+                evidence = "last_resort_firefox",
+                confidence = 0.50
+            )
+            val orderedRemedies = if (requestedCountry.isNotEmpty()) {
+                // P4: Country requests follow P1 order (max 3): H3+psiphon -> H3+via -> H2+psiphon, then Firefox with country.
+                val p1Candidates = listOf(
+                    app.novavpn.core.antifilter.Remedy(
+                        kind = app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE,
+                        cause = rawRemedies.firstOrNull()?.cause ?: app.novavpn.core.antifilter.AntiFilterCause.QUIC_UDP443_BLOCKED,
+                        params = mapOf(
+                            "route" to RouteChain.AETHER_PSIPHON.name,
+                            "protocol" to AetherProtocol.MASQUE.name,
+                            "masqueOverH2" to "false",
+                            "usePsiphon" to "true",
+                            "country" to requestedCountry
+                        ),
+                        evidence = "diag_p1_h3_psiphon",
+                        confidence = 0.96
+                    ),
+                    app.novavpn.core.net.diag.DiagnosticsPlaybook.buildH3DataplaneRemedy(
+                        viaCountry = requestedCountry,
+                        sni = baseProf.masqueSni.ifBlank { "auto" },
+                        evidence = "diag_p1_h3_via",
+                        confidence = 0.90
+                    ),
+                    app.novavpn.core.antifilter.Remedy(
+                        kind = app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON,
+                        cause = app.novavpn.core.antifilter.AntiFilterCause.QUIC_UDP443_BLOCKED,
+                        params = mapOf("usePsiphon" to "true"),
+                        evidence = "diag_p1_h2_psiphon",
+                        confidence = 0.80
                     )
-                }
-                if (none { it.kind == app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE && it.params["route"] == RouteChain.FIREFOX.name }) {
-                    add(
-                        app.novavpn.core.antifilter.Remedy(
-                            kind = app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE,
-                            cause = app.novavpn.core.antifilter.AntiFilterCause.TCP443_CF_BLOCKED,
-                            params = mapOf("route" to RouteChain.FIREFOX.name),
-                            evidence = "last_resort_firefox",
-                            confidence = 0.50
+                ).take(3)
+                p1Candidates + firefoxFallbackRemedy
+            } else {
+                buildList {
+                    addAll(rawRemedies)
+                    if (none { it.kind == app.novavpn.core.antifilter.RemedyKind.ENABLE_HANDSHAKE_VIA } && quicOpen) {
+                        add(
+                            app.novavpn.core.net.diag.DiagnosticsPlaybook.buildH3DataplaneRemedy(
+                                viaCountry = learnedViaCountry,
+                                sni = baseProf.masqueSni.ifBlank { "auto" },
+                                evidence = "autofix_quic_open=true",
+                                confidence = 0.96
+                            )
                         )
-                    )
-                }
-            }.filterNot { r ->
-                r.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON && (quicOpen && h2Suspicious)
-            }.take(4)
+                    }
+                    if (none { it.kind == app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE && it.params["route"] == RouteChain.FIREFOX.name }) {
+                        add(firefoxFallbackRemedy)
+                    }
+                }.filterNot { r ->
+                    r.kind == app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON && (quicOpen && h2Suspicious)
+                }.take(4)
+            }
 
             if (orderedRemedies.isEmpty()) {
                 LogRepository.i("AntiFilter", "Remedy applied=none persisted=none lockChanged=false")
@@ -2836,7 +2874,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         candidateState.routeName == RouteChain.AETHER_PSIPHON.name ||
                         candidateState.routeName == RouteChain.PSIPHON_ONLY.name ||
                         (!candidateState.masqueOverH2 && candidateState.exitCountry.isNotBlank())
-                    currentCandidateTimeoutMs = (if (usesPsiphon) 40_000L else 25_000L) * activePlan.timeoutMultiplier
+                    currentCandidateTimeoutMs = (if (usesPsiphon) 35_000L else 25_000L) * activePlan.timeoutMultiplier
                     NovaVpnService.setTemporaryDiagnosticsOverride(patched, ttlMs = currentCandidateTimeoutMs + 20_000L)
 
                     val curState = runtimeStatus.value.state
@@ -2845,11 +2883,19 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         delay(300L)
                     }
                     vpnController.connect(useFreshScan = false)
-                    val deadline = SystemClock.elapsedRealtime() + currentCandidateTimeoutMs
+                    val startedAt = SystemClock.elapsedRealtime()
+                    val deadline = startedAt + currentCandidateTimeoutMs
+                    val launchGraceMs = 2_500L
+                    // P4: Do not fail in ~1ms from stale VpnState.ERROR left over from the previous attempt.
+                    var sawConnectTransition = false
                     while (SystemClock.elapsedRealtime() < deadline) {
                         val st = runtimeStatus.value.state
                         if (st == VpnState.CONNECTED || st == VpnState.DEGRADED) return true
-                        if (st == VpnState.ERROR) return false
+                        if (st == VpnState.CONNECTING || st == VpnState.VALIDATING) {
+                            sawConnectTransition = true
+                        } else if (st == VpnState.ERROR && (sawConnectTransition || SystemClock.elapsedRealtime() - startedAt >= launchGraceMs)) {
+                            return false
+                        }
                         delay(400L)
                     }
                     val finalState = runtimeStatus.value.state
@@ -2954,14 +3000,29 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         actionDurationMs = runResult.totalDurationMs,
                         outcomeFa = "وصل شد"
                     )
+                    val isFirefoxCountryFallback =
+                        applied.kind == app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE &&
+                            applied.params["route"] == RouteChain.FIREFOX.name &&
+                            requestedCountry.isNotEmpty()
+                    val firefoxCountryNotice = if (isFirefoxCountryFallback) {
+                        val actualCc = runtimeStatus.value.exitCountryCode
+                            ?.takeIf { it.isNotBlank() }
+                            ?: requestedCountry
+                        appCtx.getString(
+                            R.string.country_fallback_firefox_notice,
+                            app.novavpn.core.tun.CountryFallbackPolicy.displayCountryName(actualCc, isPersian = true)
+                        )
+                    } else null
                     val prevReport = _unifiedDiagState.value.technicalReport
                     val actionsSection = if (actionLines.isNotEmpty()) {
                         "\n\n[applied_actions]\n" + actionLines.joinToString("\n")
                     } else ""
                     val reachPostSection = if (postReachLine != null) "\n\n[reachability_post_connect]\n$postReachLine" else ""
+                    val successMessage = firefoxCountryNotice
+                        ?: "وصل شد با «${remedyTitleFa(applied)}» (${runResult.verifyLatencyMs ?: 0}ms) · بدون تغییر قفل پروفایل"
                     _unifiedDiagState.value = _unifiedDiagState.value.copy(
                         autoFixRunning = false,
-                        autoFixMessage = "وصل شد با «${remedyTitleFa(applied)}» (${runResult.verifyLatencyMs ?: 0}ms) · بدون تغییر قفل پروفایل",
+                        autoFixMessage = successMessage,
                         canRevert = false,
                         canSaveForNetwork = false,
                         threeLineSummaryFa = updatedSummaryLines,
@@ -2970,6 +3031,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                         appliedActionsLines = actionLines,
                         technicalReport = prevReport + actionsSection + reachPostSection
                     )
+                    if (firefoxCountryNotice != null) {
+                        _uiMessage.value = firefoxCountryNotice
+                    }
                     _antiFilterUiState.value = _antiFilterUiState.value.copy(
                         pendingTemporaryRemedy = applied,
                         savedApplied = true
@@ -4048,18 +4112,25 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         state: app.novavpn.core.antifilter.AttemptState
     ): VpnProfile {
         val parsedRoute = runCatching { RouteChain.valueOf(state.routeName) }.getOrNull() ?: base.routeChain
+        val effectiveRoute = if (state.usePsiphon && state.masqueOverH2 && parsedRoute == RouteChain.AETHER) {
+            RouteChain.AETHER_PSIPHON
+        } else {
+            parsedRoute
+        }
         val parsedProto = runCatching { AetherProtocol.valueOf(state.protocolName) }.getOrNull() ?: base.aetherProtocol
+        val resolvedExit = state.exitCountry.ifBlank { base.effectiveExitCountry }
         return base.copy(
             masqueOverH2 = state.masqueOverH2,
             customEndpoint = state.gatewayEndpoint,
             masqueSni = state.sni,
-            routeChain = parsedRoute,
+            routeChain = effectiveRoute,
             aetherProtocol = parsedProto,
             dnsMode = if (state.useInTunnelDns) DnsMode.PLAIN else base.dnsMode,
             customDnsPrimary = if (state.useInTunnelDns) "1.1.1.1" else base.customDnsPrimary,
             mtu = state.mtu,
             ipv6Enabled = state.ipv6Enabled,
-            exitCountry = state.exitCountry.ifBlank { base.effectiveExitCountry }
+            exitCountry = resolvedExit,
+            psiphonRegion = if (effectiveRoute == RouteChain.AETHER_PSIPHON) resolvedExit.ifBlank { base.psiphonRegion } else base.psiphonRegion
         )
     }
 
@@ -4311,7 +4382,10 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             delay(300L)
         }
         vpnController.connect(useFreshScan = false)
-        val deadline = SystemClock.elapsedRealtime() + 25_000L
+        val startedAt = SystemClock.elapsedRealtime()
+        val deadline = startedAt + 25_000L
+        val launchGraceMs = 2_500L
+        var sawConnectTransition = false
         var connected = false
         while (SystemClock.elapsedRealtime() < deadline) {
             val st = runtimeStatus.value.state
@@ -4319,7 +4393,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 connected = true
                 break
             }
-            if (st == VpnState.ERROR) {
+            if (st == VpnState.CONNECTING || st == VpnState.VALIDATING) {
+                sawConnectTransition = true
+            } else if (st == VpnState.ERROR && (sawConnectTransition || SystemClock.elapsedRealtime() - startedAt >= launchGraceMs)) {
                 break
             }
             delay(400L)

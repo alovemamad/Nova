@@ -402,11 +402,7 @@ object NetworkKnowledgeStore {
         if (networkKey.isBlank()) return false
         val normKey = networkKey.trim().lowercase()
         val rec = recentH3SuccessByNetwork[normKey] ?: return false
-        if (!rec.isFresh(nowMs, ttlMs)) {
-            recentH3SuccessByNetwork.remove(normKey)
-            return false
-        }
-        return true
+        return rec.isFresh(nowMs, ttlMs)
     }
 
     fun lastNetworkCarrierSuccess(
@@ -417,11 +413,7 @@ object NetworkKnowledgeStore {
         if (networkKey.isBlank()) return null
         val normKey = networkKey.trim().lowercase()
         val rec = recentCarrierSuccessByNetwork[normKey] ?: return null
-        if (!rec.isFresh(nowMs, ttlMs)) {
-            recentCarrierSuccessByNetwork.remove(normKey)
-            return null
-        }
-        return rec
+        return if (rec.isFresh(nowMs, ttlMs)) rec else null
     }
 
     /**

@@ -1603,6 +1603,7 @@ class TunnelStartOrchestrator(
             cachedNetProf.h3StunOpenerOk != true
         // R2/R3: Plain-H3 mark skips ONLY plain H3 (never H3+via). Manual Connect ignores mark on attempt #1.
         var h3BlockedInThisRun = usesLadder && LearnedComboPolicy.isPlainH3Blocked(persistedLearnedCombo, nowMsProvider())
+        var h3NoGatewayInThisRun = false
         val manualConnectIgnoresMark = !isAutomaticRestart && h3BlockedInThisRun
         if (manualConnectIgnoresMark) {
             LogRepository.i(
@@ -1941,6 +1942,9 @@ class TunnelStartOrchestrator(
                 val isFirstManualH3Override = manualConnectIgnoresMark && !didManualFirstH3Attempt && isH3Step && index == 0
                 if (isFirstManualH3Override) {
                     didManualFirstH3Attempt = true
+                }
+                if (!isFirstManualH3Override && isH3Step && h3NoGatewayInThisRun) {
+                    continue
                 }
                 if (!isFirstManualH3Override && isPlainH3Step && (h3BlockedInThisRun || (isCountryRequested && (quicCompletelyDead || operatorId == OperatorId.RIGHTEL)))) {
                     continue
@@ -2450,6 +2454,7 @@ class TunnelStartOrchestrator(
                             val nowBlockMs = nowMsProvider()
                             val probeMs = (elapsedMsProvider() - attemptStartWallMs).coerceAtLeast(0L)
                             h3BlockedInThisRun = true
+                            h3NoGatewayInThisRun = true
                             val slowNow = app.novavpn.core.net.diag.DiagnosticsPlaybook.isVerySlowNetwork(cachedNetProf)
                             if (slowNow) {
                                 LogRepository.i(
@@ -2585,6 +2590,7 @@ class TunnelStartOrchestrator(
             ) {
                 didFullResetRetry = true
                 h3BlockedInThisRun = false
+                h3NoGatewayInThisRun = false
                 activeLearnedCombo = null
                 runCatching {
                     settingsRepo.updateSettings { s ->

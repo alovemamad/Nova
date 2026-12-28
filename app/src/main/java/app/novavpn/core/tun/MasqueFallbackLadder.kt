@@ -574,6 +574,21 @@ object MasqueFallbackLadder {
             } else {
                 // 2. H3+psiphon, H3+--handshake-via (when available)
                 if (!h3Blocked) {
+                    val tryH3PsiphonFirst = profile.routeChain == RouteChain.AETHER_PSIPHON || preferH3PsiphonFirst
+                    if (!tryH3PsiphonFirst) {
+                        for (sni in sniOrder) {
+                            addUnique(
+                                MasqueAttemptSpec(
+                                    sni = sni,
+                                    masqueOverH2 = false,
+                                    ipVersion = MasqueIpVersion.V4,
+                                    useFreshScan = initialFreshScan,
+                                    suppressExitCountryH3 = primaryExitH3Unstable,
+                                    usesPsiphon = false
+                                )
+                            )
+                        }
+                    }
                     for (sni in sniOrder) {
                         addUnique(
                             MasqueAttemptSpec(
@@ -602,17 +617,19 @@ object MasqueFallbackLadder {
                             )
                         }
                     }
-                    for (sni in sniOrder) {
-                        addUnique(
-                            MasqueAttemptSpec(
-                                sni = sni,
-                                masqueOverH2 = false,
-                                ipVersion = MasqueIpVersion.V4,
-                                useFreshScan = initialFreshScan,
-                                suppressExitCountryH3 = primaryExitH3Unstable,
-                                usesPsiphon = false
+                    if (tryH3PsiphonFirst) {
+                        for (sni in sniOrder) {
+                            addUnique(
+                                MasqueAttemptSpec(
+                                    sni = sni,
+                                    masqueOverH2 = false,
+                                    ipVersion = MasqueIpVersion.V4,
+                                    useFreshScan = initialFreshScan,
+                                    suppressExitCountryH3 = primaryExitH3Unstable,
+                                    usesPsiphon = false
+                                )
                             )
-                        )
+                        }
                     }
                 }
 

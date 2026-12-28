@@ -164,7 +164,7 @@ class Round16CountryCarrierTest {
         val scope = AntiFilterScopeKey(operatorKey = "mci:43211", simId = "1", transport = "cellular")
         val kbRemedy = Remedy(
             kind = RemedyKind.ENABLE_HANDSHAKE_VIA,
-            cause = AntiFilterCause.QUIC_UDP443_BLOCKED,
+            cause = AntiFilterCause.H3_BLOCKED,
             params = mapOf("country" to "US"),
             evidence = "knowledge_base_last_good",
             confidence = 0.9

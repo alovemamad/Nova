@@ -1447,7 +1447,7 @@ class TunnelStartOrchestrator(
             exitCountryFallbackNotice = fallbackNotice,
             exitCountryFallbackRequested = fallbackRequestedCountry,
             psiphonSlow = app.novavpn.core.process.PsiphonHealthTracker.isSlow(res.route.name)
-        }.also {
+        ).also {
             // P2: Record real carrier success on this network key (any country, 6h TTL).
             val reqCc = fallbackRequestedCountry?.takeIf { c -> c.isNotBlank() }
                 ?: CountryFallbackPolicy.normalizeRequestedCountry(winningProfile.effectiveExitCountry)
@@ -1879,7 +1879,7 @@ class TunnelStartOrchestrator(
             val skipCarriersInRun = mutableSetOf<String>()
             val triedCountryCarriers = mutableSetOf<String>()
             for ((index, step) in steps.withIndex()) {
-                if (isCountryRequested && usesLadder) {
+                if (reqCcForRun.isNotEmpty() && usesLadder) {
                     val normStepCarrier = CountryFallbackPolicy.normalizeCarrierTag(
                         step.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain)
                     )
@@ -1892,7 +1892,7 @@ class TunnelStartOrchestrator(
                     baseTimeoutMs = MAX_LADDER_DURATION_MS,
                     quality = lastLinkQuality
                 ).coerceAtMost(MAX_LADDER_DURATION_MS * 3L / 2L)
-                val effectiveLadderDurationMs = if (isCountryRequested) {
+                val effectiveLadderDurationMs = if (reqCcForRun.isNotEmpty()) {
                     scaledLadderDurationMs.coerceAtMost(COUNTRY_REQUEST_LADDER_CAP_MS)
                 } else {
                     scaledLadderDurationMs

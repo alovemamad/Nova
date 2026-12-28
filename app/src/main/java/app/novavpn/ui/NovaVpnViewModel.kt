@@ -2791,7 +2791,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                 val p1Candidates = listOf(
                     app.novavpn.core.antifilter.Remedy(
                         kind = app.novavpn.core.antifilter.RemedyKind.FALLBACK_ROUTE,
-                        cause = rawRemedies.firstOrNull()?.cause ?: app.novavpn.core.antifilter.AntiFilterCause.QUIC_UDP443_BLOCKED,
+                        cause = rawRemedies.firstOrNull()?.cause ?: app.novavpn.core.antifilter.AntiFilterCause.H3_BLOCKED,
                         params = mapOf(
                             "route" to RouteChain.AETHER_PSIPHON.name,
                             "protocol" to AetherProtocol.MASQUE.name,
@@ -2810,7 +2810,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
                     ),
                     app.novavpn.core.antifilter.Remedy(
                         kind = app.novavpn.core.antifilter.RemedyKind.SWITCH_H2_PSIPHON,
-                        cause = app.novavpn.core.antifilter.AntiFilterCause.QUIC_UDP443_BLOCKED,
+                        cause = app.novavpn.core.antifilter.AntiFilterCause.H3_BLOCKED,
                         params = mapOf("usePsiphon" to "true"),
                         evidence = "diag_p1_h2_psiphon",
                         confidence = 0.80

@@ -49,7 +49,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -904,7 +906,7 @@ fun StatsScreen(
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     val copiedMsg = stringResource(R.string.stats_diag_report_copied)
                                     val shareChooserTitle = stringResource(R.string.stats_diag_share_chooser)
-                                    val noAppMsg = stringResource(R.string.msg_no_app_available)
+                                    val shareScope = rememberCoroutineScope()
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -913,7 +915,9 @@ fun StatsScreen(
                                             text = stringResource(R.string.stats_diag_copy_report),
                                             icon = GlassIcons.Copy,
                                             onClick = {
-                                                val reportText = onBuildDiagnosticReport()
+                                                val reportText = app.novavpn.data.log.LogShareHelper.truncateForClipboard(
+                                                    onBuildDiagnosticReport()
+                                                )
                                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                                 cm?.setPrimaryClip(ClipData.newPlainText("Nova VPN Diagnostics", reportText))
                                                 onPostMessage(copiedMsg)
@@ -925,13 +929,15 @@ fun StatsScreen(
                                             icon = GlassIcons.Share,
                                             onClick = {
                                                 val reportText = onBuildDiagnosticReport()
-                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_TEXT, reportText)
-                                                }
-                                                val chooser = Intent.createChooser(sendIntent, shareChooserTitle)
-                                                if (!DevicePlatform.safeStartActivity(context, chooser)) {
-                                                    onPostMessage(noAppMsg)
+                                                shareScope.launch {
+                                                    app.novavpn.data.log.LogShareHelper.shareOrFallbackToDownloads(
+                                                        context = context,
+                                                        content = reportText,
+                                                        chooserTitle = shareChooserTitle,
+                                                        prefix = "nova-diag",
+                                                        label = "Nova VPN Diagnostics",
+                                                        onMessage = onPostMessage
+                                                    )
                                                 }
                                             },
                                             modifier = Modifier.testTag("share_diagnostic_report_button")

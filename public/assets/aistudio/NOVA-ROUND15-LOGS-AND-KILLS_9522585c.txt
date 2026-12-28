@@ -1,0 +1,30 @@
+NOVA ROUND15 — اشتراک‌گذاری لاگ + ثبت علت بسته‌شدن ناگهانی برنامه (کوتاه، یک چت)
+قوانین ثابت: UI فارسی+انگلیسی، workflow/Gradle/version دست نخورد، قبل از declaration جدید grep، ادعای build green ممنوع، آخر کار COMPLETION GATE (فایل+تابع، DONE/NOT DONE).
+
+شواهد (گوشی Xiaomi Note 8، چیپ MediaTek [iface=ccmni1]، RAM حدود 3.7GB [mem=3736MB]، ایرانسل):
+- لاگ اتصال سالم است (US از طریق H2+Psiphon در ۶.۷s). مشکل، خود برنامه است: «لاگ share نمی‌شود» و «برنامه ناگهان متوقف می‌شود و باید دوباره باز و روشنش کنم».
+- کد: SettingsModals.kt ~۱۰۲۹ و StatsScreen.kt ~۹۲۸ کل متن لاگ را در Intent.EXTRA_TEXT می‌گذارند. متن چند صد کیلوبایتی روی Binder (حد ~۱MB مشترک) و بعضی share sheetهای MIUI خطا می‌دهد (TransactionTooLargeException یا بسته‌شدن بی‌صدای sheet).
+- LogRepository فقط ring buffer درون‌حافظه (۳۰۰۰ ورودی) است؛ وقتی پروسه توسط سیستم کشته شود، لاگ لحظه‌ی مرگ از بین می‌رود و هیچ شواهدی نمی‌ماند. NovaVpnService START_STICKY است ولی بعد از kill تونل خودکار برنمی‌گردد.
+
+Z1 — اشتراک لاگ به‌صورت فایل
+- exportText() را در یک فایل cache بنویس (cacheDir/logs/nova-log-<ts>.txt؛ ۵ فایل آخر نگه دار)، با FileProvider جدا (مثلاً NovaLogFileProvider + res/xml/log_paths.xml؛ از NovaUpdateFileProvider استفاده نکن) و با ACTION_SEND + EXTRA_STREAM + type=text/plain + FLAG_GRANT_READ_URI_PERMISSION بفرست. EXTRA_TEXT را فقط برای یک خلاصه‌ی کوتاه (≤۲KB) نگه دار.
+- سه دکمه با ترتیب: «اشتراک (فایل)»، «ذخیره در Downloads» (MediaStore، بدون نیاز به permission)، «کپی» (همان قبلی، ولی اگر متن >۴۰۰KB فقط ۴۰۰KB آخر).
+- اگر startActivity شکست خورد (safeStartActivity=false) به‌جای فقط پیام، خودکار «ذخیره در Downloads» را اجرا و مسیرش را در یک snackbar بگو.
+- همین رفتار برای StatsScreen (share گزارش عیب‌یابی): گزارش کوتاه است ولی از همان helper استفاده کند.
+
+Z2 — لاگ ماندگار (تا بعد از kill هم بماند)
+- LogRepository علاوه بر ring buffer، ورودی‌های INFO+ را با batch (هر ۲ ثانیه یا ۵۰ ورودی) به فایل rolling در filesDir/logs/current.log بنویسد؛ سقف ۲MB، چرخش به previous.log. نوشتن در پس‌زمینه (IO dispatcher)، بدون قفل روی مسیر اتصال.
+- هنگام شروع پروسه، previous+current خوانده و به ابتدای ring buffer اضافه شود (با جداکننده‌ی «--- previous process ---»)؛ exportText همین‌ها را شامل شود. اطلاعات حساس (identity/توکن/IP کامل) همان redactionهایی که الان هست.
+
+Z3 — ثبت علت مرگ پروسه
+- در Application.onCreate (یا اولین نقطه‌ی امن): اگر API>=30 باشد، ActivityManager.getHistoricalProcessExitReasons(packageName, 0, 5) را بخوان و برای هر مورد یک خط لاگ بنویس: "PreviousExit reason=<LOW_MEMORY|USER_REQUESTED|SIGNALED|EXCESSIVE_RESOURCE_USAGE|DEPENDENCY_DIED|…> status=<n> importance=<n> ts=<time> pss=<KB> desc=<description>". فقط مواردی که بعد از آخرین بار ثبت‌شده‌اند (آخرین timestamp را در SharedPreferences ذخیره کن).
+- اگر آخرین خروج reason ∈ {LOW_MEMORY, SIGNALED, OTHER, EXCESSIVE_RESOURCE_USAGE} و VPN قبلاً فعال بود (یک پرچم lastSessionConnected در prefs که با connect/disconnect دستی/خودکار به‌روز می‌شود)، یک notice یک‌خطی در Home نشان بده: «سیستم برنامه را بسته بود. برای پایداری، محدودیت باتری را بردار» با دکمه‌ی باز کردن راهنمای باتری موجود (openBatteryGuideRequest). اگر reason=USER_REQUESTED یا خروج عادی، هیچ پیامی نده.
+- اگر تنظیم «اتصال خودکار» روشن است و VPN قبلاً فعال بوده و پروسه توسط سیستم کشته شده (نه کاربر)، تلاش کن (با احترام به cooldown و بدون ایجاد حلقه، حداکثر یک‌بار در ۱۰ دقیقه) تونل را دوباره بالا بیاوری؛ در غیر این صورت فقط notice.
+- لاگ: "ProcessRestart prevExit=<reason> vpnWasActive=<bool> action=<notice|autoreconnect|none>".
+
+Z4 — راهنمای باتری مخصوص Xiaomi/MIUI/HyperOS
+- راهنمای باتری موجود را برای Xiaomi با مراحل واقعی کامل کن (متن فارسی+انگلیسی، بدون عکس): «تنظیمات › برنامه‌ها › Nova › صرفه‌جویی باتری › بدون محدودیت»، «شروع خودکار (Autostart) را روشن کن»، «در Recents روی کارت Nova قفل بزن»، «Settings › Battery › App battery saver › Nova: No restrictions». شناسایی با Build.MANUFACTURER (xiaomi/redmi/poco). اگر intent مستقیم صفحه‌ی Autostart (com.miui.securitycenter / .autostart.AutoStartManagementActivity) وجود داشت با try/catch باز شود، وگرنه صفحه‌ی app info.
+- فقط وقتی نمایش داده شود که پیام Z3 (kill) رخ داده یا کاربر خودش راهنما را باز کند؛ مزاحم نشود.
+
+تست یونیت: (الف) exportText بزرگ (>2MB) ⇒ فایل ساخته می‌شود و EXTRA_TEXT کوتاه است؛ (ب) rolling log از سقف ۲MB رد نمی‌شود و بعد از «ری‌استارت» ابتدای export شامل previous است؛ (ج) تبدیل ExitInfo→خط لاگ و منطق تصمیم notice/autoreconnect با ورودی‌های ساختگی.
+build/test نزن؛ یک چک نهایی + COMPLETION GATE.

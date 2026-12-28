@@ -921,7 +921,7 @@
     <string name="diag_fix_timestamp">زمان بررسی مجدد: %1$s</string>
     <string name="battery_xiaomi_autostart_btn">باز کردن AutoStart شیائومی</string>
     <string name="battery_xiaomi_manual_title">راهنمای دستی شیائومی / HyperOS</string>
-    <string name="battery_xiaomi_manual_steps">۱. در اطلاعات برنامه -> صرفه‌جویی باتری -> بدون محدودیت (No restrictions) را بزنید.\n۲. در برنامه Security -> مجوزها -> Autostart -> برنامه Nova را فعال کنید.\n۳. در صفحه برنامه‌های اخیر، کارت Nova را قفل کنید.</string>
+    <string name="battery_xiaomi_manual_steps">۱. تنظیمات › برنامه‌ها › Nova › صرفه‌جویی باتری › بدون محدودیت\n۲. شروع خودکار (Autostart) را روشن کن\n۳. در Recents روی کارت Nova قفل بزن\n۴. Settings › Battery › App battery saver › Nova: No restrictions</string>
     <string name="battery_oem_generic_steps">در تنظیمات سیستم، مصرف باتری Nova را روی Unrestricted بگذارید و سپس به برنامه برگردید تا وضعیت بررسی شود.</string>
     <string name="settings_battery_verify_failed">سیستم هنوز محدودیت باتری را برنداشته است؛ مراحل دستی زیر را انجام دهید.</string>
     <string name="settings_battery_verify_ok">تأیید شد: بهینه‌سازی باتری برای Nova واقعاً غیرفعال است.</string>
@@ -1221,4 +1221,11 @@
     <string name="psiphon_slow_notice">Psiphon الان کند است</string>
     <string name="country_fallback_iran_notice">%1$s الان در دسترس نبود؛ با IP ایران وصل شدم</string>
     <string name="country_fallback_retry_btn">دوباره %1$s</string>
+    <string name="logs_share_file">اشتراک (فایل)</string>
+    <string name="logs_save_downloads">ذخیره در Downloads</string>
+    <string name="msg_log_saved_downloads">در %1$s ذخیره شد</string>
+    <string name="msg_log_share_fallback_saved">برنامه اشتراک باز نشد؛ در %1$s ذخیره شد</string>
+    <string name="msg_log_save_failed">ذخیره فایل لاگ ناموفق بود.</string>
+    <string name="process_kill_notice">سیستم برنامه را بسته بود. برای پایداری، محدودیت باتری را بردار</string>
+    <string name="process_kill_notice_action">راهنمای باتری</string>
 </resources>

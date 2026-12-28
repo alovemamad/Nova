@@ -136,6 +136,9 @@ fun HomeScreen(
     onRequestNotifications: () -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
     onDismissNotificationHint: () -> Unit = {},
+    showProcessKillNotice: Boolean = false,
+    onOpenBatteryGuide: () -> Unit = {},
+    onDismissProcessKillNotice: () -> Unit = {},
     onToggleConnect: () -> Unit,
     onFreshScanReconnect: () -> Unit,
     onRefreshTelemetry: () -> Unit = {},
@@ -380,6 +383,36 @@ fun HomeScreen(
                         ) {
                             Text(
                                 text = stringResource(R.string.country_fallback_retry_btn, countryLabel),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = look.accent
+                            )
+                        }
+                    }
+                }
+
+                if (showProcessKillNotice) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                            .testTag("home_process_kill_notice")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.process_kill_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.warning,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                onDismissProcessKillNotice()
+                                onOpenBatteryGuide()
+                            },
+                            modifier = Modifier.testTag("home_process_kill_battery_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.process_kill_notice_action),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = look.accent
                             )

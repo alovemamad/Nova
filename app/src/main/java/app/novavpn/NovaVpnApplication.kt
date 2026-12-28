@@ -43,6 +43,8 @@ class NovaVpnApplication : Application() {
             ServiceLocator.init(this)
             appScope.launch {
                 try {
+                    runCatching { LogRepository.initPersistence(File(filesDir, "logs")) }
+                    runCatching { app.novavpn.core.ProcessExitTracker.loadPendingKillNotice(this@NovaVpnApplication) }
                     cleanupLeftoverRaceDirs()
                     ServiceLocator.settingsRepository.runStartupMigrationsIfNeeded()
                     ServiceLocator.settingsRepository.ensurePerInstallRandomPorts()
@@ -60,6 +62,23 @@ class NovaVpnApplication : Application() {
                     ServiceLocator.settingsRepository.migrateUnavailableTunEngineIfNeeded(singBoxAvailable)
                     ServiceLocator.geoResourceRepository.loadInitial()
                     val latestSettings = ServiceLocator.settingsRepository.getSettings()
+                    val autoConnectEnabled = app.novavpn.service.AutoConnectDecider.hasAnyEnabledRule(latestSettings.autoConnect)
+                    val restartAction = runCatching {
+                        app.novavpn.core.ProcessExitTracker.inspectAndRecord(
+                            context = this@NovaVpnApplication,
+                            autoConnectEnabled = autoConnectEnabled
+                        )
+                    }.getOrDefault(app.novavpn.core.ProcessExitTracker.RestartAction.NONE)
+                    if (restartAction == app.novavpn.core.ProcessExitTracker.RestartAction.AUTO_RECONNECT &&
+                        !ServiceLocator.vpnController.needsVpnPermission(latestSettings)
+                    ) {
+                        runCatching {
+                            ServiceLocator.vpnController.connect(useFreshScan = false)
+                        }.onFailure { err ->
+                            LogRepository.w("ProcessExit", "Auto-reconnect after process kill failed: ${err.message}")
+                            app.novavpn.core.ProcessExitTracker.setLastSessionConnected(this@NovaVpnApplication, false)
+                        }
+                    }
                     app.novavpn.service.AutoConnectCoordinator.sync(this@NovaVpnApplication, latestSettings.autoConnect)
                 } catch (t: Throwable) {
                     Log.e("NovaVpnApp", "startup async init failed", t)

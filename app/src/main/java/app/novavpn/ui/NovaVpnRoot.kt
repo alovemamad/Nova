@@ -710,6 +710,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         !notifGranted &&
                                                         !notifHintDismissedThisStart &&
                                                         settings.firstRunPermissionsSheetDone
+                                                    val showProcessKillNotice by app.novavpn.core.ProcessExitTracker.pendingKillNotice.collectAsStateWithLifecycle()
                                                     HomeScreen(
                                                         status = status,
                                                         speedHistory = speedHistory,
@@ -722,6 +723,9 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onRequestNotifications = handleRequestNotifications,
                                                         onOpenNotificationSettings = { viewModel.openAppNotificationSettings() },
                                                         onDismissNotificationHint = { viewModel.dismissNotificationHintForSession() },
+                                                        showProcessKillNotice = showProcessKillNotice,
+                                                        onOpenBatteryGuide = { viewModel.requestOpenBatteryGuideSection() },
+                                                        onDismissProcessKillNotice = { app.novavpn.core.ProcessExitTracker.dismissKillNotice(context) },
                                                         onToggleConnect = handleConnectOrFix,
                                                         onFreshScanReconnect = { viewModel.connectWithFreshScan() },
                                                         onRefreshTelemetry = { viewModel.refreshTelemetry() },
@@ -1036,6 +1040,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                             LogsViewerDialog(
                                 logs = dialogLogs,
                                 onClear = { viewModel.clearLogs() },
+                                onPostMessage = { msg -> viewModel.postMessage(msg) },
                                 onDismiss = { showLogsDialog = false }
                             )
                         }

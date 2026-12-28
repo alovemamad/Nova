@@ -356,6 +356,7 @@ class VpnController(
     fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
         if (reason == DropReason.USER_DISCONNECTED) {
             markUserStopped()
+            app.novavpn.core.ProcessExitTracker.setLastSessionConnected(context, false)
         }
         proxyUserCancelled = true
         NovaVpnService.markActiveStopRequested()

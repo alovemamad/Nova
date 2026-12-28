@@ -1917,6 +1917,7 @@ class NovaVpnService : VpnService() {
                 } else {
                     settingsRepo.setVpnActiveState(true)
                 }
+                app.novavpn.core.ProcessExitTracker.setLastSessionConnected(applicationContext, true)
                 hadBeenConnectedOnce = true
                 reconnectMachine.reset()
                 zeroRxSafetyNet.reset()
@@ -2172,6 +2173,7 @@ class NovaVpnService : VpnService() {
                 settingsRepo.updateSettings {
                     it.copy(wasVpnActiveBeforeKill = false, wasFirefoxActiveBeforeKill = false)
                 }
+                app.novavpn.core.ProcessExitTracker.setLastSessionConnected(applicationContext, false)
                 controller.updateSessionProxyAuth(null)
 
                 recordActiveSessionIfNeeded(reason)

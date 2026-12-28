@@ -15,22 +15,182 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Z2: Non-blocking rolling file writer for INFO+ log lines.
+ * Flushes on the IO dispatcher every [flushIntervalMs] (2s) or [batchSize] (50) entries,
+ * capping `current.log` at [maxFileBytes] (2MB) and rotating to `previous.log`.
+ */
+class RollingLogFileWriter(
+    private val logsDir: File,
+    private val maxFileBytes: Long = DEFAULT_MAX_FILE_BYTES,
+    private val batchSize: Int = DEFAULT_BATCH_SIZE,
+    private val flushIntervalMs: Long = DEFAULT_FLUSH_INTERVAL_MS,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+) {
+    private val queue = ConcurrentLinkedQueue<String>()
+    private val queuedCount = AtomicInteger(0)
+    private val flushInFlight = AtomicBoolean(false)
+    private val writeLock = Any()
+
+    @Volatile
+    private var timerJob: Job? = null
+
+    val currentLogFile: File get() = File(logsDir, CURRENT_LOG_NAME)
+    val previousLogFile: File get() = File(logsDir, PREVIOUS_LOG_NAME)
+
+    fun enqueue(line: String) {
+        queue.add(line)
+        val count = queuedCount.incrementAndGet()
+        if (count >= batchSize) {
+            triggerAsyncFlush()
+        } else if (timerJob?.isActive != true) {
+            synchronized(this) {
+                if (timerJob?.isActive != true) {
+                    timerJob = scope.launch {
+                        delay(flushIntervalMs)
+                        timerJob = null
+                        flushSync()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerAsyncFlush() {
+        if (flushInFlight.compareAndSet(false, true)) {
+            scope.launch {
+                try {
+                    flushSync()
+                } finally {
+                    flushInFlight.set(false)
+                    if (queuedCount.get() >= batchSize) {
+                        triggerAsyncFlush()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Drains all queued lines and writes them into `current.log`, rotating to `previous.log`
+     * whenever the file would exceed [maxFileBytes].
+     */
+    fun flushSync() {
+        val batch = ArrayList<String>()
+        while (true) {
+            val line = queue.poll() ?: break
+            queuedCount.decrementAndGet()
+            batch.add(line)
+        }
+        if (batch.isEmpty()) return
+
+        synchronized(writeLock) {
+            runCatching {
+                if (!logsDir.exists()) logsDir.mkdirs()
+                val current = currentLogFile
+                val previous = previousLogFile
+                var currentBytes = if (current.exists()) current.length() else 0L
+                val safeMax = maxFileBytes.coerceAtLeast(1024L)
+
+                var out = FileOutputStream(current, true)
+                try {
+                    for (rawLine in batch) {
+                        val lineWithNl = "$rawLine\n"
+                        var lineBytes = lineWithNl.toByteArray(StandardCharsets.UTF_8)
+                        if (lineBytes.size.toLong() > safeMax) {
+                            // Trim a single oversized entry so current.log never exceeds the cap.
+                            lineBytes = lineBytes.copyOfRange(lineBytes.size - safeMax.toInt(), lineBytes.size)
+                        }
+                        if (currentBytes > 0L && currentBytes + lineBytes.size.toLong() > safeMax) {
+                            out.flush()
+                            out.close()
+                            if (previous.exists()) previous.delete()
+                            if (!current.renameTo(previous)) {
+                                runCatching {
+                                    current.copyTo(previous, overwrite = true)
+                                    current.delete()
+                                }
+                            }
+                            currentBytes = 0L
+                            out = FileOutputStream(current, false)
+                        }
+                        out.write(lineBytes)
+                        currentBytes += lineBytes.size.toLong()
+                    }
+                    out.flush()
+                } finally {
+                    runCatching { out.close() }
+                }
+            }
+        }
+    }
+
+    fun readCombinedHistory(): String = synchronized(writeLock) {
+        val prevText = runCatching {
+            if (previousLogFile.isFile) previousLogFile.readText(StandardCharsets.UTF_8).trimEnd('\n') else ""
+        }.getOrDefault("")
+        val currText = runCatching {
+            if (currentLogFile.isFile) currentLogFile.readText(StandardCharsets.UTF_8).trimEnd('\n') else ""
+        }.getOrDefault("")
+        return buildString {
+            if (prevText.isNotEmpty()) append(prevText)
+            if (prevText.isNotEmpty() && currText.isNotEmpty()) append('\n')
+            if (currText.isNotEmpty()) append(currText)
+        }
+    }
+
+    fun clearFiles() {
+        while (queue.poll() != null) {
+            queuedCount.decrementAndGet()
+        }
+        synchronized(writeLock) {
+            runCatching { if (previousLogFile.exists()) previousLogFile.delete() }
+            runCatching { if (currentLogFile.exists()) currentLogFile.delete() }
+        }
+    }
+
+    companion object {
+        const val CURRENT_LOG_NAME = "current.log"
+        const val PREVIOUS_LOG_NAME = "previous.log"
+        const val DEFAULT_MAX_FILE_BYTES = 2L * 1024L * 1024L // 2 MB
+        const val DEFAULT_BATCH_SIZE = 50
+        const val DEFAULT_FLUSH_INTERVAL_MS = 2_000L
+        const val PREVIOUS_PROCESS_SEPARATOR = "--- previous process ---"
+    }
+}
 
 class BufferedLogStore(
     private val maxStandardEntries: Int = DEFAULT_MAX_ENTRIES,
     private val maxPinnedEntries: Int = DEFAULT_PINNED_CAPACITY,
     private val throttleMs: Long = DEFAULT_THROTTLE_MS,
     private val nowWallMs: () -> Long = { System.currentTimeMillis() },
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     private val lock = Any()
     private val standardBuffer = ArrayDeque<LogEntry>(maxStandardEntries)
     private val pinnedBuffer = ArrayDeque<LogEntry>(maxPinnedEntries)
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
+
+    @Volatile
+    private var fileWriter: RollingLogFileWriter? = null
+
+    @Volatile
+    private var previousProcessHistory: String = ""
+
+    @Volatile
+    private var persistenceInitialized: Boolean = false
 
     @Volatile
     private var dirty: Boolean = false
@@ -58,6 +218,85 @@ class BufferedLogStore(
     private var lastLogWallMs: Long = 0L
     private var duplicateCount: Int = 0
 
+    /**
+     * Attaches rolling file persistence at [logsDir] and loads previous+current logs
+     * (separated by [RollingLogFileWriter.PREVIOUS_PROCESS_SEPARATOR]) to the front of the buffer.
+     * Safe to invoke synchronously during startup or tests.
+     */
+    fun attachPersistence(
+        logsDir: File,
+        maxFileBytes: Long = RollingLogFileWriter.DEFAULT_MAX_FILE_BYTES,
+        batchSize: Int = RollingLogFileWriter.DEFAULT_BATCH_SIZE,
+        flushIntervalMs: Long = RollingLogFileWriter.DEFAULT_FLUSH_INTERVAL_MS,
+        loadHistoryNow: Boolean = true
+    ) {
+        if (persistenceInitialized) return
+        synchronized(this) {
+            if (persistenceInitialized) return
+            val writer = RollingLogFileWriter(
+                logsDir = logsDir,
+                maxFileBytes = maxFileBytes,
+                batchSize = batchSize,
+                flushIntervalMs = flushIntervalMs,
+                scope = ioScope
+            )
+            fileWriter = writer
+            persistenceInitialized = true
+            if (loadHistoryNow) {
+                loadPreviousHistoryFromWriter(writer)
+            }
+        }
+    }
+
+    private fun loadPreviousHistoryFromWriter(writer: RollingLogFileWriter) {
+        val rawHistory = writer.readCombinedHistory()
+        if (rawHistory.isBlank()) return
+        previousProcessHistory = rawHistory
+        val historyLines = rawHistory.lineSequence()
+            .filter { it.isNotBlank() }
+            .toList()
+            .takeLast((maxStandardEntries / 2).coerceAtLeast(100))
+        val baseTs = (nowWallMs() - historyLines.size.toLong() - 10L).coerceAtLeast(1L)
+        synchronized(lock) {
+            val existingStd = standardBuffer.toList()
+            standardBuffer.clear()
+            historyLines.forEachIndexed { idx, line ->
+                val redactedLine = InputValidators.redactSensitiveForLog(line)
+                val parsedEntry = LogEntry(
+                    timestampMs = baseTs + idx,
+                    level = parsePersistedLevel(redactedLine),
+                    tag = "PrevProc",
+                    message = redactedLine
+                )
+                if (standardBuffer.size >= maxStandardEntries) standardBuffer.removeFirst()
+                standardBuffer.addLast(parsedEntry)
+            }
+            if (standardBuffer.size >= maxStandardEntries) standardBuffer.removeFirst()
+            standardBuffer.addLast(
+                LogEntry(
+                    timestampMs = baseTs + historyLines.size,
+                    level = LogLevel.INFO,
+                    tag = "Process",
+                    message = RollingLogFileWriter.PREVIOUS_PROCESS_SEPARATOR
+                )
+            )
+            for (item in existingStd) {
+                if (standardBuffer.size >= maxStandardEntries) standardBuffer.removeFirst()
+                standardBuffer.addLast(item)
+            }
+            dirty = true
+        }
+        if (_logs.subscriptionCount.value > 0) {
+            publishSnapshotNow()
+        }
+    }
+
+    private fun parsePersistedLevel(line: String): LogLevel = when {
+        line.contains(" [ERROR/") -> LogLevel.ERROR
+        line.contains(" [WARN/") -> LogLevel.WARN
+        else -> LogLevel.INFO
+    }
+
     fun log(level: LogLevel, tag: String, message: String) {
         if (isLibboxSpam(tag, message) && level != LogLevel.WARN && level != LogLevel.ERROR) {
             return
@@ -68,6 +307,7 @@ class BufferedLogStore(
         val isCritical = level == LogLevel.WARN || level == LogLevel.ERROR || tag in CRITICAL_TAGS
 
         val hasSubscribers: Boolean
+        val persistedEntry: LogEntry
         synchronized(lock) {
             if (!isCritical && dedupKey == lastLogKey && (now - lastLogWallMs) in 0L..DUPLICATE_RATE_LIMIT_MS) {
                 duplicateCount++
@@ -84,7 +324,7 @@ class BufferedLogStore(
             lastLogKey = dedupKey
             lastLogWallMs = now
 
-            val entry = LogEntry(
+            persistedEntry = LogEntry(
                 timestampMs = now,
                 level = level,
                 tag = tag,
@@ -95,12 +335,12 @@ class BufferedLogStore(
                 if (pinnedBuffer.size >= maxPinnedEntries) {
                     pinnedBuffer.removeFirst()
                 }
-                appendChronological(pinnedBuffer, entry)
+                appendChronological(pinnedBuffer, persistedEntry)
             } else {
                 if (standardBuffer.size >= maxStandardEntries) {
                     standardBuffer.removeFirst()
                 }
-                appendChronological(standardBuffer, entry)
+                appendChronological(standardBuffer, persistedEntry)
             }
             dirty = true
             hasSubscribers = _logs.subscriptionCount.value > 0
@@ -115,10 +355,22 @@ class BufferedLogStore(
                 }
             }
         }
+
+        // Persist INFO+ outside the ring buffer lock so logging never blocks the connect path.
+        if (level != LogLevel.DEBUG) {
+            fileWriter?.let { writer ->
+                val fmt = timeFormatThreadLocal.get()!!
+                writer.enqueue(formatEntry(fmt, persistedEntry))
+            }
+        }
     }
 
     fun flushNow() {
         publishSnapshotNow()
+    }
+
+    fun flushPersistentNow() {
+        fileWriter?.flushSync()
     }
 
     private fun publishSnapshotNow() {
@@ -135,10 +387,12 @@ class BufferedLogStore(
         synchronized(lock) {
             standardBuffer.clear()
             pinnedBuffer.clear()
+            previousProcessHistory = ""
             dirty = false
             flushJob?.cancel()
             flushJob = null
         }
+        fileWriter?.clearFiles()
         _logs.value = emptyList()
     }
 
@@ -148,29 +402,32 @@ class BufferedLogStore(
         val snapshot = synchronized(lock) {
             mergeSortedRingsLocked(limit = maxLines)
         }
-        return snapshot.map { entry ->
-            "${fmt.format(Date(entry.timestampMs))} [${entry.level.name}/${entry.tag}] ${entry.message}"
-        }
+        return snapshot.map { entry -> formatEntry(fmt, entry) }
     }
 
     fun exportText(): String {
         val fmt = timeFormatThreadLocal.get()!!
+        val prevHistory = previousProcessHistory
         val snapshot = synchronized(lock) {
             mergeSortedRingsLocked(limit = maxStandardEntries + maxPinnedEntries)
+                .filterNot { it.tag == "PrevProc" || (it.tag == "Process" && it.message == RollingLogFileWriter.PREVIOUS_PROCESS_SEPARATOR) }
         }
-        return buildString(snapshot.size * 72) {
+        return buildString(prevHistory.length + snapshot.size * 72 + 40) {
+            if (prevHistory.isNotBlank()) {
+                append(prevHistory)
+                append('\n')
+                append(RollingLogFileWriter.PREVIOUS_PROCESS_SEPARATOR)
+                if (snapshot.isNotEmpty()) append('\n')
+            }
             snapshot.forEachIndexed { idx, entry ->
                 if (idx > 0) append('\n')
-                append(fmt.format(Date(entry.timestampMs)))
-                append(" [")
-                append(entry.level.name)
-                append('/')
-                append(entry.tag)
-                append("] ")
-                append(entry.message)
+                append(formatEntry(fmt, entry))
             }
         }
     }
+
+    private fun formatEntry(fmt: SimpleDateFormat, entry: LogEntry): String =
+        "${fmt.format(Date(entry.timestampMs))} [${entry.level.name}/${entry.tag}] ${entry.message}"
 
     /**
      * O(n) two-pointer chronological merge of [standardBuffer] and [pinnedBuffer].
@@ -243,7 +500,7 @@ class BufferedLogStore(
             "NetEvent", "NetProfile", "TunnelStart", "NovaVpnService", "ConnectSummary",
             "Watchdog", "AutoHeal", "Reconnect", "FirefoxStuck", "SniProbe",
             "ExitCountry", "SingBoxTraffic", "CoreProcess", "CoreAdapter",
-            "TunPath", "CoreEvent"
+            "TunPath", "CoreEvent", "ProcessExit"
         )
 
         internal fun isLibboxSpam(tag: String, message: String): Boolean {
@@ -270,6 +527,8 @@ object LogRepository {
     val logs: StateFlow<List<LogEntry>>
         get() = store.logs
 
+    fun initPersistence(logsDir: File) = store.attachPersistence(logsDir)
+
     fun log(level: LogLevel, tag: String, message: String) = store.log(level, tag, message)
 
     fun i(tag: String, message: String) = log(LogLevel.INFO, tag, message)
@@ -284,4 +543,6 @@ object LogRepository {
     fun exportText(): String = store.exportText()
 
     internal fun flushNow() = store.flushNow()
+
+    internal fun flushPersistentNow() = store.flushPersistentNow()
 }

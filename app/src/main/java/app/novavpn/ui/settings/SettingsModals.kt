@@ -18,6 +18,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -975,6 +977,9 @@ fun LogsViewerDialog(
     val isTv = LocalIsTv.current
     val closeFocus = remember { FocusRequester() }
     val visibleLogs = remember(logs) { logs.takeLast(500) }
+    val coroutineScope = rememberCoroutineScope()
+    val shareChooserTitle = tr("Share Nova VPN Logs", "اشتراک‌گذاری لاگ‌های Nova VPN")
+    val copiedLabel = tr("Copied", "کپی شد")
 
     GlassModalDialog(
         onDismissRequest = onDismiss,
@@ -1009,45 +1014,88 @@ fun LogsViewerDialog(
             }
         }
         Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        @OptIn(ExperimentalLayoutApi::class)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 TextButton(
                     onClick = {
-                        val text = app.novavpn.data.log.LogRepository.exportText()
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Nova VPN Logs", text))
+                        coroutineScope.launch {
+                            val text = withContext(Dispatchers.IO) {
+                                app.novavpn.data.log.LogRepository.exportText()
+                            }
+                            app.novavpn.data.log.LogShareHelper.shareOrFallbackToDownloads(
+                                context = context,
+                                content = text,
+                                chooserTitle = shareChooserTitle,
+                                prefix = "nova-log",
+                                label = "Nova VPN Logs",
+                                onMessage = onPostMessage
+                            )
+                        }
                     },
-                    modifier = Modifier.tvFocusVisual(RoundedCornerShape(12.dp), 1.04f)
+                    modifier = Modifier
+                        .tvFocusVisual(RoundedCornerShape(12.dp), 1.04f)
+                        .testTag("logs_share_file_button")
+                ) { Text(stringResource(R.string.logs_share_file)) }
+                TextButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                val text = app.novavpn.data.log.LogRepository.exportText()
+                                app.novavpn.data.log.LogShareHelper.saveToDownloads(
+                                    context = context,
+                                    content = text,
+                                    prefix = "nova-log"
+                                )
+                            }
+                            saved.onSuccess { path ->
+                                onPostMessage(context.getString(R.string.msg_log_saved_downloads, path))
+                            }.onFailure {
+                                onPostMessage(context.getString(R.string.msg_log_save_failed))
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .tvFocusVisual(RoundedCornerShape(12.dp), 1.04f)
+                        .testTag("logs_save_downloads_button")
+                ) { Text(stringResource(R.string.logs_save_downloads)) }
+                TextButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            val clipped = withContext(Dispatchers.IO) {
+                                val text = app.novavpn.data.log.LogRepository.exportText()
+                                app.novavpn.data.log.LogShareHelper.truncateForClipboard(text)
+                            }
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Nova VPN Logs", clipped))
+                            onPostMessage(copiedLabel)
+                        }
+                    },
+                    modifier = Modifier
+                        .tvFocusVisual(RoundedCornerShape(12.dp), 1.04f)
+                        .testTag("logs_copy_button")
                 ) { Text(stringResource(R.string.common_copy)) }
-                TextButton(
-                    onClick = {
-                        val text = app.novavpn.data.log.LogRepository.exportText()
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, text)
-                        }
-                        val chooser = Intent.createChooser(share, "Share Nova VPN Logs")
-                        if (!DevicePlatform.safeStartActivity(context, chooser)) {
-                            onPostMessage(context.getString(R.string.msg_no_app_available))
-                        }
-                    },
-                    modifier = Modifier.tvFocusVisual(RoundedCornerShape(12.dp), 1.04f)
-                ) { Text(stringResource(R.string.common_share)) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 TextButton(
                     onClick = onClear,
                     modifier = Modifier.tvFocusVisual(RoundedCornerShape(12.dp), 1.04f)
                 ) { Text(stringResource(R.string.common_clear)) }
+                GlassCapsuleButton(
+                    text = stringResource(R.string.common_close),
+                    prominent = true,
+                    focusRequester = closeFocus,
+                    onClick = onDismiss
+                )
             }
-            GlassCapsuleButton(
-                text = stringResource(R.string.common_close),
-                prominent = true,
-                focusRequester = closeFocus,
-                onClick = onDismiss
-            )
         }
     }
 }

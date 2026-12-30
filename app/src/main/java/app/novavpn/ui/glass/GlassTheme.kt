@@ -408,7 +408,7 @@ fun computeGlassLook(
     }
     val textSecondary = when {
         dynamicScheme != null -> dynamicScheme.onSurfaceVariant
-        isDark -> MornyePalette.DarkSecondaryText.copy(alpha = 0.92f)
+        isDark -> MornyePalette.DarkSecondaryText
         else -> MornyePalette.LightSecondaryText
     }
     val textMuted = when {

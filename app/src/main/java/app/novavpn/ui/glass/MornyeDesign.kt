@@ -43,14 +43,14 @@ object MornyePalette {
     val DarkGrouped = Color(0xFF1C1C1E)
     val DarkGroupedHigh = Color(0xFF2C2C2E)
     val DarkGroupedHighest = Color(0xFF3A3A3C)
-    val DarkSecondaryText = Color(0xFF98989F)
+    val DarkSecondaryText = Color(0xFFC2C2C7)
     val DarkSeparator = Color(0xFF38383A)
 
     // Light grouped hierarchy (iOS / Mornye light surfaces)
     val LightSurface = Color(0xFFFFFFFF)
     val LightGrouped = Color(0xFFF2F2F7)
     val LightGroupedHigh = Color(0xFFE5E5EA)
-    val LightSecondaryText = Color(0xFF6C6C70)
+    val LightSecondaryText = Color(0xFF55555B)
     val LightSeparator = Color(0xFFC6C6C8)
 
     // Accent refinements aligned with Mornye tones

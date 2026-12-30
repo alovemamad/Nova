@@ -51,8 +51,8 @@ class WallpaperPresetsTest {
     }
 
     @Test
-    fun freshInstallDefaultIsMidnight() {
+    fun freshInstallDefaultIsPlain() {
         val decoded = json.decodeFromString<GlassPrefs>("{}")
-        assertEquals(GlassWallpaper.MIDNIGHT, decoded.wallpaper)
+        assertEquals(GlassWallpaper.PLAIN, decoded.wallpaper)
     }
 }

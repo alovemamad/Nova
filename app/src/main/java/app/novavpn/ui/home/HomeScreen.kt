@@ -249,64 +249,33 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                Column(
                     modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    val emblemShape = mornyeSquircle(14.dp, smoothing = 0.65f)
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(emblemShape)
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        MornyePalette.DeepTeal,
-                                        look.accent
-                                    )
-                                )
-                            )
-                            .border(
-                                width = 1.dp,
-                                brush = Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.65f),
-                                        MornyePalette.Mist.copy(alpha = 0.35f)
-                                    )
-                                ),
-                                shape = emblemShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = GlassIcons.Shield,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.home_brand_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = look.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (settings.vpnMode == VpnMode.VPN) {
-                                stringResource(R.string.home_full_device_tunnel)
-                            } else {
-                                fmtDigits(stringResource(R.string.home_local_proxy_only, status.socksPort))
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.home_brand_title),
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontSize = 34.sp,
+                            lineHeight = 38.sp,
+                            letterSpacing = (-0.6).sp
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = look.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (settings.vpnMode == VpnMode.VPN) {
+                            stringResource(R.string.home_full_device_tunnel)
+                        } else {
+                            fmtDigits(stringResource(R.string.home_local_proxy_only, status.socksPort))
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = look.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Row(
@@ -339,31 +308,42 @@ fun HomeScreen(
             }
         }
 
-        // Zone 2: Mornye Hero Showcase Stage Card (Silky flowing backdrop + Sculpted Medallion + Status + Timer + Quick Actions)
+        // Zone 2: Authentic Mornye Mix-Banner Hero Card (flat vibrant color field when active, crisp white/charcoal when disconnected)
         item {
-            val heroShape = mornyeSquircle(30.dp, smoothing = 0.65f)
+            val heroShape = mornyeSquircle(28.dp, smoothing = 0.65f)
+            val isVibrantBanner = status.state != VpnState.DISCONNECTED
             val heroBaseStart = when (status.state) {
-                VpnState.CONNECTED -> if (look.isDark) Color(0xFF0E3E3F) else Color(0xFFD2F0F1)
+                VpnState.CONNECTED -> Color(0xFF1CAE9C)
                 VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
-                    if (look.isDark) Color(0xFF142847) else Color(0xFFD9E6FA)
+                    Color(0xFF1F9FE0)
                 VpnState.DEGRADED, VpnState.PAUSED ->
-                    if (look.isDark) Color(0xFF33230C) else Color(0xFFFBEBD0)
+                    Color(0xFFF7A823)
                 VpnState.ERROR ->
-                    if (look.isDark) Color(0xFF36121A) else Color(0xFFF8D6DD)
+                    Color(0xFFEE4A3A)
                 VpnState.DISCONNECTED ->
-                    if (look.isDark) Color(0xFF11292C) else Color(0xFFE4F2F3)
+                    if (look.isDark) Color(0xFF1C1C1E) else Color.White
             }
             val heroBaseEnd = when (status.state) {
-                VpnState.CONNECTED -> if (look.isDark) Color(0xFF081F22) else Color(0xFFEDF8F8)
+                VpnState.CONNECTED -> Color(0xFF0F6569)
                 VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
-                    if (look.isDark) Color(0xFF0B1428) else Color(0xFFEEF3FB)
+                    Color(0xFF0D50B4)
                 VpnState.DEGRADED, VpnState.PAUSED ->
-                    if (look.isDark) Color(0xFF1A1208) else Color(0xFFFDF5E8)
+                    Color(0xFFDF5F12)
                 VpnState.ERROR ->
-                    if (look.isDark) Color(0xFF1A090E) else Color(0xFFFCF0F3)
+                    Color(0xFF9C1D22)
                 VpnState.DISCONNECTED ->
-                    if (look.isDark) Color(0xFF091618) else Color(0xFFF4F9F9)
+                    if (look.isDark) Color(0xFF1C1C1E) else Color.White
             }
+            val heroBloomColor = when (status.state) {
+                VpnState.CONNECTED -> Color(0xFF58D6C0)
+                VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
+                    Color(0xFF82E4F2)
+                VpnState.DEGRADED, VpnState.PAUSED -> Color(0xFFFFD87A)
+                VpnState.ERROR -> Color(0xFFFF968A)
+                VpnState.DISCONNECTED -> Color.Transparent
+            }
+            val heroPrimaryText = if (isVibrantBanner) Color.White else look.textPrimary
+            val heroSecondaryText = if (isVibrantBanner) Color.White.copy(alpha = 0.88f) else look.textSecondary
 
             Box(
                 modifier = Modifier
@@ -371,53 +351,37 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .clip(heroShape)
                     .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                heroBaseStart.copy(alpha = if (look.isDark) 0.78f else 0.88f),
-                                heroBaseEnd.copy(alpha = if (look.isDark) 0.74f else 0.86f)
+                        Brush.linearGradient(
+                            colors = listOf(heroBaseStart, heroBaseEnd)
+                        )
+                    )
+                    .then(
+                        if (!isVibrantBanner) {
+                            Modifier.border(0.6.dp, look.cardBorder, heroShape)
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                if (isVibrantBanner) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    heroBloomColor.copy(alpha = 0.34f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.86f, size.height * 0.14f),
+                                radius = size.width * 0.72f
                             )
                         )
-                    )
-                    .mornyeGlassRim(shape = heroShape, isDark = look.isDark, strokeWidth = 1.1.dp)
-            ) {
-                // Internal flowing Mornye silk ribbon inside the Hero Stage Card
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val w = size.width
-                    val h = size.height
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                stateColor.copy(alpha = if (status.state == VpnState.CONNECTED) 0.34f else 0.18f),
-                                Color.Transparent
-                            ),
-                            center = Offset(w * 0.50f, h * 0.38f),
-                            radius = w * 0.62f
-                        )
-                    )
-                    val wave = Path().apply {
-                        moveTo(-w * 0.08f, h * 0.62f)
-                        cubicTo(w * 0.28f, h * 0.42f, w * 0.66f, h * 0.82f, w * 1.08f, h * 0.54f)
-                        lineTo(w * 1.08f, h * 1.04f)
-                        lineTo(-w * 0.08f, h * 1.04f)
-                        close()
                     }
-                    drawPath(
-                        path = wave,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                stateColor.copy(alpha = if (look.isDark) 0.16f else 0.14f),
-                                Color.Transparent
-                            ),
-                            startY = h * 0.42f,
-                            endY = h
-                        )
-                    )
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                        .padding(horizontal = 18.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     NovaConnectControl(
@@ -427,7 +391,7 @@ fun HomeScreen(
                         focusRequester = connectFocusRequester
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -438,189 +402,213 @@ fun HomeScreen(
                             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
                             label = "home_status_badge_anim"
                         ) { (label, color) ->
+                            if (isVibrantBanner) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.22f))
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                        .testTag("home_status_badge"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                            } else {
+                                GlassBadge(
+                                    text = label,
+                                    color = color,
+                                    showDot = true,
+                                    modifier = Modifier.testTag("home_status_badge")
+                                )
+                            }
+                        }
+
+                        if (!status.smartProbeStatus.isNullOrBlank()) {
                             GlassBadge(
-                                text = label,
-                                color = color,
-                                showDot = true,
-                                modifier = Modifier.testTag("home_status_badge")
+                                text = status.smartProbeStatus,
+                                color = if (isVibrantBanner) Color.White else look.secondaryAccent
                             )
                         }
-
-                    if (!status.smartProbeStatus.isNullOrBlank()) {
-                        GlassBadge(
-                            text = status.smartProbeStatus,
-                            color = look.secondaryAccent
-                        )
-                    }
-                    if (status.waitingForNetwork) {
-                        GlassBadge(
-                            text = stringResource(R.string.status_waiting_network_badge),
-                            color = look.warning,
-                            modifier = Modifier.testTag("home_waiting_network_badge")
-                        )
-                    }
-                    if (status.optimizingConnection) {
-                        GlassBadge(
-                            text = stringResource(R.string.status_optimizing_connection),
-                            color = look.secondaryAccent,
-                            modifier = Modifier.testTag("home_optimizing_badge")
-                        )
-                    }
-                    if (status.applyingChanges) {
-                        GlassBadge(
-                            text = stringResource(R.string.status_applying_changes),
-                            color = look.accent,
-                            modifier = Modifier.testTag("home_applying_changes_badge")
-                        )
-                    }
-                    if (status.psiphonSlow) {
-                        GlassBadge(
-                            text = stringResource(R.string.psiphon_slow_notice),
-                            color = look.warning,
-                            modifier = Modifier.testTag("home_psiphon_slow_badge")
-                        )
-                    }
-                }
-
-                val fallbackReqCc = status.exitCountryRequested?.trim()?.uppercase().orEmpty()
-                if (!status.exitCountryNotice.isNullOrBlank() && fallbackReqCc.isNotEmpty() && status.state == VpnState.CONNECTED) {
-                    val countryLabel = app.novavpn.core.tun.CountryFallbackPolicy.displayCountryName(fallbackReqCc, isPersian = faUi)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(top = 6.dp, start = 16.dp, end = 16.dp)
-                            .testTag("home_country_fallback_notice")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.country_fallback_iran_notice, countryLabel),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.warning
-                        )
-                        androidx.compose.material3.TextButton(
-                            onClick = { onSelectCountryAndConnect(fallbackReqCc) },
-                            modifier = Modifier.testTag("home_country_fallback_retry_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.country_fallback_retry_btn, countryLabel),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = look.accent
+                        if (status.waitingForNetwork) {
+                            GlassBadge(
+                                text = stringResource(R.string.status_waiting_network_badge),
+                                color = if (isVibrantBanner) Color.White else look.warning,
+                                modifier = Modifier.testTag("home_waiting_network_badge")
+                            )
+                        }
+                        if (status.optimizingConnection) {
+                            GlassBadge(
+                                text = stringResource(R.string.status_optimizing_connection),
+                                color = if (isVibrantBanner) Color.White else look.secondaryAccent,
+                                modifier = Modifier.testTag("home_optimizing_badge")
+                            )
+                        }
+                        if (status.applyingChanges) {
+                            GlassBadge(
+                                text = stringResource(R.string.status_applying_changes),
+                                color = if (isVibrantBanner) Color.White else look.accent,
+                                modifier = Modifier.testTag("home_applying_changes_badge")
+                            )
+                        }
+                        if (status.psiphonSlow) {
+                            GlassBadge(
+                                text = stringResource(R.string.psiphon_slow_notice),
+                                color = if (isVibrantBanner) Color.White else look.warning,
+                                modifier = Modifier.testTag("home_psiphon_slow_badge")
                             )
                         }
                     }
-                }
 
-                if (showProcessKillNotice) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(top = 6.dp, start = 16.dp, end = 16.dp)
-                            .testTag("home_process_kill_notice")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.process_kill_notice),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.warning,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        androidx.compose.material3.TextButton(
-                            onClick = {
-                                onDismissProcessKillNotice()
-                                onOpenBatteryGuide()
-                            },
-                            modifier = Modifier.testTag("home_process_kill_battery_btn")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.process_kill_notice_action),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = look.accent
-                            )
-                        }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = status.state == VpnState.CONNECTED || status.state == VpnState.VALIDATING || status.state == VpnState.DEGRADED,
-                    enter = fadeIn(tween(240)) + expandVertically(),
-                    exit = fadeOut(tween(180)) + shrinkVertically()
-                ) {
-                    val taglineRes = when {
-                        status.state == VpnState.VALIDATING -> R.string.home_validating_tagline
-                        status.state == VpnState.DEGRADED && status.deadTunnelRepairing -> R.string.status_dead_tunnel_repairing
-                        status.state == VpnState.DEGRADED -> R.string.home_degraded_tagline
-                        else -> R.string.home_connected_tagline
-                    }
-                    val taglineColor = when (status.state) {
-                        VpnState.DEGRADED -> look.warning
-                        VpnState.VALIDATING -> look.secondaryAccent
-                        else -> look.accent
-                    }
-                    Text(
-                        text = stringResource(taglineRes),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = taglineColor,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .padding(top = 8.dp, start = 16.dp, end = 16.dp)
-                            .testTag("home_connected_tagline")
-                    )
-                }
-
-                AnimatedVisibility(
-                    visible = settings.glass.homeTimer && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED),
-                    enter = fadeIn(tween(240)) + expandVertically(),
-                    exit = fadeOut(tween(180)) + shrinkVertically()
-                ) {
-                    HomeUptimeTimer(uptimeSeconds = status.uptimeSeconds)
-                }
-
-                AnimatedVisibility(
-                    visible = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED,
-                    enter = fadeIn(tween(240)) + expandVertically(),
-                    exit = fadeOut(tween(180)) + shrinkVertically()
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                    val fallbackReqCc = status.exitCountryRequested?.trim()?.uppercase().orEmpty()
+                    if (!status.exitCountryNotice.isNullOrBlank() && fallbackReqCc.isNotEmpty() && status.state == VpnState.CONNECTED) {
+                        val countryLabel = app.novavpn.core.tun.CountryFallbackPolicy.displayCountryName(fallbackReqCc, isPersian = faUi)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                                .testTag("home_country_fallback_notice")
                         ) {
-                            if (settings.vpnMode == VpnMode.VPN) {
-                                GlassCapsuleButton(
-                                    text = stringResource(
-                                        if (status.state == VpnState.PAUSED) R.string.notif_action_resume
-                                        else R.string.notif_action_pause
-                                    ),
-                                    icon = if (status.state == VpnState.PAUSED) GlassIcons.Play else GlassIcons.Pause,
-                                    prominent = status.state == VpnState.PAUSED,
-                                    onClick = onPauseResume,
-                                    backdrop = LocalGlassChrome.current?.wall,
-                                    modifier = Modifier.testTag("pause_resume_button")
-                                )
-                            }
-                            if (status.state == VpnState.PAUSED) {
-                                GlassCapsuleButton(
-                                    text = stringResource(R.string.action_disconnect_completely),
-                                    icon = GlassIcons.Power,
-                                    prominent = false,
-                                    onClick = onDisconnectCompletely,
-                                    backdrop = LocalGlassChrome.current?.wall,
-                                    modifier = Modifier.testTag("disconnect_completely_button")
-                                )
-                            }
-                            GlassCircleButton(
-                                icon = GlassIcons.Bolt,
-                                contentDescription = stringResource(R.string.home_fresh_scan),
-                                onClick = onFreshScanReconnect,
-                                tint = look.accent,
-                                backdrop = LocalGlassChrome.current?.wall,
-                                modifier = Modifier.testTag("fresh_scan_button")
+                            Text(
+                                text = stringResource(R.string.country_fallback_iran_notice, countryLabel),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = heroSecondaryText
                             )
+                            androidx.compose.material3.TextButton(
+                                onClick = { onSelectCountryAndConnect(fallbackReqCc) },
+                                modifier = Modifier.testTag("home_country_fallback_retry_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.country_fallback_retry_btn, countryLabel),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = heroPrimaryText
+                                )
+                            }
                         }
                     }
-                }
+
+                    if (showProcessKillNotice) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                                .testTag("home_process_kill_notice")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.process_kill_notice),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = heroSecondaryText,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    onDismissProcessKillNotice()
+                                    onOpenBatteryGuide()
+                                },
+                                modifier = Modifier.testTag("home_process_kill_battery_btn")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.process_kill_notice_action),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = heroPrimaryText
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = status.state == VpnState.CONNECTED || status.state == VpnState.VALIDATING || status.state == VpnState.DEGRADED,
+                        enter = fadeIn(tween(240)) + expandVertically(),
+                        exit = fadeOut(tween(180)) + shrinkVertically()
+                    ) {
+                        val taglineRes = when {
+                            status.state == VpnState.VALIDATING -> R.string.home_validating_tagline
+                            status.state == VpnState.DEGRADED && status.deadTunnelRepairing -> R.string.status_dead_tunnel_repairing
+                            status.state == VpnState.DEGRADED -> R.string.home_degraded_tagline
+                            else -> R.string.home_connected_tagline
+                        }
+                        Text(
+                            text = stringResource(taglineRes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = heroSecondaryText,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                                .testTag("home_connected_tagline")
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = settings.glass.homeTimer && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED),
+                        enter = fadeIn(tween(240)) + expandVertically(),
+                        exit = fadeOut(tween(180)) + shrinkVertically()
+                    ) {
+                        HomeUptimeTimer(
+                            uptimeSeconds = status.uptimeSeconds,
+                            onVibrantBanner = isVibrantBanner
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED,
+                        enter = fadeIn(tween(240)) + expandVertically(),
+                        exit = fadeOut(tween(180)) + shrinkVertically()
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (settings.vpnMode == VpnMode.VPN) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(
+                                            if (status.state == VpnState.PAUSED) R.string.notif_action_resume
+                                            else R.string.notif_action_pause
+                                        ),
+                                        icon = if (status.state == VpnState.PAUSED) GlassIcons.Play else GlassIcons.Pause,
+                                        prominent = false,
+                                        onClick = onPauseResume,
+                                        backdrop = LocalGlassChrome.current?.wall,
+                                        modifier = Modifier.testTag("pause_resume_button")
+                                    )
+                                }
+                                if (status.state == VpnState.PAUSED) {
+                                    GlassCapsuleButton(
+                                        text = stringResource(R.string.action_disconnect_completely),
+                                        icon = GlassIcons.Power,
+                                        prominent = false,
+                                        onClick = onDisconnectCompletely,
+                                        backdrop = LocalGlassChrome.current?.wall,
+                                        modifier = Modifier.testTag("disconnect_completely_button")
+                                    )
+                                }
+                                GlassCircleButton(
+                                    icon = GlassIcons.Bolt,
+                                    contentDescription = stringResource(R.string.home_fresh_scan),
+                                    onClick = onFreshScanReconnect,
+                                    tint = if (isVibrantBanner) Color.White else look.accent,
+                                    backdrop = LocalGlassChrome.current?.wall,
+                                    modifier = Modifier.testTag("fresh_scan_button")
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1411,28 +1399,12 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            look.accent.copy(alpha = 0.30f),
-                                            look.secondaryAccent.copy(alpha = 0.22f)
-                                        )
-                                    )
-                                )
-                                .border(0.9.dp, look.accent.copy(alpha = 0.55f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = GlassIcons.Globe,
-                                contentDescription = null,
-                                tint = if (look.isDark) MornyePalette.Mist else MornyePalette.DeepTeal,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = GlassIcons.Globe,
+                            contentDescription = null,
+                            tint = look.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -1510,9 +1482,12 @@ private fun HeaderModeTogglePill(
     val isTv = LocalIsTv.current
     val haptic = LocalHapticFeedback.current
     val capsule = RoundedCornerShape(50)
+    val trackColor = if (look.isDark) Color(0xFF2C2C2E) else Color(0xFFE9E9EE)
+    val thumbColor = if (look.isDark) Color(0xFF636366) else Color.White
     Row(
         modifier = Modifier
-            .liquidGlass(shape = capsule, elevated = true, backdrop = LocalGlassChrome.current?.wall)
+            .clip(capsule)
+            .background(trackColor)
             .then(if (isTv) Modifier.focusGroup() else Modifier)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1527,28 +1502,10 @@ private fun HeaderModeTogglePill(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 36.dp)
                     .clip(capsule)
-                    .background(
-                        if (selected) {
-                            Brush.horizontalGradient(
-                                listOf(
-                                    look.accent.copy(alpha = if (look.isDark) 0.42f else 0.28f),
-                                    look.secondaryAccent.copy(alpha = if (look.isDark) 0.30f else 0.18f)
-                                )
-                            )
-                        } else {
-                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                        }
-                    )
-                    .then(
-                        if (selected) Modifier.border(
-                            width = 0.85.dp,
-                            color = look.accent.copy(alpha = 0.65f),
-                            shape = capsule
-                        ) else Modifier
-                    )
+                    .background(if (selected) thumbColor else Color.Transparent)
                     .tvFocusable(
                         shape = capsule,
-                        scaleOnFocus = 1.05f,
+                        scaleOnFocus = 1.04f,
                         role = Role.Tab,
                         onClick = {
                             if (!selected) {
@@ -1563,7 +1520,7 @@ private fun HeaderModeTogglePill(
                 Text(
                     text = stringResource(resId),
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (selected) look.textPrimary else look.textSecondary,
                     maxLines = 1
                 )
@@ -1888,14 +1845,23 @@ private fun suggestedFixLabel(action: SuggestedFixAction): String = when (action
 }
 
 @Composable
-private fun HomeUptimeTimer(uptimeSeconds: Long) {
+private fun HomeUptimeTimer(
+    uptimeSeconds: Long,
+    onVibrantBanner: Boolean = false
+) {
     val look = LocalGlassLook.current
+    val bgColor = when {
+        onVibrantBanner -> Color.White.copy(alpha = 0.22f)
+        look.isDark -> Color.White.copy(alpha = 0.08f)
+        else -> Color(0xFFE9E9EE)
+    }
+    val fgColor = if (onVibrantBanner) Color.White else look.textPrimary
+    val iconColor = if (onVibrantBanner) Color.White else look.accent
     Row(
         modifier = Modifier
             .padding(top = 10.dp)
             .clip(CircleShape)
-            .background(if (look.isDark) Color.Black.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.70f))
-            .border(0.9.dp, look.cardBorder, CircleShape)
+            .background(bgColor)
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .testTag("home_uptime_timer"),
         verticalAlignment = Alignment.CenterVertically,
@@ -1904,7 +1870,7 @@ private fun HomeUptimeTimer(uptimeSeconds: Long) {
         Icon(
             imageVector = GlassIcons.Timer,
             contentDescription = null,
-            tint = look.accent,
+            tint = iconColor,
             modifier = Modifier.size(16.dp)
         )
         Text(
@@ -1913,7 +1879,7 @@ private fun HomeUptimeTimer(uptimeSeconds: Long) {
                 fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.SemiBold
             ),
-            color = look.textPrimary
+            color = fgColor
         )
     }
 }
@@ -2002,36 +1968,17 @@ private fun TelemetryStatColumn(
     secondaryValue: String
 ) {
     val look = LocalGlassLook.current
-    val tileShape = mornyeSquircle(16.dp)
     Column(
         modifier = modifier
-            .clip(tileShape)
-            .background(
-                if (look.isDark) Color.Black.copy(alpha = 0.24f)
-                else Color.White.copy(alpha = 0.58f)
-            )
-            .border(
-                width = 0.75.dp,
-                color = if (look.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.80f),
-                shape = tileShape
-            )
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(iconTint.copy(alpha = if (look.isDark) 0.22f else 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(15.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp)
+        )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = label,

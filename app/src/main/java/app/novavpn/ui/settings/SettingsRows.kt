@@ -104,27 +104,16 @@ private fun SettingsIconBadge(
     icon: ImageVector,
     tint: Color
 ) {
-    val iconShape = app.novavpn.ui.glass.mornyeSquircle(app.novavpn.ui.glass.MornyeTokens.radiusCover)
-    val iconBrush = remember(tint) {
-        Brush.verticalGradient(
-            0f to lerpColor(tint, Color.White, 0.24f),
-            0.62f to tint,
-            1f to lerpColor(tint, Color.Black, 0.14f)
-        )
-    }
+    // Authentic Mornye style: clean naked vector glyph directly on the card surface (no boxed background).
     Box(
-        modifier = Modifier
-            .size(app.novavpn.ui.glass.MornyeTokens.rowIconSize)
-            .clip(iconShape)
-            .background(iconBrush)
-            .glassHighlight(iconShape, Color.White.copy(alpha = 0.42f), 0.5.dp),
+        modifier = Modifier.size(28.dp),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(19.dp)
+            tint = tint,
+            modifier = Modifier.size(22.dp)
         )
     }
 }
@@ -143,12 +132,12 @@ fun SettingsGroupCard(
         if (!title.isNullOrBlank()) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = look.accent,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                color = look.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
             )
         }
         GlassCard(
@@ -176,45 +165,53 @@ fun SettingsSubPageTopBar(
     backFocusRequester: FocusRequester? = null
 ) {
     val look = LocalGlassLook.current
-    val wall = LocalGlassChrome.current?.wall
-    val barShape = app.novavpn.ui.glass.mornyeSquircle(22.dp)
-    Row(
+    val circleShape = androidx.compose.foundation.shape.CircleShape
+    // Exact Mornye sub-page chrome: floating circular frosted back button + centered clean title.
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .liquidGlass(shape = barShape, elevated = true, backdrop = wall)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(vertical = 4.dp)
     ) {
         IconButton(
             onClick = onBack,
             modifier = Modifier
+                .align(Alignment.CenterStart)
                 .size(48.dp)
                 .tvFocusable(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = circleShape,
                     scaleOnFocus = 1.06f,
                     focusRequester = backFocusRequester,
                     onClick = onBack
                 )
                 .testTag("settings_subpage_back")
         ) {
-            Icon(
-                imageVector = GlassIcons.ChevronLeft,
-                contentDescription = stringResource(R.string.settings_back_cd),
-                tint = look.textPrimary,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(circleShape)
+                    .background(if (look.isDark) app.novavpn.ui.glass.MornyePalette.DarkGrouped else Color.White)
+                    .border(0.6.dp, look.cardBorder, circleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = GlassIcons.ChevronLeft,
+                    contentDescription = stringResource(R.string.settings_back_cd),
+                    tint = look.textPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
-        Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = look.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 60.dp)
         )
-        Spacer(modifier = Modifier.width(12.dp))
     }
 }
 
@@ -437,11 +434,11 @@ fun SettingsSliderRow(
             valueRange = valueRange,
             steps = steps,
             colors = SliderDefaults.colors(
-                thumbColor = look.accent,
+                thumbColor = if (look.isDark) Color.White else Color.White,
                 activeTrackColor = look.accent,
-                inactiveTrackColor = look.fill2,
-                activeTickColor = look.accent.copy(alpha = 0.6f),
-                inactiveTickColor = look.separator
+                inactiveTrackColor = if (look.isDark) Color(0xFF3A3A3C) else Color(0xFFE5E5EA),
+                activeTickColor = look.accent.copy(alpha = 0.5f),
+                inactiveTickColor = Color.Transparent
             ),
             modifier = Modifier
                 .fillMaxWidth()

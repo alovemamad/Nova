@@ -168,35 +168,35 @@ fun wallpaperStops(
 
     return if (isDark) {
         when (wallpaper) {
-            GlassWallpaper.BLACK -> listOf(Color(0xFF000000), Color(0xFF030607))
-            GlassWallpaper.MIDNIGHT -> listOf(Color(0xFF071A2B), Color(0xFF0E2F44), Color(0xFF050E19))
-            GlassWallpaper.EMERALD -> listOf(Color(0xFF092A2B), Color(0xFF144546), Color(0xFF051314))
-            GlassWallpaper.VIOLET_NIGHT -> listOf(Color(0xFF160B2E), Color(0xFF28164A), Color(0xFF090414))
-            GlassWallpaper.CRIMSON -> listOf(Color(0xFF240912), Color(0xFF3A101E), Color(0xFF0D0307))
-            GlassWallpaper.AURORA -> listOf(Color(0xFF072B2E), Color(0xFF16254E), Color(0xFF060B18))
-            GlassWallpaper.SUNSET -> listOf(Color(0xFF2B120C), Color(0xFF341638), Color(0xFF0E0616))
-            GlassWallpaper.OCEAN -> listOf(Color(0xFF042235), Color(0xFF0B3F4A), Color(0xFF031018))
-            GlassWallpaper.LAGOON -> listOf(Color(0xFF051E33), Color(0xFF0B3452), Color(0xFF030D17))
-            GlassWallpaper.MIST -> listOf(Color(0xFF122325), Color(0xFF1B3033), Color(0xFF080E10))
-            GlassWallpaper.DUSK -> listOf(Color(0xFF260C1D), Color(0xFF231340), Color(0xFF0B0514))
-            GlassWallpaper.GRAPHITE -> listOf(Color(0xFF16191D), Color(0xFF111519), Color(0xFF07080A))
-            GlassWallpaper.PLAIN -> listOf(Color(0xFF04090A), Color(0xFF0A1214))
+            GlassWallpaper.BLACK -> listOf(Color(0xFF000000), Color(0xFF000000))
+            GlassWallpaper.MIDNIGHT -> listOf(Color(0xFF000000), Color(0xFF080A0E))
+            GlassWallpaper.EMERALD -> listOf(Color(0xFF000000), Color(0xFF071212))
+            GlassWallpaper.VIOLET_NIGHT -> listOf(Color(0xFF0A0810), Color(0xFF100C1A))
+            GlassWallpaper.CRIMSON -> listOf(Color(0xFF0D0709), Color(0xFF160B0E))
+            GlassWallpaper.AURORA -> listOf(Color(0xFF060B10), Color(0xFF0B121C))
+            GlassWallpaper.SUNSET -> listOf(Color(0xFF100A09), Color(0xFF140C14))
+            GlassWallpaper.OCEAN -> listOf(Color(0xFF050B10), Color(0xFF08141A))
+            GlassWallpaper.LAGOON -> listOf(Color(0xFF060B12), Color(0xFF0A141E))
+            GlassWallpaper.MIST -> listOf(Color(0xFF080A0B), Color(0xFF0E1213))
+            GlassWallpaper.DUSK -> listOf(Color(0xFF0D080E), Color(0xFF120C1A))
+            GlassWallpaper.GRAPHITE -> listOf(Color(0xFF000000), Color(0xFF0A0A0C))
+            GlassWallpaper.PLAIN -> listOf(Color(0xFF000000), Color(0xFF000000))
         }
     } else {
         when (wallpaper) {
-            GlassWallpaper.BLACK -> listOf(Color(0xFFEAF0F2), Color(0xFFF5F8F9))
-            GlassWallpaper.MIDNIGHT -> listOf(Color(0xFFC5D8F6), Color(0xFFD9E6FA), Color(0xFFEEF3FB))
-            GlassWallpaper.EMERALD -> listOf(Color(0xFFB3E3E4), Color(0xFFD4F0F0), Color(0xFFEEF7F7))
-            GlassWallpaper.VIOLET_NIGHT -> listOf(Color(0xFFD7C8F5), Color(0xFFE6DDF9), Color(0xFFF4F0FC))
-            GlassWallpaper.CRIMSON -> listOf(Color(0xFFF2C8D2), Color(0xFFF7DDE3), Color(0xFFFCF0F3))
-            GlassWallpaper.AURORA -> listOf(Color(0xFFB0E4E5), Color(0xFFD2DAF7), Color(0xFFECEBFA))
-            GlassWallpaper.SUNSET -> listOf(Color(0xFFF9D4C0), Color(0xFFF1D1E6), Color(0xFFEEE4F7))
-            GlassWallpaper.OCEAN -> listOf(Color(0xFFB3DCEE), Color(0xFFD2EBF5), Color(0xFFEAF4F9))
-            GlassWallpaper.LAGOON -> listOf(Color(0xFFBADAF6), Color(0xFFD4E8FA), Color(0xFFEAF3FA))
-            GlassWallpaper.MIST -> listOf(Color(0xFFC6E1E2), Color(0xFFDCECEC), Color(0xFFEFF5F5))
-            GlassWallpaper.DUSK -> listOf(Color(0xFFF6D5C4), Color(0xFFEFD2E8), Color(0xFFEBE2F7))
-            GlassWallpaper.GRAPHITE -> listOf(Color(0xFFD4DAE2), Color(0xFFE4E8EE), Color(0xFFF2F4F7))
-            GlassWallpaper.PLAIN -> listOf(Color(0xFFEDF2F3), Color(0xFFF6F9F9))
+            GlassWallpaper.BLACK -> listOf(Color(0xFFF2F2F7), Color(0xFFF2F2F7))
+            GlassWallpaper.MIDNIGHT -> listOf(Color(0xFFF2F2F7), Color(0xFFECEFF6))
+            GlassWallpaper.EMERALD -> listOf(Color(0xFFF2F2F7), Color(0xFFECF4F4))
+            GlassWallpaper.VIOLET_NIGHT -> listOf(Color(0xFFF2F2F7), Color(0xFFF1EEF8))
+            GlassWallpaper.CRIMSON -> listOf(Color(0xFFF2F2F7), Color(0xFFF7EEF0))
+            GlassWallpaper.AURORA -> listOf(Color(0xFFF2F2F7), Color(0xFFEDF2F7))
+            GlassWallpaper.SUNSET -> listOf(Color(0xFFF2F2F7), Color(0xFFF7F0EC))
+            GlassWallpaper.OCEAN -> listOf(Color(0xFFF2F2F7), Color(0xFFEDF4F8))
+            GlassWallpaper.LAGOON -> listOf(Color(0xFFF2F2F7), Color(0xFFEEF4F9))
+            GlassWallpaper.MIST -> listOf(Color(0xFFF2F2F7), Color(0xFFF0F4F4))
+            GlassWallpaper.DUSK -> listOf(Color(0xFFF2F2F7), Color(0xFFF5EFF5))
+            GlassWallpaper.GRAPHITE -> listOf(Color(0xFFF2F2F7), Color(0xFFEEEEF2))
+            GlassWallpaper.PLAIN -> listOf(Color(0xFFF2F2F7), Color(0xFFF2F2F7))
         }
     }
 }
@@ -209,71 +209,66 @@ fun wallpaperGlowPair(
     secondaryAccent: Color,
     batterySaver: Boolean = false
 ): Pair<Color, Color> = when {
-    wallpaper == GlassWallpaper.PLAIN -> Color.Transparent to Color.Transparent
-    wallpaper == GlassWallpaper.BLACK && batterySaver -> Color.Transparent to Color.Transparent
-    wallpaper == GlassWallpaper.BLACK -> {
-        val a = accent.copy(alpha = if (isDark) 0.22f else 0.14f)
-        val b = secondaryAccent.copy(alpha = if (isDark) 0.16f else 0.10f)
-        a to b
-    }
+    wallpaper == GlassWallpaper.PLAIN || wallpaper == GlassWallpaper.BLACK -> Color.Transparent to Color.Transparent
+    batterySaver -> Color.Transparent to Color.Transparent
     dynamicColor -> {
-        val a = accent.copy(alpha = if (isDark) 0.56f else 0.42f)
-        val b = secondaryAccent.copy(alpha = if (isDark) 0.46f else 0.34f)
+        val a = accent.copy(alpha = if (isDark) 0.14f else 0.08f)
+        val b = secondaryAccent.copy(alpha = if (isDark) 0.10f else 0.06f)
         a to b
     }
     wallpaper == GlassWallpaper.MIDNIGHT -> {
-        val a = if (isDark) Color(0x881FA2FF) else Color(0x664B7EFF)
-        val b = if (isDark) Color(0x7526D4CE) else Color(0x5200B4D8)
+        val a = if (isDark) Color(0x1E2A6BFF) else Color(0x0E4B7EFF)
+        val b = if (isDark) Color(0x1400B4D8) else Color(0x0A00B4D8)
         a to b
     }
     wallpaper == GlassWallpaper.EMERALD -> {
-        val a = if (isDark) Color(0x8E22B5A6) else Color(0x661E4E4F)
-        val b = if (isDark) Color(0x6CBBEBEC) else Color(0x585CD6D9)
+        val a = if (isDark) Color(0x221E4E4F) else Color(0x0E1E4E4F)
+        val b = if (isDark) Color(0x12BBEBEC) else Color(0x0A5CD6D9)
         a to b
     }
     wallpaper == GlassWallpaper.VIOLET_NIGHT -> {
-        val a = if (isDark) Color(0x8C8E5CFF) else Color(0x627C4DFF)
-        val b = if (isDark) Color(0x68C993FF) else Color(0x4AAF52DE)
+        val a = if (isDark) Color(0x1E8E5CFF) else Color(0x0C7C4DFF)
+        val b = if (isDark) Color(0x14C993FF) else Color(0x0AAF52DE)
         a to b
     }
     wallpaper == GlassWallpaper.CRIMSON -> {
-        val a = if (isDark) Color(0x88FF375F) else Color(0x5ECC2E33)
-        val b = if (isDark) Color(0x66FF9F0A) else Color(0x48FF8D28)
+        val a = if (isDark) Color(0x1EFF375F) else Color(0x0CCC2E33)
+        val b = if (isDark) Color(0x14FF9F0A) else Color(0x08FF8D28)
         a to b
     }
     wallpaper == GlassWallpaper.AURORA -> {
-        val a = if (isDark) Color(0x8F2BD6C6) else Color(0x601E4E4F)
-        val b = if (isDark) Color(0x787A6BFF) else Color(0x525E5CE6)
+        val a = if (isDark) Color(0x1E2BD6C6) else Color(0x0C1E4E4F)
+        val b = if (isDark) Color(0x167A6BFF) else Color(0x0A5E5CE6)
         a to b
     }
     wallpaper == GlassWallpaper.SUNSET -> {
-        val a = if (isDark) Color(0x8EFF8A3D) else Color(0x66FF7B2E)
-        val b = if (isDark) Color(0x78A855F7) else Color(0x528E3CE6)
+        val a = if (isDark) Color(0x1EFF8A3D) else Color(0x0EFF7B2E)
+        val b = if (isDark) Color(0x14A855F7) else Color(0x0A8E3CE6)
         a to b
     }
     wallpaper == GlassWallpaper.OCEAN -> {
-        val a = if (isDark) Color(0x8F1F9FE0) else Color(0x600071E3)
-        val b = if (isDark) Color(0x7858D6C0) else Color(0x521E4E4F)
+        val a = if (isDark) Color(0x1E1F9FE0) else Color(0x0C0071E3)
+        val b = if (isDark) Color(0x1458D6C0) else Color(0x0A1E4E4F)
         a to b
     }
     wallpaper == GlassWallpaper.LAGOON -> {
-        val a = if (isDark) Color(0x8A0A84FF) else Color(0x600071E3)
-        val b = if (isDark) Color(0x6CBBEBEC) else Color(0x5500A7B5)
+        val a = if (isDark) Color(0x1C0A84FF) else Color(0x0C0071E3)
+        val b = if (isDark) Color(0x14BBEBEC) else Color(0x0A00A7B5)
         a to b
     }
     wallpaper == GlassWallpaper.DUSK -> {
-        val a = if (isDark) Color(0x88FF9230) else Color(0x62FF8D28)
-        val b = if (isDark) Color(0x70BF5AF2) else Color(0x4DAF52DE)
+        val a = if (isDark) Color(0x1CFF9230) else Color(0x0CFF8D28)
+        val b = if (isDark) Color(0x14BF5AF2) else Color(0x0AAF52DE)
         a to b
     }
     wallpaper == GlassWallpaper.GRAPHITE -> {
-        val a = if (isDark) Color(0x588AA6AD) else Color(0x88FFFFFF)
-        val b = accent.copy(alpha = if (isDark) 0.28f else 0.16f)
+        val a = if (isDark) Color(0x148AA6AD) else Color(0x0E000000)
+        val b = accent.copy(alpha = if (isDark) 0.08f else 0.04f)
         a to b
     }
     wallpaper == GlassWallpaper.MIST -> {
-        val a = if (isDark) MornyePalette.Mist.copy(alpha = 0.36f) else MornyePalette.DeepTeal.copy(alpha = 0.24f)
-        val b = accent.copy(alpha = if (isDark) 0.32f else 0.22f)
+        val a = if (isDark) MornyePalette.Mist.copy(alpha = 0.09f) else MornyePalette.DeepTeal.copy(alpha = 0.06f)
+        val b = accent.copy(alpha = if (isDark) 0.08f else 0.04f)
         a to b
     }
     else -> Color.Transparent to Color.Transparent
@@ -343,12 +338,12 @@ fun computeGlassLook(
             lerp(dynamicScheme.surfaceContainerLowest, Color.White, 0.45f).copy(alpha = 0.82f)
         dynamicScheme != null ->
             lerp(dynamicScheme.surfaceContainerLowest, Color.White, 0.35f).copy(alpha = 0.68f)
-        isDark && tinted -> lerp(MornyePalette.DarkGrouped, accent, 0.14f).copy(alpha = 0.84f)
-        isDark && regular -> lerp(MornyePalette.DarkGrouped, Color.Black, MornyeTokens.darkBackdropDimAlpha * 0.5f).copy(alpha = 0.68f)
-        isDark -> lerp(MornyePalette.DarkGrouped, Color.Black, MornyeTokens.darkBackdropDimAlpha).copy(alpha = 0.50f)
-        tinted -> lerp(MornyePalette.LightSurface, accent, 0.08f).copy(alpha = 0.90f)
-        regular -> MornyePalette.LightSurface.copy(alpha = 0.84f)
-        else -> MornyePalette.LightSurface.copy(alpha = 0.66f)
+        isDark && tinted -> lerp(MornyePalette.DarkGrouped, accent, 0.08f).copy(alpha = 0.94f)
+        isDark && regular -> MornyePalette.DarkGrouped.copy(alpha = 0.92f)
+        isDark -> MornyePalette.DarkGrouped.copy(alpha = 0.78f)
+        tinted -> lerp(MornyePalette.LightSurface, accent, 0.05f).copy(alpha = 0.96f)
+        regular -> MornyePalette.LightSurface
+        else -> MornyePalette.LightSurface.copy(alpha = 0.86f)
     }
 
     val chromeSolid = when {
@@ -438,24 +433,24 @@ fun computeGlassLook(
         textMuted = textMuted,
         cardSurface = cardSurface,
         solidSurface = solidCell,
-        cardBorder = if (isDark) Color(0x47FFFFFF) else Color(0xCCFFFFFF),
+        cardBorder = if (isDark) Color(0x1FFFFFFF) else Color(0x0D000000),
         pillSurface = pillSurface,
         moduleSurface = moduleSurface,
         chrome = pillSurface,
         chromeSolid = chromeSolid,
         page = pageBg,
-        rimHi = if (isDark) Color(0x66FFFFFF) else Color(0xB8FFFFFF),
-        rimMid = if (isDark) Color(0x24FFFFFF) else Color(0x44FFFFFF),
-        rimLo = if (isDark) Color(0x3DFFFFFF) else Color(0x75FFFFFF),
-        highlight = if (isDark) Color(0x47FFFFFF) else Color(0xA8FFFFFF),
+        rimHi = if (isDark) Color(0x28FFFFFF) else Color(0xAAFFFFFF),
+        rimMid = if (isDark) Color(0x0DFFFFFF) else Color(0x1F000000),
+        rimLo = if (isDark) Color(0x18FFFFFF) else Color(0x18000000),
+        highlight = if (isDark) Color(0x1FFFFFFF) else Color(0x88FFFFFF),
         platter = if (isDark) Color(0x24FFFFFF) else Color(0x14000000),
-        thumb = if (isDark) Color(0x38FFFFFF) else Color(0xF0FFFFFF),
+        thumb = if (isDark) Color(0xFF636366) else Color(0xFFFFFFFF),
         dim = if (isDark) Color(0x78000000) else Color(0x36000000),
         sheet = sheetColor,
         separator = separatorColor,
-        fill = if (isDark) Color(0x5C787880) else Color(0x2E787880),
-        fill2 = if (isDark) Color(0x3D767680) else Color(0x1C767680),
-        shadow = if (isDark) Color(0x48000000) else Color(0x14000000),
+        fill = if (isDark) Color(0x3D787880) else Color(0x1F787880),
+        fill2 = if (isDark) Color(0x2E767680) else Color(0x14767680),
+        shadow = if (isDark) Color(0x52000000) else Color(0x12000000),
         danger = if (isDark) MornyePalette.DarkRed else MornyePalette.LightRed,
         warning = if (isDark) Color(0xFFFF9F0A) else Color(0xFFD97706),
         success = if (isDark) Color(0xFF30D158) else MornyePalette.LightGreen,

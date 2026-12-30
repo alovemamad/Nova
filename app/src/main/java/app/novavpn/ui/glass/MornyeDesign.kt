@@ -229,14 +229,14 @@ fun Modifier.mornyeGlassRim(
     val outline = shape.createOutline(size, layoutDirection, this)
     val contactWidth = 0.5.dp.toPx()
     val rimWidth = strokeWidth.toPx().coerceAtLeast(contactWidth)
-    val contactColor = Color.Black.copy(alpha = if (isDark) 0.56f else 0.16f)
+    val contactColor = Color.Black.copy(alpha = if (isDark) 0.36f else 0.08f)
 
     val rimBrush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = if (isDark) 0.42f else 0.78f),
-        0.16f to Color.White.copy(alpha = if (isDark) 0.14f else 0.28f),
-        0.50f to Color.White.copy(alpha = if (isDark) 0.04f else 0.08f),
-        0.84f to Color.White.copy(alpha = if (isDark) 0.10f else 0.22f),
-        1.00f to Color.White.copy(alpha = if (isDark) 0.24f else 0.48f)
+        0.00f to Color.White.copy(alpha = if (isDark) 0.18f else 0.72f),
+        0.18f to Color.White.copy(alpha = if (isDark) 0.05f else 0.22f),
+        0.50f to Color.Transparent,
+        0.86f to Color.White.copy(alpha = if (isDark) 0.04f else 0.18f),
+        1.00f to Color.White.copy(alpha = if (isDark) 0.12f else 0.36f)
     )
 
     onDrawWithContent {

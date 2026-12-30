@@ -346,10 +346,10 @@ fun Modifier.liquidGlass(
             )
     }
 
-    // No-backdrop or pre-API-31 path: Mornye two-pass rim + soft top sheen
-    val specularAlpha = if (look.isDark) 0.14f else 0.30f
-    val bottomAlpha = if (look.isDark) 0.07f else 0.09f
-    val rimWidth = if (elevated) 1.05.dp else 0.85.dp
+    // No-backdrop or pre-API-31 path: clean Mornye subtle card edge
+    val specularAlpha = if (look.isDark) 0.04f else 0.08f
+    val bottomAlpha = if (look.isDark) 0.01f else 0.02f
+    val rimWidth = if (elevated) 0.75.dp else 0.5.dp
 
     return this
         .clip(shape)
@@ -357,18 +357,18 @@ fun Modifier.liquidGlass(
             val outline = shape.createOutline(size, layoutDirection, this)
             val contactWidth = 0.5.dp.toPx()
             val rimPx = rimWidth.toPx().coerceAtLeast(contactWidth)
-            val contactColor = Color.Black.copy(alpha = if (look.isDark) 0.55f else 0.16f)
+            val contactColor = Color.Black.copy(alpha = if (look.isDark) 0.30f else 0.06f)
             val rimBrush = Brush.verticalGradient(
-                0.00f to Color.White.copy(alpha = if (look.isDark) 0.40f else 0.78f),
-                0.16f to Color.White.copy(alpha = if (look.isDark) 0.12f else 0.28f),
-                0.50f to Color.White.copy(alpha = if (look.isDark) 0.03f else 0.08f),
-                0.84f to Color.White.copy(alpha = if (look.isDark) 0.10f else 0.22f),
-                1.00f to Color.White.copy(alpha = if (look.isDark) 0.22f else 0.46f)
+                0.00f to Color.White.copy(alpha = if (look.isDark) 0.16f else 0.65f),
+                0.18f to Color.White.copy(alpha = if (look.isDark) 0.04f else 0.18f),
+                0.50f to Color.Transparent,
+                0.86f to Color.White.copy(alpha = if (look.isDark) 0.03f else 0.12f),
+                1.00f to Color.White.copy(alpha = if (look.isDark) 0.10f else 0.26f)
             )
-            val bevelHeight = (size.height * 0.28f).coerceAtLeast(8.dp.toPx())
+            val bevelHeight = (size.height * 0.22f).coerceAtLeast(6.dp.toPx())
             val topBevelBrush = Brush.verticalGradient(
-                0f to look.highlight,
-                0.5f to look.highlight.copy(alpha = look.highlight.alpha * 0.25f),
+                0f to look.highlight.copy(alpha = look.highlight.alpha * 0.45f),
+                0.5f to look.highlight.copy(alpha = look.highlight.alpha * 0.12f),
                 1f to Color.Transparent,
                 startY = 0f,
                 endY = bevelHeight
@@ -939,8 +939,7 @@ fun <T> GlassSegmented(
             .fillMaxWidth()
             .height(if (isTv) 50.dp else 44.dp)
             .clip(capsule)
-            .background(look.fill2)
-            .border(0.8.dp, look.separator, capsule)
+            .background(if (look.isDark) Color(0xFF2C2C2E) else Color(0xFFE9E9EE))
             .padding(3.dp)
     ) {
         val slotWidth = maxWidth / options.size
@@ -1436,8 +1435,8 @@ fun GlassBadge(
     Surface(
         modifier = modifier,
         shape = capsule,
-        color = color.copy(alpha = 0.20f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.56f))
+        color = color.copy(alpha = 0.12f),
+        border = BorderStroke(0.5.dp, color.copy(alpha = 0.24f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1762,13 +1761,13 @@ fun novaOutlinedTextFieldColors(): TextFieldColors {
         focusedTextColor = look.textPrimary,
         unfocusedTextColor = look.textPrimary,
         disabledTextColor = look.textMuted,
-        focusedContainerColor = look.fill2,
-        unfocusedContainerColor = look.fill,
+        focusedContainerColor = if (look.isDark) Color(0xFF1C1C1E) else Color(0xFFE8E8ED),
+        unfocusedContainerColor = if (look.isDark) Color(0xFF1C1C1E) else Color(0xFFE9E9EE),
         disabledContainerColor = look.fill.copy(alpha = 0.5f),
         cursorColor = look.accent,
-        focusedBorderColor = look.accent,
-        unfocusedBorderColor = look.cardBorder,
-        disabledBorderColor = look.separator,
+        focusedBorderColor = Color.Transparent,
+        unfocusedBorderColor = Color.Transparent,
+        disabledBorderColor = Color.Transparent,
         focusedLabelColor = look.accent,
         unfocusedLabelColor = look.textSecondary,
         disabledLabelColor = look.textMuted,

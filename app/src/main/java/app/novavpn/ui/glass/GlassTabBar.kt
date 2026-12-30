@@ -349,11 +349,11 @@ private fun GlassBottomTabPill(
         val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
         val hasBarLensSlot = rememberLensSlot(requested = canRenderLive)
         val surface = if (canRenderLive) {
-            if (look.isDark) Color(0xFF0D1E20).copy(alpha = 0.72f)
-            else MornyePalette.LightSurface.copy(alpha = 0.78f)
+            if (look.isDark) MornyePalette.DarkGrouped.copy(alpha = 0.80f)
+            else Color.White.copy(alpha = 0.84f)
         } else {
-            if (look.isDark) Color(0xFF0F2426).copy(alpha = 0.92f)
-            else MornyePalette.LightSurface.copy(alpha = 0.94f)
+            if (look.isDark) MornyePalette.DarkGrouped.copy(alpha = 0.94f)
+            else Color.White.copy(alpha = 0.96f)
         }
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
 
@@ -477,19 +477,11 @@ private fun GlassBottomTabPill(
                     .padding(pad)
                     .fillMaxSize()
             ) {
-                val platterBrush = Brush.verticalGradient(
-                    colors = if (look.isDark) {
-                        listOf(
-                            look.accent.copy(alpha = 0.34f),
-                            look.accent.copy(alpha = 0.16f)
-                        )
-                    } else {
-                        listOf(
-                            Color.White.copy(alpha = 0.94f),
-                            look.accent.copy(alpha = 0.14f)
-                        )
-                    }
-                )
+                val platterColor = if (look.isDark) {
+                    Color.White.copy(alpha = 0.14f)
+                } else {
+                    Color(0xFF000000).copy(alpha = 0.07f)
+                }
                 Box(
                     modifier = Modifier
                         .offset { IntOffset((platterSlot * tabPx).roundToInt(), 0) }
@@ -497,17 +489,7 @@ private fun GlassBottomTabPill(
                         .fillMaxHeight()
                         .graphicsLayer { alpha = platterAlpha }
                         .clip(shape)
-                        .background(platterBrush)
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (look.isDark) 0.42f else 0.90f),
-                                    look.accent.copy(alpha = if (look.isDark) 0.48f else 0.36f)
-                                )
-                            ),
-                            shape = shape
-                        )
+                        .background(platterColor)
                 )
             }
 

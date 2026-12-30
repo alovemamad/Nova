@@ -264,11 +264,6 @@ fun SettingsAppearancePage(
                                     .size(34.dp)
                                     .clip(CircleShape)
                                     .background(primaryTint.copy(alpha = if (look.dynamicColor || photoOverride) 0.55f else 1f))
-                                    .border(
-                                        width = if (selected) 3.dp else 1.dp,
-                                        color = if (selected) look.textPrimary else Color.Transparent,
-                                        shape = CircleShape
-                                    )
                                     .tvFocusable(shape = CircleShape, scaleOnFocus = 1.12f) {
                                         onUpdateSettings {
                                             it.copy(
@@ -286,7 +281,7 @@ fun SettingsAppearancePage(
                                         imageVector = GlassIcons.Check,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -548,22 +543,18 @@ private fun AppearanceLivePreviewCard(
     modifier: Modifier = Modifier
 ) {
     val look = LocalGlassLook.current
-    val wall = LocalGlassChrome.current?.wall
     val cardShape = app.novavpn.ui.glass.mornyeSquircle(app.novavpn.ui.glass.MornyeTokens.radiusCard)
-    val previewBrush = Brush.linearGradient(
-        colors = listOf(
-            look.accent.copy(alpha = 0.24f),
-            look.secondaryAccent.copy(alpha = 0.14f),
-            look.cardSurface
-        )
-    )
+    val surfaceColor = if (look.isDark) Color(0xFF1C1C1E) else Color.White
+    val barBgColor = if (look.isDark) Color(0xFF2C2C2E).copy(alpha = if (settings.glass.reduceTransparency) 0.96f else 0.85f)
+    else Color(0xFFF2F2F7).copy(alpha = if (settings.glass.reduceTransparency) 0.98f else 0.92f)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .liquidGlass(shape = cardShape, elevated = true, backdrop = wall)
-            .background(previewBrush, cardShape)
+            .clip(cardShape)
+            .background(surfaceColor)
+            .border(0.6.dp, look.cardBorder, cardShape)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -571,10 +562,10 @@ private fun AppearanceLivePreviewCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = stringResource(R.string.settings_appearance_preview),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = look.textSecondary
+                text = stringResource(R.string.home_brand_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = look.textPrimary
             )
             GlassBadge(
                 text = fmtDigits("42 ms"),
@@ -590,23 +581,22 @@ private fun AppearanceLivePreviewCard(
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(look.accent.copy(alpha = 0.24f))
-                    .border(1.dp, look.accent.copy(alpha = 0.65f), CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .background(look.accent.copy(alpha = if (look.isDark) 0.22f else 0.12f))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
                         .background(look.accent)
                 )
                 Text(
                     text = stringResource(R.string.settings_appearance_preview_pill),
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = look.textPrimary
+                    fontWeight = FontWeight.SemiBold,
+                    color = look.accent
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
@@ -625,15 +615,15 @@ private fun AppearanceLivePreviewCard(
                 )
             }
         }
-        // Mini floating capsule tab bar reflecting Mornye glass rim & shrink style
+        // Mini floating capsule tab bar reflecting authentic Mornye neutral active pill + accent icon/label
         val barShape = CircleShape
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(barShape)
-                .background(look.pillSurface.copy(alpha = if (settings.glass.reduceTransparency) 0.96f else 0.72f))
-                .border(0.6.dp, look.separator, barShape)
-                .padding(horizontal = 8.dp, vertical = if (settings.glass.shrinkTabBar) 5.dp else 8.dp),
+                .background(barBgColor)
+                .border(0.5.dp, look.separator, barShape)
+                .padding(horizontal = 6.dp, vertical = if (settings.glass.shrinkTabBar) 4.dp else 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -663,25 +653,26 @@ private fun PreviewTabChip(
     active: Boolean
 ) {
     val look = LocalGlassLook.current
+    val activePillColor = if (look.isDark) Color.White.copy(alpha = 0.14f) else Color(0x12000000)
     Row(
         modifier = Modifier
             .clip(CircleShape)
-            .background(if (active) look.accent.copy(alpha = 0.2f) else Color.Transparent)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .background(if (active) activePillColor else Color.Transparent)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (active) look.accent else look.textMuted,
+            tint = if (active) look.accent else look.textSecondary,
             modifier = Modifier.size(14.dp)
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            color = if (active) look.textPrimary else look.textMuted,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) look.accent else look.textSecondary,
             modifier = Modifier.alpha(if (active) 1f else 0.85f)
         )
     }

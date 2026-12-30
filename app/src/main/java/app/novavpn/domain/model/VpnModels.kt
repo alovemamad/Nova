@@ -213,10 +213,10 @@ enum class GlassConnectControl {
 @Serializable
 data class GlassPrefs(
     val material: GlassMaterial = GlassMaterial.REGULAR,
-    val wallpaper: GlassWallpaper = GlassWallpaper.EMERALD,
+    val wallpaper: GlassWallpaper = GlassWallpaper.PLAIN,
     val wallpaperImage: String = "",
     val wallpaperSyncTheme: Boolean = true,
-    val tint: GlassTint = GlassTint.TEAL,
+    val tint: GlassTint = GlassTint.BLUE,
     val connectControl: GlassConnectControl = GlassConnectControl.ZED_GLASS,
     val glassLists: Boolean = true,
     val shrinkTabBar: Boolean = true,
@@ -438,7 +438,7 @@ data class AppSettings(
     val sniFallbackList: List<String> = VpnProfile.DEFAULT_SNI_FALLBACK_LIST,
     val learnedMasqueCombos: Map<String, LearnedMasqueCombo> = emptyMap(),
     val autoConnect: AutoConnectSettings = AutoConnectSettings(),
-    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val dynamicColor: Boolean = false,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val digitMode: DigitMode = DigitMode.LOCALE,

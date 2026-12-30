@@ -919,22 +919,8 @@ private fun SettingsHubContent(
                         .widthIn(max = contentMaxWidth)
                         .fillMaxWidth()
                         .clip(heroShape)
-                        .background(
-                            Brush.linearGradient(
-                                colors = if (look.isDark) {
-                                    listOf(
-                                        MornyePalette.DeepTeal.copy(alpha = 0.85f),
-                                        Color(0xFF0B1F22).copy(alpha = 0.88f)
-                                    )
-                                } else {
-                                    listOf(
-                                        Color(0xFFCDECEC).copy(alpha = 0.90f),
-                                        Color.White.copy(alpha = 0.92f)
-                                    )
-                                }
-                            )
-                        )
-                        .mornyeGlassRim(shape = heroShape, isDark = look.isDark, strokeWidth = 1.dp)
+                        .background(if (look.isDark) Color(0xFF1C1C1E) else Color.White)
+                        .border(0.6.dp, look.cardBorder, heroShape)
                         .clickable(role = Role.Button) { onOpenCategory(SettingsCategory.APPEARANCE) }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -942,35 +928,26 @@ private fun SettingsHubContent(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(50.dp)
-                            .clip(emblemShape)
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(MornyePalette.DeepTeal, look.accent)
-                                )
-                            )
-                            .border(
-                                1.dp,
-                                Color.White.copy(alpha = if (look.isDark) 0.50f else 0.85f),
-                                emblemShape
-                            ),
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(look.accent.copy(alpha = if (look.isDark) 0.22f else 0.12f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isConnected) GlassIcons.Shield else GlassIcons.Palette,
                             contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
+                            tint = look.accent,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.home_brand_title),
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = look.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

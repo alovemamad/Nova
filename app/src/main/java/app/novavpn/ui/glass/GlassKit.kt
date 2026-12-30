@@ -229,11 +229,11 @@ fun glassRowIndication(): Indication {
 }
 
 @Composable
-fun Modifier.glassPress(source: InteractionSource, scale: Float = 1.06f): Modifier {
+fun Modifier.glassPress(source: InteractionSource, scale: Float = 1.05f): Modifier {
     val pressed by source.collectIsPressedAsState()
     val s by animateFloatAsState(
         targetValue = if (pressed) scale else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
+        animationSpec = MornyeMotion.glassPress(),
         label = "glass_press"
     )
     return graphicsLayer {
@@ -244,7 +244,7 @@ fun Modifier.glassPress(source: InteractionSource, scale: Float = 1.06f): Modifi
 
 @Composable
 fun Modifier.liquidGlass(
-    shape: Shape = RoundedCornerShape(26.dp),
+    shape: Shape = mornyeSquircle(MornyeTokens.radiusCard),
     elevated: Boolean = false,
     tintOverride: Color? = null,
     backdrop: GlassBackdrop? = null
@@ -328,44 +328,51 @@ fun Modifier.liquidGlass(
                 onDrawSurface = {
                     drawRect(baseSurface)
                     if (isTintedMat && tintOverride == null) {
-                        drawRect(look.accent.copy(alpha = if (look.isDark) 0.08f else 0.06f))
+                        drawRect(look.accent.copy(alpha = if (look.isDark) 0.08f else 0.05f))
                     }
                     drawRect(
                         Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = if (look.isDark) 0.11f else 0.22f),
-                            0.45f to look.accent.copy(alpha = if (look.isDark) 0.04f else 0.03f),
+                            0f to Color.White.copy(alpha = if (look.isDark) 0.08f else 0.18f),
+                            0.45f to look.accent.copy(alpha = if (look.isDark) 0.03f else 0.02f),
                             1f to Color.Transparent
                         )
                     )
                 }
             )
+            .mornyeGlassRim(
+                shape = shape,
+                isDark = look.isDark,
+                strokeWidth = if (elevated) 0.9.dp else 0.65.dp
+            )
     }
 
-    // No-backdrop or pre-API-31 path: avoid Modifier.shadow(clip = false) which causes
-    // rectangular compositing artifacts underneath translucent surfaces.
-    val specularAlpha = if (look.isDark) 0.10f else 0.20f
-    val bottomAlpha = if (look.isDark) 0.04f else 0.06f
-    val rimWidth = if (elevated) 1.dp else 0.85.dp
+    // No-backdrop or pre-API-31 path: Mornye two-pass rim + soft top sheen
+    val specularAlpha = if (look.isDark) 0.14f else 0.30f
+    val bottomAlpha = if (look.isDark) 0.07f else 0.09f
+    val rimWidth = if (elevated) 1.05.dp else 0.85.dp
 
     return this
         .clip(shape)
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
+            val contactWidth = 0.5.dp.toPx()
+            val rimPx = rimWidth.toPx().coerceAtLeast(contactWidth)
+            val contactColor = Color.Black.copy(alpha = if (look.isDark) 0.55f else 0.16f)
             val rimBrush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (look.isDark) 0.34f else 0.55f),
-                0.35f to look.rimMid,
-                0.70f to look.rimLo,
-                1f to Color.White.copy(alpha = if (look.isDark) 0.10f else 0.18f)
+                0.00f to Color.White.copy(alpha = if (look.isDark) 0.40f else 0.78f),
+                0.16f to Color.White.copy(alpha = if (look.isDark) 0.12f else 0.28f),
+                0.50f to Color.White.copy(alpha = if (look.isDark) 0.03f else 0.08f),
+                0.84f to Color.White.copy(alpha = if (look.isDark) 0.10f else 0.22f),
+                1.00f to Color.White.copy(alpha = if (look.isDark) 0.22f else 0.46f)
             )
-            val bevelHeight = (size.height * 0.28f).coerceAtLeast(6.dp.toPx())
+            val bevelHeight = (size.height * 0.28f).coerceAtLeast(8.dp.toPx())
             val topBevelBrush = Brush.verticalGradient(
                 0f to look.highlight,
-                0.5f to look.highlight.copy(alpha = look.highlight.alpha * 0.22f),
+                0.5f to look.highlight.copy(alpha = look.highlight.alpha * 0.25f),
                 1f to Color.Transparent,
                 startY = 0f,
                 endY = bevelHeight
             )
-            val rimPx = rimWidth.toPx()
 
             onDrawBehind {
                 val tilt = if (look.prefs.motionHighlights) {
@@ -389,7 +396,13 @@ fun Modifier.liquidGlass(
                 drawOutline(
                     outline = outline,
                     brush = topBevelBrush,
-                    style = Stroke(width = 1.1.dp.toPx())
+                    style = Stroke(width = 1.dp.toPx())
+                )
+                // Mornye two-pass rim: contact shadow stroke + illuminated inner edge
+                drawOutline(
+                    outline = outline,
+                    color = contactColor,
+                    style = Stroke(width = contactWidth)
                 )
                 drawOutline(
                     outline = outline,
@@ -405,7 +418,7 @@ private val LocalInsideGlassCard = compositionLocalOf { false }
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 26.dp,
+    cornerRadius: Dp = MornyeTokens.radiusCard,
     elevated: Boolean = false,
     tintOverride: Color? = null,
     backdrop: GlassBackdrop? = null,
@@ -426,7 +439,7 @@ fun GlassCard(
     }
     Box(
         modifier = modifier.liquidGlass(
-            shape = RoundedCornerShape(cornerRadius),
+            shape = mornyeSquircle(cornerRadius),
             elevated = elevated,
             tintOverride = tintOverride,
             backdrop = resolvedBackdrop
@@ -522,12 +535,12 @@ fun GlassRow(
     }
 
     val effectiveTint = iconTint ?: look.accent
-    val iconShape = RoundedCornerShape(10.dp)
+    val iconShape = mornyeSquircle(MornyeTokens.radiusCover)
     val iconBrush = remember(effectiveTint) {
         Brush.verticalGradient(
-            0f to lerpColor(effectiveTint, Color.White, 0.22f),
-            0.65f to effectiveTint,
-            1f to lerpColor(effectiveTint, Color.Black, 0.12f)
+            0f to lerpColor(effectiveTint, Color.White, 0.24f),
+            0.62f to effectiveTint,
+            1f to lerpColor(effectiveTint, Color.Black, 0.14f)
         )
     }
 
@@ -541,10 +554,10 @@ fun GlassRow(
         if (icon != null) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(MornyeTokens.rowIconSize)
                     .clip(iconShape)
                     .background(iconBrush)
-                    .glassHighlight(iconShape, Color.White.copy(alpha = 0.45f), 0.5.dp),
+                    .glassHighlight(iconShape, Color.White.copy(alpha = 0.42f), 0.5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1157,6 +1170,7 @@ fun GlassCircleButton(
         val buttonTint = tint ?: Color.Unspecified
         Box(
             modifier = modifier
+                .minimumInteractiveComponentSize()
                 .size(size)
                 .drawBackdrop(
                     backdrop = wall,
@@ -1190,10 +1204,11 @@ fun GlassCircleButton(
                     onDrawSurface = {
                         if (buttonTint.isSpecified) {
                             drawRect(buttonTint, blendMode = BlendMode.Hue)
-                            drawRect(buttonTint.copy(alpha = 0.75f))
+                            drawRect(buttonTint.copy(alpha = 0.72f))
                         }
                     }
                 )
+                .mornyeGlassRim(shape = capsule, isDark = look.isDark, strokeWidth = 0.85.dp)
                 .clickable(
                     interactionSource = null,
                     indication = null,
@@ -1218,6 +1233,7 @@ fun GlassCircleButton(
         val source = remember { MutableInteractionSource() }
         Box(
             modifier = modifier
+                .minimumInteractiveComponentSize()
                 .glassPress(source, scale = 1.06f)
                 .size(size)
                 .liquidGlass(shape = capsule, elevated = true, backdrop = backdrop)
@@ -1413,24 +1429,38 @@ fun GlassCapsuleButton(
 fun GlassBadge(
     text: String,
     color: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showDot: Boolean = false
 ) {
     val capsule = CircleShape
     Surface(
         modifier = modifier,
         shape = capsule,
-        color = color.copy(alpha = 0.18f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.48f))
+        color = color.copy(alpha = 0.20f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.56f))
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = color,
+        Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1762,16 +1792,27 @@ fun GlassOptionPill(
     onClick: () -> Unit
 ) {
     val look = LocalGlassLook.current
-    val shape = RoundedCornerShape(50)
+    val shape = CircleShape
+    val bgBrush = if (selected) {
+        Brush.horizontalGradient(
+            colors = listOf(
+                look.accent.copy(alpha = if (look.isDark) 0.36f else 0.24f),
+                look.secondaryAccent.copy(alpha = if (look.isDark) 0.26f else 0.18f)
+            )
+        )
+    } else {
+        Brush.horizontalGradient(colors = listOf(look.fill2, look.fill2))
+    }
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 36.dp)
+            .minimumInteractiveComponentSize()
+            .defaultMinSize(minHeight = 38.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
-            .background(if (selected) look.accent.copy(alpha = 0.24f) else look.fill2)
+            .background(bgBrush)
             .border(
-                width = 1.dp,
-                color = if (selected) look.accent.copy(alpha = 0.65f) else look.separator,
+                width = if (selected) 1.25.dp else 0.8.dp,
+                color = if (selected) look.accent.copy(alpha = 0.82f) else look.separator,
                 shape = shape
             )
             .then(
@@ -1781,7 +1822,7 @@ fun GlassOptionPill(
                     Modifier
                 }
             )
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(

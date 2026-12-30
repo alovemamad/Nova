@@ -59,6 +59,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.scale
@@ -241,12 +242,12 @@ fun GlassTabBar(
 ) {
     val horizontalPad by animateDpAsState(
         targetValue = if (shrunk) 44.dp else 16.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = MornyeMotion.glassMorph(),
         label = "tab_pad"
     )
     val barHeight by animateDpAsState(
         targetValue = if (shrunk) 50.dp else 64.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = MornyeMotion.glassMorph(),
         label = "tab_height"
     )
 
@@ -254,7 +255,7 @@ fun GlassTabBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = horizontalPad, vertical = 12.dp),
+            .padding(horizontal = horizontalPad, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         GlassBottomTabPill(
@@ -312,7 +313,7 @@ private fun GlassBottomTabPill(
         }
         val pressProgress by animateFloatAsState(
             targetValue = if (holding) 1f else 0f,
-            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f, visibilityThreshold = 0.001f),
+            animationSpec = MornyeMotion.glassPress(),
             label = "tab_press_progress"
         )
         val currentCenterX = snapTabCenterXForIndex(currentIndex, padPx, tabPx, tabs.size, rtl)
@@ -320,24 +321,26 @@ private fun GlassBottomTabPill(
             ((holdX - currentCenterX) / widthPx).coerceIn(-1f, 1f)
         } else 0f
         val panelOffsetPx = with(density) { 4.dp.toPx() } * dragFraction.sign * EaseOut.transform(abs(dragFraction)) * pressProgress
-        val barScale = 1f + (with(density) { 16.dp.toPx() } / widthPx) * pressProgress
+        // Mornye asymmetric capsule swell on press/drag (subtle widen, crisp vertical bloom)
+        val barScaleX = 1f + 0.025f * pressProgress
+        val barScaleY = 1f + 0.06f * pressProgress
 
         val targetBubbleX = if (holding) holdX else currentCenterX
         val dampedBubbleX by animateFloatAsState(
             targetValue = targetBubbleX,
-            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
+            animationSpec = MornyeMotion.glassPress(),
             label = "tab_damped_bubble_x"
         )
         val velocity = ((targetBubbleX - dampedBubbleX) / tabPx).coerceIn(-2f, 2f)
 
         val platterSlot by animateFloatAsState(
             targetValue = currentIndex.toFloat(),
-            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
+            animationSpec = MornyeMotion.glassMorph(),
             label = "glass_bar_platter_slot"
         )
         val platterAlpha by animateFloatAsState(
             targetValue = if (holding) 0f else 1f,
-            animationSpec = tween(140),
+            animationSpec = tween(MornyeMotion.effectsFastMs),
             label = "glass_bar_platter_alpha"
         )
 
@@ -346,10 +349,11 @@ private fun GlassBottomTabPill(
         val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
         val hasBarLensSlot = rememberLensSlot(requested = canRenderLive)
         val surface = if (canRenderLive) {
-            if (look.isDark) Color(0xFF0E1016).copy(alpha = 0.60f)
-            else Color(0xFFF6F7FB).copy(alpha = 0.40f)
+            if (look.isDark) Color(0xFF0D1E20).copy(alpha = 0.72f)
+            else MornyePalette.LightSurface.copy(alpha = 0.78f)
         } else {
-            look.chromeSolid.copy(alpha = 0.94f)
+            if (look.isDark) Color(0xFF0F2426).copy(alpha = 0.92f)
+            else MornyePalette.LightSurface.copy(alpha = 0.94f)
         }
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
 
@@ -358,8 +362,8 @@ private fun GlassBottomTabPill(
                 .fillMaxSize()
                 .graphicsLayer {
                     translationX = panelOffsetPx
-                    scaleX = barScale
-                    scaleY = barScale
+                    scaleX = barScaleX
+                    scaleY = barScaleY
                 }
                 .then(
                     if (canRenderLive && backdrop != null) {
@@ -388,19 +392,11 @@ private fun GlassBottomTabPill(
                                     }
                                     glassHighlightOf(angle)
                                 },
-                                shadow = { Shadow(radius = (15.dp * lensParams.shadowStrength).coerceIn(10.dp, 28.dp), color = look.shadow) },
+                                shadow = { Shadow(radius = (12.dp * lensParams.shadowStrength).coerceIn(8.dp, 22.dp), color = look.shadow) },
                                 exportedBackdrop = exported,
                                 onDrawSurface = { drawRect(surface) }
                             )
-                            .border(
-                                width = 1.dp,
-                                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = if (look.isDark) 0.35f else 0.55f),
-                                    0.5f to Color.White.copy(alpha = if (look.isDark) 0.16f else 0.25f),
-                                    1f to Color.White.copy(alpha = if (look.isDark) 0.24f else 0.32f)
-                                ),
-                                shape = shape
-                            )
+                            .mornyeGlassRim(shape = shape, isDark = look.isDark, strokeWidth = 0.9.dp)
                     } else {
                         Modifier.liquidGlass(
                             shape = shape,
@@ -481,6 +477,19 @@ private fun GlassBottomTabPill(
                     .padding(pad)
                     .fillMaxSize()
             ) {
+                val platterBrush = Brush.verticalGradient(
+                    colors = if (look.isDark) {
+                        listOf(
+                            look.accent.copy(alpha = 0.34f),
+                            look.accent.copy(alpha = 0.16f)
+                        )
+                    } else {
+                        listOf(
+                            Color.White.copy(alpha = 0.94f),
+                            look.accent.copy(alpha = 0.14f)
+                        )
+                    }
+                )
                 Box(
                     modifier = Modifier
                         .offset { IntOffset((platterSlot * tabPx).roundToInt(), 0) }
@@ -488,14 +497,17 @@ private fun GlassBottomTabPill(
                         .fillMaxHeight()
                         .graphicsLayer { alpha = platterAlpha }
                         .clip(shape)
-                        .background(
-                            lerp(
-                                if (look.isDark) Color.Black.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.14f),
-                                look.accent.copy(alpha = if (look.isDark) 0.18f else 0.12f),
-                                0.35f
-                            )
+                        .background(platterBrush)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (look.isDark) 0.42f else 0.90f),
+                                    look.accent.copy(alpha = if (look.isDark) 0.48f else 0.36f)
+                                )
+                            ),
+                            shape = shape
                         )
-                        .glassHighlight(shape, look.highlight.copy(alpha = 0.48f), 0.75.dp)
                 )
             }
 

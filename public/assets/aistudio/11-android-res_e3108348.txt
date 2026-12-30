@@ -1,0 +1,2389 @@
+===== FILE: Mornye-main/android/app/src/main/kotlin/com/zarz/mornye/OpeningTheme.kt =====
+package com.zarz.mornye
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
+import android.os.Build
+import android.view.View
+import androidx.annotation.RequiresApi
+
+/**
+ * The splash screen in the launcher icon's colors (values/opening.xml). Android remembers the
+ * theme for the next start from version 12; older versions always show the brand one.
+ */
+internal object OpeningTheme {
+    /** The holiday icon has the brand's colors. */
+    val themes: Map<String, Int> = mapOf(
+        "green" to R.style.LaunchTheme_Green,
+        "purple" to R.style.LaunchTheme_Purple,
+        "blue" to R.style.LaunchTheme_Blue,
+        "red" to R.style.LaunchTheme_Red,
+        "orange" to R.style.LaunchTheme_Orange,
+        "pink" to R.style.LaunchTheme_Pink,
+        "ink" to R.style.LaunchTheme_Ink,
+        "white" to R.style.LaunchTheme_White,
+    )
+
+    fun themeOf(icon: String): Int = themes[icon] ?: R.style.LaunchTheme
+
+    /** The icon whose colors the next start shows, for the Flutter side to go on in. */
+    fun iconShown(icon: String): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && icon in themes) icon else AppIcons.BRAND
+}
+
+internal fun MainActivity.setOpeningTheme(icon: String) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    splashScreen.setSplashScreenTheme(OpeningTheme.themeOf(icon))
+}
+
+/**
+ * Takes the splash screen away: from the page of an app that still [runs], else from Flutter's
+ * first frame, which looks the same.
+ */
+internal fun MainActivity.handOverOpening(runs: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fadeSplashScreen(runs) else openingShown()
+}
+
+/** Tells the Flutter side that nothing of the system covers it any longer. */
+private fun MainActivity.openingShown() {
+    appIconChannel?.invokeMethod("openingShown", null)
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun MainActivity.fadeSplashScreen(runs: Boolean) {
+    val length = if (runs) 220L else 90L
+    splashScreen.setOnExitAnimationListener { view ->
+        // On Flutter's own field only the mark fades: a second field over it dims both marks.
+        if (!runs) view.background = null
+        openingShown()
+        var gone = false
+        val remove = Runnable {
+            if (!gone) {
+                gone = true
+                view.remove()
+            }
+        }
+        ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0f).apply {
+            duration = length
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = remove.run()
+            })
+            start()
+        }
+        // Should the animation never end, as with the window hidden.
+        view.postDelayed(remove, length + 400)
+    }
+}
+
+===== END FILE: Mornye-main/android/app/src/main/kotlin/com/zarz/mornye/OpeningTheme.kt =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_loved.xml =====
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/shortcut_background" />
+    <foreground android:drawable="@drawable/ic_shortcut_loved_mark" />
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_loved.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_recognize.xml =====
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/shortcut_background" />
+    <foreground android:drawable="@drawable/ic_shortcut_recognize_mark" />
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_recognize.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_search.xml =====
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/shortcut_background" />
+    <foreground android:drawable="@drawable/ic_shortcut_search_mark" />
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_search.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_shuffle.xml =====
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/shortcut_background" />
+    <foreground android:drawable="@drawable/ic_shortcut_shuffle_mark" />
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable-anydpi-v26/ic_shortcut_shuffle.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable-v31/widget_shape_container.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Matches the launcher's own widget corner radius. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FFFFFF" />
+    <corners android:radius="@android:dimen/system_app_widget_background_radius" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable-v31/widget_shape_container.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable-v31/widget_shape_cut.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing to see: its outline cuts what fills a widget at the launcher's own corners. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#00FFFFFF" />
+    <corners android:radius="@android:dimen/system_app_widget_background_radius" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable-v31/widget_shape_cut.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable-v31/widget_shape_rim.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Matches the launcher's own widget corner radius. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#00FFFFFF" />
+    <stroke android:width="1dp" android:color="#FFFFFF" />
+    <corners android:radius="@android:dimen/system_app_widget_background_radius" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable-v31/widget_shape_rim.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/app_icon_holiday_background.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The holiday icon's sky: Deep Teal, snowflakes and the bank behind. The launcher shows the middle 512 units. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+    <path
+        android:pathData="M0,0h768v768h-768z"
+        android:fillColor="#1E4E4F" />
+    <group
+        android:translateX="128"
+        android:translateY="128">
+        <path
+            android:pathData="M83,112a9,9 0 1,0 18,0a9,9 0 1,0 -18,0z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.9" />
+        <path
+            android:pathData="M64,236a6,6 0 1,0 12,0a6,6 0 1,0 -12,0z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.55" />
+        <path
+            android:pathData="M102,336a8,8 0 1,0 16,0a8,8 0 1,0 -16,0z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.8" />
+        <path
+            android:pathData="M415,300a9,9 0 1,0 18,0a9,9 0 1,0 -18,0z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.9" />
+        <path
+            android:pathData="M440,190a6,6 0 1,0 12,0a6,6 0 1,0 -12,0z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.55" />
+        <path
+            android:pathData="M134,64a6,6 0 1,0 12,0a6,6 0 1,0 -12,0z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.5" />
+        <path
+            android:pathData="M397,84a7,7 0 1,0 14,0a7,7 0 1,0 -14,0z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.7" />
+        <path
+            android:pathData="M-128,478C-90,478 -40,463 0,446C80,412 150,406 236,424C330,444 410,404 512,410C560,412.8 600,420 640,424V640H-128z"
+            android:fillColor="#BBEBEC"
+            android:fillAlpha="0.38" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/app_icon_holiday_background.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/app_icon_holiday_foreground.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The holiday icon's mark in a Santa hat, its tip in the snow. The launcher shows the middle 512 units. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+    <group
+        android:translateX="128"
+        android:translateY="128">
+        <group
+            android:scaleX="5.7344"
+            android:scaleY="5.7344"
+            android:translateX="-30.72"
+            android:translateY="20.749">
+            <path
+                android:pathData="M50,27V68M38,57L50,69L62,57M35,36V46M65,36V46"
+                android:strokeColor="#BBEBEC"
+                android:strokeWidth="7"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round" />
+        </group>
+        <group
+            android:rotation="-8"
+            android:scaleX="0.86"
+            android:scaleY="0.86"
+            android:translateX="254"
+            android:translateY="186">
+            <!-- A gap in the background color parts the hat from the stem. -->
+            <path
+                android:pathData="M-50,0C-50,-58 -22,-104 22,-104C64,-104 92,-70 98,-24L70,-10L50,0zM-44,-20H44a20,20 0 0,1 0,40H-44a20,20 0 0,1 0,-40zM64,-8a22,22 0 1,0 44,0a22,22 0 1,0 -44,0z"
+                android:strokeColor="#1E4E4F"
+                android:strokeWidth="16"
+                android:strokeLineJoin="round" />
+            <path
+                android:pathData="M-50,0C-50,-58 -22,-104 22,-104C64,-104 92,-70 98,-24L70,-10L50,0z"
+                android:fillColor="#E2493F" />
+            <path
+                android:pathData="M24,-60C50,-58 66,-42 71,-18L52,-8C50,-32 42,-48 24,-60z"
+                android:fillColor="#B8322B" />
+            <path
+                android:pathData="M-44,-20H44a20,20 0 0,1 0,40H-44a20,20 0 0,1 0,-40zM64,-8a22,22 0 1,0 44,0a22,22 0 1,0 -44,0z"
+                android:fillColor="#FFFFFF" />
+        </group>
+        <path
+            android:pathData="M-128,462C-90,462 -40,454.7 0,440C60,418 124,420 176,434C206,442 218,414 256,412C294,410 308,440 344,430C380,420 462,432 512,448C552,460.8 600,468 640,468V640H-128z"
+            android:fillColor="#FFFFFF" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/app_icon_holiday_foreground.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_airplay.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.65" android:strokeLineCap="round"
+        android:pathData="M5.3,17.2 A9,9 0,1 1,18.7 17.2 M7.6,14.8 A5.8,5.8 0,1 1,16.4 14.8 M9.8,12.4 A2.65,2.65 0,1 1,14.2 12.4" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M12,12.8 L17,21.5 L7,21.5 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_airplay.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_folder.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M4.5,5 H9.5 L11.5,7 H19.5 A1.5,1.5 0 0 1 21,8.5 V17.5 A1.5,1.5 0 0 1 19.5,19 H4.5 A1.5,1.5 0 0 1 3,17.5 V6.5 A1.5,1.5 0 0 1 4.5,5 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_folder.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_laptop.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M5.5,5 H18.5 A1.5,1.5 0 0 1 20,6.5 V15.5 H4 V6.5 A1.5,1.5 0 0 1 5.5,5 Z M6,7 V13.5 H18 V7 Z M2,17 H22 V17.5 A1.5,1.5 0 0 1 20.5,19 H3.5 A1.5,1.5 0 0 1 2,17.5 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_laptop.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_mornye.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="60" android:viewportHeight="60">
+    <group android:translateX="-20" android:translateY="-18">
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+            android:strokeWidth="7" android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M50,27 V68 M38,57 L50,69 L62,57 M35,36 V46 M65,36 V46" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_mornye.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_phone.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M8,2 H16 A2.5,2.5 0 0 1 18.5,4.5 V19.5 A2.5,2.5 0 0 1 16,22 H8 A2.5,2.5 0 0 1 5.5,19.5 V4.5 A2.5,2.5 0 0 1 8,2 Z M8,4 A0.5,0.5 0 0 0 7.5,4.5 V19.5 A0.5,0.5 0 0 0 8,20 H16 A0.5,0.5 0 0 0 16.5,19.5 V4.5 A0.5,0.5 0 0 0 16,4 Z M10,17 H14 V18.5 H10 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_phone.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_shuffle.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.8" android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M3,5 H5 C10,5 14,17 19,17 H21 M18,14 L21,17 L18,20 M3,17 H5 C7,17 8.5,15 10,13 M14,9 C15.5,7 17,5 19,5 H21 M18,2 L21,5 L18,8" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_shuffle.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_shuffle_on.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.8" android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M3,5 H5 C10,5 14,17 19,17 H21 M18,14 L21,17 L18,20 M3,17 H5 C7,17 8.5,15 10,13 M14,9 C15.5,7 17,5 19,5 H21 M18,2 L21,5 L18,8" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M12,20.5 A1.25,1.25 0,1 1,12,23 A1.25,1.25 0,1 1,12,20.5" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_shuffle_on.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_star.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7" android:strokeLineJoin="round"
+        android:pathData="M12,2.5 L14.85,8.6 L21.5,9.4 L16.6,14 L17.9,20.7 L12,17.3 L6.1,20.7 L7.4,14 L2.5,9.4 L9.15,8.6 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_star.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_star_filled.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M12,2.5 L14.85,8.6 L21.5,9.4 L16.6,14 L17.9,20.7 L12,17.3 L6.1,20.7 L7.4,14 L2.5,9.4 L9.15,8.6 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_star_filled.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_wifi.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M12,19.5 L8.5,16 A5,5 0 0 1 15.5,16 Z M5.2,12.7 A9.6,9.6 0 0 1 18.8,12.7 L17.1,14.4 A7.2,7.2 0 0 0 6.9,14.4 Z M2,9.4 A14.2,14.2 0 0 1 22,9.4 L20.3,11.1 A11.8,11.8 0 0 0 3.7,11.1 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_notification_wifi.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_loved.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="@color/shortcut_background" android:pathData="M24,2 A22,22 0,1 1,24 46 A22,22 0,1 1,24 2 Z" />
+    <group android:translateX="12" android:translateY="12">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5C2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_loved.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_loved_mark.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.5" android:scaleY="1.5" android:translateX="36" android:translateY="36">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5C2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_loved_mark.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_recognize.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="@color/shortcut_background" android:pathData="M24,2 A22,22 0,1 1,24 46 A22,22 0,1 1,24 2 Z" />
+    <group android:translateX="12" android:translateY="12">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6C9,12.66 10.34,14 12,14zM17,11c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5H5c0,3.53 2.61,6.43 6,6.92V21h2v-3.08c3.39,-0.49 6,-3.39 6,-6.92H17z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_recognize.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_recognize_mark.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.5" android:scaleY="1.5" android:translateX="36" android:translateY="36">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6C9,12.66 10.34,14 12,14zM17,11c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5H5c0,3.53 2.61,6.43 6,6.92V21h2v-3.08c3.39,-0.49 6,-3.39 6,-6.92H17z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_recognize_mark.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_search.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="@color/shortcut_background" android:pathData="M24,2 A22,22 0,1 1,24 46 A22,22 0,1 1,24 2 Z" />
+    <group android:translateX="12" android:translateY="12">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5C16,5.91 13.09,3 9.5,3S3,5.91 3,9.5S5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19L15.5,14zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5S14,7.01 14,9.5S11.99,14 9.5,14z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_search.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_search_mark.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.5" android:scaleY="1.5" android:translateX="36" android:translateY="36">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5C16,5.91 13.09,3 9.5,3S3,5.91 3,9.5S5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19L15.5,14zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5S14,7.01 14,9.5S11.99,14 9.5,14z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_search_mark.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_shuffle.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="@color/shortcut_background" android:pathData="M24,2 A22,22 0,1 1,24 46 A22,22 0,1 1,24 2 Z" />
+    <group android:translateX="12" android:translateY="12">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M10.59,9.17L5.41,4L4,5.41l5.17,5.17L10.59,9.17zM14.5,4l2.04,2.04L4,18.59L5.41,20L17.96,7.46L20,9.5V4H14.5zM14.83,13.41l-1.41,1.41l3.13,3.13L14.5,20H20v-5.5l-2.04,2.04L14.83,13.41z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_shuffle.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_shuffle_mark.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.5" android:scaleY="1.5" android:translateX="36" android:translateY="36">
+        <path android:fillColor="@color/shortcut_mark" android:pathData="M10.59,9.17L5.41,4L4,5.41l5.17,5.17L10.59,9.17zM14.5,4l2.04,2.04L4,18.59L5.41,20L17.96,7.46L20,9.5V4H14.5zM14.83,13.41l-1.41,1.41l3.13,3.13L14.5,20H20v-5.5l-2.04,2.04L14.83,13.41z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_shortcut_shuffle_mark.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_tile_recognize.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6C9,12.66 10.34,14 12,14zM17,11c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5H5c0,3.53 2.61,6.43 6,6.92V21h2v-3.08c3.39,-0.49 6,-3.39 6,-6.92H17z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_tile_recognize.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_done.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_done.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_download.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M11,4h2v8.17l2.59,-2.58L17,11l-5,5 -5,-5 1.41,-1.41L11,12.17V4zM5,18h14v2H5z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_download.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_music.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M10,4 L21,2 V16 A3.5,3.5 0,1 1,19 12.84 V6 L12,7.3 V19 A3.5,3.5 0,1 1,10 15.84 Z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_music.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_next.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M7.58,16.89l5.77,-4.07c0.56,-0.4 0.56,-1.24 0,-1.63L7.58,7.11C6.91,6.65 6,7.12 6,7.93v8.14c0,0.81 0.91,1.28 1.58,0.82zM16,7v10c0,0.55 0.45,1 1,1s1,-0.45 1,-1V7c0,-0.55 -0.45,-1 -1,-1s-1,0.45 -1,1z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_next.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_pause.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M8,19c1.1,0 2,-0.9 2,-2V7c0,-1.1 -0.9,-2 -2,-2s-2,0.9 -2,2v10c0,1.1 0.9,2 2,2zM14,7v10c0,1.1 0.9,2 2,2s2,-0.9 2,-2V7c0,-1.1 -0.9,-2 -2,-2s-2,0.9 -2,2z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_pause.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_play.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M8,6.82v10.36c0,0.79 0.87,1.27 1.54,0.84l8.14,-5.18c0.62,-0.39 0.62,-1.29 0,-1.69L9.54,5.98C8.87,5.55 8,6.03 8,6.82z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_play.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_previous.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M7,6c0.55,0 1,0.45 1,1v10c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1V7c0,-0.55 0.45,-1 1,-1zM10.66,12.82l5.77,4.07c0.66,0.47 1.58,-0.01 1.58,-0.82V7.93c0,-0.81 -0.91,-1.28 -1.58,-0.82l-5.77,4.07c-0.57,0.4 -0.57,1.24 0,1.64z" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_previous.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_repeat.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.8" android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4,11 V9.5 C4,8.1 5.1,7 6.5,7 H19 M16,4 L19,7 L16,10 M20,13 V14.5 C20,15.9 18.9,17 17.5,17 H5 M8,14 L5,17 L8,20" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_repeat.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_repeat_one.xml =====
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.8" android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4,11 V9.5 C4,8.1 5.1,7 6.5,7 H19 M16,4 L19,7 L16,10 M20,13 V14.5 C20,15.9 18.9,17 17.5,17 H5 M8,14 L5,17 L8,20" />
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.6" android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M11,10.6 L12.4,9.8 V14.2" />
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/ic_widget_repeat_one.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/launch_background.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/openingField" />
+        </shape>
+    </item>
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:drawable="@drawable/opening_mark"
+        android:gravity="center" />
+</layer-list>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/launch_background.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/opening_mark.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark of assets/brand/logo/svg/mornye-mark-white.svg, 96 dp high in
+     the middle of a splash screen icon. The stem and the bars are drawn
+     longer than they show, for opening_mark_playing to trim. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <group
+        android:scaleX="1.92"
+        android:scaleY="1.92"
+        android:translateX="48"
+        android:translateY="51.84">
+        <path
+            android:name="stem"
+            android:pathData="M50,17 L50,67"
+            android:strokeWidth="7"
+            android:strokeColor="?attr/openingMark"
+            android:strokeLineCap="round"
+            android:trimPathStart="0.2" />
+        <path
+            android:pathData="M38,57 L50,69 L62,57"
+            android:strokeWidth="7"
+            android:strokeColor="?attr/openingMark"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:name="left"
+            android:pathData="M35,26 L35,56"
+            android:strokeWidth="7"
+            android:strokeColor="?attr/openingMark"
+            android:strokeLineCap="round"
+            android:trimPathEnd="0.66667"
+            android:trimPathStart="0.33333" />
+        <path
+            android:name="right"
+            android:pathData="M65,26 L65,56"
+            android:strokeWidth="7"
+            android:strokeColor="?attr/openingMark"
+            android:strokeLineCap="round"
+            android:trimPathEnd="0.66667"
+            android:trimPathStart="0.33333" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/opening_mark.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/opening_mark_playing.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark while the app loads: its bars play. The same beat as
+     lib/widgets/opening/opening_beat.dart, which goes on with it. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:drawable="@drawable/opening_mark">
+    <target android:name="left">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="1800"
+                android:interpolator="@android:interpolator/linear"
+                android:repeatCount="infinite">
+                <propertyValuesHolder android:propertyName="trimPathStart">
+                    <keyframe
+                        android:fraction="0"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.33333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.16667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.08333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.33333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.43333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.5"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.15"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.66667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.38333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.83333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.06667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="1"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.33333"
+                        android:valueType="floatType" />
+                </propertyValuesHolder>
+                <propertyValuesHolder android:propertyName="trimPathEnd">
+                    <keyframe
+                        android:fraction="0"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.66667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.16667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.91667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.33333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.56667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.5"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.85"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.66667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.61667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.83333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.93333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="1"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.66667"
+                        android:valueType="floatType" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+    <target android:name="right">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="1800"
+                android:interpolator="@android:interpolator/linear"
+                android:repeatCount="infinite">
+                <propertyValuesHolder android:propertyName="trimPathStart">
+                    <keyframe
+                        android:fraction="0"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.33333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.08333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.41667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.25"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.11667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.41667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.36667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.58333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.06667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.75"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.43333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.91667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.16667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="1"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.33333"
+                        android:valueType="floatType" />
+                </propertyValuesHolder>
+                <propertyValuesHolder android:propertyName="trimPathEnd">
+                    <keyframe
+                        android:fraction="0"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.66667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.08333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.58333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.25"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.88333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.41667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.63333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.58333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.93333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.75"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.56667"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.91667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.83333"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="1"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.66667"
+                        android:valueType="floatType" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+    <target android:name="stem">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="1800"
+                android:interpolator="@android:interpolator/linear"
+                android:repeatCount="infinite">
+                <propertyValuesHolder android:propertyName="trimPathStart">
+                    <keyframe
+                        android:fraction="0"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.2"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.16667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.14"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.33333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.22"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.5"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.152"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.66667"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.212"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="0.83333"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.136"
+                        android:valueType="floatType" />
+                    <keyframe
+                        android:fraction="1"
+                        android:interpolator="@android:interpolator/accelerate_decelerate"
+                        android:value="0.2"
+                        android:valueType="floatType" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+</animated-vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/opening_mark_playing.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/tv_banner.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="160dp" android:height="90dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#1E4E4F" />
+        </shape>
+    </item>
+    <item android:width="126.54dp" android:height="36dp" android:gravity="center">
+        <bitmap android:src="@drawable/tv_wordmark" android:gravity="fill" />
+    </item>
+</layer-list>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/tv_banner.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_art_placeholder.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Picker preview and initial cover before the provider renders one. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="96dp" android:height="96dp">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/widgetAccentContainer" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <item android:width="40dp" android:height="40dp" android:gravity="center">
+        <vector android:width="24dp" android:height="24dp" android:tint="@color/widgetOnAccentContainer"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFF" android:pathData="M10,4 L21,2 V16 A3.5,3.5 0,1 1,19 12.84 V6 L12,7.3 V19 A3.5,3.5 0,1 1,10 15.84 Z" />
+        </vector>
+    </item>
+</layer-list>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_art_placeholder.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_config_sheet.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bottom sheet surface with Expressive extra-large top corners. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/widgetBackground" />
+    <corners android:topLeftRadius="28dp" android:topRightRadius="28dp" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_config_sheet.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_player_progress.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Neutral greys read on every widget style; Android 12 and later tint both layers from the palette. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/background">
+        <shape android:shape="rectangle">
+            <corners android:radius="2dp" />
+            <solid android:color="#40808080" />
+        </shape>
+    </item>
+    <item android:id="@android:id/progress">
+        <clip>
+            <shape android:shape="rectangle">
+                <corners android:radius="2dp" />
+                <solid android:color="#B3808080" />
+            </shape>
+        </clip>
+    </item>
+</layer-list>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_player_progress.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_press.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The touch of a drawn button. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#33FFFFFF">
+    <item android:id="@android:id/mask">
+        <shape android:shape="rectangle">
+            <solid android:color="#FFFFFF" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+</ripple>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_press.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_press_round.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The touch of the drawn Play button. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#33000000">
+    <item android:id="@android:id/mask">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFF" />
+        </shape>
+    </item>
+</ripple>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_press_round.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_preview_controls.xml =====
+<!-- The line and the buttons in the launcher's list of widgets. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"
+    android:width="178dp" android:height="90dp" android:viewportWidth="178" android:viewportHeight="90" tools:ignore="VectorPath">
+    <path android:strokeColor="#A6EDF2" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M2,10Q6.75,15.6 11.5,10Q16.25,4.4 21,10Q25.75,15.6 30.5,10Q35.25,4.4 40,10Q44.75,15.6 49.5,10Q54.25,4.4 59,10Q63.75,15.6 68.5,10Q73.25,4.4 78,10Q82.75,15.6 87.5,10Q91.75,4.4 96,10" />
+    <path android:strokeColor="#26EEF6F6" android:strokeWidth="4" android:strokeLineCap="round" android:pathData="M105,10H176" />
+    <path android:fillColor="#2C5F63" android:pathData="M16,38H28A16,16 0,0 1,44 54V66A16,16 0,0 1,28 82H16A16,16 0,0 1,0 66V54A16,16 0,0 1,16 38Z" />
+    <path android:fillColor="#2C5F63" android:pathData="M64,38H76A16,16 0,0 1,92 54V66A16,16 0,0 1,76 82H64A16,16 0,0 1,48 66V54A16,16 0,0 1,64 38Z" />
+    <path android:fillColor="#E2F2F3" android:pathData="M14,52H16.4V68H14ZM30,53.2V66.8L18.2,60Z" />
+    <path android:fillColor="#E2F2F3" android:pathData="M62,53.2V66.8L73.8,60ZM75.6,52H78V68H75.6Z" />
+    <path android:fillColor="#A6EDF2"
+        android:pathData="M148.9,34.4Q150,34 151.1,34.4Q152.2,34.8 153.2,35.7Q154.1,36.5 155.1,37.1Q156,37.6 157.1,37.6Q158.2,37.6 159.4,37.3Q160.7,37.1 161.8,37.3Q163,37.5 163.8,38.4Q164.5,39.3 164.9,40.5Q165.3,41.7 165.8,42.7Q166.4,43.6 167.3,44.2Q168.3,44.7 169.5,45.1Q170.7,45.5 171.6,46.2Q172.5,47 172.7,48.2Q172.9,49.3 172.7,50.6Q172.4,51.8 172.4,52.9Q172.4,54 172.9,54.9Q173.5,55.9 174.3,56.8Q175.2,57.8 175.6,58.9Q176,60 175.6,61.1Q175.2,62.2 174.3,63.2Q173.5,64.1 172.9,65.1Q172.4,66 172.4,67.1Q172.4,68.2 172.7,69.4Q172.9,70.7 172.7,71.8Q172.5,73 171.6,73.8Q170.7,74.5 169.5,74.9Q168.3,75.3 167.3,75.8Q166.4,76.4 165.8,77.3Q165.3,78.3 164.9,79.5Q164.5,80.7 163.8,81.6Q163,82.5 161.8,82.7Q160.7,82.9 159.4,82.7Q158.2,82.4 157.1,82.4Q156,82.4 155.1,82.9Q154.1,83.5 153.2,84.3Q152.2,85.2 151.1,85.6Q150,86 148.9,85.6Q147.8,85.2 146.8,84.3Q145.9,83.5 144.9,82.9Q144,82.4 142.9,82.4Q141.8,82.4 140.6,82.7Q139.3,82.9 138.2,82.7Q137,82.5 136.2,81.6Q135.5,80.7 135.1,79.5Q134.7,78.3 134.2,77.3Q133.6,76.4 132.7,75.8Q131.7,75.3 130.5,74.9Q129.3,74.5 128.4,73.8Q127.5,73 127.3,71.8Q127.1,70.7 127.3,69.4Q127.6,68.2 127.6,67.1Q127.6,66 127.1,65.1Q126.5,64.1 125.7,63.2Q124.8,62.2 124.4,61.1Q124,60 124.4,58.9Q124.8,57.8 125.7,56.8Q126.5,55.9 127.1,54.9Q127.6,54 127.6,52.9Q127.6,51.8 127.3,50.6Q127.1,49.3 127.3,48.2Q127.5,47 128.4,46.2Q129.3,45.5 130.5,45.1Q131.7,44.7 132.7,44.2Q133.6,43.6 134.2,42.7Q134.7,41.7 135.1,40.5Q135.5,39.3 136.2,38.4Q137,37.5 138.2,37.3Q139.3,37.1 140.6,37.3Q141.8,37.6 142.9,37.6Q144,37.6 144.9,37.1Q145.9,36.5 146.8,35.7Q147.8,34.8 148.9,34.4Z" />
+    <group android:translateX="138" android:translateY="48">
+        <path android:fillColor="#11383B" android:pathData="M8,6.82v10.36c0,0.79 0.87,1.27 1.54,0.84l8.14,-5.18c0.62,-0.39 0.62,-1.29 0,-1.69L9.54,5.98C8.87,5.55 8,6.03 8,6.82z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_preview_controls.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_preview_player.xml =====
+<!-- What the launcher's list of widgets shows of the Covers layout. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"
+    android:width="150dp" android:height="150dp" android:viewportWidth="150" android:viewportHeight="150" tools:ignore="VectorPath">
+    <path android:fillColor="#E8A58C"
+        android:pathData="M57.7,22.7Q60,22 62.3,22.7Q64.6,23.5 66.6,25.3Q68.6,27.1 70.3,29Q72.1,31 73.8,32.2Q75.5,33.4 77.6,33.6Q79.7,33.7 82.3,33.4Q84.8,33 87.5,32.9Q90.2,32.8 92.5,33.7Q94.7,34.6 96,36.7Q97.3,38.7 97.7,41.4Q98.1,44.1 98.1,46.7Q98.2,49.3 98.7,51.3Q99.3,53.3 100.8,54.8Q102.3,56.3 104.5,57.7Q106.7,59 108.8,60.7Q110.9,62.4 112.1,64.5Q113.2,66.6 112.9,69Q112.5,71.4 111.1,73.7Q109.7,76 108.1,78Q106.4,80.1 105.6,82Q104.7,83.9 104.9,86Q105,88.1 105.9,90.5Q106.7,93 107.2,95.6Q107.8,98.3 107.3,100.6Q106.8,103 105,104.6Q103.2,106.2 100.6,107.1Q98.1,107.9 95.5,108.5Q93,109 91.1,109.9Q89.2,110.7 88,112.5Q86.7,114.2 85.8,116.6Q84.8,119 83.6,121.4Q82.3,123.8 80.4,125.3Q78.5,126.7 76.1,126.8Q73.6,126.9 71.1,125.9Q68.6,124.9 66.3,123.7Q64.1,122.4 62,121.9Q60,121.4 58,121.9Q55.9,122.4 53.7,123.7Q51.4,124.9 48.9,125.9Q46.4,126.9 43.9,126.8Q41.5,126.7 39.6,125.3Q37.7,123.8 36.4,121.4Q35.2,119 34.2,116.6Q33.3,114.2 32,112.5Q30.8,110.7 28.9,109.9Q27,109 24.5,108.5Q21.9,107.9 19.4,107.1Q16.8,106.2 15,104.6Q13.2,103 12.7,100.6Q12.2,98.3 12.8,95.6Q13.3,93 14.1,90.5Q15,88.1 15.1,86Q15.3,83.9 14.4,82Q13.6,80.1 11.9,78Q10.3,76 8.9,73.7Q7.5,71.4 7.1,69Q6.8,66.6 7.9,64.5Q9.1,62.4 11.2,60.7Q13.3,59 15.5,57.7Q17.7,56.3 19.2,54.8Q20.7,53.3 21.3,51.3Q21.8,49.3 21.9,46.7Q21.9,44.1 22.3,41.4Q22.7,38.7 24,36.7Q25.3,34.6 27.5,33.7Q29.8,32.8 32.5,32.9Q35.2,33 37.7,33.4Q40.3,33.7 42.4,33.6Q44.5,33.4 46.2,32.2Q47.9,31 49.7,29Q51.4,27.1 53.4,25.3Q55.4,23.5 57.7,22.7Z" />
+    <path android:fillColor="#8FC7A6"
+        android:pathData="M125,14.9Q126,15.3 127,14.9Q128,14.4 129.2,14Q130.4,13.5 131.7,13.3Q133,13.1 134.3,13.3Q135.5,13.5 136.7,14Q137.9,14.5 138.9,15.2Q140,16 140.8,17.1Q141.5,18.1 142,19.3Q142.5,20.5 142.7,21.7Q142.9,23 142.7,24.3Q142.5,25.6 142,26.8Q141.6,28 141.1,29Q140.7,30 141.1,31Q141.6,32 142,33.2Q142.5,34.4 142.7,35.7Q142.9,37 142.7,38.3Q142.5,39.5 142,40.7Q141.5,41.9 140.8,42.9Q140,44 138.9,44.8Q137.9,45.5 136.7,46Q135.5,46.5 134.3,46.7Q133,46.9 131.7,46.7Q130.4,46.5 129.2,46Q128,45.6 127,45.1Q126,44.7 125,45.1Q124,45.6 122.8,46Q121.6,46.5 120.3,46.7Q119,46.9 117.7,46.7Q116.5,46.5 115.3,46Q114.1,45.5 113.1,44.8Q112,44 111.2,42.9Q110.5,41.9 110,40.7Q109.5,39.5 109.3,38.3Q109.1,37 109.3,35.7Q109.5,34.4 110,33.2Q110.4,32 110.9,31Q111.3,30 110.9,29Q110.4,28 110,26.8Q109.5,25.6 109.3,24.3Q109.1,23 109.3,21.7Q109.5,20.5 110,19.3Q110.5,18.1 111.2,17.1Q112,16 113.1,15.2Q114.1,14.5 115.3,14Q116.5,13.5 117.7,13.3Q119,13.1 120.3,13.3Q121.6,13.5 122.8,14Q124,14.4 125,14.9Z" />
+    <path android:fillColor="#E9CF8B"
+        android:pathData="M124.5,96.4Q126,96 127.5,96.4Q129,96.8 130.2,97.8Q131.4,98.8 132.3,100Q133.2,101.2 134,102.2Q134.8,103.2 135.8,104Q136.8,104.8 138,105.7Q139.2,106.6 140.2,107.8Q141.2,109 141.6,110.5Q142,112 141.6,113.5Q141.2,115 140.2,116.2Q139.2,117.4 138,118.3Q136.8,119.2 135.8,120Q134.8,120.8 134,121.8Q133.2,122.8 132.3,124Q131.4,125.2 130.2,126.2Q129,127.2 127.5,127.6Q126,128 124.5,127.6Q123,127.2 121.8,126.2Q120.6,125.2 119.7,124Q118.8,122.8 118,121.8Q117.2,120.8 116.2,120Q115.2,119.2 114,118.3Q112.8,117.4 111.8,116.2Q110.8,115 110.4,113.5Q110,112 110.4,110.5Q110.8,109 111.8,107.8Q112.8,106.6 114,105.7Q115.2,104.8 116.2,104Q117.2,103.2 118,102.2Q118.8,101.2 119.7,100Q120.6,98.8 121.8,97.8Q123,96.8 124.5,96.4Z" />
+    <group android:scaleX="1.9" android:scaleY="1.9" android:translateX="37" android:translateY="53">
+        <path android:fillColor="#5A2A1C" android:pathData="M10,4 L21,2 V16 A3.5,3.5 0,1 1,19 12.84 V6 L12,7.3 V19 A3.5,3.5 0,1 1,10 15.84 Z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_preview_player.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_preview_run.xml =====
+<!-- A run of downloads in the launcher's list of widgets. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"
+    android:width="240dp" android:height="88dp" android:viewportWidth="240" android:viewportHeight="88" tools:ignore="VectorPath">
+    <path android:fillColor="#E8A58C"
+        android:pathData="M42.2,2.6Q44,2 45.8,2.6Q47.6,3.1 49.1,4.5Q50.7,5.9 52,7.5Q53.4,9 54.7,9.9Q56.1,10.8 57.7,11Q59.3,11.1 61.3,10.8Q63.3,10.5 65.4,10.5Q67.5,10.4 69.3,11.1Q71,11.8 72,13.4Q73,15 73.3,17.1Q73.6,19.2 73.7,21.2Q73.7,23.2 74.1,24.8Q74.6,26.4 75.7,27.5Q76.9,28.7 78.6,29.7Q80.3,30.8 82,32.1Q83.6,33.4 84.5,35Q85.4,36.7 85.1,38.6Q84.9,40.4 83.7,42.2Q82.6,44 81.4,45.6Q80.1,47.2 79.4,48.6Q78.7,50.1 78.9,51.8Q79,53.4 79.7,55.3Q80.3,57.2 80.7,59.3Q81.2,61.3 80.8,63.2Q80.4,65 79,66.3Q77.6,67.5 75.6,68.2Q73.6,68.8 71.6,69.2Q69.6,69.6 68.2,70.3Q66.7,71 65.7,72.4Q64.8,73.7 64.1,75.6Q63.3,77.5 62.3,79.3Q61.3,81.2 59.8,82.3Q58.4,83.5 56.5,83.5Q54.6,83.6 52.7,82.8Q50.7,82.1 48.9,81.1Q47.2,80.1 45.6,79.7Q44,79.3 42.4,79.7Q40.8,80.1 39.1,81.1Q37.3,82.1 35.3,82.8Q33.4,83.6 31.5,83.5Q29.6,83.5 28.2,82.3Q26.7,81.2 25.7,79.3Q24.7,77.5 23.9,75.6Q23.2,73.7 22.3,72.4Q21.3,71 19.8,70.3Q18.4,69.6 16.4,69.2Q14.4,68.8 12.4,68.2Q10.4,67.5 9,66.3Q7.6,65 7.2,63.2Q6.8,61.3 7.3,59.3Q7.7,57.2 8.3,55.3Q9,53.4 9.1,51.8Q9.3,50.1 8.6,48.6Q7.9,47.2 6.6,45.6Q5.4,44 4.3,42.2Q3.1,40.4 2.9,38.6Q2.6,36.7 3.5,35Q4.4,33.4 6,32.1Q7.7,30.8 9.4,29.7Q11.1,28.7 12.3,27.5Q13.4,26.4 13.9,24.8Q14.3,23.2 14.3,21.2Q14.4,19.2 14.7,17.1Q15,15 16,13.4Q17,11.8 18.7,11.1Q20.5,10.4 22.6,10.5Q24.7,10.5 26.7,10.8Q28.7,11.1 30.3,11Q31.9,10.8 33.3,9.9Q34.6,9 36,7.5Q37.3,5.9 38.9,4.5Q40.4,3.1 42.2,2.6Z" />
+    <path android:fillColor="#8FC7A6"
+        android:pathData="M110.8,26.5Q112,27 113.2,26.5Q114.4,26 115.8,25.4Q117.1,24.9 118.6,24.7Q120.1,24.5 121.6,24.7Q123.1,24.9 124.4,25.4Q125.8,26 127,26.9Q128.2,27.8 129.1,29Q130,30.2 130.6,31.6Q131.1,32.9 131.3,34.4Q131.5,35.9 131.3,37.4Q131.1,38.9 130.6,40.2Q130,41.6 129.5,42.8Q129,44 129.5,45.2Q130,46.4 130.6,47.8Q131.1,49.1 131.3,50.6Q131.5,52.1 131.3,53.6Q131.1,55.1 130.6,56.4Q130,57.8 129.1,59Q128.2,60.2 127,61.1Q125.8,62 124.4,62.6Q123.1,63.1 121.6,63.3Q120.1,63.5 118.6,63.3Q117.1,63.1 115.8,62.6Q114.4,62 113.2,61.5Q112,61 110.8,61.5Q109.6,62 108.2,62.6Q106.9,63.1 105.4,63.3Q103.9,63.5 102.4,63.3Q100.9,63.1 99.6,62.6Q98.2,62 97,61.1Q95.8,60.2 94.9,59Q94,57.8 93.4,56.4Q92.9,55.1 92.7,53.6Q92.5,52.1 92.7,50.6Q92.9,49.1 93.4,47.8Q94,46.4 94.5,45.2Q95,44 94.5,42.8Q94,41.6 93.4,40.2Q92.9,38.9 92.7,37.4Q92.5,35.9 92.7,34.4Q92.9,32.9 93.4,31.6Q94,30.2 94.9,29Q95.8,27.8 97,26.9Q98.2,26 99.6,25.4Q100.9,24.9 102.4,24.7Q103.9,24.5 105.4,24.7Q106.9,24.9 108.2,25.4Q109.6,26 110.8,26.5Z" />
+    <path android:fillAlpha="0.8" android:fillColor="#E9CF8B"
+        android:pathData="M161.9,22.6Q164,22 166.1,22.6Q168.2,23.1 169.8,24.5Q171.5,25.9 172.7,27.5Q173.9,29.1 175,30.5Q176.1,31.9 177.5,33Q178.9,34.1 180.5,35.3Q182.1,36.5 183.5,38.2Q184.9,39.8 185.4,41.9Q186,44 185.4,46.1Q184.9,48.2 183.5,49.8Q182.1,51.5 180.5,52.7Q178.9,53.9 177.5,55Q176.1,56.1 175,57.5Q173.9,58.9 172.7,60.5Q171.5,62.1 169.8,63.5Q168.2,64.9 166.1,65.4Q164,66 161.9,65.4Q159.8,64.9 158.2,63.5Q156.5,62.1 155.3,60.5Q154.1,58.9 153,57.5Q151.9,56.1 150.5,55Q149.1,53.9 147.5,52.7Q145.9,51.5 144.5,49.8Q143.1,48.2 142.6,46.1Q142,44 142.6,41.9Q143.1,39.8 144.5,38.2Q145.9,36.5 147.5,35.3Q149.1,34.1 150.5,33Q151.9,31.9 153,30.5Q154.1,29.1 155.3,27.5Q156.5,25.9 158.2,24.5Q159.8,23.1 161.9,22.6Z" />
+    <path android:fillAlpha="0.6" android:fillColor="#9DB7E4"
+        android:pathData="M214.6,22.4Q216,22 217.4,22.4Q218.8,22.8 220,23.7Q221.2,24.7 222.2,25.7Q223.1,26.8 224.1,27.6Q225,28.4 226.2,28.8Q227.3,29.2 228.7,29.5Q230.2,29.8 231.6,30.4Q233,31 234,32Q235.1,33 235.4,34.4Q235.8,35.8 235.6,37.3Q235.3,38.8 234.9,40.2Q234.5,41.6 234.3,42.8Q234,44 234.3,45.2Q234.5,46.4 234.9,47.8Q235.3,49.2 235.6,50.7Q235.8,52.2 235.4,53.6Q235.1,55 234,56Q233,57 231.6,57.6Q230.2,58.2 228.7,58.5Q227.3,58.8 226.2,59.2Q225,59.6 224.1,60.4Q223.1,61.2 222.2,62.3Q221.2,63.3 220,64.3Q218.8,65.2 217.4,65.6Q216,66 214.6,65.6Q213.2,65.2 212,64.3Q210.8,63.3 209.8,62.3Q208.9,61.2 207.9,60.4Q207,59.6 205.8,59.2Q204.7,58.8 203.3,58.5Q201.8,58.2 200.4,57.6Q199,57 198,56Q196.9,55 196.6,53.6Q196.2,52.2 196.4,50.7Q196.7,49.2 197.1,47.8Q197.5,46.4 197.7,45.2Q198,44 197.7,42.8Q197.5,41.6 197.1,40.2Q196.7,38.8 196.4,37.3Q196.2,35.8 196.6,34.4Q196.9,33 198,32Q199,31 200.4,30.4Q201.8,29.8 203.3,29.5Q204.7,29.2 205.8,28.8Q207,28.4 207.9,27.6Q208.9,26.8 209.8,25.7Q210.8,24.7 212,23.7Q213.2,22.8 214.6,22.4Z" />
+    <group android:scaleX="1.6" android:scaleY="1.6" android:translateX="25" android:translateY="25">
+        <path android:fillColor="#5A2A1C" android:pathData="M10,4 L21,2 V16 A3.5,3.5 0,1 1,19 12.84 V6 L12,7.3 V19 A3.5,3.5 0,1 1,10 15.84 Z" />
+    </group>
+</vector>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_preview_run.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_circle.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#FFFFFF" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_circle.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_container.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- White so the provider can tint it to any palette role. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FFFFFF" />
+    <corners android:radius="28dp" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_container.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_cut.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing: before Android 12 a widget cannot cut, so its pictures have round corners themselves. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#00FFFFFF" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_cut.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_pill.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paused play button: a full pill. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FFFFFF" />
+    <corners android:radius="999dp" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_pill.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_rim.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The edge of a see-through widget. White so the provider can tint it. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#00FFFFFF" />
+    <stroke android:width="1dp" android:color="#FFFFFF" />
+    <corners android:radius="28dp" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_rim.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_squircle.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Playing button: Material 3 Expressive morphs the pill to a rounder square. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FFFFFF" />
+    <corners android:radius="18dp" />
+</shape>
+
+===== END FILE: Mornye-main/android/app/src/main/res/drawable/widget_shape_squircle.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/notification_run.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Something on its way, for Android 12 to 15: the words, then the songs and the line the app draws. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView android:id="@+id/run_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:singleLine="true"
+                android:textAppearance="@style/TextAppearance.Compat.Notification.Title" />
+            <TextView android:id="@+id/run_text" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:singleLine="true"
+                android:textAppearance="@style/TextAppearance.Compat.Notification" />
+        </LinearLayout>
+        <ImageView android:id="@+id/run_picture" android:layout_width="44dp" android:layout_height="44dp"
+            android:layout_marginStart="12dp" android:importantForAccessibility="no" />
+    </LinearLayout>
+    <ImageView android:id="@+id/run_line" android:layout_width="match_parent" android:layout_height="84dp"
+        android:layout_marginTop="8dp" android:importantForAccessibility="no" android:scaleType="fitXY" />
+</LinearLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/notification_run.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_covers.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A drawn picture under real words and buttons. What fills the widget follows the room it really has; the stage
+     keeps the size it was drawn for, and each box in it is padded so that its child lands where it was drawn. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <FrameLayout android:id="@+id/player_widget_fill_box" android:layout_width="match_parent" android:layout_height="match_parent">
+        <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent"
+            android:background="@drawable/widget_shape_cut" android:clipToOutline="true">
+            <ImageView android:id="@+id/player_widget_pour" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitXY" android:visibility="gone" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/player_widget_cover" style="@style/WidgetCover" android:layout_width="match_parent"
+                android:layout_height="match_parent" android:visibility="gone" android:importantForAccessibility="no" />
+        </FrameLayout>
+    </FrameLayout>
+    <LinearLayout android:id="@+id/player_widget_stage_box" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center" android:orientation="vertical">
+        <FrameLayout android:id="@+id/player_widget_stage" android:layout_width="wrap_content" android:layout_height="wrap_content">
+            <ImageView android:id="@+id/player_widget_art" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:scaleType="fitXY" android:importantForAccessibility="no" />
+            <FrameLayout android:id="@+id/player_widget_line_box" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+                <ImageView android:id="@+id/player_widget_line" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:importantForAccessibility="no" />
+            </FrameLayout>
+            <LinearLayout android:id="@+id/player_widget_text" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+                <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:maxLines="1"
+                    android:text="@string/player_widget_name" android:textColor="@color/widgetTextPrimary" android:textSize="20sp" android:textStyle="bold" />
+                <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp"
+                    android:ellipsize="end" android:fontFamily="sans-serif-medium" android:includeFontPadding="false" android:maxLines="1"
+                    android:textColor="@color/widgetTextSecondary" android:textSize="14sp" />
+            </LinearLayout>
+            <FrameLayout android:id="@+id/player_widget_progress_row" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+                <TextView android:id="@+id/player_widget_elapsed" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="start"
+                    android:fontFamily="sans-serif-medium" android:fontFeatureSettings="tnum" android:includeFontPadding="false" android:textSize="12sp" />
+                <TextView android:id="@+id/player_widget_duration" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="end"
+                    android:fontFamily="sans-serif-medium" android:fontFeatureSettings="tnum" android:includeFontPadding="false" android:textSize="12sp" />
+            </FrameLayout>
+            <LinearLayout android:id="@+id/player_widget_rows" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:gravity="bottom" android:orientation="vertical" android:visibility="gone" />
+            <FrameLayout android:id="@+id/player_widget_shuffle_box" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+                <FrameLayout android:id="@+id/player_widget_shuffle" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_press" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_previous_box" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+                <FrameLayout android:id="@+id/player_widget_previous" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_press"
+                    android:contentDescription="@string/player_widget_previous" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_next_box" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+                <FrameLayout android:id="@+id/player_widget_next" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_press"
+                    android:contentDescription="@string/player_widget_next" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_favorite_box" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+                <FrameLayout android:id="@+id/player_widget_favorite" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_press" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_play_box" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+                <FrameLayout android:id="@+id/player_widget_play" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_press_round" />
+            </FrameLayout>
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_covers.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_covers_row.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One of the next songs in the Covers layout. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="2dp"
+    android:gravity="center_vertical" android:orientation="horizontal" android:paddingStart="8dp" android:paddingEnd="14dp">
+    <ImageView android:id="@+id/widget_row_art" android:layout_width="40dp" android:layout_height="40dp" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:orientation="vertical">
+        <TextView android:id="@+id/widget_row_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:maxLines="1" android:textSize="14sp" android:textStyle="bold" />
+        <TextView android:id="@+id/widget_row_artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp"
+            android:ellipsize="end" android:fontFamily="sans-serif-medium" android:includeFontPadding="false" android:maxLines="1" android:textSize="12sp" />
+    </LinearLayout>
+</LinearLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_covers_row.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_download_preview.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The downloads widget in the launcher's list of widgets, which cannot draw one. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetPreviewCard" android:importantForAccessibility="no" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:padding="10dp"
+        android:scaleType="fitCenter" android:src="@drawable/widget_preview_run" android:importantForAccessibility="no" />
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_download_preview.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tall sizes: the cover leads, then title, progress and transport. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="vertical" android:padding="14dp">
+        <ImageView android:id="@+id/player_widget_art" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+            android:scaleType="fitCenter" android:src="@drawable/widget_art_placeholder" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false"
+            android:letterSpacing="-0.01" android:singleLine="true" android:text="@string/player_widget_name"
+            android:textColor="@color/widgetTextPrimary" android:textSize="18sp" android:textStyle="bold" />
+        <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+            android:text="@string/player_widget_empty" android:textColor="@color/widgetTextSecondary" android:textSize="14sp" />
+        <include layout="@layout/widget_player_progress_timed" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" />
+        <include layout="@layout/widget_player_controls" android:layout_width="match_parent" android:layout_height="56dp"
+            android:layout_marginTop="10dp" />
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_classic.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Classic look, tall sizes: the cover leads, then title and transport. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="vertical" android:padding="14dp">
+        <ImageView android:id="@+id/player_widget_art" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+            android:scaleType="fitCenter" android:src="@drawable/widget_art_placeholder" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false"
+            android:letterSpacing="-0.01" android:singleLine="true" android:text="@string/player_widget_name"
+            android:textColor="@color/widgetTextPrimary" android:textSize="18sp" android:textStyle="bold" />
+        <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+            android:text="@string/player_widget_empty" android:textColor="@color/widgetTextSecondary" android:textSize="14sp" />
+        <include layout="@layout/widget_player_controls" android:layout_width="match_parent" android:layout_height="56dp"
+            android:layout_marginTop="10dp" />
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_classic.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_classic_compact.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Classic look, 2x2 and other small sizes: the cover fills the widget; title and a play button sit on a scrim. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_art" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <!-- Without the text column the play button centres. -->
+    <LinearLayout android:id="@+id/player_widget_classic_row" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_gravity="bottom" android:gravity="center" android:orientation="horizontal" android:padding="12dp">
+        <LinearLayout android:id="@+id/player_widget_classic_text" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:layout_marginEnd="8dp" android:orientation="vertical">
+            <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:singleLine="true"
+                android:text="@string/player_widget_name" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+            <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+                android:text="@string/player_widget_empty" android:textColor="#D9FFFFFF" android:textSize="12sp" />
+        </LinearLayout>
+        <FrameLayout android:id="@+id/player_widget_play" android:layout_width="52dp" android:layout_height="52dp"
+            android:contentDescription="@string/player_widget_play">
+            <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccent" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center"
+                android:src="@drawable/ic_widget_play" android:tint="@color/widgetOnAccent" android:importantForAccessibility="no" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_classic_compact.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_classic_wide.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Classic look, 4x2: large rounded cover, emphasized title and the transport row. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center_vertical" android:orientation="horizontal" android:padding="12dp">
+        <ImageView android:id="@+id/player_widget_art" android:layout_width="wrap_content" android:layout_height="match_parent"
+            android:adjustViewBounds="true" android:maxWidth="136dp" android:scaleType="fitCenter" android:src="@drawable/widget_art_placeholder" android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="16dp" android:gravity="center_vertical" android:orientation="vertical">
+            <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:letterSpacing="-0.01"
+                android:singleLine="true" android:text="@string/player_widget_name" android:textColor="@color/widgetTextPrimary"
+                android:textSize="18sp" android:textStyle="bold" />
+            <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+                android:text="@string/player_widget_empty" android:textColor="@color/widgetTextSecondary" android:textSize="14sp" />
+            <include layout="@layout/widget_player_controls" android:layout_width="match_parent" android:layout_height="48dp"
+                android:layout_marginTop="10dp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_classic_wide.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_compact.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Too narrow for three controls: the cover fills the widget; title and a play button sit on a scrim. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_art" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom"
+        android:gravity="center_vertical" android:orientation="horizontal" android:padding="12dp">
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+            <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:singleLine="true"
+                android:text="@string/player_widget_name" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+            <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+                android:text="@string/player_widget_empty" android:textColor="#D9FFFFFF" android:textSize="12sp" />
+        </LinearLayout>
+        <FrameLayout android:id="@+id/player_widget_play" android:layout_width="52dp" android:layout_height="52dp"
+            android:layout_marginStart="8dp" android:contentDescription="@string/player_widget_play">
+            <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccent" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center"
+                android:src="@drawable/ic_widget_play" android:tint="@color/widgetOnAccent" android:importantForAccessibility="no" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_compact.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_configure.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/config_scrim" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#66000000">
+    <ScrollView android:id="@+id/config_sheet" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom" android:background="@drawable/widget_config_sheet" android:clickable="true" android:clipToPadding="false">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="24dp" android:paddingTop="12dp" android:paddingEnd="24dp" android:paddingBottom="24dp">
+            <View android:layout_width="32dp" android:layout_height="4dp" android:layout_gravity="center_horizontal" android:alpha="0.4" android:background="@drawable/widget_shape_pill" android:backgroundTint="@color/widgetTextSecondary"/>
+            <TextView android:id="@+id/config_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:fontFamily="sans-serif" android:text="@string/player_widget_name" android:textColor="@color/widgetTextPrimary" android:textSize="26sp"/>
+            <TextView android:id="@+id/config_description" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:fontFamily="sans-serif" android:text="@string/player_widget_customize" android:textColor="@color/widgetTextSecondary" android:textSize="14sp"/>
+            <FrameLayout android:id="@+id/config_preview" android:layout_width="match_parent" android:layout_height="148dp" android:layout_marginTop="20dp" android:importantForAccessibility="noHideDescendants"/>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp" android:fontFamily="sans-serif-medium" android:text="@string/player_widget_style" android:textColor="@color/widgetAccent" android:textSize="14sp"/>
+            <LinearLayout android:id="@+id/config_themes" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal"/>
+            <TextView android:id="@+id/config_layout_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:fontFamily="sans-serif" android:text="@string/player_widget_layout" android:textColor="@color/widgetTextPrimary" android:textSize="16sp"/>
+            <LinearLayout android:id="@+id/config_looks" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="12dp" android:orientation="horizontal"/>
+            <TextView android:id="@+id/config_look_description" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:fontFamily="sans-serif" android:textColor="@color/widgetTextSecondary" android:textSize="14sp"/>
+            <TextView android:id="@+id/config_shape_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:fontFamily="sans-serif" android:text="@string/player_widget_shape" android:textColor="@color/widgetTextPrimary" android:textSize="16sp"/>
+            <LinearLayout android:id="@+id/config_shapes" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:fontFamily="sans-serif" android:labelFor="@+id/config_transparency" android:text="@string/player_widget_transparency" android:textColor="@color/widgetTextPrimary" android:textSize="16sp"/>
+                <TextView android:id="@+id/config_transparency_value" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="sans-serif-medium" android:textColor="@color/widgetTextSecondary" android:textSize="14sp"/>
+            </LinearLayout>
+            <SeekBar android:id="@+id/config_transparency" android:layout_width="match_parent" android:layout_height="40dp" android:layout_marginStart="-12dp" android:layout_marginTop="4dp" android:layout_marginEnd="-12dp" android:max="20"/>
+            <LinearLayout android:id="@+id/config_artist_row" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="4dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:fontFamily="sans-serif" android:text="@string/player_widget_show_artist" android:textColor="@color/widgetTextPrimary" android:textSize="16sp"/>
+                <Switch android:id="@+id/config_artist" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/config_next_row" android:layout_width="match_parent" android:layout_height="56dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:fontFamily="sans-serif" android:text="@string/player_widget_show_next" android:textColor="@color/widgetTextPrimary" android:textSize="16sp"/>
+                <Switch android:id="@+id/config_next" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            </LinearLayout>
+            <TextView android:id="@+id/config_save" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="16dp" android:background="@drawable/widget_shape_pill" android:backgroundTint="@color/widgetAccent" android:clickable="true" android:focusable="true" android:fontFamily="sans-serif-medium" android:gravity="center" android:text="@string/player_widget_save" android:textColor="@color/widgetOnAccent" android:textSize="16sp"/>
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_configure.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_controls.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Expressive transport: tonal circles around a wide, morphing play button. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:gravity="center_vertical" android:orientation="horizontal">
+    <FrameLayout android:id="@+id/player_widget_previous" android:layout_width="48dp" android:layout_height="48dp"
+        android:contentDescription="@string/player_widget_previous">
+        <ImageView android:id="@+id/player_widget_previous_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/player_widget_previous_icon" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+            android:src="@drawable/ic_widget_previous" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/player_widget_play" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+        android:layout_marginStart="8dp" android:layout_marginEnd="8dp" android:contentDescription="@string/player_widget_play">
+        <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccent" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="28dp" android:layout_height="28dp" android:layout_gravity="center"
+            android:src="@drawable/ic_widget_play" android:tint="@color/widgetOnAccent" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/player_widget_next" android:layout_width="48dp" android:layout_height="48dp"
+        android:contentDescription="@string/player_widget_next">
+        <ImageView android:id="@+id/player_widget_next_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/player_widget_next_icon" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+            android:src="@drawable/ic_widget_next" android:importantForAccessibility="no" />
+    </FrameLayout>
+</LinearLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_controls.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_cover.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2x2 and narrow tall sizes: the cover fills the widget under the title and all three controls. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_art" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom"
+        android:orientation="vertical" android:padding="12dp">
+        <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:singleLine="true"
+            android:text="@string/player_widget_name" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+        <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+            android:text="@string/player_widget_empty" android:textColor="#D9FFFFFF" android:textSize="12sp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:layout_marginTop="8dp"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <FrameLayout android:id="@+id/player_widget_previous" android:layout_width="40dp" android:layout_height="40dp"
+                android:contentDescription="@string/player_widget_previous">
+                <ImageView android:id="@+id/player_widget_previous_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_previous_icon" android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_widget_previous" android:importantForAccessibility="no" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_play" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+                android:layout_marginStart="8dp" android:layout_marginEnd="8dp" android:contentDescription="@string/player_widget_play">
+                <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccent" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_widget_play" android:tint="@color/widgetOnAccent" android:importantForAccessibility="no" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_next" android:layout_width="40dp" android:layout_height="40dp"
+                android:contentDescription="@string/player_widget_next">
+                <ImageView android:id="@+id/player_widget_next_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_next_icon" android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_widget_next" android:importantForAccessibility="no" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_cover.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_immersive.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Four by four: a large cover, the file's quality, a timed progress line, every control and the next song. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="vertical" android:padding="16dp">
+        <ImageView android:id="@+id/player_widget_art" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+            android:scaleType="fitCenter" android:src="@drawable/widget_art_placeholder" android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:letterSpacing="-0.01"
+                    android:singleLine="true" android:text="@string/player_widget_name" android:textColor="@color/widgetTextPrimary"
+                    android:textSize="18sp" android:textStyle="bold" />
+                <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+                    android:text="@string/player_widget_empty" android:textColor="@color/widgetTextSecondary" android:textSize="14sp" />
+            </LinearLayout>
+            <FrameLayout android:id="@+id/player_widget_favorite" android:layout_width="40dp" android:layout_height="40dp"
+                android:layout_marginStart="8dp" android:contentDescription="@string/player_widget_favorite" android:visibility="gone">
+                <ImageView android:id="@+id/player_widget_favorite_icon" android:layout_width="24dp" android:layout_height="24dp"
+                    android:layout_gravity="center" android:src="@drawable/ic_notification_star" android:importantForAccessibility="no" />
+            </FrameLayout>
+        </LinearLayout>
+        <FrameLayout android:id="@+id/player_widget_quality" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" android:visibility="gone">
+            <ImageView android:id="@+id/player_widget_quality_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+            <!-- A second match_parent child makes FrameLayout size the pill to the text. -->
+            <TextView android:id="@+id/player_widget_quality_text" android:layout_width="wrap_content" android:layout_height="match_parent"
+                android:fontFamily="sans-serif-medium" android:gravity="center_vertical" android:paddingStart="8dp" android:paddingTop="2dp" android:paddingEnd="8dp"
+                android:paddingBottom="2dp" android:singleLine="true" android:textColor="@color/widgetOnAccentContainer" android:textSize="11sp" />
+        </FrameLayout>
+        <include layout="@layout/widget_player_progress_timed" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="8dp"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <FrameLayout android:id="@+id/player_widget_shuffle" android:layout_width="40dp" android:layout_height="40dp"
+                android:contentDescription="@string/player_widget_shuffle_off">
+                <ImageView android:id="@+id/player_widget_shuffle_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer"
+                    android:visibility="invisible" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_shuffle_icon" android:layout_width="20dp" android:layout_height="20dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_notification_shuffle" android:importantForAccessibility="no" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_previous" android:layout_width="48dp" android:layout_height="48dp"
+                android:layout_marginStart="8dp" android:contentDescription="@string/player_widget_previous">
+                <ImageView android:id="@+id/player_widget_previous_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_previous_icon" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_widget_previous" android:importantForAccessibility="no" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_play" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+                android:layout_marginStart="8dp" android:layout_marginEnd="8dp" android:contentDescription="@string/player_widget_play">
+                <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccent" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="28dp" android:layout_height="28dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_widget_play" android:tint="@color/widgetOnAccent" android:importantForAccessibility="no" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_next" android:layout_width="48dp" android:layout_height="48dp"
+                android:contentDescription="@string/player_widget_next">
+                <ImageView android:id="@+id/player_widget_next_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_next_icon" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_widget_next" android:importantForAccessibility="no" />
+            </FrameLayout>
+            <FrameLayout android:id="@+id/player_widget_repeat" android:layout_width="40dp" android:layout_height="40dp"
+                android:layout_marginStart="8dp" android:contentDescription="@string/player_widget_repeat_off">
+                <ImageView android:id="@+id/player_widget_repeat_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer"
+                    android:visibility="invisible" android:importantForAccessibility="no" />
+                <ImageView android:id="@+id/player_widget_repeat_icon" android:layout_width="20dp" android:layout_height="20dp" android:layout_gravity="center"
+                    android:src="@drawable/ic_widget_repeat" android:importantForAccessibility="no" />
+            </FrameLayout>
+        </LinearLayout>
+        <TextView android:id="@+id/player_widget_up_next" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" android:ellipsize="end" android:fontFamily="sans-serif" android:singleLine="true"
+            android:textColor="@color/widgetTextSecondary" android:textSize="12sp" android:visibility="gone" />
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_immersive.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_narrow.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 3x2, or 4x2 on a five column launcher: the wide row with smaller controls. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center_vertical" android:orientation="horizontal" android:padding="12dp">
+        <ImageView android:id="@+id/player_widget_art" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:scaleType="fitCenter" android:src="@drawable/widget_art_placeholder" android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="148dp" android:layout_height="match_parent"
+            android:layout_marginStart="12dp" android:gravity="center_vertical" android:orientation="vertical">
+            <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:letterSpacing="-0.01"
+                android:singleLine="true" android:text="@string/player_widget_name" android:textColor="@color/widgetTextPrimary"
+                android:textSize="16sp" android:textStyle="bold" />
+            <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+                android:text="@string/player_widget_empty" android:textColor="@color/widgetTextSecondary" android:textSize="13sp" />
+            <LinearLayout android:id="@+id/player_widget_progress_row" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" android:orientation="horizontal" android:visibility="gone">
+                <ProgressBar android:id="@+id/player_widget_progress" style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="0dp" android:layout_height="3dp" android:layout_weight="1" android:max="1000"
+                    android:maxHeight="3dp" android:minHeight="3dp" android:progressDrawable="@drawable/widget_player_progress" android:importantForAccessibility="no" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:layout_marginTop="8dp"
+                android:gravity="center_vertical" android:orientation="horizontal">
+                <FrameLayout android:id="@+id/player_widget_previous" android:layout_width="40dp" android:layout_height="40dp"
+                    android:contentDescription="@string/player_widget_previous">
+                    <ImageView android:id="@+id/player_widget_previous_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                        android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+                    <ImageView android:id="@+id/player_widget_previous_icon" android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="center"
+                        android:src="@drawable/ic_widget_previous" android:importantForAccessibility="no" />
+                </FrameLayout>
+                <FrameLayout android:id="@+id/player_widget_play" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+                    android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:contentDescription="@string/player_widget_play">
+                    <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                        android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccent" android:importantForAccessibility="no" />
+                    <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+                        android:src="@drawable/ic_widget_play" android:tint="@color/widgetOnAccent" android:importantForAccessibility="no" />
+                </FrameLayout>
+                <FrameLayout android:id="@+id/player_widget_next" android:layout_width="40dp" android:layout_height="40dp"
+                    android:contentDescription="@string/player_widget_next">
+                    <ImageView android:id="@+id/player_widget_next_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                        android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+                    <ImageView android:id="@+id/player_widget_next_icon" android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="center"
+                        android:src="@drawable/ic_widget_next" android:importantForAccessibility="no" />
+                </FrameLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_narrow.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_preview.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Covers layout in the launcher's list of widgets, which cannot draw one. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetPreviewCard" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="45"
+            android:scaleType="fitCenter" android:src="@drawable/widget_preview_player" android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:layout_marginEnd="16dp"
+            android:layout_weight="55" android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false"
+                android:maxLines="1" android:text="@string/player_widget_name" android:textColor="@color/widgetPreviewText" android:textSize="18sp" android:textStyle="bold" />
+            <ImageView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:adjustViewBounds="true"
+                android:scaleType="fitStart" android:src="@drawable/widget_preview_controls" android:importantForAccessibility="no" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_preview.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_progress_timed.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_progress_row" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:gravity="center_vertical" android:orientation="horizontal" android:visibility="gone">
+    <TextView android:id="@+id/player_widget_elapsed" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-medium" android:fontFeatureSettings="tnum" android:includeFontPadding="false"
+        android:textColor="@color/widgetTextSecondary" android:textSize="11sp" />
+    <ProgressBar android:id="@+id/player_widget_progress" style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="0dp" android:layout_height="4dp" android:layout_marginStart="8dp" android:layout_marginEnd="8dp"
+        android:layout_weight="1" android:max="1000" android:maxHeight="4dp" android:minHeight="4dp"
+        android:progressDrawable="@drawable/widget_player_progress" android:importantForAccessibility="no" />
+    <TextView android:id="@+id/player_widget_duration" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-medium" android:fontFeatureSettings="tnum" android:includeFontPadding="false"
+        android:textColor="@color/widgetTextSecondary" android:textSize="11sp" />
+</LinearLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_progress_timed.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_strip.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One row from three columns: cover, title and a thin progress line, then the controls. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center_vertical" android:orientation="horizontal"
+        android:paddingStart="10dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp">
+        <ImageView android:id="@+id/player_widget_art" android:layout_width="wrap_content" android:layout_height="match_parent"
+            android:adjustViewBounds="true" android:maxWidth="64dp" android:scaleType="fitCenter" android:src="@drawable/widget_art_placeholder" android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:layout_marginStart="12dp" android:orientation="vertical">
+            <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:singleLine="true"
+                android:text="@string/player_widget_name" android:textColor="@color/widgetTextPrimary" android:textSize="15sp" android:textStyle="bold" />
+            <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+                android:text="@string/player_widget_empty" android:textColor="@color/widgetTextSecondary" android:textSize="12sp" />
+            <LinearLayout android:id="@+id/player_widget_progress_row" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="6dp" android:orientation="horizontal" android:visibility="gone">
+                <ProgressBar android:id="@+id/player_widget_progress" style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="0dp" android:layout_height="3dp" android:layout_weight="1" android:max="1000"
+                    android:maxHeight="3dp" android:minHeight="3dp" android:progressDrawable="@drawable/widget_player_progress" android:importantForAccessibility="no" />
+            </LinearLayout>
+        </LinearLayout>
+        <FrameLayout android:id="@+id/player_widget_previous" android:layout_width="36dp" android:layout_height="36dp"
+            android:layout_marginStart="8dp" android:contentDescription="@string/player_widget_previous">
+            <ImageView android:id="@+id/player_widget_previous_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/player_widget_previous_icon" android:layout_width="20dp" android:layout_height="20dp" android:layout_gravity="center"
+                android:src="@drawable/ic_widget_previous" android:importantForAccessibility="no" />
+        </FrameLayout>
+        <FrameLayout android:id="@+id/player_widget_play" android:layout_width="52dp" android:layout_height="40dp"
+            android:layout_marginStart="6dp" android:contentDescription="@string/player_widget_play">
+            <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="@color/widgetAccent" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"
+                android:src="@drawable/ic_widget_play" android:tint="@color/widgetOnAccent" android:importantForAccessibility="no" />
+        </FrameLayout>
+        <FrameLayout android:id="@+id/player_widget_next" android:layout_width="36dp" android:layout_height="36dp"
+            android:layout_marginStart="6dp" android:contentDescription="@string/player_widget_next">
+            <ImageView android:id="@+id/player_widget_next_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitXY" android:src="@drawable/widget_shape_circle" android:tint="@color/widgetAccentContainer" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/player_widget_next_icon" android:layout_width="20dp" android:layout_height="20dp" android:layout_gravity="center"
+                android:src="@drawable/ic_widget_next" android:importantForAccessibility="no" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_strip.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_tiny.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One column, at any height: a square cover under a see-through play button. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:visibility="gone" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_art" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitCenter" android:importantForAccessibility="no" />
+    <TextView android:id="@+id/player_widget_title" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:visibility="gone" />
+    <TextView android:id="@+id/player_widget_artist" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:visibility="gone" />
+    <FrameLayout android:id="@+id/player_widget_play" android:layout_width="40dp" android:layout_height="40dp"
+        android:layout_gravity="center" android:contentDescription="@string/player_widget_play">
+        <ImageView android:id="@+id/player_widget_play_shape" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="fitXY" android:src="@drawable/widget_shape_pill" android:tint="#000000" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/player_widget_play_icon" android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="center"
+            android:src="@drawable/ic_widget_play" android:tint="#FFFFFF" android:importantForAccessibility="no" />
+    </FrameLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_tiny.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/layout/widget_player_wide.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4x2: large rounded cover, emphasized title, the progress line and the transport row. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/player_widget_root" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/player_widget_background" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_container" android:tint="@color/widgetBackground" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/player_widget_rim" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_shape_rim" android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center_vertical" android:orientation="horizontal" android:padding="12dp">
+        <ImageView android:id="@+id/player_widget_art" android:layout_width="wrap_content" android:layout_height="match_parent"
+            android:adjustViewBounds="true" android:maxWidth="136dp" android:scaleType="fitCenter" android:src="@drawable/widget_art_placeholder" android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="16dp" android:gravity="center_vertical" android:orientation="vertical">
+            <TextView android:id="@+id/player_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:fontFamily="sans-serif" android:includeFontPadding="false" android:letterSpacing="-0.01"
+                android:singleLine="true" android:text="@string/player_widget_name" android:textColor="@color/widgetTextPrimary"
+                android:textSize="18sp" android:textStyle="bold" />
+            <TextView android:id="@+id/player_widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:singleLine="true"
+                android:text="@string/player_widget_empty" android:textColor="@color/widgetTextSecondary" android:textSize="14sp" />
+            <include layout="@layout/widget_player_progress_timed" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" />
+            <include layout="@layout/widget_player_controls" android:layout_width="match_parent" android:layout_height="48dp"
+                android:layout_marginTop="8dp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+
+===== END FILE: Mornye-main/android/app/src/main/res/layout/widget_player_wide.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_blue.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_blue_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_blue_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_blue.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_green.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_green_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_green_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_green.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_holiday.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@drawable/app_icon_holiday_background"/>
+  <foreground android:drawable="@drawable/app_icon_holiday_foreground"/>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_holiday.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_ink.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_ink_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_ink_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_ink.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_orange.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_orange_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_orange_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_orange.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_pink.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_pink_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_pink_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_pink.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_purple.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_purple_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_purple_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_purple.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_red.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_red_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_red_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_red.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_white.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/app_icon_white_background"/>
+  <foreground>
+      <bitmap
+          android:src="@drawable/ic_launcher_foreground"
+          android:tint="@color/app_icon_white_mark" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/app_icon_white.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/ic_launcher_background"/>
+  <foreground>
+      <inset
+          android:drawable="@drawable/ic_launcher_foreground"
+          android:inset="0%" />
+  </foreground>
+  <monochrome>
+      <inset
+          android:drawable="@drawable/ic_launcher_monochrome"
+          android:inset="0%" />
+  </monochrome>
+</adaptive-icon>
+
+===== END FILE: Mornye-main/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/raw/notification_keep.xml =====
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_notification_*,@drawable/ic_widget_previous,@drawable/ic_widget_next,@drawable/ic_widget_play,@drawable/ic_widget_pause" />
+
+===== END FILE: Mornye-main/android/app/src/main/res/raw/notification_keep.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-in/download_strings.xml =====
+<resources>
+    <plurals name="download_notification_waiting">
+        <item quantity="other">%1$d lagu menunggu</item>
+    </plurals>
+    <plurals name="download_notification_done">
+        <item quantity="other">%1$d lagu selesai diunduh</item>
+    </plurals>
+    <plurals name="download_notification_partly">
+        <item quantity="other">%1$d lagu selesai, %2$d gagal</item>
+    </plurals>
+    <plurals name="download_notification_none">
+        <item quantity="other">%1$d lagu gagal diunduh</item>
+    </plurals>
+    <plurals name="download_notification_album">
+        <item quantity="other">%1$d lagu dari %2$s</item>
+    </plurals>
+    <plurals name="download_notification_more">
+        <item quantity="other">%1$s, %2$s, dan %3$d lainnya</item>
+    </plurals>
+    <plurals name="download_notification_verify_hint">
+        <item quantity="other">Lakukan pemeriksaan singkat di Mornye agar %1$d lagu lanjut diunduh</item>
+    </plurals>
+    <string name="download_notification_two">%1$s dan %2$s</string>
+    <string name="download_notification_at">%1$d dari %2$d</string>
+    <string name="download_notification_left">sisa %1$s</string>
+    <string name="download_notification_ready">%1$s selesai diunduh</string>
+    <string name="download_notification_lost">Tidak berhasil: %1$s</string>
+    <string name="download_notification_paused">Unduhan dijeda</string>
+    <string name="download_notification_open">Buka Mornye untuk melanjutkan</string>
+    <string name="download_notification_pause">Jeda</string>
+    <string name="download_notification_resume">Lanjutkan</string>
+    <string name="download_notification_cancel">Batal</string>
+    <string name="download_notification_retry">Coba lagi</string>
+    <string name="download_notification_play">Putar</string>
+    <string name="download_notification_show">Buka</string>
+    <string name="download_notification_check">Periksa sekarang</string>
+    <string name="download_notification_preparing">Menyiapkan…</string>
+    <string name="download_notification_finalizing">Menulis tag…</string>
+    <string name="download_notification_wifi">Menunggu Wi-Fi…</string>
+    <string name="download_notification_rate_limited">Layanan meminta jeda, sebentar lagi dicoba lagi…</string>
+    <string name="download_notification_verify">Perlu verifikasi</string>
+    <string name="download_notification_verify_title">Unduhan menunggu kamu</string>
+    <string name="tile_recognize">Kenali lagu</string>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-in/download_strings.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-in/download_widget_strings.xml =====
+<resources>
+    <string name="download_widget_name">Unduhan Mornye</string>
+    <string name="download_widget_description">Lagu yang sedang diunduh dan yang baru saja selesai.</string>
+    <string name="download_widget_downloading">Mengunduh…</string>
+    <string name="download_widget_idle">Tidak ada unduhan aktif</string>
+    <string name="download_widget_paused">Dijeda</string>
+    <string name="download_widget_added">Baru ditambahkan</string>
+    <plurals name="download_widget_songs">
+        <item quantity="other">%1$d lagu</item>
+    </plurals>
+    <plurals name="download_widget_ready">
+        <item quantity="other">%1$d lagu, siap diputar</item>
+    </plurals>
+    <string name="download_widget_customize">Pilih tampilan widget unduhan di layar utama.</string>
+    <string name="download_widget_select">Pilih widget unduhan</string>
+    <string name="download_widget_new">Atur tampilan widget unduhan baru. Peluncur akan meminta konfirmasi sebelum menambahkannya.</string>
+    <string name="download_widget_manual">Untuk menambah unduhan, tekan lama area kosong di layar utama, lalu pilih Widget dan Unduhan Mornye.</string>
+    <string name="download_widget_colors_system">Warna wallpaper</string>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-in/download_widget_strings.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-in/player_widget_strings.xml =====
+<resources>
+    <string name="player_widget_name">Player Mornye</string>
+    <string name="player_widget_description">Musik, cover, dan kontrol playback. Ubah ukuran atau edit tampilannya.</string>
+    <string name="player_widget_empty">Pilih musik di aplikasi</string>
+    <string name="player_widget_play">Putar</string>
+    <string name="player_widget_pause">Jeda</string>
+    <string name="player_widget_previous">Lagu sebelumnya</string>
+    <string name="player_widget_next">Lagu berikutnya</string>
+    <string name="player_widget_artwork">Warna artwork</string>
+    <string name="player_widget_light">Terang</string>
+    <string name="player_widget_dark">Gelap</string>
+    <string name="player_widget_show_artist">Tampilkan nama artis</string>
+    <string name="player_widget_transparency">Transparansi</string>
+    <string name="player_widget_save">Simpan widget</string>
+    <string name="player_widget_select">Pilih widget pemutar</string>
+    <string name="player_widget_instance">Widget %1$d · %2$d × %3$d dp</string>
+    <string name="player_widget_add">Simpan dan tambahkan widget</string>
+    <string name="player_widget_save_defaults">Simpan sebagai bawaan</string>
+    <string name="player_widget_new">Atur tampilan widget pemutar baru. Peluncur akan meminta konfirmasi sebelum menambahkannya.</string>
+    <string name="player_widget_manual">Untuk menambah pemutar, tekan lama area kosong di layar utama, lalu pilih Widget dan Player Mornye.</string>
+    <string name="player_widget_customize">Pilih tampilan widget ini di layar utama.</string>
+    <string name="player_widget_style">Gaya</string>
+    <string name="player_widget_layout">Tata letak</string>
+    <string name="player_widget_layout_covers">Sampul</string>
+    <string name="player_widget_layout_covers_description">Sampul lagumu dalam berbagai bentuk, dengan lagu berikutnya kalau widget cukup besar.</string>
+    <string name="player_widget_shape">Bentuk sampul</string>
+    <string name="player_widget_shape_app">Ikuti aplikasi</string>
+    <string name="player_widget_shape_shapes">Bentuk lembut</string>
+    <string name="player_widget_shape_rounded">Membulat</string>
+    <string name="player_widget_shape_circle">Lingkaran</string>
+    <string name="player_widget_show_next">Tampilkan lagu berikutnya</string>
+    <string name="player_widget_layout_detailed">Lengkap</string>
+    <string name="player_widget_layout_classic">Klasik</string>
+    <string name="player_widget_layout_detailed_description">Menambah garis progres, waktu, dan tombol lain kalau widget cukup besar.</string>
+    <string name="player_widget_layout_classic_description">Tampilan lama: sampul, judul, dan tombol putar saja.</string>
+    <string name="player_widget_layout_no_length">Yang sedang diputar tidak punya durasi, jadi garisnya tidak tampil.</string>
+    <string name="player_widget_shuffle_on">Acak hidup</string>
+    <string name="player_widget_shuffle_off">Putar berurutan</string>
+    <string name="player_widget_repeat_off">Ulangi mati</string>
+    <string name="player_widget_repeat_all">Ulangi semua</string>
+    <string name="player_widget_repeat_one">Ulangi ini</string>
+    <string name="player_widget_favorite">Tambah ke Disukai</string>
+    <string name="player_widget_unfavorite">Hapus dari Disukai</string>
+    <string name="player_widget_up_next">Selanjutnya: %1$s</string>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-in/player_widget_strings.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-night-v31/colors.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widgetBackground">@android:color/system_neutral1_900</color>
+    <color name="widgetTextPrimary">@android:color/system_neutral1_50</color>
+    <color name="widgetTextSecondary">@android:color/system_neutral2_200</color>
+    <color name="widgetAccent">@android:color/system_accent1_200</color>
+    <color name="widgetOnAccent">@android:color/system_accent1_800</color>
+    <color name="widgetAccentContainer">@android:color/system_accent1_700</color>
+    <color name="widgetOnAccentContainer">@android:color/system_accent1_100</color>
+    <color name="widgetTrack">@android:color/system_accent2_700</color>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-night-v31/colors.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-night/colors.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widgetBackground">#211F26</color>
+    <color name="widgetTextPrimary">#E6E0E9</color>
+    <color name="widgetTextSecondary">#CAC4D0</color>
+    <color name="widgetAccent">#D0BCFF</color>
+    <color name="widgetOnAccent">#381E72</color>
+    <color name="widgetAccentContainer">#4F378B</color>
+    <color name="widgetOnAccentContainer">#EADDFF</color>
+    <color name="widgetTrack">#4A4458</color>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-night/colors.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-night/styles.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">?android:colorBackground</item>
+    </style>
+    <style name="WidgetConfigTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorAccent">@color/widgetAccent</item>
+    </style>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-night/styles.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-v31/colors.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widgetBackground">@android:color/system_neutral1_50</color>
+    <color name="widgetTextPrimary">@android:color/system_neutral1_900</color>
+    <color name="widgetTextSecondary">@android:color/system_neutral2_700</color>
+    <color name="widgetAccent">@android:color/system_accent1_600</color>
+    <color name="widgetOnAccent">@android:color/system_accent1_0</color>
+    <color name="widgetAccentContainer">@android:color/system_accent1_100</color>
+    <color name="widgetOnAccentContainer">@android:color/system_accent1_900</color>
+    <color name="widgetTrack">@android:color/system_accent2_100</color>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-v31/colors.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values-v31/styles.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The widget cuts the corners, so a cover can fill any room without being stretched. -->
+    <style name="WidgetCover">
+        <item name="android:scaleType">centerCrop</item>
+    </style>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values-v31/styles.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values/app_icon_colors.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher icon variants (AppIcons.kt): Deep Teal and Mist in other hues.
+     Keep in step with lib/models/app_icon.dart and the iOS AppIcon sets. -->
+<resources>
+    <color name="app_icon_green_background">#304E33</color>
+    <color name="app_icon_green_mark">#C8EBC8</color>
+    <color name="app_icon_purple_background">#4B4263</color>
+    <color name="app_icon_purple_mark">#E9DDFF</color>
+    <color name="app_icon_blue_background">#324963</color>
+    <color name="app_icon_blue_mark">#D1E4FF</color>
+    <color name="app_icon_red_background">#673B36</color>
+    <color name="app_icon_red_mark">#FFDAD5</color>
+    <color name="app_icon_orange_background">#61401E</color>
+    <color name="app_icon_orange_mark">#FFDCBE</color>
+    <color name="app_icon_pink_background">#643B48</color>
+    <color name="app_icon_pink_mark">#FFD8E2</color>
+    <color name="app_icon_ink_background">#121616</color>
+    <color name="app_icon_ink_mark">#BBEBEC</color>
+    <color name="app_icon_white_background">#FFFFFF</color>
+    <color name="app_icon_white_mark">#1E4E4F</color>
+
+    <!-- Android 7 has no adaptive icons and never enables a variant; its
+         aliases fall back to the brand icon. -->
+    <item name="app_icon_green" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_purple" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_blue" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_red" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_orange" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_pink" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_ink" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_white" type="mipmap">@mipmap/ic_launcher</item>
+    <item name="app_icon_holiday" type="mipmap">@mipmap/ic_launcher</item>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values/app_icon_colors.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values/colors.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1E4E4F</color>
+    <color name="shortcut_background">#D3ECEC</color>
+    <color name="shortcut_mark">#1E4E4F</color>
+    <!-- Material 3 baseline roles for launcher widgets without dynamic color. -->
+    <color name="widgetBackground">#F7F2FA</color>
+    <color name="widgetTextPrimary">#1D1B20</color>
+    <color name="widgetTextSecondary">#49454F</color>
+    <color name="widgetAccent">#6750A4</color>
+    <color name="widgetOnAccent">#FFFFFF</color>
+    <color name="widgetAccentContainer">#EADDFF</color>
+    <color name="widgetOnAccentContainer">#21005D</color>
+    <color name="widgetTrack">#E8DEF8</color>
+    <!-- The app's own colour, for the launcher's list of widgets. -->
+    <color name="widgetPreviewCard">#1A3A3D</color>
+    <color name="widgetPreviewText">#EEF6F6</color>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values/colors.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values/download_strings.xml =====
+<resources>
+    <plurals name="download_notification_waiting">
+        <item quantity="one">%1$d song waiting</item>
+        <item quantity="other">%1$d songs waiting</item>
+    </plurals>
+    <plurals name="download_notification_done">
+        <item quantity="one">%1$d song downloaded</item>
+        <item quantity="other">%1$d songs downloaded</item>
+    </plurals>
+    <plurals name="download_notification_partly">
+        <item quantity="one">%1$d song downloaded, %2$d failed</item>
+        <item quantity="other">%1$d songs downloaded, %2$d failed</item>
+    </plurals>
+    <plurals name="download_notification_none">
+        <item quantity="one">%1$d song could not be downloaded</item>
+        <item quantity="other">%1$d songs could not be downloaded</item>
+    </plurals>
+    <plurals name="download_notification_album">
+        <item quantity="one">%1$d song by %2$s</item>
+        <item quantity="other">%1$d songs by %2$s</item>
+    </plurals>
+    <plurals name="download_notification_more">
+        <item quantity="one">%1$s, %2$s and %3$d more</item>
+        <item quantity="other">%1$s, %2$s and %3$d more</item>
+    </plurals>
+    <plurals name="download_notification_verify_hint">
+        <item quantity="one">Do a quick check in Mornye and %1$d song goes on</item>
+        <item quantity="other">Do a quick check in Mornye and %1$d songs go on</item>
+    </plurals>
+    <string name="download_notification_two">%1$s and %2$s</string>
+    <string name="download_notification_at">%1$d of %2$d</string>
+    <string name="download_notification_left">%1$s left</string>
+    <string name="download_notification_ready">%1$s is downloaded</string>
+    <string name="download_notification_lost">Did not come through: %1$s</string>
+    <string name="download_notification_paused">Downloads paused</string>
+    <string name="download_notification_open">Open Mornye to go on</string>
+    <string name="download_notification_pause">Pause</string>
+    <string name="download_notification_resume">Resume</string>
+    <string name="download_notification_cancel">Cancel</string>
+    <string name="download_notification_retry">Try again</string>
+    <string name="download_notification_play">Play</string>
+    <string name="download_notification_show">Open</string>
+    <string name="download_notification_check">Check now</string>
+    <string name="download_notification_preparing">Preparing…</string>
+    <string name="download_notification_finalizing">Writing tags…</string>
+    <string name="download_notification_wifi">Waiting for Wi-Fi…</string>
+    <string name="download_notification_rate_limited">The service asked to slow down, trying again soon…</string>
+    <string name="download_notification_verify">Verification required</string>
+    <string name="download_notification_verify_title">Downloads are waiting for you</string>
+    <string name="tile_recognize">Identify a song</string>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values/download_strings.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values/download_widget_strings.xml =====
+<resources>
+    <string name="download_widget_name">Mornye Downloads</string>
+    <string name="download_widget_description">The songs coming in, and the ones that just did.</string>
+    <string name="download_widget_downloading">Downloading…</string>
+    <string name="download_widget_idle">No active downloads</string>
+    <string name="download_widget_paused">Paused</string>
+    <string name="download_widget_added">Just added</string>
+    <plurals name="download_widget_songs">
+        <item quantity="one">%1$d song</item>
+        <item quantity="other">%1$d songs</item>
+    </plurals>
+    <plurals name="download_widget_ready">
+        <item quantity="one">%1$d song, ready to play</item>
+        <item quantity="other">%1$d songs, ready to play</item>
+    </plurals>
+    <string name="download_widget_customize">Choose how the downloads widget looks on your home screen.</string>
+    <string name="download_widget_select">Choose a downloads widget</string>
+    <string name="download_widget_new">Choose the look for new downloads widgets. Your launcher will ask before adding one.</string>
+    <string name="download_widget_manual">To add the downloads, touch and hold an empty space on your home screen, then choose Widgets and Mornye Downloads.</string>
+    <string name="download_widget_colors_system">Wallpaper colors</string>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values/download_widget_strings.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values/opening.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- How the app opens: a field in the launcher icon's color with the mark in
+     its middle. lib/widgets/opening goes on from it. Android 12 and later
+     take the theme of the chosen icon (OpeningTheme.kt), older versions the
+     brand one. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <attr name="openingField" format="color" />
+    <attr name="openingMark" format="color" />
+
+    <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="openingField">#1E4E4F</item>
+        <item name="openingMark">#BBEBEC</item>
+        <item name="android:windowBackground">@drawable/launch_background</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">?attr/openingField</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/opening_mark_playing</item>
+        <item name="android:windowSplashScreenAnimationDuration" tools:targetApi="31">1000</item>
+        <item name="android:windowSplashScreenBehavior" tools:targetApi="33">icon_preferred</item>
+    </style>
+    <style name="LaunchTheme.Green">
+        <item name="openingField">@color/app_icon_green_background</item>
+        <item name="openingMark">@color/app_icon_green_mark</item>
+    </style>
+    <style name="LaunchTheme.Purple">
+        <item name="openingField">@color/app_icon_purple_background</item>
+        <item name="openingMark">@color/app_icon_purple_mark</item>
+    </style>
+    <style name="LaunchTheme.Blue">
+        <item name="openingField">@color/app_icon_blue_background</item>
+        <item name="openingMark">@color/app_icon_blue_mark</item>
+    </style>
+    <style name="LaunchTheme.Red">
+        <item name="openingField">@color/app_icon_red_background</item>
+        <item name="openingMark">@color/app_icon_red_mark</item>
+    </style>
+    <style name="LaunchTheme.Orange">
+        <item name="openingField">@color/app_icon_orange_background</item>
+        <item name="openingMark">@color/app_icon_orange_mark</item>
+    </style>
+    <style name="LaunchTheme.Pink">
+        <item name="openingField">@color/app_icon_pink_background</item>
+        <item name="openingMark">@color/app_icon_pink_mark</item>
+    </style>
+    <style name="LaunchTheme.Ink">
+        <item name="openingField">@color/app_icon_ink_background</item>
+        <item name="openingMark">@color/app_icon_ink_mark</item>
+    </style>
+    <style name="LaunchTheme.White">
+        <item name="openingField">@color/app_icon_white_background</item>
+        <item name="openingMark">@color/app_icon_white_mark</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+    </style>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values/opening.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values/player_widget_strings.xml =====
+<resources>
+    <string name="player_widget_name">Mornye Player</string>
+    <string name="player_widget_description">Your music, artwork, and playback controls. Resize or edit to customize.</string>
+    <string name="player_widget_empty">Choose music in the app</string>
+    <string name="player_widget_play">Play</string>
+    <string name="player_widget_pause">Pause</string>
+    <string name="player_widget_previous">Previous track</string>
+    <string name="player_widget_next">Next track</string>
+    <string name="player_widget_artwork">Artwork colors</string>
+    <string name="player_widget_light">Light</string>
+    <string name="player_widget_dark">Dark</string>
+    <string name="player_widget_show_artist">Show artist name</string>
+    <string name="player_widget_transparency">Transparency</string>
+    <string name="player_widget_save">Save widget</string>
+    <string name="player_widget_select">Choose a player widget</string>
+    <string name="player_widget_instance">Widget %1$d · %2$d × %3$d dp</string>
+    <string name="player_widget_add">Save and add widget</string>
+    <string name="player_widget_save_defaults">Save as default</string>
+    <string name="player_widget_new">Choose the look for new player widgets. Your launcher will ask before adding one.</string>
+    <string name="player_widget_manual">To add the player, touch and hold an empty space on your home screen, then choose Widgets and Mornye Player.</string>
+    <string name="player_widget_customize">Choose how this widget looks on your home screen.</string>
+    <string name="player_widget_style">Style</string>
+    <string name="player_widget_layout">Layout</string>
+    <string name="player_widget_layout_covers">Covers</string>
+    <string name="player_widget_layout_covers_description">Your covers cut into shapes, with the songs that follow where there is room.</string>
+    <string name="player_widget_shape">Cover shape</string>
+    <string name="player_widget_shape_app">As in the app</string>
+    <string name="player_widget_shape_shapes">Soft shapes</string>
+    <string name="player_widget_shape_rounded">Rounded</string>
+    <string name="player_widget_shape_circle">Circles</string>
+    <string name="player_widget_show_next">Show the next songs</string>
+    <string name="player_widget_layout_detailed">Detailed</string>
+    <string name="player_widget_layout_classic">Classic</string>
+    <string name="player_widget_layout_detailed_description">Adds the progress line, times and more buttons where the widget has room.</string>
+    <string name="player_widget_layout_classic_description">The earlier look: cover, title and playback buttons, nothing more.</string>
+    <string name="player_widget_layout_no_length">What is playing now has no length, so no line shows.</string>
+    <string name="player_widget_shuffle_on">Shuffle on</string>
+    <string name="player_widget_shuffle_off">Play in order</string>
+    <string name="player_widget_repeat_off">Repeat off</string>
+    <string name="player_widget_repeat_all">Repeat all</string>
+    <string name="player_widget_repeat_one">Repeat one</string>
+    <string name="player_widget_favorite">Add to Loved</string>
+    <string name="player_widget_unfavorite">Remove from Loved</string>
+    <string name="player_widget_up_next">Up next: %1$s</string>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values/player_widget_strings.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/values/styles.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LaunchTheme is in opening.xml. -->
+    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">?android:colorBackground</item>
+    </style>
+    <!-- The player over the lock screen comes and goes in the dark. -->
+    <style name="LockPlayerTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+    <!-- A cover with round corners of its own must be shown whole. -->
+    <style name="WidgetCover">
+        <item name="android:scaleType">fitXY</item>
+    </style>
+    <!-- Translucent host for the player widget's bottom sheet. -->
+    <style name="WidgetConfigTheme" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorAccent">@color/widgetAccent</item>
+    </style>
+</resources>
+
+===== END FILE: Mornye-main/android/app/src/main/res/values/styles.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/assistant_metadata.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<AppFunctionAppMetadata xmlns:appfn="http://schemas.android.com/apk/androidx.appfunctions"
+    appfn:instructions="Mornye is a music player. It plays the songs, albums, artists and playlists in the user's own library, not a streaming catalog." />
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/assistant_metadata.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/automotive_app_desc.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/automotive_app_desc.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/backup_rules.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!--
+      Mornye provides an explicit, schema-aware Backup & Restore
+      feature. Platform backup must not copy device-bound SAF grants, paths,
+      queues, extension credentials, or signed sessions to another install.
+    -->
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/backup_rules.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/backup_rules_legacy.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Android 11 and lower use this legacy rule format. -->
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="device_root" path="." />
+    <exclude domain="device_file" path="." />
+    <exclude domain="device_database" path="." />
+    <exclude domain="device_sharedpref" path="." />
+</full-backup-content>
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/backup_rules_legacy.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/file_paths.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="external_files" path="." />
+    <cache-path name="cache" path="." />
+    <files-path name="files" path="." />
+</paths>
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/file_paths.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/locale_config.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="en" />
+    <locale android:name="ko" />
+    <locale android:name="fr" />
+    <locale android:name="es-ES" />
+    <locale android:name="de" />
+    <locale android:name="uk" />
+    <locale android:name="ru" />
+    <locale android:name="tr" />
+    <locale android:name="id" />
+    <locale android:name="it" />
+    <locale android:name="pt-PT" />
+    <locale android:name="ja" />
+    <locale android:name="vi" />
+    <locale android:name="zh-CN" />
+    <locale android:name="zh-TW" />
+</locale-config>
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/locale_config.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/network_security_config.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+
+    <!-- Allow local loopback cleartext for FFmpeg live decrypt tunnel only. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">localhost</domain>
+        <domain includeSubdomains="true">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/network_security_config.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/widget_download_queue_info.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp" android:minHeight="56dp"
+    android:minResizeWidth="110dp" android:minResizeHeight="56dp"
+    android:targetCellWidth="4" android:targetCellHeight="1"
+    android:resizeMode="horizontal|vertical" android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_covers"
+    android:previewLayout="@layout/widget_download_preview"
+    android:description="@string/download_widget_description"
+    android:configure="com.zarz.mornye.PlayerWidgetConfigurationActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional"
+    android:widgetCategory="home_screen" />
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/widget_download_queue_info.xml =====
+===== FILE: Mornye-main/android/app/src/main/res/xml/widget_player_info.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp" android:minHeight="120dp"
+    android:minResizeWidth="40dp" android:minResizeHeight="40dp"
+    android:targetCellWidth="4" android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical" android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_covers"
+    android:previewLayout="@layout/widget_player_preview"
+    android:description="@string/player_widget_description"
+    android:configure="com.zarz.mornye.PlayerWidgetConfigurationActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional"
+    android:widgetCategory="home_screen" />
+
+===== END FILE: Mornye-main/android/app/src/main/res/xml/widget_player_info.xml =====

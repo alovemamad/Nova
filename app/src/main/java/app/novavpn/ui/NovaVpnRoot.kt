@@ -147,7 +147,7 @@ fun NovaVpnStartupGate(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF060B10))
+                    .background(Color(0xFF061A1B))
                     .testTag("startup_loading_gate")
             )
         }

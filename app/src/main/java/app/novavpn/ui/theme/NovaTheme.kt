@@ -82,12 +82,12 @@ private object NoOpHapticFeedback : HapticFeedback {
     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }
 
-val NovaTeal = Color(0xFF00E5CC)
+val NovaTeal = Color(0xFF4FD1C5)
 val NovaViolet = Color(0xFF7C5CFF)
-val NovaNavyDeep = Color(0xFF070B14)
-val NovaSurfaceDark = Color(0xFF0E1525)
-val NovaSurfaceVariantDark = Color(0xFF172035)
-val NovaLightBg = Color(0xFFF3F6FC)
+val NovaNavyDeep = Color(0xFF000000)
+val NovaSurfaceDark = Color(0xFF1C1C1E)
+val NovaSurfaceVariantDark = Color(0xFF2C2C2E)
+val NovaLightBg = Color(0xFFF2F2F7)
 val NovaLightSurface = Color(0xFFFFFFFF)
 
 val PlusJakartaFamily = FontFamily(
@@ -111,61 +111,75 @@ val JetBrainsMonoFamily = FontFamily(
 
 private val NovaDarkColorScheme = darkColorScheme(
     primary = NovaTeal,
-    onPrimary = Color(0xFF00201C),
-    primaryContainer = Color(0xFF004F45),
-    onPrimaryContainer = Color(0xFFA7FFF1),
+    onPrimary = Color(0xFF0A1E1E),
+    primaryContainer = Color(0xFF1E4E4F),
+    onPrimaryContainer = Color(0xFFBBEBEC),
     secondary = NovaViolet,
     onSecondary = Color.White,
     secondaryContainer = Color(0xFF2D235C),
     onSecondaryContainer = Color(0xFFE3DCFF),
-    tertiary = Color(0xFF38BDF8),
+    tertiary = Color(0xFF5AC8FA),
     background = NovaNavyDeep,
-    onBackground = Color(0xFFF1F5FB),
+    onBackground = Color(0xFFFFFFFF),
     surface = NovaSurfaceDark,
-    onSurface = Color(0xFFF1F5FB),
+    onSurface = Color(0xFFFFFFFF),
     surfaceVariant = NovaSurfaceVariantDark,
-    onSurfaceVariant = Color(0xFFB3BFD4),
-    outline = Color(0xFF2B3854),
-    error = Color(0xFFFF5C77),
+    onSurfaceVariant = Color(0xFF98989F),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF141416),
+    surfaceContainer = Color(0xFF1C1C1E),
+    surfaceContainerHigh = Color(0xFF2C2C2E),
+    surfaceContainerHighest = Color(0xFF3A3A3C),
+    outline = Color(0xFF48484A),
+    outlineVariant = Color(0xFF38383A),
+    error = Color(0xFFFF453A),
     onError = Color.White
 )
 
 private val NovaLightColorScheme = lightColorScheme(
-    primary = Color(0xFF008777),
+    primary = Color(0xFF1E4E4F),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFB5F7EA),
-    onPrimaryContainer = Color(0xFF00201B),
-    secondary = Color(0xFF5D3FD3),
+    primaryContainer = Color(0xFFBBEBEC),
+    onPrimaryContainer = Color(0xFF0C2425),
+    secondary = Color(0xFF5856D6),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE8E2FF),
+    secondaryContainer = Color(0xFFE8E6FF),
     onSecondaryContainer = Color(0xFF1A0E4D),
-    tertiary = Color(0xFF0284C7),
+    tertiary = Color(0xFF0071E3),
     background = NovaLightBg,
-    onBackground = Color(0xFF0D1422),
+    onBackground = Color(0xFF121616),
     surface = NovaLightSurface,
-    onSurface = Color(0xFF0D1422),
-    surfaceVariant = Color(0xFFE4EAF5),
-    onSurfaceVariant = Color(0xFF4B5873),
-    outline = Color(0xFFC5D0E4),
-    error = Color(0xFFD92D4E),
+    onSurface = Color(0xFF121616),
+    surfaceVariant = Color(0xFFE5E5EA),
+    onSurfaceVariant = Color(0xFF6C6C70),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF7F7FA),
+    surfaceContainer = Color(0xFFF2F2F7),
+    surfaceContainerHigh = Color(0xFFEBEBF0),
+    surfaceContainerHighest = Color(0xFFE5E5EA),
+    outline = Color(0xFFAEAEB2),
+    outlineVariant = Color(0xFFC6C6C8),
+    error = Color(0xFFCC2E33),
     onError = Color.White
 )
 
 private val NovaShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(26.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    small = app.novavpn.ui.glass.mornyeSquircle(12.dp),
+    medium = app.novavpn.ui.glass.mornyeSquircle(20.dp),
+    large = app.novavpn.ui.glass.mornyeSquircle(24.dp),
+    extraLarge = app.novavpn.ui.glass.mornyeSquircle(32.dp)
 )
 
 private fun buildTypography(isFa: Boolean, isTv: Boolean = false): Typography {
     val bodyFamily = if (isFa) VazirmatnFamily else PlusJakartaFamily
+    val headingTrack = if (isFa) 0.sp else (-0.4).sp
+    val titleTrack = if (isFa) 0.sp else (-0.2).sp
     if (isTv) {
         return Typography(
-            displaySmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 40.sp),
-            headlineMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp),
-            headlineSmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, lineHeight = 30.sp),
-            titleLarge = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp),
+            displaySmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = headingTrack),
+            headlineMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = headingTrack),
+            headlineSmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = titleTrack),
+            titleLarge = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = titleTrack),
             titleMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp),
             bodyLarge = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Normal, fontSize = 17.sp, lineHeight = 24.sp),
             bodyMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 22.sp),
@@ -176,10 +190,10 @@ private fun buildTypography(isFa: Boolean, isTv: Boolean = false): Typography {
         )
     }
     return Typography(
-        displaySmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 38.sp),
-        headlineMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp),
-        headlineSmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp),
-        titleLarge = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp),
+        displaySmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = headingTrack),
+        headlineMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 32.sp, letterSpacing = headingTrack),
+        headlineSmall = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = titleTrack),
+        titleLarge = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp, letterSpacing = titleTrack),
         titleMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
         bodyLarge = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp),
         bodyMedium = TextStyle(fontFamily = bodyFamily, fontWeight = FontWeight.Normal, fontSize = 13.5.sp, lineHeight = 19.sp),

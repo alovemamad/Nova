@@ -17,7 +17,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,13 +53,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -72,20 +84,26 @@ import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.UpdateInfo
 import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnRuntimeStatus
+import app.novavpn.domain.model.VpnState
 import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.service.AutoConnectCoordinator
 import app.novavpn.service.AutoConnectDecision
 import app.novavpn.ui.NovaVpnViewModel
+import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
+import app.novavpn.ui.glass.MornyePalette
+import app.novavpn.ui.glass.MornyeTokens
 import app.novavpn.ui.glass.ReportScrollShrink
 import app.novavpn.ui.glass.WallpaperCatalog
 import app.novavpn.ui.glass.WallpaperImportException
 import app.novavpn.ui.glass.WallpaperImportFailure
+import app.novavpn.ui.glass.mornyeGlassRim
+import app.novavpn.ui.glass.mornyeSquircle
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.theme.fmtDigits
 import com.example.BuildConfig
@@ -791,16 +809,20 @@ private fun SettingsHubContent(
         item(key = "header") {
             Text(
                 text = stringResource(R.string.settings_title),
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontSize = MornyeTokens.headerExpandedTitleSize,
+                    letterSpacing = (-0.8).sp
+                ),
                 fontWeight = FontWeight.Bold,
                 color = look.textPrimary,
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
 
-        // H1: Search bar at top
+        // H1: Mornye floating capsule search bar
         item(key = "search_bar") {
             OutlinedTextField(
                 value = searchQuery,
@@ -832,7 +854,7 @@ private fun SettingsHubContent(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 colors = novaOutlinedTextFieldColors(),
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
@@ -861,6 +883,7 @@ private fun SettingsHubContent(
                                 title = "$catTitle › $rowTitle",
                                 desc = descText,
                                 icon = categoryIcon(entry.category),
+                                iconTint = categoryAccentColor(entry.category, look.accent),
                                 onClick = { onJumpToEntry(entry) },
                                 modifier = Modifier.testTag("settings_search_result_${entry.id}")
                             )
@@ -869,6 +892,105 @@ private fun SettingsHubContent(
                 }
             }
         } else {
+            // Mornye Live Status & Appearance Quick Card
+            item(key = "mornye_settings_hero") {
+                val heroShape = mornyeSquircle(24.dp, smoothing = 0.65f)
+                val emblemShape = mornyeSquircle(16.dp, smoothing = 0.65f)
+                val isConnected = runtimeStatus.state == VpnState.CONNECTED
+                val statusColor = when (runtimeStatus.state) {
+                    VpnState.CONNECTED -> look.success
+                    VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING -> look.secondaryAccent
+                    VpnState.DEGRADED, VpnState.PAUSED -> look.warning
+                    VpnState.ERROR -> look.danger
+                    VpnState.DISCONNECTED -> look.textSecondary
+                }
+                val statusText = when (runtimeStatus.state) {
+                    VpnState.CONNECTED -> stringResource(R.string.status_connected)
+                    VpnState.CONNECTING -> stringResource(R.string.status_connecting)
+                    VpnState.VALIDATING -> stringResource(R.string.status_validating)
+                    VpnState.DEGRADED -> stringResource(R.string.status_degraded)
+                    VpnState.PAUSED -> stringResource(R.string.status_paused_tap_to_resume)
+                    VpnState.ERROR -> stringResource(R.string.status_error)
+                    else -> stringResource(R.string.status_disconnected)
+                }
+                val wallpaperName = settings.glass.wallpaper.name.lowercase().replace('_', ' ').replaceFirstChar(Char::uppercase)
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                        .clip(heroShape)
+                        .background(
+                            Brush.linearGradient(
+                                colors = if (look.isDark) {
+                                    listOf(
+                                        MornyePalette.DeepTeal.copy(alpha = 0.85f),
+                                        Color(0xFF0B1F22).copy(alpha = 0.88f)
+                                    )
+                                } else {
+                                    listOf(
+                                        Color(0xFFCDECEC).copy(alpha = 0.90f),
+                                        Color.White.copy(alpha = 0.92f)
+                                    )
+                                }
+                            )
+                        )
+                        .mornyeGlassRim(shape = heroShape, isDark = look.isDark, strokeWidth = 1.dp)
+                        .clickable(role = Role.Button) { onOpenCategory(SettingsCategory.APPEARANCE) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(emblemShape)
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(MornyePalette.DeepTeal, look.accent)
+                                )
+                            )
+                            .border(
+                                1.dp,
+                                Color.White.copy(alpha = if (look.isDark) 0.50f else 0.85f),
+                                emblemShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isConnected) GlassIcons.Shield else GlassIcons.Palette,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_brand_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = look.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$appearanceSummary · $wallpaperName",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    GlassBadge(
+                        text = statusText,
+                        color = statusColor,
+                        showDot = true
+                    )
+                }
+            }
+
             // H1: 3 grouped category cards — [Connection | Network & Sharing | Firefox VPN], [Appearance | Privacy], [Updates | About]
             SettingsCategory.grouped.forEachIndexed { groupIdx, categories ->
                 item(key = "cat_group_$groupIdx") {
@@ -891,7 +1013,7 @@ private fun SettingsHubContent(
                                 iconTint = if (category == SettingsCategory.UPDATES && updateInfo.updateAvailable) {
                                     look.warning
                                 } else {
-                                    look.accent
+                                    categoryAccentColor(category, look.accent)
                                 },
                                 badgeText = if (category == SettingsCategory.UPDATES && updateInfo.updateAvailable) "!" else null,
                                 badgeColor = look.warning,
@@ -915,4 +1037,14 @@ private fun categoryIcon(category: SettingsCategory): ImageVector = when (catego
     SettingsCategory.PRIVACY -> GlassIcons.LockShield
     SettingsCategory.UPDATES -> GlassIcons.Download
     SettingsCategory.ABOUT -> GlassIcons.Info
+}
+
+private fun categoryAccentColor(category: SettingsCategory, defaultAccent: Color): Color = when (category) {
+    SettingsCategory.CONNECTION -> defaultAccent
+    SettingsCategory.NETWORK -> Color(0xFF0A84FF)
+    SettingsCategory.FIREFOX -> Color(0xFFFF8A3D)
+    SettingsCategory.APPEARANCE -> Color(0xFF9E7BFF)
+    SettingsCategory.PRIVACY -> Color(0xFF30D158)
+    SettingsCategory.UPDATES -> Color(0xFF5E5CE6)
+    SettingsCategory.ABOUT -> Color(0xFF648285)
 }

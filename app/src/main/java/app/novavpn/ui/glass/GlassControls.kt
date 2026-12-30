@@ -13,6 +13,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -329,7 +330,6 @@ private fun NovaZedGlassControl(
     focusRequester: FocusRequester? = null
 ) {
     val look = LocalGlassLook.current
-    val wallBackdrop = LocalGlassChrome.current?.wall
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val isConnected = vpnState == VpnState.CONNECTED
@@ -337,18 +337,42 @@ private fun NovaZedGlassControl(
     val isPaused = vpnState == VpnState.PAUSED
     val isError = vpnState == VpnState.ERROR
     val animateMotion = (isConnected || isBusy) && isResumed && !look.reduced
-    val shape = RoundedCornerShape(46.dp)
+    val outerShape = mornyeSquircle(48.dp, smoothing = 0.65f)
+    val innerShape = mornyeSquircle(38.dp, smoothing = 0.65f)
 
-    val glowColor by animateColorAsState(
+    val auraColor by animateColorAsState(
         targetValue = when {
             isConnected -> look.accent
             isBusy -> look.secondaryAccent
             isPaused -> look.warning
             isError -> look.danger
-            else -> Color.Transparent
+            else -> look.accent.copy(alpha = 0.55f)
         },
         animationSpec = tween(420),
         label = "zed_glow"
+    )
+
+    val coreTop by animateColorAsState(
+        targetValue = when {
+            isConnected -> if (look.isDark) MornyePalette.DeepTeal.copy(alpha = 0.96f) else look.accent.copy(alpha = 0.28f)
+            isBusy -> look.secondaryAccent.copy(alpha = if (look.isDark) 0.42f else 0.24f)
+            isPaused -> look.warning.copy(alpha = if (look.isDark) 0.36f else 0.22f)
+            isError -> look.danger.copy(alpha = if (look.isDark) 0.38f else 0.22f)
+            else -> if (look.isDark) Color(0xFF143436).copy(alpha = 0.90f) else Color.White.copy(alpha = 0.92f)
+        },
+        animationSpec = tween(420),
+        label = "zed_core_top"
+    )
+    val coreBottom by animateColorAsState(
+        targetValue = when {
+            isConnected -> if (look.isDark) Color(0xFF0A2022) else look.secondaryAccent.copy(alpha = 0.16f)
+            isBusy -> if (look.isDark) Color(0xFF131B36) else Color.White.copy(alpha = 0.85f)
+            isPaused -> if (look.isDark) Color(0xFF2B1C08) else Color.White.copy(alpha = 0.85f)
+            isError -> if (look.isDark) Color(0xFF2B0E12) else Color.White.copy(alpha = 0.85f)
+            else -> if (look.isDark) Color(0xFF091A1C).copy(alpha = 0.94f) else Color(0xFFE7F3F3)
+        },
+        animationSpec = tween(420),
+        label = "zed_core_bottom"
     )
 
     val shinePhase: Float
@@ -365,10 +389,10 @@ private fun NovaZedGlassControl(
             label = "zed_shine"
         )
         val animBreathe by inf.animateFloat(
-            initialValue = 0.72f,
+            initialValue = 0.78f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "zed_breathe"
@@ -377,106 +401,193 @@ private fun NovaZedGlassControl(
         breathe = animBreathe
     } else {
         shinePhase = -0.35f
-        breathe = 0.85f
+        breathe = 0.86f
     }
 
     val source = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
-            .size(216.dp)
+            .size(220.dp)
             .glassPress(source, scale = 0.94f)
             .testTag("connect_zed_button"),
         contentAlignment = Alignment.Center
     ) {
-        if (glowColor.alpha > 0f) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = size.minDimension / 2f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0f to glowColor.copy(alpha = 0.48f * breathe),
-                        0.55f to look.secondaryAccent.copy(alpha = 0.22f * breathe),
-                        1f to Color.Transparent,
-                        center = center,
-                        radius = r
-                    ),
+        // Multi-ring soft atmospheric Mornye halo (present even when idle for unmistakable depth)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.00f to auraColor.copy(alpha = (if (isConnected) 0.56f else 0.30f) * breathe),
+                    0.52f to look.secondaryAccent.copy(alpha = (if (isConnected) 0.24f else 0.14f) * breathe),
+                    1.00f to Color.Transparent,
+                    center = center,
                     radius = r
-                )
-            }
+                ),
+                radius = r
+            )
+            // Subtle crisp concentric orbit ring
+            drawCircle(
+                color = auraColor.copy(alpha = if (isConnected) 0.42f else 0.22f),
+                radius = r * 0.90f,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
         }
 
+        // Outer beveled glass bezel
         Box(
             modifier = Modifier
                 .size(182.dp)
-                .liquidGlass(
-                    shape = shape,
-                    elevated = true,
-                    tintOverride = if (isConnected) look.accent.copy(alpha = 0.18f) else null,
-                    backdrop = wallBackdrop
+                .clip(outerShape)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (look.isDark) 0.24f else 0.82f),
+                            auraColor.copy(alpha = if (look.isDark) 0.20f else 0.22f),
+                            Color.White.copy(alpha = if (look.isDark) 0.06f else 0.40f)
+                        )
+                    )
                 )
-                .tvFocusable(
-                    shape = shape,
-                    scaleOnFocus = 1.06f,
-                    interactionSource = source,
-                    indication = null,
-                    role = Role.Button,
-                    focusRequester = focusRequester,
-                    onClick = onToggle
-                ),
+                .border(
+                    width = 1.25.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (look.isDark) 0.58f else 0.95f),
+                            auraColor.copy(alpha = if (isConnected) 0.78f else 0.45f),
+                            look.secondaryAccent.copy(alpha = if (isConnected) 0.65f else 0.35f)
+                        )
+                    ),
+                    shape = outerShape
+                )
+                .padding(8.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (animateMotion) {
+            // Recessed sculpted frosted core
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(innerShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(coreTop, coreBottom)
+                        )
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (look.isDark) 0.38f else 0.90f),
+                                auraColor.copy(alpha = 0.18f),
+                                Color.Black.copy(alpha = if (look.isDark) 0.28f else 0.06f)
+                            )
+                        ),
+                        shape = innerShape
+                    )
+                    .tvFocusable(
+                        shape = innerShape,
+                        scaleOnFocus = 1.05f,
+                        interactionSource = source,
+                        indication = null,
+                        role = Role.Button,
+                        focusRequester = focusRequester,
+                        onClick = onToggle
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                // Soft inner top sheen + animated light ribbon when connected/busy
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(shape)
+                        .clip(innerShape)
                 ) {
-                    val cx = size.width * shinePhase
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            0f to Color.Transparent,
-                            0.42f to Color.Transparent,
-                            0.5f to Color.White.copy(alpha = if (isBusy) 0.34f else 0.16f),
-                            0.58f to Color.Transparent,
-                            1f to Color.Transparent,
-                            start = Offset(cx - size.width * 0.4f, 0f),
-                            end = Offset(cx + size.width * 0.4f, size.height)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                auraColor.copy(alpha = if (isConnected) 0.36f else 0.18f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.30f),
+                            radius = size.minDimension * 0.68f
                         )
                     )
+                    if (animateMotion) {
+                        val cx = size.width * shinePhase
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                0f to Color.Transparent,
+                                0.42f to Color.Transparent,
+                                0.5f to Color.White.copy(alpha = if (isBusy) 0.38f else 0.20f),
+                                0.58f to Color.Transparent,
+                                1f to Color.Transparent,
+                                start = Offset(cx - size.width * 0.4f, 0f),
+                                end = Offset(cx + size.width * 0.4f, size.height)
+                            )
+                        )
+                    }
                 }
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = when {
-                        isPaused -> GlassIcons.Pause
-                        isConnected -> GlassIcons.Shield
-                        else -> GlassIcons.Sparkles
-                    },
-                    contentDescription = stringResource(R.string.ctrl_toggle_vpn),
-                    tint = when {
-                        isConnected -> look.accent
-                        isBusy -> look.secondaryAccent
-                        isPaused -> look.warning
-                        isError -> look.danger
-                        else -> look.textPrimary
-                    },
-                    modifier = Modifier.size(48.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = stringResource(
-                        when {
-                            isConnected -> R.string.ctrl_protected
-                            isBusy -> R.string.ctrl_linking
-                            isPaused -> R.string.ctrl_paused
-                            isError -> R.string.ctrl_retry
-                            else -> R.string.ctrl_tap_shield
-                        }
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = look.textPrimary
-                )
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    // Glowing circular icon crest inside the medallion
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        auraColor.copy(alpha = if (isConnected) 0.40f else 0.24f),
+                                        auraColor.copy(alpha = if (isConnected) 0.18f else 0.10f)
+                                    )
+                                )
+                            )
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = if (look.isDark) 0.55f else 0.92f),
+                                        auraColor.copy(alpha = 0.45f)
+                                    )
+                                ),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isPaused -> GlassIcons.Pause
+                                isConnected -> GlassIcons.Shield
+                                else -> GlassIcons.Power
+                            },
+                            contentDescription = stringResource(R.string.ctrl_toggle_vpn),
+                            tint = when {
+                                isConnected -> if (look.isDark) MornyePalette.Mist else MornyePalette.DeepTeal
+                                isBusy -> look.secondaryAccent
+                                isPaused -> look.warning
+                                isError -> look.danger
+                                else -> if (look.isDark) MornyePalette.Mist else MornyePalette.DeepTeal
+                            },
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(
+                            when {
+                                isConnected -> R.string.ctrl_protected
+                                isBusy -> R.string.ctrl_linking
+                                isPaused -> R.string.ctrl_paused
+                                isError -> R.string.ctrl_retry
+                                else -> R.string.ctrl_tap_shield
+                            }
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = look.textPrimary
+                    )
+                }
             }
         }
     }
@@ -493,7 +604,7 @@ private fun NovaPillButtonControl(
     val look = LocalGlassLook.current
     val wallBackdrop = LocalGlassChrome.current?.wall
     val isConnected = vpnState == VpnState.CONNECTED
-    val pillShape = RoundedCornerShape(32.dp)
+    val pillShape = mornyeSquircle(32.dp)
     val bg = if (isConnected) look.accent.copy(alpha = 0.24f) else look.secondaryAccent.copy(alpha = 0.22f)
     val haptic = LocalHapticFeedback.current
     val animationScope = rememberCoroutineScope()
@@ -998,33 +1109,64 @@ fun SpeedSparkline(
 ) {
     val look = LocalGlassLook.current
     val downPath = remember { Path() }
+    val downFillPath = remember { Path() }
     val upPath = remember { Path() }
+    val upFillPath = remember { Path() }
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(52.dp)
     ) {
         if (samples.size < 2) return@Canvas
         val maxVal = samples.maxOf { maxOf(it.first, it.second) }.coerceAtLeast(1024L).toFloat()
         val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
 
         downPath.reset()
+        downFillPath.reset()
         upPath.reset()
+        upFillPath.reset()
+
         samples.forEachIndexed { idx, (down, up) ->
             val x = idx * stepX
-            val yDown = size.height - (down / maxVal) * (size.height * 0.85f) - 4f
-            val yUp = size.height - (up / maxVal) * (size.height * 0.85f) - 4f
+            val yDown = size.height - (down / maxVal) * (size.height * 0.84f) - 4f
+            val yUp = size.height - (up / maxVal) * (size.height * 0.84f) - 4f
             if (idx == 0) {
                 downPath.moveTo(x, yDown)
+                downFillPath.moveTo(x, size.height)
+                downFillPath.lineTo(x, yDown)
                 upPath.moveTo(x, yUp)
+                upFillPath.moveTo(x, size.height)
+                upFillPath.lineTo(x, yUp)
             } else {
                 downPath.lineTo(x, yDown)
+                downFillPath.lineTo(x, yDown)
                 upPath.lineTo(x, yUp)
+                upFillPath.lineTo(x, yUp)
             }
         }
+        val lastX = (samples.size - 1) * stepX
+        downFillPath.lineTo(lastX, size.height)
+        downFillPath.close()
+        upFillPath.lineTo(lastX, size.height)
+        upFillPath.close()
+
+        drawPath(
+            path = upFillPath,
+            brush = Brush.verticalGradient(
+                0f to look.secondaryAccent.copy(alpha = 0.20f),
+                1f to Color.Transparent
+            )
+        )
+        drawPath(
+            path = downFillPath,
+            brush = Brush.verticalGradient(
+                0f to look.accent.copy(alpha = 0.28f),
+                1f to Color.Transparent
+            )
+        )
         drawPath(
             path = upPath,
-            color = look.secondaryAccent.copy(alpha = 0.75f),
+            color = look.secondaryAccent.copy(alpha = 0.80f),
             style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
         )
         drawPath(

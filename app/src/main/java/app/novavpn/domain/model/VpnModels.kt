@@ -212,8 +212,8 @@ enum class GlassConnectControl {
 
 @Serializable
 data class GlassPrefs(
-    val material: GlassMaterial = GlassMaterial.CLEAR,
-    val wallpaper: GlassWallpaper = GlassWallpaper.MIDNIGHT,
+    val material: GlassMaterial = GlassMaterial.REGULAR,
+    val wallpaper: GlassWallpaper = GlassWallpaper.EMERALD,
     val wallpaperImage: String = "",
     val wallpaperSyncTheme: Boolean = true,
     val tint: GlassTint = GlassTint.TEAL,

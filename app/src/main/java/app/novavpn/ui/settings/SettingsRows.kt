@@ -104,20 +104,20 @@ private fun SettingsIconBadge(
     icon: ImageVector,
     tint: Color
 ) {
-    val iconShape = RoundedCornerShape(10.dp)
+    val iconShape = app.novavpn.ui.glass.mornyeSquircle(app.novavpn.ui.glass.MornyeTokens.radiusCover)
     val iconBrush = remember(tint) {
         Brush.verticalGradient(
-            0f to lerpColor(tint, Color.White, 0.22f),
-            0.65f to tint,
-            1f to lerpColor(tint, Color.Black, 0.12f)
+            0f to lerpColor(tint, Color.White, 0.24f),
+            0.62f to tint,
+            1f to lerpColor(tint, Color.Black, 0.14f)
         )
     }
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(app.novavpn.ui.glass.MornyeTokens.rowIconSize)
             .clip(iconShape)
             .background(iconBrush)
-            .glassHighlight(iconShape, Color.White.copy(alpha = 0.45f), 0.5.dp),
+            .glassHighlight(iconShape, Color.White.copy(alpha = 0.42f), 0.5.dp),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -151,7 +151,10 @@ fun SettingsGroupCard(
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
             )
         }
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        GlassCard(
+            cornerRadius = app.novavpn.ui.glass.MornyeTokens.radiusCard,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -174,7 +177,7 @@ fun SettingsSubPageTopBar(
 ) {
     val look = LocalGlassLook.current
     val wall = LocalGlassChrome.current?.wall
-    val barShape = RoundedCornerShape(22.dp)
+    val barShape = app.novavpn.ui.glass.mornyeSquircle(22.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -661,10 +664,10 @@ fun SettingsCollapsibleGroup(
     )
     val chevronRot by animateFloatAsState(
         targetValue = accordionChevronRotation(expanded = expanded, isRtl = isRtl),
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = app.novavpn.ui.glass.MornyeMotion.glassMorph(),
         label = "collapsible_chevron_$groupId"
     )
-    val headerShape = RoundedCornerShape(18.dp)
+    val headerShape = app.novavpn.ui.glass.mornyeSquircle(18.dp)
 
     GlassCard(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth()) {

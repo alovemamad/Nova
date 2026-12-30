@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
@@ -152,19 +153,112 @@ fun GlassWallpaperLayer(
                                 val tiltX = tilt.x * 0.04f
                                 val tiltY = tilt.y * 0.03f
 
+                                // Primary upper atmospheric silk lobe
                                 ellipseGlow(
-                                    cx = 0.74f + tiltX,
-                                    cy = 0.10f + tiltY,
-                                    rx = 0.86f,
+                                    cx = 0.80f + tiltX,
+                                    cy = 0.14f + tiltY,
+                                    rx = 0.96f,
                                     ry = 0.44f,
                                     color = glowPair.first
                                 )
+                                // Secondary mid-lower counter-lobe
                                 ellipseGlow(
-                                    cx = 0.18f - tiltX,
-                                    cy = 0.62f - tiltY,
-                                    rx = 0.82f,
-                                    ry = 0.42f,
+                                    cx = 0.14f - tiltX,
+                                    cy = 0.54f - tiltY,
+                                    rx = 0.92f,
+                                    ry = 0.44f,
                                     color = glowPair.second
+                                )
+                                // Tertiary bottom luminous sheen lobe for floating tab bar refraction
+                                ellipseGlow(
+                                    cx = 0.62f + tiltX * 0.6f,
+                                    cy = 0.92f + tiltY * 0.5f,
+                                    rx = 0.86f,
+                                    ry = 0.34f,
+                                    color = glowPair.first.copy(alpha = glowPair.first.alpha * 0.65f)
+                                )
+
+                                // Flowing Mornye silk aurora ribbon #1 (sweeping diagonal upper crest)
+                                val w = size.width
+                                val h = size.height
+                                val ribbon1 = Path().apply {
+                                    moveTo(-w * 0.1f, h * 0.24f)
+                                    cubicTo(
+                                        w * 0.25f, h * (0.04f + tiltY * 0.8f),
+                                        w * 0.68f, h * (0.40f - tiltY * 0.6f),
+                                        w * 1.12f, h * 0.16f
+                                    )
+                                    lineTo(w * 1.12f, h * 0.34f)
+                                    cubicTo(
+                                        w * 0.68f, h * (0.56f - tiltY * 0.6f),
+                                        w * 0.22f, h * (0.20f + tiltY * 0.8f),
+                                        -w * 0.1f, h * 0.40f
+                                    )
+                                    close()
+                                }
+                                drawPath(
+                                    path = ribbon1,
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            glowPair.second.copy(alpha = glowPair.second.alpha * 0.58f),
+                                            glowPair.first.copy(alpha = glowPair.first.alpha * 0.72f),
+                                            Color.White.copy(alpha = if (look.isDark) 0.10f else 0.28f)
+                                        ),
+                                        start = Offset(0f, h * 0.10f),
+                                        end = Offset(w, h * 0.44f)
+                                    )
+                                )
+
+                                // Flowing Mornye silk aurora ribbon #2 (lower graceful counter-arc)
+                                val ribbon2 = Path().apply {
+                                    moveTo(-w * 0.1f, h * 0.66f)
+                                    cubicTo(
+                                        w * 0.32f, h * (0.46f - tiltY * 0.5f),
+                                        w * 0.70f, h * (0.82f + tiltY * 0.5f),
+                                        w * 1.12f, h * 0.60f
+                                    )
+                                    lineTo(w * 1.12f, h * 0.82f)
+                                    cubicTo(
+                                        w * 0.72f, h * (0.98f + tiltY * 0.4f),
+                                        w * 0.28f, h * (0.64f - tiltY * 0.5f),
+                                        -w * 0.1f, h * 0.84f
+                                    )
+                                    close()
+                                }
+                                drawPath(
+                                    path = ribbon2,
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            glowPair.first.copy(alpha = glowPair.first.alpha * 0.42f),
+                                            glowPair.second.copy(alpha = glowPair.second.alpha * 0.64f),
+                                            Color.Transparent
+                                        ),
+                                        start = Offset(0f, h * 0.58f),
+                                        end = Offset(w, h * 0.90f)
+                                    )
+                                )
+
+                                // Delicate diagonal luminous sheen ray across upper screen
+                                drawRect(
+                                    brush = Brush.linearGradient(
+                                        0.0f to Color.Transparent,
+                                        0.38f to Color.White.copy(alpha = if (look.isDark) 0.045f else 0.18f),
+                                        0.52f to Color.White.copy(alpha = if (look.isDark) 0.02f else 0.08f),
+                                        1.0f to Color.Transparent,
+                                        start = Offset(0f, 0f),
+                                        end = Offset(w * 0.9f, h * 0.55f)
+                                    )
+                                )
+
+                                // Gentle Mornye depth vignette to preserve crisp card & label contrast
+                                val vignetteColor = if (look.isDark) Color.Black else Color.White
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.00f to vignetteColor.copy(alpha = if (look.isDark) 0.16f else 0.06f),
+                                        0.28f to Color.Transparent,
+                                        0.76f to Color.Transparent,
+                                        1.00f to vignetteColor.copy(alpha = if (look.isDark) 0.24f else 0.10f)
+                                    )
                                 )
                             }
                         }

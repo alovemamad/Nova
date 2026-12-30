@@ -389,7 +389,7 @@ fun SettingsAppearancePage(
                     highlighted = highlightedRowId == SettingsRowIds.APP_GLASS_MATERIAL,
                     sliderTestTag = "settings_glass_material_slider"
                 )
-                GlassDivider()
+                GlassDivider(insetStart = app.novavpn.ui.glass.MornyeTokens.rowIconDividerIndent)
                 SettingsToggleRow(
                     title = stringResource(R.string.settings_reduce_transparency),
                     icon = GlassIcons.Sparkles,
@@ -397,7 +397,7 @@ fun SettingsAppearancePage(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(reduceTransparency = checked)) } },
                     highlighted = highlightedRowId == SettingsRowIds.APP_REDUCE_TRANSPARENCY
                 )
-                GlassDivider()
+                GlassDivider(insetStart = app.novavpn.ui.glass.MornyeTokens.rowIconDividerIndent)
                 SettingsToggleRow(
                     title = stringResource(R.string.settings_glass_lists),
                     icon = GlassIcons.Layers,
@@ -405,7 +405,7 @@ fun SettingsAppearancePage(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(glassLists = checked)) } },
                     highlighted = highlightedRowId == SettingsRowIds.APP_GLASS_LISTS
                 )
-                GlassDivider()
+                GlassDivider(insetStart = app.novavpn.ui.glass.MornyeTokens.rowIconDividerIndent)
                 SettingsSegmentedRow(
                     title = stringResource(R.string.settings_advanced_glass_title),
                     options = listOf(
@@ -484,7 +484,7 @@ fun SettingsAppearancePage(
                         }
                     }
                 }
-                GlassDivider()
+                GlassDivider(insetStart = app.novavpn.ui.glass.MornyeTokens.rowIconDividerIndent)
                 SettingsToggleRow(
                     title = stringResource(R.string.settings_home_speed),
                     icon = GlassIcons.Speed,
@@ -492,7 +492,7 @@ fun SettingsAppearancePage(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(homeSpeed = checked)) } },
                     highlighted = highlightedRowId == SettingsRowIds.APP_HOME_SPEED
                 )
-                GlassDivider()
+                GlassDivider(insetStart = app.novavpn.ui.glass.MornyeTokens.rowIconDividerIndent)
                 SettingsToggleRow(
                     title = stringResource(R.string.settings_home_timer),
                     icon = GlassIcons.Timer,
@@ -500,7 +500,7 @@ fun SettingsAppearancePage(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(homeTimer = checked)) } },
                     highlighted = highlightedRowId == SettingsRowIds.APP_HOME_TIMER
                 )
-                GlassDivider()
+                GlassDivider(insetStart = app.novavpn.ui.glass.MornyeTokens.rowIconDividerIndent)
                 SettingsToggleRow(
                     title = stringResource(R.string.settings_home_card),
                     icon = GlassIcons.Routing,
@@ -529,7 +529,7 @@ fun SettingsAppearancePage(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(glass = it.glass.copy(motionHighlights = checked)) } },
                     highlighted = highlightedRowId == SettingsRowIds.APP_MOTION_TILT
                 )
-                GlassDivider()
+                GlassDivider(insetStart = app.novavpn.ui.glass.MornyeTokens.rowIconDividerIndent)
                 SettingsToggleRow(
                     title = stringResource(R.string.settings_shrink_tab_bar),
                     icon = GlassIcons.Dock,
@@ -549,10 +549,10 @@ private fun AppearanceLivePreviewCard(
 ) {
     val look = LocalGlassLook.current
     val wall = LocalGlassChrome.current?.wall
-    val cardShape = RoundedCornerShape(22.dp)
+    val cardShape = app.novavpn.ui.glass.mornyeSquircle(app.novavpn.ui.glass.MornyeTokens.radiusCard)
     val previewBrush = Brush.linearGradient(
         colors = listOf(
-            look.accent.copy(alpha = 0.22f),
+            look.accent.copy(alpha = 0.24f),
             look.secondaryAccent.copy(alpha = 0.14f),
             look.cardSurface
         )
@@ -562,8 +562,8 @@ private fun AppearanceLivePreviewCard(
             .fillMaxWidth()
             .liquidGlass(shape = cardShape, elevated = true, backdrop = wall)
             .background(previewBrush, cardShape)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -625,8 +625,8 @@ private fun AppearanceLivePreviewCard(
                 )
             }
         }
-        // Mini sample tab bar reflecting accent & shrink style
-        val barShape = RoundedCornerShape(16.dp)
+        // Mini floating capsule tab bar reflecting Mornye glass rim & shrink style
+        val barShape = CircleShape
         Row(
             modifier = Modifier
                 .fillMaxWidth()

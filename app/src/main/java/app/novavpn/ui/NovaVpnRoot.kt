@@ -952,6 +952,10 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         userStoppedAtMs = viewModel.userStoppedAtMs(),
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
                                                         onOpenFirefox = { navigateTo(NovaDestination.Firefox) },
+                                                        onBuildDiagnosticReport = { viewModel.buildDiagnosticsReportText() },
+                                                        onRegenerateFixedSocksCredentials = { viewModel.regenerateFixedSocksCredentials() },
+                                                        onReconfigureFixedRelay = { viewModel.reconfigureFixedRelayIfActive() },
+                                                        onTestLanReachability = { cb -> viewModel.testLanShareReachability(cb) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
                                                         onTabBarShrinkChanged = { tabBarShrunk = it }
                                                     )

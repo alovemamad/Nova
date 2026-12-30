@@ -1,0 +1,16 @@
+NOVA ROUND 19 - MIUI PeriodicCleaner kill (برای AI Studio؛ چت جدید)
+
+قوانین ثابت مثل قبل (فارسی+انگلیسی، بدون دست زدن به workflows/Gradle/version، grep قبل از declaration، بدون ادعای build green، COMPLETION GATE).
+
+شاهد لاگ (Xiaomi Note 8، اندروید 11، MIUI): VPN وصل بود (09:58:33) و حدود 13 دقیقه بعد:
+ "ProcessExit PreviousExit reason=OTHER importance=125 desc=PeriodicCleaner(8|1|time)" دو بار (10:11 و 10:12)
+ و "Restoring tunnel after process kill ... ProcessRestart vpnWasActive=true action=notice".
+importance=125 یعنی پروسه foreground service بود و MIUI آن را کشت. این کشتن از برنامه قابل جلوگیری قطعی نیست، پس هدف: تشخیص دقیق + بازگشت سریع + راهنمای درست.
+
+M1 - تشخیص: در ProcessExit، desc های شامل PeriodicCleaner / SwipeUpClean / "[TOO MANY EMPTY PROCS]" / "kill background" را طبقه‌بندی کن: OEM_CLEANER، USER_SWIPE، SYSTEM_EMPTY. (ProcessExit logging موجود را گسترش بده؛ grep کن.) شمارنده‌ی روزانه‌ی OEM_CLEANER با vpnWasActive=true ذخیره شود.
+M2 - بازگشت سریع: وقتی vpnWasActive=true و علت OEM_CLEANER: فوراً (بدون نوتیفیکیشن-فقط) با آخرین پیکربندی موفق reuse_last_good وصل شود؛ زمان از kill تا CONNECTED لاگ شود ("RestoreAfterKill ms=..."). از لاگ: بازگشت اول 10:11:40 تا 10:11:54 (14 ثانیه) بود و دوباره کشته شد 10:12:06؛ بعد از دو kill متوالی در 2 دقیقه loop نساز (backoff: حداکثر 3 restore در 10 دقیقه، بعد فقط نوتیفیکیشن).
+M3 - راهنمای MIUI مبتنی بر شواهد: اگر شمارنده‌ی OEM_CLEANER >= 2 و دستگاه Xiaomi/MIUI/HyperOS (BatteryOptimizationPlanner.isXiaomiOrHyperOs موجود): یک کارت یک‌باره در Settings (نه popup اجباری) با مراحل فارسی/انگلیسی: (1) Security > Battery > App battery saver > Nova > No restrictions؛ (2) Apps > Permissions > Autostart روشن؛ (3) Recents: اپ را نگه دار و قفل کن؛ (4) Developer options > "MIUI optimization" خاموش (اختیاری، نیاز به ریستارت). متن را قطعی نگو: "این‌ها احتمال بسته‌شدن را کم می‌کنند".
+M4 - دکمه‌ی "کپی گزارش" (اگر D1 FINAL-PACKAGE هست از همان استفاده کن) شامل شمارنده‌ی kill ها.
+M5 - تست: classifier برای desc های بالا؛ backoff M2.
+
+COMPLETION GATE: M1..M5.

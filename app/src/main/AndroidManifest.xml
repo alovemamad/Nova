@@ -116,6 +116,42 @@
         </receiver>
 
         <receiver
+            android:name="app.novavpn.service.NovaVpnWidgetSmallProvider"
+            android:exported="true"
+            android:label="@string/widget_label_nova_small">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/nova_widget_info_small" />
+        </receiver>
+
+        <receiver
+            android:name="app.novavpn.service.NovaVpnWidgetMediumProvider"
+            android:exported="true"
+            android:label="@string/widget_label_nova_medium">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/nova_widget_info_medium" />
+        </receiver>
+
+        <receiver
+            android:name="app.novavpn.service.NovaVpnWidgetLargeProvider"
+            android:exported="true"
+            android:label="@string/widget_label_nova_large">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/nova_widget_info_large" />
+        </receiver>
+
+        <receiver
             android:name="app.novavpn.service.NovaFirefoxWidgetProvider"
             android:exported="true"
             android:label="@string/widget_label_firefox">

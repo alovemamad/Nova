@@ -539,11 +539,22 @@ object NovaWidgetUpdater {
             val novaIds = runCatching {
                 mgr.getAppWidgetIds(ComponentName(appCtx, NovaVpnWidgetProvider::class.java))
             }.getOrElse { IntArray(0) }
+            val novaSmallIds = runCatching {
+                mgr.getAppWidgetIds(ComponentName(appCtx, NovaVpnWidgetSmallProvider::class.java))
+            }.getOrElse { IntArray(0) }
+            val novaMediumIds = runCatching {
+                mgr.getAppWidgetIds(ComponentName(appCtx, NovaVpnWidgetMediumProvider::class.java))
+            }.getOrElse { IntArray(0) }
+            val novaLargeIds = runCatching {
+                mgr.getAppWidgetIds(ComponentName(appCtx, NovaVpnWidgetLargeProvider::class.java))
+            }.getOrElse { IntArray(0) }
             val fxIds = runCatching {
                 mgr.getAppWidgetIds(ComponentName(appCtx, NovaFirefoxWidgetProvider::class.java))
             }.getOrElse { IntArray(0) }
 
-            if (novaIds.isEmpty() && fxIds.isEmpty()) return
+            val anyNova = novaIds.isNotEmpty() || novaSmallIds.isNotEmpty() ||
+                novaMediumIds.isNotEmpty() || novaLargeIds.isNotEmpty()
+            if (!anyNova && fxIds.isEmpty()) return
 
             ServiceLocator.init(appCtx)
             val controller = ServiceLocator.vpnController
@@ -587,7 +598,7 @@ object NovaWidgetUpdater {
             val strings = loadStrings(appCtx)
             val usePersianDigits = Locale.getDefault().language.equals("fa", ignoreCase = true)
 
-            if (novaIds.isNotEmpty()) {
+            if (anyNova) {
                 val novaModel = WidgetUiModel.fromStatus(
                     status = status,
                     kind = WidgetKind.NOVA,
@@ -595,7 +606,18 @@ object NovaWidgetUpdater {
                     hasFirefoxAccount = true,
                     usePersianDigits = usePersianDigits
                 )
-                updateNovaWidgets(appCtx, mgr, novaIds, novaModel, history)
+                if (novaIds.isNotEmpty()) {
+                    updateNovaWidgets(appCtx, mgr, novaIds, novaModel, history, fixedTier = null)
+                }
+                if (novaSmallIds.isNotEmpty()) {
+                    updateNovaWidgets(appCtx, mgr, novaSmallIds, novaModel, history, fixedTier = WidgetSizeTier.SMALL)
+                }
+                if (novaMediumIds.isNotEmpty()) {
+                    updateNovaWidgets(appCtx, mgr, novaMediumIds, novaModel, history, fixedTier = WidgetSizeTier.MEDIUM)
+                }
+                if (novaLargeIds.isNotEmpty()) {
+                    updateNovaWidgets(appCtx, mgr, novaLargeIds, novaModel, history, fixedTier = WidgetSizeTier.LARGE)
+                }
             }
 
             if (fxIds.isNotEmpty()) {
@@ -621,7 +643,8 @@ object NovaWidgetUpdater {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
         precomputedModel: WidgetUiModel? = null,
-        speedHistory: List<Pair<Long, Long>>? = null
+        speedHistory: List<Pair<Long, Long>>? = null,
+        fixedTier: WidgetSizeTier? = null
     ) {
         val appCtx = context.applicationContext
         if (DevicePlatform.isTv(appCtx) || appWidgetIds.isEmpty()) return
@@ -667,7 +690,29 @@ object NovaWidgetUpdater {
         }
 
         for (id in appWidgetIds) {
-            val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val views = if (fixedTier != null) {
+                val fixedLayout = when (fixedTier) {
+                    WidgetSizeTier.LARGE -> R.layout.widget_nova_large
+                    WidgetSizeTier.MEDIUM -> R.layout.widget_nova_medium
+                    WidgetSizeTier.SMALL -> R.layout.widget_nova_small
+                    WidgetSizeTier.TINY -> R.layout.widget_nova_tiny
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    val opts = appWidgetManager.getAppWidgetOptions(id)
+                    val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+                    val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+                    val maxW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minW)
+                    val maxH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minH)
+                    app.novavpn.data.log.LogRepository.i(
+                        "NovaWidget",
+                        "WidgetOptions id=$id minW=$minW minH=$minH maxW=$maxW maxH=$maxH tier=${fixedTier.name}"
+                    )
+                }
+                buildBoundRemoteViews(
+                    appCtx, fixedLayout, fixedTier, model,
+                    history, togglePi, openPi, pauseResumePi, openAppBtnPi
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val tiny = buildBoundRemoteViews(
                     appCtx, R.layout.widget_nova_tiny, WidgetSizeTier.TINY, model,
                     history, togglePi, openPi, pauseResumePi, openAppBtnPi
@@ -701,7 +746,13 @@ object NovaWidgetUpdater {
                 val opts = appWidgetManager.getAppWidgetOptions(id)
                 val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
                 val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+                val maxW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minW)
+                val maxH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minH)
                 val tier = selectWidgetSizeTier(minW, minH)
+                app.novavpn.data.log.LogRepository.i(
+                    "NovaWidget",
+                    "WidgetOptions id=$id minW=$minW minH=$minH maxW=$maxW maxH=$maxH tier=${tier.name}"
+                )
                 val layoutRes = when (tier) {
                     WidgetSizeTier.LARGE -> R.layout.widget_nova_large
                     WidgetSizeTier.MEDIUM -> R.layout.widget_nova_medium
@@ -800,7 +851,13 @@ object NovaWidgetUpdater {
                 val opts = appWidgetManager.getAppWidgetOptions(id)
                 val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
                 val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+                val maxW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minW)
+                val maxH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minH)
                 val tier = selectWidgetSizeTier(minW, minH)
+                app.novavpn.data.log.LogRepository.i(
+                    "NovaWidget",
+                    "WidgetOptions id=$id minW=$minW minH=$minH maxW=$maxW maxH=$maxH tier=${tier.name}"
+                )
                 val layoutRes = when (tier) {
                     WidgetSizeTier.LARGE -> R.layout.widget_firefox_large
                     WidgetSizeTier.MEDIUM -> R.layout.widget_firefox_medium

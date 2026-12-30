@@ -7,7 +7,9 @@ import android.os.Bundle
 import app.novavpn.ServiceLocator
 import app.novavpn.core.DevicePlatform
 
-class NovaVpnWidgetProvider : AppWidgetProvider() {
+open class NovaVpnWidgetProvider : AppWidgetProvider() {
+
+    protected open val fixedSizeTier: WidgetSizeTier? = null
 
     override fun onUpdate(
         context: Context,
@@ -16,7 +18,12 @@ class NovaVpnWidgetProvider : AppWidgetProvider() {
     ) {
         if (DevicePlatform.isTv(context)) return
         ServiceLocator.init(context.applicationContext)
-        NovaWidgetUpdater.updateNovaWidgets(context, appWidgetManager, appWidgetIds)
+        NovaWidgetUpdater.updateNovaWidgets(
+            context = context,
+            appWidgetManager = appWidgetManager,
+            appWidgetIds = appWidgetIds,
+            fixedTier = fixedSizeTier
+        )
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -28,6 +35,11 @@ class NovaVpnWidgetProvider : AppWidgetProvider() {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
         if (DevicePlatform.isTv(context)) return
         ServiceLocator.init(context.applicationContext)
-        NovaWidgetUpdater.updateNovaWidgets(context, appWidgetManager, intArrayOf(appWidgetId))
+        NovaWidgetUpdater.updateNovaWidgets(
+            context = context,
+            appWidgetManager = appWidgetManager,
+            appWidgetIds = intArrayOf(appWidgetId),
+            fixedTier = fixedSizeTier
+        )
     }
 }

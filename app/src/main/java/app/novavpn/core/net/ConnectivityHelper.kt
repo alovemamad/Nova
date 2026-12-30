@@ -254,6 +254,9 @@ object LanShareHelper {
 
     val fallbackHints: List<Addr> = listOf(
         Addr("wlan", "192.168.43.1"),
+        Addr("wlan1", "192.168.43.1"),
+        Addr("ap0", "192.168.43.1"),
+        Addr("swlan0", "192.168.43.1"),
         Addr("rndis", "192.168.42.129")
     )
 
@@ -262,4 +265,43 @@ object LanShareHelper {
 
     fun isUsbOrEthernet(iface: String): Boolean =
         iface.startsWith("rndis") || iface.startsWith("usb") || iface.startsWith("eth")
+
+    /**
+     * S2: Allows only RFC1918 + link-local IPv4 ranges (10/8, 172.16/12, 192.168/16, 169.254/16).
+     */
+    fun isPrivateLanIpv4(ip: String): Boolean {
+        val parts = ip.trim().split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val a = octets[0]
+        val b = octets[1]
+        return when {
+            a == 10 -> true
+            a == 172 && b in 16..31 -> true
+            a == 192 && b == 168 -> true
+            a == 169 && b == 254 -> true
+            else -> false
+        }
+    }
+
+    /**
+     * S2: Self-tests TCP reachability on each discovered LAN address for [port].
+     */
+    fun testReachability(
+        port: Int,
+        targets: List<Addr> = addresses(),
+        timeoutMs: Int = 1_500
+    ): List<Pair<Addr, Boolean>> {
+        if (port !in 1..65535) return targets.map { it to false }
+        return targets.map { addr ->
+            val ok = runCatching {
+                java.net.Socket().use { socket ->
+                    socket.connect(java.net.InetSocketAddress(addr.ip, port), timeoutMs)
+                    true
+                }
+            }.getOrDefault(false)
+            addr to ok
+        }
+    }
 }

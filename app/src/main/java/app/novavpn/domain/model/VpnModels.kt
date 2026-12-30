@@ -487,7 +487,12 @@ data class AppSettings(
     val dnsResolverPoolPerNetwork: Map<String, CachedDnsPoolEntry> = emptyMap(),
     val customMtuPerNetwork: Map<String, Int> = emptyMap(),
     val lastSeenWhatsNewVersion: String = "",
-    val homeExitMode: HomeExitMode = HomeExitMode.IR_FAST
+    val homeExitMode: HomeExitMode = HomeExitMode.IR_FAST,
+    val miuiKillerGuideDismissed: Boolean = false,
+    val fixedSocksRelayEnabled: Boolean = false,
+    val fixedSocksNoAuthLocal: Boolean = true,
+    val fixedSocksUser: String = "",
+    val fixedSocksPass: String = ""
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 16
@@ -590,6 +595,13 @@ data class VpnRuntimeStatus(
     val tunnelSocksHost: String = "127.0.0.1",
     val tunnelSocksPort: Int = 0,
     val tunnelSocksUsesAuth: Boolean = false,
+    val fixedRelayActive: Boolean = false,
+    val fixedRelayRequestedPort: Int = 0,
+    val fixedRelayPort: Int = 0,
+    val fixedRelayAuthRequired: Boolean = false,
+    val fixedRelayUser: String? = null,
+    val fixedRelayPass: String? = null,
+    val fixedRelayPortFallbackUsed: Boolean = false,
     val waitingForNetwork: Boolean = false,
     val optimizingConnection: Boolean = false,
     val applyingChanges: Boolean = false,

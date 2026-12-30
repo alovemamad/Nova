@@ -1679,8 +1679,15 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             scanResult = x1Scan,
             timestampMs = System.currentTimeMillis()
         )
+        val processKills = runCatching {
+            app.novavpn.core.ProcessExitTracker.formatReportSummary(appCtx)
+        }.getOrDefault("")
         return buildString {
             append(baseReport)
+            if (processKills.isNotBlank()) {
+                append("\n\nprocess_kills=")
+                append(processKills)
+            }
             if (appendix.isNotBlank()) {
                 append("\n\n")
                 append(appendix)
@@ -1688,6 +1695,50 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             if (compact.isNotBlank()) {
                 append("\n\n")
                 append(compact)
+            }
+        }
+    }
+
+    fun reconfigureFixedRelayIfActive() {
+        vpnController.reconfigureFixedRelayIfActive()
+    }
+
+    fun regenerateFixedSocksCredentials() {
+        viewModelScope.launch {
+            settingsRepo.regenerateFixedSocksCredentials()
+            vpnController.reconfigureFixedRelayIfActive()
+            _uiMessage.value = appCtx.getString(R.string.settings_fixed_socks_regen_done)
+        }
+    }
+
+    fun testLanShareReachability(onResult: (String) -> Unit) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val st = runtimeStatus.value
+            val port = st.fixedRelayPort.takeIf { it in 1..65535 } ?: st.socksPort
+            val active = st.state == VpnState.CONNECTED || st.state == VpnState.DEGRADED
+            if (!active || !st.lanShareActive || port !in 1..65535) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onResult(appCtx.getString(R.string.settings_lan_test_not_running))
+                }
+                return@launch
+            }
+            val addrs = LanShareHelper.addresses()
+            if (addrs.isEmpty()) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onResult(appCtx.getString(R.string.settings_lan_test_no_addr))
+                }
+                return@launch
+            }
+            val results = LanShareHelper.testReachability(port = port, targets = addrs)
+            val okList = results.filter { it.second }.map { "${it.first.ip}:$port" }
+            val failList = results.filterNot { it.second }.map { "${it.first.ip}:$port" }
+            val msg = if (okList.isNotEmpty()) {
+                appCtx.getString(R.string.settings_lan_test_ok, okList.joinToString(", "))
+            } else {
+                appCtx.getString(R.string.settings_lan_test_fail, failList.joinToString(", "))
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onResult(msg)
             }
         }
     }

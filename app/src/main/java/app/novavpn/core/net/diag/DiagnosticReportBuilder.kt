@@ -107,7 +107,8 @@ object DiagnosticReportBuilder {
         nowMs: Long = System.currentTimeMillis(),
         attemptsOverride: List<AttemptEntry>? = null,
         probeOverride: H3MultiSampleReport? = null,
-        marksOverride: List<NetworkKnowledgeStore.KnowledgeMarkRecord>? = null
+        marksOverride: List<NetworkKnowledgeStore.KnowledgeMarkRecord>? = null,
+        processKillSummary: String = ""
     ): String {
         val lines = mutableListOf<String>()
         lines += "[nova_report]"
@@ -145,6 +146,10 @@ object DiagnosticReportBuilder {
                 val remMin = ((m.expiresAtMs - nowMs) / 60_000L).coerceAtLeast(1L)
                 lines += "  mark=${m.kind} key=${m.key} src=${m.source.name.lowercase()} exp=${remMin}m"
             }
+        }
+
+        if (processKillSummary.isNotBlank()) {
+            lines += "process_kills=${processKillSummary.trim()}"
         }
 
         val ev = lastSelectionEvidence

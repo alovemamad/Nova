@@ -537,36 +537,49 @@ fun HomeScreen(
             }
         }
 
-        // Ephemeral Session Proxy Credentials / Active Endpoints banner
-        val user = status.sessionProxyUser
-        val pass = status.sessionProxyPass
+        // Ephemeral Session Proxy Credentials / Fixed SOCKS5 Relay / Active Endpoints banner
+        val relayActive = status.fixedRelayActive && status.fixedRelayPort in 1..65535
+        val displaySocksPort = if (relayActive) status.fixedRelayPort else status.socksPort
+        val user = if (relayActive) status.fixedRelayUser else status.sessionProxyUser
+        val pass = if (relayActive) status.fixedRelayPass else status.sessionProxyPass
         val hasCreds = !user.isNullOrBlank() && !pass.isNullOrBlank()
-        if ((settings.vpnMode == VpnMode.PROXY_ONLY || status.lanShareActive) &&
+        if ((settings.vpnMode == VpnMode.PROXY_ONLY || status.lanShareActive || relayActive) &&
             (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.RECONNECTING)
         ) {
             item {
                 val bindHost = if (status.lanShareActive) "0.0.0.0" else "127.0.0.1"
                 val httpPart = status.httpPort?.let { " · HTTP :$it" } ?: ""
                 val primaryLanIp = lanAddresses.firstOrNull()?.ip ?: bindHost
-                val cardTitle = if (hasCreds) {
-                    stringResource(R.string.home_proxy_creds_title)
-                } else {
-                    stringResource(R.string.home_proxy_endpoints_title)
+                val cardTitle = when {
+                    relayActive -> stringResource(R.string.home_proxy_fixed_port_title)
+                    hasCreds -> stringResource(R.string.home_proxy_creds_title)
+                    else -> stringResource(R.string.home_proxy_endpoints_title)
                 }
-                val cardSummary = if (hasCreds) {
-                    stringResource(
-                        R.string.home_proxy_creds_body,
-                        status.socksPort,
-                        httpPart,
-                        user,
-                        pass
+                val cardSummary = when {
+                    relayActive && hasCreds -> stringResource(
+                        R.string.home_proxy_fixed_port_auth_body,
+                        displaySocksPort,
+                        user.orEmpty(),
+                        pass.orEmpty()
                     )
-                } else {
-                    fmtDigits(
+                    relayActive -> fmtDigits(
+                        stringResource(
+                            R.string.home_proxy_fixed_port_body,
+                            displaySocksPort
+                        )
+                    )
+                    hasCreds -> stringResource(
+                        R.string.home_proxy_creds_body,
+                        displaySocksPort,
+                        httpPart,
+                        user.orEmpty(),
+                        pass.orEmpty()
+                    )
+                    else -> fmtDigits(
                         stringResource(
                             R.string.home_proxy_endpoints_body,
                             bindHost,
-                            status.socksPort,
+                            displaySocksPort,
                             httpPart
                         )
                     )
@@ -582,9 +595,9 @@ fun HomeScreen(
                     stringResource(R.string.home_proxy_endpoints_copied)
                 }
                 val clipValue = if (hasCreds) {
-                    "$user:$pass"
+                    "127.0.0.1:$displaySocksPort ($user:$pass)"
                 } else {
-                    "$primaryLanIp:${status.socksPort}" + (status.httpPort?.let { " / $primaryLanIp:$it" } ?: "")
+                    "$primaryLanIp:$displaySocksPort" + (status.httpPort?.let { " / $primaryLanIp:$it" } ?: "")
                 }
 
                 GlassCard(
@@ -614,7 +627,9 @@ fun HomeScreen(
                                     cm?.setPrimaryClip(ClipData.newPlainText("Nova Proxy", clipValue))
                                     onPostMessage(copiedMsg)
                                 },
-                                modifier = Modifier.tvFocusVisual(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.04f)
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .tvFocusVisual(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.04f)
                             ) {
                                 Icon(GlassIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -626,6 +641,49 @@ fun HomeScreen(
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                             color = look.textSecondary
                         )
+                        if (relayActive && status.fixedRelayPortFallbackUsed) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = fmtDigits(
+                                    stringResource(
+                                        R.string.settings_fixed_socks_port_fallback,
+                                        status.fixedRelayRequestedPort,
+                                        displaySocksPort
+                                    )
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.warning,
+                                modifier = Modifier.testTag("home_fixed_socks_fallback_notice")
+                            )
+                        }
+                        if (relayActive) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val tgUri = android.net.Uri.Builder()
+                                .scheme("tg")
+                                .authority("socks")
+                                .appendQueryParameter("server", "127.0.0.1")
+                                .appendQueryParameter("port", displaySocksPort.toString())
+                                .apply {
+                                    if (hasCreds) {
+                                        appendQueryParameter("user", user.orEmpty())
+                                        appendQueryParameter("pass", pass.orEmpty())
+                                    }
+                                }
+                                .build()
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.home_proxy_open_telegram),
+                                icon = GlassIcons.Link,
+                                onClick = {
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, tgUri)
+                                    if (!app.novavpn.core.DevicePlatform.safeStartActivity(context, intent)) {
+                                        onPostMessage(context.getString(R.string.msg_no_app_available))
+                                    }
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("home_open_telegram_socks_btn")
+                            )
+                        }
                         if (status.lanShareActive) {
                             Spacer(modifier = Modifier.height(8.dp))
                             if (lanAddresses.isNotEmpty()) {
@@ -642,7 +700,7 @@ fun HomeScreen(
                                         else -> addr.iface
                                     }
                                     val httpSuffix = status.httpPort?.let { " / :$it" } ?: ""
-                                    val endpointLine = "$label: ${addr.ip}:${status.socksPort}$httpSuffix"
+                                    val endpointLine = "$label: ${addr.ip}:$displaySocksPort$httpSuffix"
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -651,7 +709,7 @@ fun HomeScreen(
                                                 scaleOnFocus = 1.02f,
                                                 onClick = {
                                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                    cm?.setPrimaryClip(ClipData.newPlainText("Nova LAN Proxy", "${addr.ip}:${status.socksPort}"))
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("Nova LAN Proxy", "${addr.ip}:$displaySocksPort"))
                                                     onPostMessage(copiedMsg)
                                                 }
                                             )
@@ -673,7 +731,9 @@ fun HomeScreen(
                                     }
                                 }
                             } else {
-                                val hints = LanShareHelper.fallbackHints.joinToString(" · ") { "${it.ip}:${status.socksPort}" }
+                                val hints = LanShareHelper.fallbackHints
+                                    .distinctBy { it.ip }
+                                    .joinToString(" · ") { "${it.ip}:$displaySocksPort" }
                                 Text(
                                     text = fmtDigits("${stringResource(R.string.home_lan_share_hint)} $hints"),
                                     style = MaterialTheme.typography.bodySmall,

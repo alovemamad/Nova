@@ -1,0 +1,36 @@
+NOVA ROUND 18 (برای AI Studio؛ یک چت جدید، فقط همین فایل، آیتم به آیتم با پروتکل "continue")
+
+قوانین ثابت: متن UI فارسی (values-fa) + انگلیسی (values)؛ به .github/workflows، Gradle، version.properties، GitHubUpdater.kt و نسخه‌ی aether/fxcore/libbox دست نزن؛ قبل از هر declaration جدید grep کن؛ ادعای "build green" نکن؛ فایل اضافه به ریشه/public/assets/aistudio نده؛ پایان: COMPLETION GATE (هر آیتم: فایل+تابع، DONE / NOT DONE با شاهد).
+
+حقایق کد (بررسی‌شده):
+- در VpnMode.VPN هسته‌ی aether روی پورت تصادفی bind می‌شود (TunnelStartOrchestrator.randomPortProvider؛ AetherCommandBuilder: socksPortOverride ?: settings.localSocksPort). پورت ثابت settings.localSocksPort فقط وقتی اعمال می‌شود که vpnMode==PROXY_ONLY && customPortsFixed (TunnelStartOrchestrator ~218، ~666، ~1589، ~2841، ~4224).
+- در حالت VPN، پراکسی محلی با SessionProxyAuth تصادفی (user/pass جدید هر نشست؛ core/CancellableRun.kt) محافظت می‌شود => تلگرام هر بار پورت و پسورد جدید می‌خواهد.
+- shareProxyOnLan فقط bindHost را 0.0.0.0 می‌کند (AetherCommandBuilder ~166)؛ در حالت VPN پورت تصادفی + auth تصادفی، پس دستگاه دیگر عملا نمی‌تواند وصل شود. هسته‌ی aether خودش auth ندارد (CoreAdapter: "no auth; loopback by default").
+
+S1 - پورت SOCKS5 ثابت و ماندگار (حالت VPN و PROXY)
+- کلاس جدید core/net/FixedPortSocksRelay.kt (قبل از ساخت grep کن که نام تکراری نباشد): یک سرور SOCKS5 سبک (RFC 1928 + 1929 username/password) که روی settings.localSocksPort (پیش‌فرض 10808) گوش می‌دهد و هر اتصال را به SOCKS5 فعلی هسته (127.0.0.1:status.tunnelSocksPort، با SessionProxyAuth نشست در صورت وجود) متصل می‌کند و بایت‌ها را دوطرفه pipe می‌کند (فقط CONNECT؛ UDP ASSOCIATE برای بار اول رد شود با پاسخ command-not-supported).
+- relay تا وقتی سرویس VPN/Proxy فعال است زنده می‌ماند و در reconnect/تغییر پورت هسته بسته نمی‌شود؛ اتصال جدید تا 5 ثانیه برای ready شدن upstream صبر می‌کند، بعد خطای SOCKS general failure.
+- اعتبار ثابت و ماندگار (نه per-session): username/password یک بار ساخته و در DataStore ذخیره شود (تولید با SecureRandom مثل SessionProxyAuth.generate، قابل "ساخت دوباره" در Settings). اگر shareProxyOnLan=false: relay فقط روی 127.0.0.1 و auth اختیاری (تنظیم "بدون رمز برای حالت محلی" پیش‌فرض روشن، تا تلگرام ساده تنظیم شود). اگر shareProxyOnLan=true: auth اجباری.
+- اگر پورت اشغال بود: پورت بعدی آزاد را بگیر، در Home/Settings صریح نشان بده (نه سکوت) و لاگ کن "FixedRelay port busy 10808 -> 10809".
+- UI: در Settings > Advanced یک سوییچ "پورت SOCKS ثابت (مثلاً برای تلگرام)" پیش‌فرض خاموش؛ وقتی روشن و وصل است در Home همان کارت آدرس‌های پراکسی، 127.0.0.1:PORT + user/pass با دکمه Copy و دکمه "باز کردن در تلگرام" (لینک tg://socks?server=127.0.0.1&port=PORT&user=..&pass=..). UI جدید دیگری اضافه نکن.
+- لاگ: "FixedRelay started bind=.. port=.. upstream=.. auth=..", "FixedRelay upstream changed old=.. new=..", "FixedRelay stopped".
+- relay نباید در TUN loop شود: اتصال upstream به 127.0.0.1 است؛ مطمئن شو اپ خودش از TUN مستثنی است (همان مکانیزم موجود).
+
+S2 - اشتراک روی شبکه محلی کار کند (دستگاه دیگر)
+- وقتی shareProxyOnLan=true، relay S1 روی 0.0.0.0 باشد و آدرس‌های قابل دسترس را نشان بدهد (LanShareHelper.addresses در ConnectivityHelper.kt؛ فیلتر rmnet/ccmni درست است؛ hotspot اندروید 11 معمولا wlan1/ap0/swlan0 است — این نام‌ها را اضافه به fallbackHints/تشخیص کن و grep کن که فیلتر آن‌ها را حذف نکند).
+- پذیرش فقط از آدرس‌های خصوصی (10/8، 172.16/12، 192.168/16، 169.254/16)؛ بقیه رد شوند و لاگ شود.
+- یک دکمه "تست دسترسی LAN": relay روی هر آدرس LAN به خودش وصل شود و نتیجه را بگوید؛ اگر ناموفق بود پیام واضح (مثلا hotspot خاموش/Private DNS/Client isolation روی روتر).
+- هشدار یک‌خطی فارسی/انگلیسی هنگام روشن کردن: "هر دستگاه در شبکه با رمز می‌تواند از اینترنت شما استفاده کند".
+
+S3 - ویجت روی اندروید 11 (Xiaomi MIUI): اندازه ثابت
+- کد فعلی برای API<31 از OPTION_APPWIDGET_MIN_WIDTH/HEIGHT و WidgetSizeTier استفاده می‌کند (NovaWidgetUpdater ~700). MIUI launcher اغلب resize نمی‌کند یا options را نمی‌فرستد. بنابراین:
+  (a) در updateNovaWidgets/updateFirefoxWidgets برای API<31 لاگ بزن: "WidgetOptions id=.. minW=.. minH=.. maxW=.. maxH=.. tier=..".
+  (b) مقاوم‌سازی: اگر launcher resize نکند، کاربر باید بتواند اندازه را هنگام افزودن انتخاب کند: چند provider جداگانه (receiver های کوچک که از NovaVpnWidgetProvider ارث می‌برند و در manifest + res/xml جدا ثبت می‌شوند): "Nova — کوچک (2x1)"، "Nova — متوسط (4x2)"، "Nova — بزرگ (4x3)"؛ هرکدام initialLayout و minWidth/minHeight خودش و tier ثابت. provider فعلی بدون تغییر بماند (سازگاری ویجت‌های موجود).
+  (c) onAppWidgetOptionsChanged همچنان tier را دوباره حساب کند.
+- بدون ادعای اینکه روی MIUI تست شد؛ فقط بگو چه چیزی اضافه شد.
+
+S4 - تست
+- unit test relay: handshake با auth صحیح/غلط، pipe شدن، upstream تغییر پورت وسط کار، پورت اشغال.
+- test تشخیص آدرس private برای LAN accept.
+
+COMPLETION GATE: S1..S4.

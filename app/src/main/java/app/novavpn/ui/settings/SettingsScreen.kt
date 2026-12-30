@@ -254,6 +254,10 @@ fun SettingsScreen(
     userStoppedAtMs: Long = 0L,
     onOpenExtensions: () -> Unit = {},
     onOpenFirefox: () -> Unit = {},
+    onBuildDiagnosticReport: () -> String = { "" },
+    onRegenerateFixedSocksCredentials: () -> Unit = {},
+    onReconfigureFixedRelay: () -> Unit = {},
+    onTestLanReachability: ((String) -> Unit) -> Unit = {},
     onPostMessage: (String) -> Unit = {},
     onTabBarShrinkChanged: (Boolean) -> Unit = {}
 ) {
@@ -733,6 +737,52 @@ fun SettingsScreen(
                     onClick = { showPortsDialog = true }
                 )
                 GlassDivider()
+                GlassSwitchRow(
+                    title = stringResource(R.string.settings_fixed_socks_title),
+                    subtitle = if (runtimeStatus.fixedRelayActive && runtimeStatus.fixedRelayPortFallbackUsed) {
+                        fmtDigits(
+                            stringResource(
+                                R.string.settings_fixed_socks_port_fallback,
+                                runtimeStatus.fixedRelayRequestedPort,
+                                runtimeStatus.fixedRelayPort
+                            )
+                        )
+                    } else {
+                        stringResource(R.string.settings_fixed_socks_desc)
+                    },
+                    icon = GlassIcons.Lock,
+                    checked = settings.fixedSocksRelayEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(fixedSocksRelayEnabled = checked) }
+                        onReconfigureFixedRelay()
+                    },
+                    modifier = Modifier.testTag("settings_fixed_socks_switch")
+                )
+                if (settings.fixedSocksRelayEnabled) {
+                    GlassDivider()
+                    GlassSwitchRow(
+                        title = stringResource(R.string.settings_fixed_socks_no_auth_local),
+                        subtitle = stringResource(R.string.settings_fixed_socks_no_auth_local_desc),
+                        icon = GlassIcons.LockShield,
+                        checked = settings.fixedSocksNoAuthLocal && !settings.shareProxyOnLan,
+                        onCheckedChange = { checked ->
+                            if (!settings.shareProxyOnLan) {
+                                onUpdateSettings { it.copy(fixedSocksNoAuthLocal = checked) }
+                                onReconfigureFixedRelay()
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_fixed_socks_no_auth_switch")
+                    )
+                    GlassDivider()
+                    GlassRow(
+                        title = stringResource(R.string.settings_fixed_socks_regen_btn),
+                        subtitle = settings.fixedSocksUser.takeIf { it.isNotBlank() }?.let { "User: $it" } ?: "",
+                        icon = GlassIcons.Refresh,
+                        onClick = onRegenerateFixedSocksCredentials,
+                        modifier = Modifier.testTag("settings_fixed_socks_regen_row")
+                    )
+                }
+                GlassDivider()
                 GlassRow(
                     title = stringResource(R.string.settings_sni_fallback_list),
                     subtitle = fmtDigits(stringResource(R.string.settings_sni_fallback_list_desc, settings.sniFallbackList.size)),
@@ -934,6 +984,63 @@ fun SettingsScreen(
                         }
                     }
                 }
+                val oemCleanerTotal = remember(context) {
+                    app.novavpn.core.ProcessExitTracker.getTotalOemCleanerCount(context)
+                }
+                if (isXiaomiDevice &&
+                    !settings.miuiKillerGuideDismissed &&
+                    oemCleanerTotal >= app.novavpn.core.ProcessExitTracker.MIUI_GUIDANCE_KILL_THRESHOLD
+                ) {
+                    GlassDivider()
+                    val guideShape = RoundedCornerShape(14.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .clip(guideShape)
+                            .background(look.warning.copy(alpha = 0.12f), guideShape)
+                            .border(1.dp, look.warning.copy(alpha = 0.35f), guideShape)
+                            .padding(12.dp)
+                            .testTag("settings_miui_killer_guide_card"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = fmtDigits(stringResource(R.string.miui_killer_guide_title, oemCleanerTotal)),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = look.warning
+                        )
+                        Text(
+                            text = stringResource(R.string.miui_killer_guide_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.textPrimary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.miui_killer_guide_copy_report),
+                                icon = GlassIcons.Copy,
+                                onClick = {
+                                    val report = onBuildDiagnosticReport()
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nova Report", report))
+                                    onPostMessage(context.getString(R.string.stats_diag_report_copied))
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("settings_miui_copy_report_btn")
+                            )
+                            GlassCapsuleButton(
+                                text = stringResource(R.string.miui_killer_guide_dismiss),
+                                onClick = { onUpdateSettings { it.copy(miuiKillerGuideDismissed = true) } },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("settings_miui_guide_dismiss_btn")
+                            )
+                        }
+                    }
+                }
                 if (settings.autoConnect.onAppLaunchEnabled) {
                     GlassDivider()
                     GlassRow(
@@ -1091,8 +1198,47 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.settings_lan_share_desc),
                     icon = GlassIcons.Antenna,
                     checked = settings.shareProxyOnLan,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(shareProxyOnLan = checked) } }
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(shareProxyOnLan = checked) }
+                        onReconfigureFixedRelay()
+                    }
                 )
+                if (settings.shareProxyOnLan) {
+                    var lanTestStatus by remember { mutableStateOf<String?>(null) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_lan_share_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = look.warning,
+                            modifier = Modifier.testTag("settings_lan_share_warning")
+                        )
+                        GlassCapsuleButton(
+                            text = stringResource(R.string.settings_lan_test_btn),
+                            icon = GlassIcons.Speed,
+                            onClick = {
+                                onTestLanReachability { resultMsg ->
+                                    lanTestStatus = resultMsg
+                                    onPostMessage(resultMsg)
+                                }
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("settings_lan_test_btn")
+                        )
+                        lanTestStatus?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textSecondary
+                            )
+                        }
+                    }
+                }
                 GlassDivider()
                 val geoEmpty = geoResources.isEmpty()
                 val hasGeoErrors = geoEmpty || geoResources.any { it.status == GeoResourceStatus.ERROR } || unresolvedGeoTags.isNotEmpty()

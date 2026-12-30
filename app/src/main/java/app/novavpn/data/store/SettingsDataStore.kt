@@ -709,6 +709,35 @@ class SettingsRepository(
         }
     }
 
+    suspend fun ensureFixedSocksCredentials(): app.novavpn.core.SessionProxyAuth {
+        var result: app.novavpn.core.SessionProxyAuth? = null
+        updateSettings { current ->
+            if (current.fixedSocksUser.isNotBlank() && current.fixedSocksPass.isNotBlank()) {
+                result = app.novavpn.core.SessionProxyAuth(current.fixedSocksUser, current.fixedSocksPass)
+                current
+            } else {
+                val generated = app.novavpn.core.SessionProxyAuth.generate()
+                result = generated
+                current.copy(
+                    fixedSocksUser = generated.username,
+                    fixedSocksPass = generated.password
+                )
+            }
+        }
+        return result ?: app.novavpn.core.SessionProxyAuth.generate()
+    }
+
+    suspend fun regenerateFixedSocksCredentials(): app.novavpn.core.SessionProxyAuth {
+        val generated = app.novavpn.core.SessionProxyAuth.generate()
+        updateSettings { current ->
+            current.copy(
+                fixedSocksUser = generated.username,
+                fixedSocksPass = generated.password
+            )
+        }
+        return generated
+    }
+
     suspend fun migrateUnavailableTunEngineIfNeeded(
         singBoxAvailable: Boolean = SingBoxTunEngine.isAvailable()
     ) {

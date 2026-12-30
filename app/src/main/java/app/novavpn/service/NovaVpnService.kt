@@ -814,10 +814,16 @@ class NovaVpnService : VpnService() {
                             coordinator.start(useFreshScan = false)
                         }
                         settings.wasVpnActiveBeforeKill -> {
-                            LogRepository.i("NovaVpnService", "Restoring tunnel after process kill")
-                            activeSessionIsFirefox = false
-                            activeSessionFirefoxSettings = null
-                            coordinator.start(useFreshScan = false)
+                            if (app.novavpn.core.ProcessExitTracker.shouldAllowStickyRestore(applicationContext)) {
+                                LogRepository.i("NovaVpnService", "Restoring tunnel after process kill")
+                                app.novavpn.core.ProcessExitTracker.markRestoreStarted(applicationContext)
+                                activeSessionIsFirefox = false
+                                activeSessionFirefoxSettings = null
+                                coordinator.start(useFreshScan = false)
+                            } else {
+                                LogRepository.w("ProcessExit", "Sticky restore paused by OEM_CLEANER backoff; showing notice")
+                                stopForegroundAndSelf()
+                            }
                         }
                         else -> stopForegroundAndSelf()
                     }
@@ -874,6 +880,7 @@ class NovaVpnService : VpnService() {
         markIntentionalStopImmediate()
         firefoxNetObserver?.stop()
         firefoxNetObserver = null
+        runCatching { ServiceLocator.vpnController.stopFixedRelay() }
         if (::tunPathProbe.isInitialized) {
             tunPathProbe.stopMonitoring()
         }
@@ -1918,6 +1925,7 @@ class NovaVpnService : VpnService() {
                     settingsRepo.setVpnActiveState(true)
                 }
                 app.novavpn.core.ProcessExitTracker.setLastSessionConnected(applicationContext, true)
+                app.novavpn.core.ProcessExitTracker.onTunnelConnectedAfterKill(applicationContext)
                 hadBeenConnectedOnce = true
                 reconnectMachine.reset()
                 zeroRxSafetyNet.reset()
@@ -1997,6 +2005,7 @@ class NovaVpnService : VpnService() {
                         suggestedFix = SuggestedFixAction.NONE
                     )
                 }
+                controller.syncFixedRelay(settings, socksPort, auth)
                 val effectivePingLimit = AutoHealPolicy.monitorFailureThreshold(route, profile.pingFailureLimit)
                 reconnectMachine.updateConfig(settings.preferLastGoodGateway, effectivePingLimit)
                 updateNotification(getString(R.string.status_connected) + " · ${route.name}", isPaused = false)
@@ -2241,7 +2250,10 @@ class NovaVpnService : VpnService() {
                     )
                 }
                 if (stopService) {
+                    controller.stopFixedRelay()
                     stopForegroundAndSelf()
+                } else {
+                    controller.clearFixedRelayUpstream()
                 }
             }
         }

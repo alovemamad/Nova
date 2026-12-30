@@ -272,10 +272,112 @@ class VpnController(
     @Volatile
     private var lastSurfaceNotifyMs: Long = 0L
 
+    private val fixedRelay = app.novavpn.core.net.FixedPortSocksRelay()
+
     fun currentProxyAuth(): SessionProxyAuth? = currentSessionAuth
 
     internal fun updateSessionProxyAuth(auth: SessionProxyAuth?) {
         currentSessionAuth = auth
+    }
+
+    fun currentFixedRelayPort(): Int = fixedRelay.listeningPort.takeIf { it > 0 } ?: 0
+
+    internal suspend fun syncFixedRelay(
+        settings: AppSettings,
+        upstreamPort: Int,
+        upstreamAuth: SessionProxyAuth?
+    ): app.novavpn.core.net.FixedPortSocksRelay.StartResult? {
+        val enabled = settings.fixedSocksRelayEnabled || settings.shareProxyOnLan
+        if (!enabled) {
+            fixedRelay.stop()
+            _status.update {
+                it.copy(
+                    fixedRelayActive = false,
+                    fixedRelayRequestedPort = 0,
+                    fixedRelayPort = 0,
+                    fixedRelayAuthRequired = false,
+                    fixedRelayUser = null,
+                    fixedRelayPass = null,
+                    fixedRelayPortFallbackUsed = false
+                )
+            }
+            return null
+        }
+        val requireAuth = settings.shareProxyOnLan || !settings.fixedSocksNoAuthLocal
+        val creds = if (requireAuth) settingsRepo.ensureFixedSocksCredentials() else null
+        val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
+        val requestedPort = settings.localSocksPort.coerceIn(1024, 65535)
+        val upstream = if (upstreamPort in 1..65535) {
+            app.novavpn.core.net.FixedPortSocksRelay.UpstreamTarget(
+                host = "127.0.0.1",
+                port = upstreamPort,
+                auth = upstreamAuth
+            )
+        } else {
+            null
+        }
+        val res = runCatching {
+            fixedRelay.startOrUpdate(
+                bindHost = bindHost,
+                requestedPort = requestedPort,
+                clientAuth = creds,
+                upstream = upstream,
+                enforcePrivateLanAcl = settings.shareProxyOnLan
+            )
+        }.onFailure { err ->
+            LogRepository.e("FixedRelay", "Failed to start FixedPortSocksRelay: ${err.message}")
+        }.getOrNull() ?: return null
+
+        _status.update {
+            it.copy(
+                fixedRelayActive = true,
+                fixedRelayRequestedPort = res.requestedPort,
+                fixedRelayPort = res.actualPort,
+                fixedRelayAuthRequired = res.authRequired,
+                fixedRelayUser = creds?.username,
+                fixedRelayPass = creds?.password,
+                fixedRelayPortFallbackUsed = res.portFallbackUsed
+            )
+        }
+        return res
+    }
+
+    internal fun clearFixedRelayUpstream() {
+        if (fixedRelay.isRunning) {
+            fixedRelay.updateUpstream(null)
+        }
+    }
+
+    internal fun stopFixedRelay() {
+        fixedRelay.stop()
+        _status.update {
+            it.copy(
+                fixedRelayActive = false,
+                fixedRelayRequestedPort = 0,
+                fixedRelayPort = 0,
+                fixedRelayAuthRequired = false,
+                fixedRelayUser = null,
+                fixedRelayPass = null,
+                fixedRelayPortFallbackUsed = false
+            )
+        }
+    }
+
+    fun reconfigureFixedRelayIfActive() {
+        scope.launch {
+            val st = _status.value
+            val active = st.state == VpnState.CONNECTED ||
+                st.state == VpnState.DEGRADED ||
+                st.state == VpnState.RECONNECTING
+            val latest = settingsRepo.getSettings()
+            if (!active) {
+                if (!latest.fixedSocksRelayEnabled && !latest.shareProxyOnLan) {
+                    stopFixedRelay()
+                }
+                return@launch
+            }
+            syncFixedRelay(latest, st.tunnelSocksPort, currentSessionAuth)
+        }
     }
 
     fun toggleFirefoxConnect(fxSettings: FirefoxSettings? = null) {
@@ -1111,6 +1213,7 @@ class VpnController(
                     ) + " · ${outcome.route.name}"
                 )
                 notifySystemSurfaces()
+                syncFixedRelay(latestSettings, outcome.socksPort, outcome.auth)
                 startProxyOnlyTelemetry(outcome.socksPort, outcome.auth, winningProfile, fxSettingsOverride)
             }
             is CoreProbeOutcome.Failure -> {
@@ -1432,6 +1535,11 @@ class VpnController(
                 tunnelSocksPort = 0,
                 tunnelSocksUsesAuth = false
             )
+        }
+        if (keepForegroundService) {
+            clearFixedRelayUpstream()
+        } else {
+            stopFixedRelay()
         }
         notifySystemSurfaces()
     }

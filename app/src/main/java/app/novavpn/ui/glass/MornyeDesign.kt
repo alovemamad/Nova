@@ -43,14 +43,14 @@ object MornyePalette {
     val DarkGrouped = Color(0xFF1C1C1E)
     val DarkGroupedHigh = Color(0xFF2C2C2E)
     val DarkGroupedHighest = Color(0xFF3A3A3C)
-    val DarkSecondaryText = Color(0xFFC2C2C7)
+    val DarkSecondaryText = Color(0xFFCCCCD2)
     val DarkSeparator = Color(0xFF38383A)
 
     // Light grouped hierarchy (iOS / Mornye light surfaces)
     val LightSurface = Color(0xFFFFFFFF)
     val LightGrouped = Color(0xFFF2F2F7)
     val LightGroupedHigh = Color(0xFFE5E5EA)
-    val LightSecondaryText = Color(0xFF55555B)
+    val LightSecondaryText = Color(0xFF494950)
     val LightSeparator = Color(0xFFC6C6C8)
 
     // Accent refinements aligned with Mornye tones
@@ -229,14 +229,14 @@ fun Modifier.mornyeGlassRim(
     val outline = shape.createOutline(size, layoutDirection, this)
     val contactWidth = 0.5.dp.toPx()
     val rimWidth = strokeWidth.toPx().coerceAtLeast(contactWidth)
-    val contactColor = Color.Black.copy(alpha = if (isDark) 0.36f else 0.08f)
+    val contactColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.10f)
 
     val rimBrush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = if (isDark) 0.18f else 0.72f),
-        0.18f to Color.White.copy(alpha = if (isDark) 0.05f else 0.22f),
+        0.00f to Color.White.copy(alpha = if (isDark) 0.34f else 0.88f),
+        0.20f to Color.White.copy(alpha = if (isDark) 0.10f else 0.32f),
         0.50f to Color.Transparent,
-        0.86f to Color.White.copy(alpha = if (isDark) 0.04f else 0.18f),
-        1.00f to Color.White.copy(alpha = if (isDark) 0.12f else 0.36f)
+        0.84f to Color.White.copy(alpha = if (isDark) 0.08f else 0.24f),
+        1.00f to Color.White.copy(alpha = if (isDark) 0.20f else 0.48f)
     )
 
     onDrawWithContent {

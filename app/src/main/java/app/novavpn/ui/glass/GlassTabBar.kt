@@ -98,6 +98,7 @@ import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
+import app.novavpn.domain.model.GlassMaterial
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.floor
@@ -349,11 +350,17 @@ private fun GlassBottomTabPill(
         val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
         val hasBarLensSlot = rememberLensSlot(requested = canRenderLive)
         val surface = if (canRenderLive) {
-            if (look.isDark) MornyePalette.DarkGrouped.copy(alpha = 0.80f)
-            else Color.White.copy(alpha = 0.84f)
+            when (look.prefs.material) {
+                GlassMaterial.CLEAR -> if (look.isDark) Color(0x611E1E24) else Color(0x70FFFFFF)
+                GlassMaterial.REGULAR -> if (look.isDark) Color(0x941E1E24) else Color(0x9EFFFFFF)
+                GlassMaterial.TINTED -> if (look.isDark) {
+                    lerp(Color(0xFF20222A), look.accent, 0.14f).copy(alpha = 0.80f)
+                } else {
+                    lerp(Color.White, look.accent, 0.08f).copy(alpha = 0.84f)
+                }
+            }
         } else {
-            if (look.isDark) MornyePalette.DarkGrouped.copy(alpha = 0.94f)
-            else Color.White.copy(alpha = 0.96f)
+            look.pillSurface
         }
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
 
@@ -374,7 +381,7 @@ private fun GlassBottomTabPill(
                                 shape = { shape },
                                 effects = {
                                     vibrancy()
-                                    blur(lensParams.blurRadius.toPx() * 0.75f)
+                                    blur(lensParams.blurRadius.toPx() * 0.78f)
                                     if (hasBarLensSlot) {
                                         val minSide = size.minDimension.coerceAtLeast(1f)
                                         lens(
@@ -392,11 +399,20 @@ private fun GlassBottomTabPill(
                                     }
                                     glassHighlightOf(angle)
                                 },
-                                shadow = { Shadow(radius = (12.dp * lensParams.shadowStrength).coerceIn(8.dp, 22.dp), color = look.shadow) },
+                                shadow = { Shadow(radius = (14.dp * lensParams.shadowStrength).coerceIn(8.dp, 24.dp), color = look.shadow) },
                                 exportedBackdrop = exported,
-                                onDrawSurface = { drawRect(surface) }
+                                onDrawSurface = {
+                                    drawRect(surface)
+                                    drawRect(
+                                        Brush.verticalGradient(
+                                            0f to Color.White.copy(alpha = if (look.isDark) 0.14f else 0.28f),
+                                            0.48f to Color.Transparent
+                                        )
+                                    )
+                                }
                             )
-                            .mornyeGlassRim(shape = shape, isDark = look.isDark, strokeWidth = 0.9.dp)
+                            .glassHighlight(shape, look.highlight.copy(alpha = 0.80f), 0.9.dp)
+                            .mornyeGlassRim(shape = shape, isDark = look.isDark, strokeWidth = 0.95.dp)
                     } else {
                         Modifier.liquidGlass(
                             shape = shape,

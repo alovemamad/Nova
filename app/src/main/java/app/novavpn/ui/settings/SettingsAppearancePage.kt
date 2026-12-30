@@ -2,6 +2,7 @@
 package app.novavpn.ui.settings
 
 import android.os.Build
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
@@ -62,9 +64,13 @@ import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
+import app.novavpn.ui.glass.glassHighlight
 import app.novavpn.ui.glass.liquidGlass
+import app.novavpn.ui.glass.mornyeGlassRim
 import app.novavpn.ui.glass.resolveGlassTintColor
 import app.novavpn.ui.glass.tvFocusable
+import app.novavpn.ui.glass.wallpaperGlowPair
+import app.novavpn.ui.glass.wallpaperStops
 import app.novavpn.ui.theme.fmtDigits
 import com.example.R
 import kotlin.math.roundToInt
@@ -261,9 +267,15 @@ fun SettingsAppearancePage(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
                                     .background(primaryTint.copy(alpha = if (look.dynamicColor || photoOverride) 0.55f else 1f))
+                                    .glassHighlight(CircleShape, Color.White.copy(alpha = 0.65f), 0.75.dp)
+                                    .border(
+                                        width = if (selected) 2.2.dp else 0.75.dp,
+                                        color = if (selected) look.textPrimary.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.35f),
+                                        shape = CircleShape
+                                    )
                                     .tvFocusable(shape = CircleShape, scaleOnFocus = 1.12f) {
                                         onUpdateSettings {
                                             it.copy(
@@ -543,105 +555,166 @@ private fun AppearanceLivePreviewCard(
     modifier: Modifier = Modifier
 ) {
     val look = LocalGlassLook.current
+    val scheme = MaterialTheme.colorScheme
     val cardShape = app.novavpn.ui.glass.mornyeSquircle(app.novavpn.ui.glass.MornyeTokens.radiusCard)
-    val surfaceColor = if (look.isDark) Color(0xFF1C1C1E) else Color.White
-    val barBgColor = if (look.isDark) Color(0xFF2C2C2E).copy(alpha = if (settings.glass.reduceTransparency) 0.96f else 0.85f)
-    else Color(0xFFF2F2F7).copy(alpha = if (settings.glass.reduceTransparency) 0.98f else 0.92f)
-    Column(
+    val innerGlassShape = app.novavpn.ui.glass.mornyeSquircle(18.dp)
+    val stops = wallpaperStops(
+        wallpaper = settings.glass.wallpaper,
+        isDark = look.isDark,
+        dynamicColor = settings.dynamicColor,
+        colorScheme = scheme
+    )
+    val (glowA, glowB) = wallpaperGlowPair(
+        wallpaper = settings.glass.wallpaper,
+        isDark = look.isDark,
+        dynamicColor = settings.dynamicColor,
+        accent = look.accent,
+        secondaryAccent = look.secondaryAccent
+    )
+    val barShape = CircleShape
+    val barBgColor = look.pillSurface
+    val activeChipTint = look.accent.copy(alpha = if (look.isDark) 0.22f else 0.14f)
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(surfaceColor)
-            .border(0.6.dp, look.cardBorder, cardShape)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(Brush.verticalGradient(stops))
+            .mornyeGlassRim(shape = cardShape, isDark = look.isDark, strokeWidth = 0.85.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.home_brand_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = look.textPrimary
-            )
-            GlassBadge(
-                text = fmtDigits("42 ms"),
-                color = look.accent
-            )
-        }
-        // Sample connect pill + optional speed/timer metrics reflecting live Home switches
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(look.accent.copy(alpha = if (look.isDark) 0.22f else 0.12f))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(look.accent)
-                )
-                Text(
-                    text = stringResource(R.string.settings_appearance_preview_pill),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = look.accent
+        // Live mini ambient glow orbs so glass clarity (Clear / Regular / Tinted) is immediately visible
+        Canvas(modifier = Modifier.matchParentSize()) {
+            if (glowA != Color.Transparent) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glowA, Color.Transparent),
+                        center = Offset(size.width * 0.18f, size.height * 0.25f),
+                        radius = size.maxDimension * 0.65f
+                    ),
+                    radius = size.maxDimension * 0.65f,
+                    center = Offset(size.width * 0.18f, size.height * 0.25f)
                 )
             }
-            Spacer(modifier = Modifier.weight(1f))
-            if (settings.glass.homeSpeed) {
-                Text(
-                    text = fmtDigits("↓ 12.4"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = look.textSecondary
-                )
-            }
-            if (settings.glass.homeTimer) {
-                Text(
-                    text = fmtDigits("01:24"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = look.textSecondary
+            if (glowB != Color.Transparent) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glowB, Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.78f),
+                        radius = size.maxDimension * 0.6f
+                    ),
+                    radius = size.maxDimension * 0.6f,
+                    center = Offset(size.width * 0.85f, size.height * 0.78f)
                 )
             }
         }
-        // Mini floating capsule tab bar reflecting authentic Mornye neutral active pill + accent icon/label
-        val barShape = CircleShape
-        Row(
+
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(barShape)
-                .background(barBgColor)
-                .border(0.5.dp, look.separator, barShape)
-                .padding(horizontal = 6.dp, vertical = if (settings.glass.shrinkTabBar) 4.dp else 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            PreviewTabChip(
-                icon = GlassIcons.House,
-                label = stringResource(R.string.settings_appearance_preview_home),
-                active = true
-            )
-            PreviewTabChip(
-                icon = GlassIcons.Server,
-                label = stringResource(R.string.settings_appearance_preview_profiles),
-                active = false
-            )
-            PreviewTabChip(
-                icon = GlassIcons.Gear,
-                label = stringResource(R.string.settings_appearance_preview_settings),
-                active = false
-            )
+            // Translucent glass hero card preview over the wallpaper stage
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(innerGlassShape)
+                    .background(look.cardSurface)
+                    .glassHighlight(innerGlassShape, look.highlight, 0.85.dp)
+                    .mornyeGlassRim(shape = innerGlassShape, isDark = look.isDark, strokeWidth = 0.85.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.home_brand_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = look.textPrimary
+                    )
+                    GlassBadge(
+                        text = fmtDigits("42 ms"),
+                        color = look.accent
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(activeChipTint)
+                            .glassHighlight(CircleShape, look.highlight.copy(alpha = 0.6f), 0.6.dp)
+                            .border(0.7.dp, look.accent.copy(alpha = 0.40f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(look.accent)
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_appearance_preview_pill),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = look.accent
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (settings.glass.homeSpeed) {
+                        Text(
+                            text = fmtDigits("↓ 12.4"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = look.textSecondary
+                        )
+                    }
+                    if (settings.glass.homeTimer) {
+                        Text(
+                            text = fmtDigits("01:24"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = look.textSecondary
+                        )
+                    }
+                }
+            }
+
+            // Mini floating Liquid Glass capsule tab bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(barShape)
+                    .background(barBgColor)
+                    .glassHighlight(barShape, look.highlight, 0.85.dp)
+                    .mornyeGlassRim(shape = barShape, isDark = look.isDark, strokeWidth = 0.8.dp)
+                    .padding(horizontal = 6.dp, vertical = if (settings.glass.shrinkTabBar) 4.dp else 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PreviewTabChip(
+                    icon = GlassIcons.House,
+                    label = stringResource(R.string.settings_appearance_preview_home),
+                    active = true
+                )
+                PreviewTabChip(
+                    icon = GlassIcons.Server,
+                    label = stringResource(R.string.settings_appearance_preview_profiles),
+                    active = false
+                )
+                PreviewTabChip(
+                    icon = GlassIcons.Gear,
+                    label = stringResource(R.string.settings_appearance_preview_settings),
+                    active = false
+                )
+            }
         }
     }
 }
@@ -653,11 +726,18 @@ private fun PreviewTabChip(
     active: Boolean
 ) {
     val look = LocalGlassLook.current
-    val activePillColor = if (look.isDark) Color.White.copy(alpha = 0.14f) else Color(0x12000000)
+    val activePillColor = look.thumb
     Row(
         modifier = Modifier
             .clip(CircleShape)
             .background(if (active) activePillColor else Color.Transparent)
+            .then(
+                if (active) {
+                    Modifier.glassHighlight(CircleShape, look.highlight.copy(alpha = 0.6f), 0.6.dp)
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)

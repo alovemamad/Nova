@@ -43,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -330,6 +332,8 @@ private fun NovaZedGlassControl(
     focusRequester: FocusRequester? = null
 ) {
     val look = LocalGlassLook.current
+    val isTv = LocalIsTv.current
+    val wallBackdrop = LocalGlassChrome.current?.wall
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val isConnected = vpnState == VpnState.CONNECTED
@@ -341,102 +345,294 @@ private fun NovaZedGlassControl(
     val isPaused = vpnState == VpnState.PAUSED
     val isError = vpnState == VpnState.ERROR
     val isVibrantBanner = isConnected || isBusy || isPaused || isError
-    val animateMotion = isBusy && isResumed && !look.reduced
-    val shape = mornyeSquircle(32.dp, smoothing = 0.65f)
+    val animateMotion = (isBusy || isConnected) && isResumed && !look.reduced
+    val shape = mornyeSquircle(36.dp, smoothing = 0.65f)
+    val useLiveCrystal = wallBackdrop != null && !look.reduced && isGlassRenderEffectSupported() && !isTv
+    val hasCrystalLens = rememberLensSlot(requested = useLiveCrystal)
 
-    val containerColor by animateColorAsState(
+    val auraTint by animateColorAsState(
         targetValue = when {
-            isVibrantBanner -> Color.White.copy(alpha = 0.22f)
-            look.isDark -> Color.White.copy(alpha = 0.10f)
+            isConnected -> Color(0xFF5CF4DF)
+            isBusy -> Color(0xFF60C8FF)
+            isPaused -> Color(0xFFFFCF66)
+            isError -> Color(0xFFFF7A70)
             else -> look.accent
         },
-        animationSpec = tween(360),
-        label = "mornye_connect_fill"
+        animationSpec = tween(420),
+        label = "zed_crystal_aura"
     )
-    val borderColor by animateColorAsState(
+    val crystalVeil by animateColorAsState(
         targetValue = when {
-            isVibrantBanner -> Color.White.copy(alpha = 0.34f)
-            look.isDark -> Color.White.copy(alpha = 0.18f)
-            else -> Color.White.copy(alpha = 0.22f)
+            isVibrantBanner -> Color.White.copy(alpha = 0.22f)
+            look.isDark -> Color(0xFF282E3A).copy(alpha = 0.42f)
+            else -> Color.White.copy(alpha = 0.50f)
         },
         animationSpec = tween(360),
-        label = "mornye_connect_border"
+        label = "zed_crystal_veil"
     )
-    val contentColor by animateColorAsState(
-        targetValue = Color.White,
+    val contentTint by animateColorAsState(
+        targetValue = when {
+            isVibrantBanner -> Color.White
+            look.isDark -> Color.White
+            else -> look.accent
+        },
         animationSpec = tween(260),
-        label = "mornye_connect_content"
+        label = "zed_crystal_content"
     )
 
-    val pulseAlpha: Float
+    val breath: Float
+    val shimmerShift: Float
+    val traceAngle: Float
     if (animateMotion) {
-        val inf = rememberInfiniteTransition(label = "mornye_connect_pulse")
-        val anim by inf.animateFloat(
-            initialValue = 0.68f,
-            targetValue = 1.0f,
+        val inf = rememberInfiniteTransition(label = "zed_crystal_motion")
+        val animBreath by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                animation = tween(if (isBusy) 880 else 2400, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
             ),
-            label = "mornye_pulse_alpha"
+            label = "zed_breath"
         )
-        pulseAlpha = anim
+        val animShimmer by inf.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (isBusy) 1800 else 4200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "zed_shimmer"
+        )
+        val animTrace by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "zed_trace"
+        )
+        breath = animBreath
+        shimmerShift = animShimmer
+        traceAngle = animTrace
     } else {
-        pulseAlpha = 1f
+        breath = if (isConnected) 0.5f else 0f
+        shimmerShift = 0.35f
+        traceAngle = 0f
     }
 
+    val scaleAnim by animateFloatAsState(
+        targetValue = if (isConnected) 1.03f else 1f,
+        animationSpec = MornyeMotion.glassMorph(),
+        label = "zed_scale"
+    )
+
     val source = remember { MutableInteractionSource() }
+    val desc = stringResource(if (isConnected) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
 
     Box(
         modifier = modifier
-            .size(152.dp)
-            .glassPress(source, scale = 0.95f)
-            .clip(shape)
-            .background(containerColor)
-            .border(width = 0.75.dp, color = borderColor, shape = shape)
-            .tvFocusable(
-                shape = shape,
-                scaleOnFocus = 1.04f,
-                interactionSource = source,
-                indication = null,
-                role = Role.Button,
-                focusRequester = focusRequester,
-                onClick = onToggle
-            )
-            .testTag("connect_zed_button"),
+            .size(188.dp)
+            .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(12.dp)
-        ) {
-            Icon(
-                imageVector = when {
-                    isPaused -> GlassIcons.Pause
-                    isConnected -> GlassIcons.Shield
-                    else -> GlassIcons.Power
-                },
-                contentDescription = stringResource(R.string.ctrl_toggle_vpn),
-                tint = contentColor.copy(alpha = pulseAlpha),
-                modifier = Modifier.size(44.dp)
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = stringResource(
-                    when {
-                        isConnected -> R.string.ctrl_protected
-                        isBusy -> R.string.ctrl_linking
-                        isPaused -> R.string.ctrl_paused
-                        isError -> R.string.ctrl_retry
-                        else -> R.string.ctrl_tap_shield
-                    }
+        // Soft ambient Liquid Glass halo & active orbital sweep behind crystal medallion
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val maxR = size.minDimension * 0.5f
+            val auraAlpha = when {
+                isVibrantBanner -> 0.34f + 0.16f * breath
+                look.isDark -> 0.24f
+                else -> 0.18f
+            }
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to auraTint.copy(alpha = auraAlpha),
+                    0.55f to auraTint.copy(alpha = auraAlpha * 0.35f),
+                    1f to Color.Transparent,
+                    center = center,
+                    radius = maxR
                 ),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = contentColor.copy(alpha = pulseAlpha),
-                maxLines = 1
+                radius = maxR
             )
+            if (isBusy) {
+                val inset = 10.dp.toPx()
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        0f to Color.Transparent,
+                        0.45f to Color.White.copy(alpha = 0.92f),
+                        0.75f to auraTint.copy(alpha = 0.85f),
+                        1f to Color.Transparent
+                    ),
+                    startAngle = traceAngle,
+                    sweepAngle = 210f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        // Sculpted Liquid Glass crystal container
+        Box(
+            modifier = Modifier
+                .size(154.dp)
+                .glassPress(source, scale = 0.95f)
+                .graphicsLayer {
+                    scaleX = scaleAnim
+                    scaleY = scaleAnim
+                }
+                .then(
+                    if (useLiveCrystal && wallBackdrop != null) {
+                        Modifier
+                            .clip(shape)
+                            .drawBackdrop(
+                                backdrop = wallBackdrop,
+                                shape = { shape },
+                                effects = {
+                                    vibrancy()
+                                    blur(if (isVibrantBanner) 10.dp.toPx() else 16.dp.toPx())
+                                    if (hasCrystalLens) {
+                                        val minSide = size.minDimension.coerceAtLeast(1f)
+                                        lens(
+                                            refractionHeight = (minSide * 0.12f).coerceIn(10f, 22f),
+                                            refractionAmount = (minSide * 0.24f).coerceIn(18f, 38f),
+                                            chromaticAberration = true
+                                        )
+                                    }
+                                },
+                                highlight = { Highlight.Default },
+                                shadow = {
+                                    Shadow(
+                                        radius = 18.dp,
+                                        color = if (isVibrantBanner) Color.Black.copy(alpha = 0.26f) else look.shadow
+                                    )
+                                },
+                                onDrawSurface = { drawRect(crystalVeil) }
+                            )
+                    } else {
+                        Modifier
+                            .clip(shape)
+                            .background(crystalVeil)
+                    }
+                )
+                .glassHighlight(shape, Color.White.copy(alpha = if (isVibrantBanner) 0.92f else 0.78f), 1.1.dp)
+                .mornyeGlassRim(shape = shape, isDark = look.isDark && !isVibrantBanner, strokeWidth = 1.dp)
+                .tvFocusable(
+                    shape = shape,
+                    scaleOnFocus = 1.05f,
+                    interactionSource = source,
+                    indication = null,
+                    role = Role.Button,
+                    focusRequester = focusRequester,
+                    onClick = onToggle
+                )
+                .testTag("connect_zed_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            // Optical caustics, diagonal shine sweep, top-left bloom & inner bezel sheen
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                // Top-left radial specular bloom (ZedSecure GlassZ signature gloss)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0f to Color.White.copy(alpha = if (isVibrantBanner) 0.42f else 0.34f),
+                        0.45f to Color.White.copy(alpha = 0.10f),
+                        1f to Color.Transparent,
+                        center = Offset(w * 0.22f, h * 0.18f),
+                        radius = w * 0.56f
+                    ),
+                    radius = w * 0.56f,
+                    center = Offset(w * 0.22f, h * 0.18f)
+                )
+                // Prismatic chromatic caustic along bottom edge
+                drawRect(
+                    brush = Brush.linearGradient(
+                        0f to Color.Transparent,
+                        0.32f to auraTint.copy(alpha = 0.20f),
+                        0.66f to look.secondaryAccent.copy(alpha = 0.18f),
+                        1f to Color.Transparent,
+                        start = Offset(w * (shimmerShift - 0.5f), h * 0.65f),
+                        end = Offset(w * (shimmerShift + 0.5f), h)
+                    )
+                )
+                // Diagonal crystal reflection band
+                drawRect(
+                    brush = Brush.linearGradient(
+                        0f to Color.Transparent,
+                        0.42f to Color.Transparent,
+                        0.50f to Color.White.copy(alpha = if (isVibrantBanner) 0.22f else 0.16f),
+                        0.58f to Color.Transparent,
+                        1f to Color.Transparent,
+                        start = Offset(w * (shimmerShift - 0.45f), 0f),
+                        end = Offset(w * (shimmerShift + 0.55f), h)
+                    )
+                )
+                // Delicate inner bevel ring
+                val inset = 6.dp.toPx()
+                val cr = 30.dp.toPx()
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.40f),
+                        0.4f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.14f)
+                    ),
+                    topLeft = Offset(inset, inset),
+                    size = Size(w - inset * 2f, h - inset * 2f),
+                    cornerRadius = CornerRadius(cr, cr),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isVibrantBanner) Color.White.copy(alpha = 0.20f)
+                            else look.accent.copy(alpha = if (look.isDark) 0.22f else 0.14f)
+                        )
+                        .border(
+                            0.8.dp,
+                            if (isVibrantBanner) Color.White.copy(alpha = 0.48f) else look.accent.copy(alpha = 0.42f),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when {
+                            isPaused -> GlassIcons.Pause
+                            isConnected -> GlassIcons.Shield
+                            else -> GlassIcons.Power
+                        },
+                        contentDescription = stringResource(R.string.ctrl_toggle_vpn),
+                        tint = contentTint,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = stringResource(
+                        when {
+                            isConnected -> R.string.ctrl_protected
+                            isBusy -> R.string.ctrl_linking
+                            isPaused -> R.string.ctrl_paused
+                            isError -> R.string.ctrl_retry
+                            else -> R.string.ctrl_tap_shield
+                        }
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isVibrantBanner) Color.White else look.textPrimary,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

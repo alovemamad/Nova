@@ -308,31 +308,31 @@ fun HomeScreen(
             }
         }
 
-        // Zone 2: Authentic Mornye Mix-Banner Hero Card (flat vibrant color field when active, crisp white/charcoal when disconnected)
+        // Zone 2: Mornye + ZedSecure Liquid Glass Hero Stage (translucent glass when idle, luminous translucent Mix-Banner glass when active)
         item {
             val heroShape = mornyeSquircle(28.dp, smoothing = 0.65f)
             val isVibrantBanner = status.state != VpnState.DISCONNECTED
             val heroBaseStart = when (status.state) {
-                VpnState.CONNECTED -> Color(0xFF1CAE9C)
+                VpnState.CONNECTED -> Color(0xD91CAE9C)
                 VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
-                    Color(0xFF1F9FE0)
+                    Color(0xD91F9FE0)
                 VpnState.DEGRADED, VpnState.PAUSED ->
-                    Color(0xFFF7A823)
+                    Color(0xD9F7A823)
                 VpnState.ERROR ->
-                    Color(0xFFEE4A3A)
+                    Color(0xD9EE4A3A)
                 VpnState.DISCONNECTED ->
-                    if (look.isDark) Color(0xFF1C1C1E) else Color.White
+                    look.cardSurface
             }
             val heroBaseEnd = when (status.state) {
-                VpnState.CONNECTED -> Color(0xFF0F6569)
+                VpnState.CONNECTED -> Color(0xCC0F6569)
                 VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
-                    Color(0xFF0D50B4)
+                    Color(0xCC0D50B4)
                 VpnState.DEGRADED, VpnState.PAUSED ->
-                    Color(0xFFDF5F12)
+                    Color(0xCCDF5F12)
                 VpnState.ERROR ->
-                    Color(0xFF9C1D22)
+                    Color(0xCC9C1D22)
                 VpnState.DISCONNECTED ->
-                    if (look.isDark) Color(0xFF1C1C1E) else Color.White
+                    look.cardSurface
             }
             val heroBloomColor = when (status.state) {
                 VpnState.CONNECTED -> Color(0xFF58D6C0)
@@ -340,42 +340,46 @@ fun HomeScreen(
                     Color(0xFF82E4F2)
                 VpnState.DEGRADED, VpnState.PAUSED -> Color(0xFFFFD87A)
                 VpnState.ERROR -> Color(0xFFFF968A)
-                VpnState.DISCONNECTED -> Color.Transparent
+                VpnState.DISCONNECTED -> look.accent
             }
             val heroPrimaryText = if (isVibrantBanner) Color.White else look.textPrimary
             val heroSecondaryText = if (isVibrantBanner) Color.White.copy(alpha = 0.88f) else look.textSecondary
+            val chromeWall = LocalGlassChrome.current?.wall
 
             Box(
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
-                    .clip(heroShape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(heroBaseStart, heroBaseEnd)
-                        )
+                    .liquidGlass(
+                        shape = heroShape,
+                        elevated = true,
+                        tintOverride = if (isVibrantBanner) Color.Transparent else null,
+                        backdrop = chromeWall
                     )
                     .then(
-                        if (!isVibrantBanner) {
-                            Modifier.border(0.6.dp, look.cardBorder, heroShape)
+                        if (isVibrantBanner) {
+                            Modifier.background(
+                                Brush.linearGradient(
+                                    colors = listOf(heroBaseStart, heroBaseEnd)
+                                ),
+                                heroShape
+                            )
                         } else {
                             Modifier
                         }
                     )
             ) {
-                if (isVibrantBanner) {
-                    Canvas(modifier = Modifier.matchParentSize()) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    heroBloomColor.copy(alpha = 0.34f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.86f, size.height * 0.14f),
-                                radius = size.width * 0.72f
-                            )
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                heroBloomColor.copy(alpha = if (isVibrantBanner) 0.36f else if (look.isDark) 0.14f else 0.10f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.86f, size.height * 0.14f),
+                            radius = size.width * 0.72f
                         )
-                    }
+                    )
                 }
 
                 Column(
@@ -1387,7 +1391,8 @@ fun HomeScreen(
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(50))
                             .background(look.fill2)
-                            .border(1.dp, look.separator, RoundedCornerShape(50))
+                            .glassHighlight(RoundedCornerShape(50), look.highlight.copy(alpha = 0.55f), 0.75.dp)
+                            .mornyeGlassRim(RoundedCornerShape(50), isDark = look.isDark, strokeWidth = 0.7.dp)
                             .tvFocusable(
                                 shape = RoundedCornerShape(50),
                                 scaleOnFocus = 1.02f,
@@ -1481,13 +1486,16 @@ private fun HeaderModeTogglePill(
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
     val haptic = LocalHapticFeedback.current
-    val capsule = RoundedCornerShape(50)
-    val trackColor = if (look.isDark) Color(0xFF2C2C2E) else Color(0xFFE9E9EE)
-    val thumbColor = if (look.isDark) Color(0xFF636366) else Color.White
+    val capsule = CircleShape
+    val wall = LocalGlassChrome.current?.wall
     Row(
         modifier = Modifier
-            .clip(capsule)
-            .background(trackColor)
+            .liquidGlass(
+                shape = capsule,
+                elevated = false,
+                tintOverride = look.fill2,
+                backdrop = if (isTv) null else wall
+            )
             .then(if (isTv) Modifier.focusGroup() else Modifier)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1502,7 +1510,16 @@ private fun HeaderModeTogglePill(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 36.dp)
                     .clip(capsule)
-                    .background(if (selected) thumbColor else Color.Transparent)
+                    .then(
+                        if (selected) {
+                            Modifier
+                                .background(look.thumb)
+                                .glassHighlight(capsule, look.highlight.copy(alpha = 0.72f), 0.75.dp)
+                                .mornyeGlassRim(shape = capsule, isDark = look.isDark, strokeWidth = 0.7.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .tvFocusable(
                         shape = capsule,
                         scaleOnFocus = 1.04f,
@@ -1850,11 +1867,7 @@ private fun HomeUptimeTimer(
     onVibrantBanner: Boolean = false
 ) {
     val look = LocalGlassLook.current
-    val bgColor = when {
-        onVibrantBanner -> Color.White.copy(alpha = 0.22f)
-        look.isDark -> Color.White.copy(alpha = 0.08f)
-        else -> Color(0xFFE9E9EE)
-    }
+    val bgColor = if (onVibrantBanner) Color.White.copy(alpha = 0.22f) else look.fill2
     val fgColor = if (onVibrantBanner) Color.White else look.textPrimary
     val iconColor = if (onVibrantBanner) Color.White else look.accent
     Row(
@@ -1862,6 +1875,8 @@ private fun HomeUptimeTimer(
             .padding(top = 10.dp)
             .clip(CircleShape)
             .background(bgColor)
+            .glassHighlight(CircleShape, Color.White.copy(alpha = if (onVibrantBanner) 0.55f else 0.35f), 0.7.dp)
+            .border(0.6.dp, if (onVibrantBanner) Color.White.copy(alpha = 0.32f) else look.cardBorder, CircleShape)
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .testTag("home_uptime_timer"),
         verticalAlignment = Alignment.CenterVertically,

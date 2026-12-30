@@ -153,18 +153,25 @@ fun GlassWallpaperLayer(
                                 val tiltX = tilt.x * 0.03f
                                 val tiltY = tilt.y * 0.02f
                                 ellipseGlow(
-                                    cx = 0.82f + tiltX,
+                                    cx = 0.84f + tiltX,
                                     cy = 0.14f + tiltY,
-                                    rx = 0.82f,
-                                    ry = 0.42f,
+                                    rx = 0.85f,
+                                    ry = 0.44f,
                                     color = glowPair.first
                                 )
                                 ellipseGlow(
-                                    cx = 0.18f - tiltX,
-                                    cy = 0.68f - tiltY,
-                                    rx = 0.78f,
-                                    ry = 0.42f,
+                                    cx = 0.16f - tiltX,
+                                    cy = 0.62f - tiltY,
+                                    rx = 0.82f,
+                                    ry = 0.44f,
                                     color = glowPair.second
+                                )
+                                ellipseGlow(
+                                    cx = 0.52f + tiltX * 0.5f,
+                                    cy = 0.92f + tiltY * 0.5f,
+                                    rx = 0.72f,
+                                    ry = 0.30f,
+                                    color = glowPair.first.copy(alpha = glowPair.first.alpha * 0.55f)
                                 )
                             }
                         }

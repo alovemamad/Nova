@@ -51,8 +51,8 @@ class WallpaperPresetsTest {
     }
 
     @Test
-    fun freshInstallDefaultIsPlain() {
+    fun freshInstallDefaultIsLagoon() {
         val decoded = json.decodeFromString<GlassPrefs>("{}")
-        assertEquals(GlassWallpaper.PLAIN, decoded.wallpaper)
+        assertEquals(GlassWallpaper.LAGOON, decoded.wallpaper)
     }
 }

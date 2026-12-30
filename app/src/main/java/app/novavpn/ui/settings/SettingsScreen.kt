@@ -17,6 +17,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -91,9 +93,11 @@ import app.novavpn.service.AutoConnectDecision
 import app.novavpn.ui.NovaVpnViewModel
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
+import app.novavpn.ui.glass.GlassCard
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
+import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.MornyePalette
@@ -102,6 +106,8 @@ import app.novavpn.ui.glass.ReportScrollShrink
 import app.novavpn.ui.glass.WallpaperCatalog
 import app.novavpn.ui.glass.WallpaperImportException
 import app.novavpn.ui.glass.WallpaperImportFailure
+import app.novavpn.ui.glass.glassHighlight
+import app.novavpn.ui.glass.liquidGlass
 import app.novavpn.ui.glass.mornyeGlassRim
 import app.novavpn.ui.glass.mornyeSquircle
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
@@ -822,45 +828,56 @@ private fun SettingsHubContent(
             )
         }
 
-        // H1: Mornye floating capsule search bar
+        // H1: Mornye floating liquid glass capsule search bar
         item(key = "search_bar") {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = { Text(stringResource(R.string.settings_search_placeholder)) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = GlassIcons.Search,
-                        contentDescription = null,
-                        tint = look.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onSearchQueryChange("") },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("settings_search_clear")
-                        ) {
-                            Icon(
-                                imageVector = GlassIcons.Close,
-                                contentDescription = stringResource(R.string.settings_search_clear),
-                                tint = look.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                colors = novaOutlinedTextFieldColors(),
+            Box(
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
-                    .testTag("settings_search_input")
-            )
+                    .liquidGlass(
+                        shape = CircleShape,
+                        elevated = false,
+                        tintOverride = look.pillSurface,
+                        backdrop = LocalGlassChrome.current?.wall
+                    )
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text(stringResource(R.string.settings_search_placeholder)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = GlassIcons.Search,
+                            contentDescription = null,
+                            tint = look.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("settings_search_clear")
+                            ) {
+                                Icon(
+                                    imageVector = GlassIcons.Close,
+                                    contentDescription = stringResource(R.string.settings_search_clear),
+                                    tint = look.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = CircleShape,
+                    colors = novaOutlinedTextFieldColors(transparentContainer = true),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_search_input")
+                )
+            }
         }
 
         if (searchQuery.isNotBlank()) {
@@ -892,10 +909,8 @@ private fun SettingsHubContent(
                 }
             }
         } else {
-            // Mornye Live Status & Appearance Quick Card
+            // Mornye Live Status & Appearance Quick Glass Hero Card
             item(key = "mornye_settings_hero") {
-                val heroShape = mornyeSquircle(24.dp, smoothing = 0.65f)
-                val emblemShape = mornyeSquircle(16.dp, smoothing = 0.65f)
                 val isConnected = runtimeStatus.state == VpnState.CONNECTED
                 val statusColor = when (runtimeStatus.state) {
                     VpnState.CONNECTED -> look.success
@@ -914,57 +929,91 @@ private fun SettingsHubContent(
                     else -> stringResource(R.string.status_disconnected)
                 }
                 val wallpaperName = settings.glass.wallpaper.name.lowercase().replace('_', ' ').replaceFirstChar(Char::uppercase)
-                Row(
+                GlassCard(
+                    cornerRadius = 24.dp,
+                    elevated = true,
                     modifier = Modifier
                         .widthIn(max = contentMaxWidth)
                         .fillMaxWidth()
-                        .clip(heroShape)
-                        .background(if (look.isDark) Color(0xFF1C1C1E) else Color.White)
-                        .border(0.6.dp, look.cardBorder, heroShape)
-                        .clickable(role = Role.Button) { onOpenCategory(SettingsCategory.APPEARANCE) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(look.accent.copy(alpha = if (look.isDark) 0.22f else 0.12f)),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { onOpenCategory(SettingsCategory.APPEARANCE) }
                     ) {
-                        Icon(
-                            imageVector = if (isConnected) GlassIcons.Shield else GlassIcons.Palette,
-                            contentDescription = null,
-                            tint = look.accent,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        look.accent.copy(alpha = if (look.isDark) 0.18f else 0.14f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(size.width * 0.88f, size.height * 0.15f),
+                                    radius = size.maxDimension * 0.7f
+                                ),
+                                radius = size.maxDimension * 0.7f,
+                                center = Offset(size.width * 0.88f, size.height * 0.15f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(46.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                WallpaperSwatch(
+                                    wallpaper = settings.glass.wallpaper,
+                                    photoId = settings.glass.wallpaperImage,
+                                    modifier = Modifier.size(46.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.Black.copy(alpha = if (look.isDark) 0.28f else 0.14f))
+                                        .glassHighlight(RoundedCornerShape(10.dp), look.highlight.copy(alpha = 0.65f), 0.7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isConnected) GlassIcons.Shield else GlassIcons.Palette,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.home_brand_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = look.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$appearanceSummary · $wallpaperName",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = look.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            GlassBadge(
+                                text = statusText,
+                                color = statusColor,
+                                showDot = true
+                            )
+                        }
                     }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.home_brand_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = look.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "$appearanceSummary · $wallpaperName",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    GlassBadge(
-                        text = statusText,
-                        color = statusColor,
-                        showDot = true
-                    )
                 }
             }
 

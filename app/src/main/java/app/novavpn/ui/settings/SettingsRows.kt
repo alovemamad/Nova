@@ -72,6 +72,7 @@ import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.glassHighlight
 import app.novavpn.ui.glass.liquidGlass
+import app.novavpn.ui.glass.mornyeGlassRim
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import com.example.R
@@ -188,9 +189,11 @@ fun SettingsSubPageTopBar(
             Box(
                 modifier = Modifier
                     .size(42.dp)
-                    .clip(circleShape)
-                    .background(if (look.isDark) app.novavpn.ui.glass.MornyePalette.DarkGrouped else Color.White)
-                    .border(0.6.dp, look.cardBorder, circleShape),
+                    .liquidGlass(
+                        shape = circleShape,
+                        elevated = true,
+                        backdrop = LocalGlassChrome.current?.wall
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -434,9 +437,9 @@ fun SettingsSliderRow(
             valueRange = valueRange,
             steps = steps,
             colors = SliderDefaults.colors(
-                thumbColor = if (look.isDark) Color.White else Color.White,
+                thumbColor = Color.White,
                 activeTrackColor = look.accent,
-                inactiveTrackColor = if (look.isDark) Color(0xFF3A3A3C) else Color(0xFFE5E5EA),
+                inactiveTrackColor = look.fill,
                 activeTickColor = look.accent.copy(alpha = 0.5f),
                 inactiveTickColor = Color.Transparent
             ),
@@ -754,10 +757,12 @@ fun SettingsChoicePill(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
-            .background(if (selected) look.accent.copy(alpha = 0.24f) else look.fill2)
+            .background(if (selected) look.accent.copy(alpha = 0.24f) else look.pillSurface)
+            .glassHighlight(shape, look.highlight.copy(alpha = if (selected) 0.72f else 0.52f), 0.7.dp)
+            .mornyeGlassRim(shape = shape, isDark = look.isDark, strokeWidth = 0.75.dp)
             .border(
-                width = 1.dp,
-                color = if (selected) look.accent.copy(alpha = 0.65f) else look.separator,
+                width = 0.9.dp,
+                color = if (selected) look.accent.copy(alpha = 0.70f) else look.cardBorder,
                 shape = shape
             )
             .tvFocusable(shape = shape, scaleOnFocus = 1.04f, onClick = onClick)

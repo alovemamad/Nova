@@ -253,11 +253,7 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private var antiFilterJob: kotlinx.coroutines.Job? = null
     private var antiFilterSavedBackupProfile: VpnProfile? = null
 
-    private val _unifiedDiagState = MutableStateFlow(
-        app.novavpn.core.net.diag.UnifiedDiagState(
-            lastRunTimestampMs = app.novavpn.core.net.diag.UnifiedDiagnosticsStore.lastRunTimestampMs(appCtx)
-        )
-    )
+    private val _unifiedDiagState = MutableStateFlow(app.novavpn.core.net.diag.UnifiedDiagState())
     val unifiedDiagState: StateFlow<app.novavpn.core.net.diag.UnifiedDiagState> = _unifiedDiagState.asStateFlow()
     private var unifiedDiagJob: Job? = null
     private var unifiedAutoFixJob: Job? = null
@@ -334,6 +330,16 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        viewModelScope.launch(Dispatchers.IO + startupExceptionHandler) {
+            val savedDiagTs = app.novavpn.core.net.diag.UnifiedDiagnosticsStore.lastRunTimestampMs(appCtx)
+            if (savedDiagTs != null) {
+                while (true) {
+                    val current = _unifiedDiagState.value
+                    if (current.lastRunTimestampMs != null) break
+                    if (_unifiedDiagState.compareAndSet(current, current.copy(lastRunTimestampMs = savedDiagTs))) break
+                }
+            }
+        }
         viewModelScope.launch(startupExceptionHandler) {
             try {
                 vpnController.checkAutoConnectRules()

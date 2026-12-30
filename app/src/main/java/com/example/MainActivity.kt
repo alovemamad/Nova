@@ -6,8 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
@@ -50,15 +48,11 @@ import app.novavpn.ui.NovaVpnViewModel
 class MainActivity : ComponentActivity() {
     private val vpnViewModel: NovaVpnViewModel by viewModels()
     private var exitMessageShown = false
-    @Volatile
-    private var splashTimeoutElapsed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
-        Handler(Looper.getMainLooper()).postDelayed({
-            splashTimeoutElapsed = true
-        }, 700L)
+        splashScreen.setKeepOnScreenCondition { false }
 
         if (DevicePlatform.isTv(this)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -101,10 +95,6 @@ class MainActivity : ComponentActivity() {
                 StartupErrorFallbackScreen(error = vmErr ?: IllegalStateException("ViewModel unavailable"))
             }
             return
-        }
-
-        splashScreen.setKeepOnScreenCondition {
-            !vm.settingsLoaded.value && !splashTimeoutElapsed
         }
 
         handleDeepLinkIntent(intent)

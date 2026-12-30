@@ -117,7 +117,7 @@ class GeoResourceRepository(private val context: Context) {
         coerceInputValues = true
     }
 
-    private val storageDir: File = File(context.filesDir, "geo_resources").apply { mkdirs() }
+    private val storageDir: File = File(context.filesDir, "geo_resources")
     private val indexFile: File = File(storageDir, INDEX_FILE_NAME)
     private val indexBackupFile: File = File(storageDir, INDEX_BACKUP_FILE_NAME)
     private val catalogCacheFile: File = File(storageDir, CATALOG_CACHE_FILE_NAME)
@@ -143,6 +143,7 @@ class GeoResourceRepository(private val context: Context) {
     suspend fun loadInitial() {
         withContext(Dispatchers.IO) {
             indexMutex.withLock {
+                if (!storageDir.exists()) storageDir.mkdirs()
                 cleanupTransientFragments()
                 val loadedResult = readIndexWithRecoveryInfo()
                 val loaded = loadedResult.items

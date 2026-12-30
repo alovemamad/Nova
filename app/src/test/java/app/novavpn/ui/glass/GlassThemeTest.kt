@@ -41,7 +41,7 @@ class GlassThemeTest {
         assertTrue(look.dynamicColor)
         assertEquals(dynamicPrimary, look.accent)
         assertEquals(dynamicTertiary, look.secondaryAccent)
-        assertEquals(Color(0xFFFCE4EC), look.textPrimary)
+        assertEquals(app.novavpn.ui.design.NovaPalette.Dark.textPrimary, look.textPrimary)
 
         val staticStops = wallpaperStops(GlassWallpaper.LAGOON, isDark = true, dynamicColor = false)
         val dynamicStops = wallpaperStops(GlassWallpaper.LAGOON, isDark = true, dynamicColor = true, colorScheme = scheme)
@@ -133,9 +133,10 @@ class GlassThemeTest {
                 isDark = isDark,
                 glassPrefs = GlassPrefs(material = GlassMaterial.TINTED, tint = GlassTint.TEAL)
             )
-            assertNotEquals(clearLook.cardSurface, tintedLook.cardSurface)
-            assertNotEquals(clearLook.moduleSurface, tintedLook.moduleSurface)
+            assertEquals(clearLook.cardSurface, tintedLook.cardSurface)
+            assertEquals(clearLook.moduleSurface, tintedLook.moduleSurface)
             assertNotEquals(clearLook.pillSurface, tintedLook.pillSurface)
+            assertNotEquals(clearLook.sheet, tintedLook.sheet)
         }
     }
 

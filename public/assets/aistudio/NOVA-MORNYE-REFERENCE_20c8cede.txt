@@ -1,0 +1,461 @@
+REFERENCE EXCERPTS from Mornye (Flutter/Dart, LGPL-3.0, github.com/mornyeapp/Mornye) - برای تبدیل به Compose در Nova. فقط مرجع؛ کپی مستقیم Dart ممکن نیست.
+
+===== theme/app_tokens.dart (lines 1-120: tokens) =====
+    radiusThumb: 8,
+    radiusCover: 12,
+    radiusControl: 16,
+    radiusCard: 20,
+    radiusSheet: 28,
+    gapXs: 4,
+    gapSm: 8,
+    gapMd: 12,
+    gapLg: 16,
+    gapXl: 24,
+    coverMini: 44,
+    coverCompact: 48,
+    coverList: 56,
+    badgeFontSize: 11,
+    badgePadding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    minTouchTarget: 48,
+    headerExpandedHeight: 120,
+    headerCollapsedTitleSize: 20,
+    headerExpandedTitleSize: 28,
+    motionFast: Duration(milliseconds: 150),
+    motionMedium: Duration(milliseconds: 250),
+    motionSlow: Duration(milliseconds: 400),
+  );
+
+  /// Material on desktop. Pointer input needs less row height than touch, so
+  /// rows, row artwork and the page header tighten (M3 density -2) while
+  /// radii, motion and the 48dp control target stay the same. Mornye registers
+  /// its own copy of the tokens and is unaffected.
+  static final AppTokens desktop = standard.copyWith(
+    coverCompact: 40,
+    coverList: 44,
+    headerExpandedHeight: 96,
+    rowPaddingH: 16,
+    rowPaddingV: 10,
+    rowPaddingVCompact: 6,
+    rowIconGap: 12,
+    rowIconDividerIndent: 52,
+    rowChevronSize: 20,
+    trackRowPaddingV: 6,
+  );
+
+  /// Quality/source pills and other inline chips drawn inside dense rows.
+  final double radiusBadge;
+
+  /// Small square artwork in list rows and grid cells.
+
+===== theme/mornye_theme.dart (colors: lines 280-345) =====
+    required MornyeAccent selectedAccent,
+    required bool useSystemFont,
+    String? fontFamily,
+    bool pureBlack = false,
+  }) {
+    final dark = brightness == Brightness.dark;
+    final accent = accentColor(selectedAccent, brightness);
+    final foreground = dark ? Colors.white : Colors.black;
+    // Dark desktop windows use the reference app's graphite, not black, so
+    // grouped surfaces step lighter than the page instead of darker. Pure
+    // black keeps the phone's colors, as computers had before 5.5.
+    final desktopDark = dark && isDesktopPlatform && !pureBlack;
+    // There, text and glyphs take the system label color, white at 85%
+    // (221 on the page); the sidebar's rows stay fully white.
+    final label = desktopDark ? const Color(0xd9ffffff) : foreground;
+    final surface = desktopDark
+        ? const Color(0xff232323)
+        : dark
+        ? Colors.black
+        : Colors.white;
+    final grouped = desktopDark
+        ? const Color(0xff2c2c2c)
+        : dark
+        ? const Color(0xff1c1c1e)
+        : const Color(0xfff2f2f7);
+    final secondary = dark ? const Color(0xff98989f) : const Color(0xff6c6c70);
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: accent,
+          brightness: brightness,
+        ).copyWith(
+          primary: accent,
+          onPrimary: accent.computeLuminance() < 0.179
+              ? Colors.white
+              : Colors.black,
+          primaryContainer: grouped,
+          onPrimaryContainer: accent,
+          secondary: accent,
+          onSecondary: accent.computeLuminance() < 0.179
+              ? Colors.white
+              : Colors.black,
+          secondaryContainer: grouped,
+          onSecondaryContainer: foreground,
+          surface: surface,
+          onSurface: label,
+          surfaceContainerLowest: surface,
+          surfaceContainerLow: grouped,
+          surfaceContainer: grouped,
+          surfaceContainerHigh: desktopDark
+              ? const Color(0xff363636)
+              : dark
+              ? const Color(0xff2c2c2e)
+              : grouped,
+          surfaceContainerHighest: desktopDark
+              ? const Color(0xff404040)
+              : dark
+              ? const Color(0xff3a3a3c)
+              : const Color(0xffe5e5ea),
+          onSurfaceVariant: secondary,
+          outline: secondary,
+          outlineVariant: dark
+              ? const Color(0xff38383a)
+              : const Color(0xffc6c6c8),
+          surfaceTint: Colors.transparent,
+        );
+    // Cupertino's font proxies resolve to SF on Apple and the platform fallback
+
+===== theme/mornye_theme.dart (text sizes: lines 366-405) =====
+    );
+    // Supply complete styles: replacing a Material role with a bare TextStyle
+    // loses its system family and retains Material tracking in other roles.
+    final typography = TextTheme(
+      displayLarge: display.copyWith(fontSize: 57),
+      displayMedium: display.copyWith(fontSize: 45),
+      displaySmall: display.copyWith(fontSize: 36),
+      headlineLarge: display,
+      headlineMedium: display.copyWith(fontSize: 28, letterSpacing: 0.36),
+      headlineSmall: display.copyWith(fontSize: 22, letterSpacing: 0.35),
+      titleLarge: display.copyWith(
+        fontSize: 20,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.38,
+      ),
+      titleMedium: text.copyWith(fontWeight: FontWeight.w500),
+      titleSmall: text.copyWith(
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+        letterSpacing: -0.23,
+      ),
+      bodyLarge: text,
+      bodyMedium: text.copyWith(fontSize: 15, letterSpacing: -0.23),
+      bodySmall: text.copyWith(
+        fontSize: 13,
+        letterSpacing: -0.08,
+        color: secondary,
+      ),
+      labelLarge: text.copyWith(fontWeight: FontWeight.w600),
+      labelMedium: text.copyWith(
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+        letterSpacing: -0.08,
+      ),
+      labelSmall: text.copyWith(
+        fontSize: 11,
+        fontWeight: FontWeight.w500,
+        letterSpacing: -0.24,
+        color: secondary,
+      ),
+
+===== theme/mornye_theme.dart (settings surface colors: 705-720) =====
+          // The pages' own buttons become capsule push buttons.
+          child: DesktopPushButtonScope(child: child),
+        ),
+      );
+    }
+    final dark = theme.brightness == Brightness.dark;
+    // A page sheet sits one level up, so its groups take the next fill.
+    final inSheet = MornyePageSheetScope.maybeOf(context) != null;
+    final background = inSheet
+        ? mornyePageSheetColor(context)
+        : dark
+        ? Colors.black
+        : const Color(0xfff2f2f7);
+    final group = dark
+        ? (inSheet ? const Color(0xff2c2c2e) : const Color(0xff1c1c1e))
+        : Colors.white;
+    final themes = inSheet ? _sheetThemes : _themes;
+    return Theme(
+      data: themes[theme] ??= theme.copyWith(
+        scaffoldBackgroundColor: background,
+        extensions: [
+
+===== widgets/settings_group.dart (connectedRowRadius + SettingsGroup decoration) =====
+/// Corners of one row in an expressive connected list: the card radius at the
+/// [first] and [last] ends of the run, tight corners between rows.
+BorderRadius connectedRowRadius(
+  BuildContext context, {
+  required bool first,
+  required bool last,
+}) {
+  final outer = Radius.circular(context.tokens.radiusCard);
+  const inner = Radius.circular(4);
+  return BorderRadius.vertical(
+    top: first ? outer : inner,
+    bottom: last ? outer : inner,
+  );
+}
+
+class SettingsGroup extends StatelessWidget {
+  static const _mornyeCorner = Radius.circular(28);
+
+  final List<Widget> children;
+  final EdgeInsetsGeometry? margin;
+  final bool glass;
+
+  /// Whether each of [children] is one complete row with its own connected
+  /// surface. Null decides from the children, see [settingsGroupHasRows].
+  final bool? connected;
+
+  const SettingsGroup({
+    super.key,
+    required this.children,
+    this.margin,
+    this.glass = false,
+    this.connected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    // A caller's own margin places the group in a hand-built layout.
+    if (margin == null && MornyeSettingsForm.of(context)) {
+      return SettingsFormGroup(children: children);
+    }
+    // A place of Settings has its own picture, and a search lifts rows out.
+    final part = context.isMornye ? null : SettingsPartScope.maybeOf(context);
+    final kept = part == null ? children : settingsPartRows(part, children);
+    if (kept.isEmpty) return const SizedBox.shrink();
+    if (kept.length != children.length) {
+      return SettingsGroup(
+        margin: margin,
+        glass: glass,
+        connected: connected ?? settingsGroupHasRows(children),
+        children: kept,
+      );
+    }
+    final cardColor = settingsGroupColor(context);
+    final colorScheme = Theme.of(context).colorScheme;
+
+    final decoration = BoxDecoration(
+      color: cardColor,
+      borderRadius: context.isMornye
+          ? const BorderRadius.all(_mornyeCorner)
+          : BorderRadius.circular(context.tokens.radiusCard),
+      border: context.isMornye
+          ? null
+          : Border.all(
+              color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+
+===== widgets/settings_category_row.dart =====
+class SettingsCategoryRow extends StatelessWidget {
+  const SettingsCategoryRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.description,
+    this.titleTrailing,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? description;
+  final Widget? titleTrailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final tokens = context.tokens;
+    final description = this.description;
+    final ink = InkWell(
+      onTap: onTap,
+      splashColor: colorScheme.primary.withValues(alpha: 0.12),
+      highlightColor: Colors.transparent,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 64),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            tokens.gapLg,
+            tokens.gapMd,
+            tokens.gapMd,
+            tokens.gapMd,
+          ),
+          child: Row(
+            children: [
+              StateBadge(icon: icon, size: StateBadge.inlineSize),
+              SizedBox(width: tokens.gapLg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(title, style: theme.textTheme.bodyLarge),
+                        ),
+                        if (titleTrailing case final trailing?) ...[
+                          SizedBox(width: tokens.gapSm),
+                          trailing,
+                        ],
+                      ],
+                    ),
+                    if (description != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              SizedBox(width: tokens.gapSm),
+              AppIcon(
+                Icons.chevron_right,
+                size: 20,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    // Its box gives under the finger, as the rows around it do.
+    final row = ConnectedRowPress(enabled: onTap != null, child: ink);
+    // A search result can land on a category row of a page that lists them.
+    if (settingsSearchTargetOf(context) == null) return row;
+    return SettingsSearchTarget(label: title, child: row);
+  }
+}
+
+===== widgets/mornye_bottom_bar.dart (collapse logic: 1-60, 85-130) =====
+import 'package:mornye/widgets/mini_player.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/mornye_glass_press.dart';
+
+/// Deliberate vertical drags minimize the chrome until the page returns to its
+/// top. Horizontal rows, programmatic scrolling and bounce must not minimize it.
+class MornyeChromeController extends ValueNotifier<bool> {
+  MornyeChromeController() : super(false);
+
+  double _distance = 0;
+
+  void expand() {
+    _distance = 0;
+    value = false;
+  }
+
+  bool handleScroll(ScrollNotification notification) {
+    // Library's active list sits inside a PageView and NestedScrollView. Its
+    // drag notifications have a greater depth than the outer header's scroll.
+    if (notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (notification is ScrollStartNotification ||
+        notification is ScrollEndNotification) {
+      _distance = 0;
+    }
+    if (notification is! ScrollUpdateNotification) return false;
+    final metrics = notification.metrics;
+    if (metrics.pixels <= metrics.minScrollExtent + 12) {
+      if (!value) {
+        _distance = 0;
+        return false;
+      }
+      // The Library list can reach its start while its outer header is still
+      // collapsed. Restore the tabs only when both scroll positions return.
+      final outer = notification.context
+          ?.findAncestorStateOfType<NestedScrollViewState>()
+          ?.outerController;
+      if (outer != null &&
+          outer.positions.any((p) => p.pixels > p.minScrollExtent + 12)) {
+        return false;
+      }
+      expand();
+      return false;
+    }
+    if (metrics.outOfRange || notification.dragDetails == null) return false;
+    final delta = notification.scrollDelta ?? 0;
+  final VoidCallback onSearch;
+  final bool blurEnabled;
+
+  @override
+  ConsumerState<MornyeBottomBar> createState() => _MornyeBottomBarState();
+}
+
+class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
+    with SingleTickerProviderStateMixin {
+  /// Runs past 0 and 1 by the Liquid Glass morph spring's subtle overshoot.
+  late final _controller = AnimationController.unbounded(
+    vsync: this,
+    value: widget.collapsed ? 1 : 0,
+  );
+  late double _target = widget.collapsed ? 1 : 0;
+  late final _tabOpacity = _controller.drive(const _TabOpacity());
+  static const _foldedThreshold = 0.995;
+  late final _tabFold = ValueNotifier<double>(_controller.value);
+  late final _tabAnimation = Animation<double>.fromValueListenable(_tabFold);
+  static const double _compactSize = 52;
+  // Side capsules move between backdrop batches; keep their lenses mounted.
+  final _leadingSurfaceKey = GlobalKey();
+  final _searchSurfaceKey = GlobalKey();
+  final _frostedBackdropKey = BackdropKey();
+  final _movingPlayerBackdropKey = BackdropKey();
+  final _movingSearchBackdropKey = BackdropKey();
+  Widget? _player;
+  bool? _playerCompact;
+  bool _playerGlassLifted = false;
+  String? _cachedLabelText;
+  TextStyle? _cachedLabelStyle;
+class StateBadge extends StatelessWidget {
+  const StateBadge({
+    super.key,
+    required this.icon,
+    this.failure = false,
+    this.size = pageSize,
+  });
+
+  /// A state that has the page or a section to itself.
+  static const pageSize = 56.0;
+
+  /// A state drawn as one boxed row.
+  static const inlineSize = 40.0;
+
+  final IconData icon;
+  final bool failure;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ExcludeSemantics(
+      child: Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: failure
+              ? Color.alphaBlend(
+                  colors.error.withValues(alpha: 0.14),
+                  colors.surface,
+                )
+              : colors.secondaryContainer,
+          shape: BoxShape.circle,
+        ),
+        child: AppIcon(
+          icon,
+          size: size / 2,
+          color: failure ? colors.error : colors.onSecondaryContainer,
+        ),
+      ),
+    );
+  }
+}

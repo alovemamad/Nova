@@ -73,11 +73,12 @@ import app.novavpn.ui.glass.GlassModalDialog
 import app.novavpn.ui.glass.GlassSegmented
 import app.novavpn.ui.glass.GlassSheet
 import app.novavpn.ui.glass.GlassSwitchRow
+import app.novavpn.ui.design.NovaLargeHeader
+import app.novavpn.ui.design.NovaPalette
 import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
-import app.novavpn.ui.glass.glassHighlight
 import app.novavpn.ui.glass.glassPress
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.glass.tvFocusVisual
@@ -169,71 +170,57 @@ fun ProfilesScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
+            NovaLargeHeader(
+                title = stringResource(R.string.profiles_title),
+                subtitle = stringResource(R.string.profiles_subtitle),
+                listState = listState,
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.profiles_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = look.textPrimary
-                    )
-                    Text(
-                        text = stringResource(R.string.profiles_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textSecondary
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassCircleButton(
+                    icon = GlassIcons.Bolt,
+                    contentDescription = stringResource(R.string.profiles_test_all_btn),
+                    onClick = {
+                        if (batchTestState.running) {
+                            onCancelTestAllProfiles()
+                        } else if (isVpnConnected) {
+                            showTestAllDisconnectDialog = true
+                        } else {
+                            onTestAllProfiles(false)
+                        }
+                    },
+                    tint = if (batchTestState.running) look.warning else look.accent,
+                    backdrop = LocalGlassChrome.current?.wall,
+                    modifier = Modifier.testTag("test_all_profiles_button")
+                )
+                if (!isTv) {
                     GlassCircleButton(
-                        icon = GlassIcons.Bolt,
-                        contentDescription = stringResource(R.string.profiles_test_all_btn),
+                        icon = GlassIcons.Qr,
+                        contentDescription = stringResource(R.string.profiles_import),
                         onClick = {
-                            if (batchTestState.running) {
-                                onCancelTestAllProfiles()
-                            } else if (isVpnConnected) {
-                                showTestAllDisconnectDialog = true
-                            } else {
-                                onTestAllProfiles(false)
-                            }
+                            qrImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        tint = if (batchTestState.running) look.warning else look.accent,
                         backdrop = LocalGlassChrome.current?.wall,
-                        modifier = Modifier.testTag("test_all_profiles_button")
-                    )
-                    if (!isTv) {
-                        GlassCircleButton(
-                            icon = GlassIcons.Qr,
-                            contentDescription = stringResource(R.string.profiles_import),
-                            onClick = {
-                                qrImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            backdrop = LocalGlassChrome.current?.wall,
-                            modifier = Modifier.testTag("import_qr_gallery_button")
-                        )
-                    }
-                    GlassCircleButton(
-                        icon = GlassIcons.Clipboard,
-                        contentDescription = stringResource(R.string.profiles_import_title),
-                        onClick = { showImportTextDialog = true },
-                        backdrop = LocalGlassChrome.current?.wall,
-                        modifier = Modifier.testTag("import_text_button")
-                    )
-                    GlassCircleButton(
-                        icon = GlassIcons.Plus,
-                        contentDescription = stringResource(R.string.profiles_new),
-                        onClick = { showCreateDialog = true },
-                        tint = look.accent,
-                        backdrop = LocalGlassChrome.current?.wall,
-                        focusRequester = addFocus,
-                        modifier = Modifier.testTag("add_profile_button")
+                        modifier = Modifier.testTag("import_qr_gallery_button")
                     )
                 }
+                GlassCircleButton(
+                    icon = GlassIcons.Clipboard,
+                    contentDescription = stringResource(R.string.profiles_import_title),
+                    onClick = { showImportTextDialog = true },
+                    backdrop = LocalGlassChrome.current?.wall,
+                    modifier = Modifier.testTag("import_text_button")
+                )
+                GlassCircleButton(
+                    icon = GlassIcons.Plus,
+                    contentDescription = stringResource(R.string.profiles_new),
+                    onClick = { showCreateDialog = true },
+                    tint = look.accent,
+                    backdrop = LocalGlassChrome.current?.wall,
+                    focusRequester = addFocus,
+                    modifier = Modifier.testTag("add_profile_button")
+                )
             }
         }
 
@@ -461,21 +448,14 @@ fun ProfilesScreen(
                 else -> ""
             }
             val iconShape = RoundedCornerShape(13.dp)
-            val iconBrush = remember(routeTint) {
-                Brush.verticalGradient(
-                    0f to lerp(routeTint, Color.White, 0.24f),
-                    0.65f to routeTint,
-                    1f to lerp(routeTint, Color.Black, 0.14f)
-                )
-            }
-
+            val palette = NovaPalette.current
             val cardSource = remember(profile.id) { androidx.compose.foundation.interaction.MutableInteractionSource() }
             GlassCard(
                 modifier = Modifier
                     .animateItem()
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
-                    .glassPress(cardSource, scale = 1.03f)
+                    .glassPress(cardSource, scale = 1.02f)
                     .clickable(
                         interactionSource = cardSource,
                         indication = null,
@@ -483,7 +463,7 @@ fun ProfilesScreen(
                     )
                     .testTag("profile_card_${profile.id}"),
                 elevated = isActive,
-                tintOverride = if (isActive) look.accent.copy(alpha = 0.16f) else null
+                tintOverride = if (isActive) lerp(palette.activeCard(), palette.accent, 0.09f) else null
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -496,8 +476,7 @@ fun ProfilesScreen(
                             modifier = Modifier
                                 .size(42.dp)
                                 .clip(iconShape)
-                                .background(iconBrush)
-                                .glassHighlight(iconShape, Color.White.copy(alpha = 0.45f), 0.6.dp),
+                                .background(routeTint),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(

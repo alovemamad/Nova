@@ -30,59 +30,62 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.min
 
 /**
- * Brand and grouped-surface palette derived from the Mornye design system.
+ * Brand and grouped-surface palette bridged to Round 22 [app.novavpn.ui.design.NovaPalette].
  */
 object MornyePalette {
     val DeepTeal = Color(0xFF1E4E4F)
     val Mist = Color(0xFFBBEBEC)
-    val Ink = Color(0xFF121616)
+    val Ink = Color(0xFF000000)
     val Paper = Color(0xFFFFFFFF)
 
-    // Dark grouped hierarchy (iOS / Mornye dark surfaces)
-    val DarkSurface = Color(0xFF000000)
-    val DarkGrouped = Color(0xFF1C1C1E)
-    val DarkGroupedHigh = Color(0xFF2C2C2E)
-    val DarkGroupedHighest = Color(0xFF3A3A3C)
-    val DarkSecondaryText = Color(0xFFCCCCD2)
-    val DarkSeparator = Color(0xFF38383A)
+    // Dark grouped hierarchy (Mornye dark & AMOLED flat surfaces)
+    val DarkBackground = app.novavpn.ui.design.NovaPalette.Dark.background
+    val DarkSurface = app.novavpn.ui.design.NovaPalette.Amoled.background
+    val DarkGrouped = app.novavpn.ui.design.NovaPalette.Dark.card
+    val DarkGroupedHigh = app.novavpn.ui.design.NovaPalette.Dark.sheet
+    val DarkGroupedHighest = app.novavpn.ui.design.NovaPalette.Dark.elevated
+    val DarkSecondaryText = app.novavpn.ui.design.NovaPalette.Dark.textSecondary
+    val DarkSeparator = app.novavpn.ui.design.NovaPalette.Dark.divider
 
-    // Light grouped hierarchy (iOS / Mornye light surfaces)
-    val LightSurface = Color(0xFFFFFFFF)
-    val LightGrouped = Color(0xFFF2F2F7)
-    val LightGroupedHigh = Color(0xFFE5E5EA)
-    val LightSecondaryText = Color(0xFF494950)
-    val LightSeparator = Color(0xFFC6C6C8)
+    // Light grouped hierarchy (Mornye light flat surfaces)
+    val LightSurface = app.novavpn.ui.design.NovaPalette.Light.card
+    val LightGrouped = app.novavpn.ui.design.NovaPalette.Light.background
+    val LightGroupedHigh = app.novavpn.ui.design.NovaPalette.Light.elevated
+    val LightSecondaryText = app.novavpn.ui.design.NovaPalette.Light.textSecondary
+    val LightSeparator = app.novavpn.ui.design.NovaPalette.Light.divider
 
     // Accent refinements aligned with Mornye tones
-    val DarkRed = Color(0xFFFF453A)
-    val LightRed = Color(0xFFCC2E33)
-    val LightBlue = Color(0xFF0071E3)
-    val LightGreen = Color(0xFF24863D)
+    val DarkRed = app.novavpn.ui.design.NovaPalette.Dark.red
+    val LightRed = app.novavpn.ui.design.NovaPalette.Light.red
+    val LightBlue = app.novavpn.ui.design.NovaPalette.Light.blue
+    val LightGreen = app.novavpn.ui.design.NovaPalette.Light.green
 }
 
 /**
- * Spacing, radii, opacity, and typography constants matching MornyeTheme / MornyeSettingsTheme.
+ * Spacing, radii, opacity, and typography constants bridged to [app.novavpn.ui.design.NovaTokens].
  */
 object MornyeTokens {
-    val radiusBadge: Dp = 5.dp
-    val radiusThumb: Dp = 6.dp
-    val radiusCover: Dp = 10.dp
-    val radiusControl: Dp = 12.dp
-    val radiusCard: Dp = 24.dp
-    val radiusSheet: Dp = 32.dp
-    val radiusTabBar: Dp = 32.dp
+    val radiusBadge: Dp = app.novavpn.ui.design.NovaTokens.radiusBadge
+    val radiusThumb: Dp = app.novavpn.ui.design.NovaTokens.radiusThumb
+    val radiusCover: Dp = app.novavpn.ui.design.NovaTokens.radiusCover
+    val radiusControl: Dp = app.novavpn.ui.design.NovaTokens.radiusControl
+    val radiusCard: Dp = app.novavpn.ui.design.NovaTokens.radiusCard
+    val radiusGroup: Dp = app.novavpn.ui.design.NovaTokens.radiusGroup
+    val radiusSheet: Dp = app.novavpn.ui.design.NovaTokens.radiusSheet
+    val radiusTabBar: Dp = app.novavpn.ui.design.NovaTokens.radiusSheet
 
-    val rowPaddingH: Dp = 16.dp
-    val rowPaddingV: Dp = 10.dp
-    val rowIconSize: Dp = 34.dp
-    val rowIconGap: Dp = 12.dp
-    val rowIconDividerIndent: Dp = 62.dp // 16dp pad + 34dp icon badge + 12dp gap
-    val rowChevronSize: Dp = 18.dp
+    val rowPaddingH: Dp = app.novavpn.ui.design.NovaTokens.rowPaddingH
+    val rowPaddingV: Dp = app.novavpn.ui.design.NovaTokens.rowPaddingV
+    val rowPaddingVCompact: Dp = app.novavpn.ui.design.NovaTokens.rowPaddingVCompact
+    val rowIconSize: Dp = app.novavpn.ui.design.NovaTokens.badgeInlineSize
+    val rowIconGap: Dp = app.novavpn.ui.design.NovaTokens.rowIconGap
+    val rowIconDividerIndent: Dp = app.novavpn.ui.design.NovaTokens.rowIconDividerIndent
+    val rowChevronSize: Dp = app.novavpn.ui.design.NovaTokens.rowChevronSize
 
-    val headerExpandedTitleSize = 34.sp
-    val headerCollapsedTitleSize = 17.sp
+    val headerExpandedTitleSize = app.novavpn.ui.design.NovaTokens.headerExpandedTitleSize
+    val headerCollapsedTitleSize = app.novavpn.ui.design.NovaTokens.headerCollapsedTitleSize
 
-    // Glass surface veil multipliers
+    // Floating tab bar & sheet glass veil multipliers
     const val darkBackdropDimAlpha = 0.35f
     const val darkGlassOpacityScale = 0.82f
     const val lightGlassVeilScale = 0.88f

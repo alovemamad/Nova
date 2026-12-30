@@ -62,6 +62,7 @@ import app.novavpn.domain.model.InstalledAppInfo
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnRuntimeStatus
+import app.novavpn.ui.design.NovaLargeHeader
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -185,9 +186,11 @@ fun SettingsConnectionPage(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "topbar") {
-            SettingsSubPageTopBar(
+            NovaLargeHeader(
                 title = stringResource(R.string.settings_cat_connection),
+                listState = listState,
                 onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
                 backFocusRequester = backFocus,
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             )

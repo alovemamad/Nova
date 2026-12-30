@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -88,7 +89,7 @@ import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.VpnProfile
 import app.novavpn.domain.model.VpnState
-import app.novavpn.ui.glass.GlassBottomEdge
+import app.novavpn.ui.design.NovaPalette
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
@@ -97,8 +98,6 @@ import app.novavpn.ui.glass.GlassSheet
 import app.novavpn.ui.glass.GlassNavigationRail
 import app.novavpn.ui.glass.GlassTabBar
 import app.novavpn.ui.glass.GlassToastBanner
-import app.novavpn.ui.glass.GlassTopEdge
-import app.novavpn.ui.glass.GlassWallpaperLayer
 import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalGlassTiltState
@@ -144,10 +143,11 @@ fun NovaVpnStartupGate(
 ) {
     when (resolveStartupDestination(loadedSettings)) {
         StartupDestination.LOADING -> {
+            val gateBg = if (isSystemInDarkTheme()) NovaPalette.Dark.background else NovaPalette.Light.background
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFFF2F2F7))
+                    .background(gateBg)
                     .testTag("startup_loading_gate")
             )
         }
@@ -523,7 +523,13 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             LocalLastTvFocusRequester provides lastTvFocus
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                GlassWallpaperLayer(backdrop = chrome.wall)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(chrome.wall)
+                        .background(NovaPalette.current.background)
+                        .testTag("mornye_flat_background")
+                )
 
                 val navController = rememberNavController()
                         val backStack by navController.currentBackStackEntryAsState()
@@ -1006,23 +1012,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                     )
                                                 }
                                             }
-                                        }
-
-                                        GlassTopEdge(
-                                            backdrop = chrome.combined,
-                                            modifier = Modifier.align(Alignment.TopCenter)
-                                        )
-
-                                        val showBottomScrollEdge = !useRail && (
-                                            currentDest == NovaDestination.Profiles ||
-                                                currentDest == NovaDestination.Settings ||
-                                                currentDest == NovaDestination.Diagnostics
-                                            )
-                                        if (showBottomScrollEdge) {
-                                            GlassBottomEdge(
-                                                backdrop = chrome.combined,
-                                                modifier = Modifier.align(Alignment.BottomCenter)
-                                            )
                                         }
 
                                         if (!useRail) {

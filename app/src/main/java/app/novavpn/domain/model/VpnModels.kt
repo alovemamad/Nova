@@ -105,7 +105,8 @@ enum class DnsMode {
 enum class AppThemeMode {
     SYSTEM,
     DARK,
-    LIGHT
+    LIGHT,
+    AMOLED
 }
 
 @Serializable

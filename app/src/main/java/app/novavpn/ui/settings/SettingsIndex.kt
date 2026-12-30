@@ -98,15 +98,10 @@ object SettingsRowIds {
     const val APP_LANGUAGE = "app_language"
     const val APP_DIGITS = "app_digits"
     const val APP_GLASS_MATERIAL = "app_glass_material"
-    const val APP_REDUCE_TRANSPARENCY = "app_reduce_transparency"
-    const val APP_GLASS_LISTS = "app_glass_lists"
-    const val APP_ADVANCED_GLASS = "app_advanced_glass"
-    const val APP_WALLPAPER = "app_wallpaper"
     const val APP_CONNECT_CONTROL = "app_connect_control"
     const val APP_HOME_SPEED = "app_home_speed"
     const val APP_HOME_TIMER = "app_home_timer"
     const val APP_HOME_CARD = "app_home_card"
-    const val APP_MOTION_TILT = "app_motion_tilt"
     const val APP_SHRINK_TAB_BAR = "app_shrink_tab_bar"
 
     // Privacy
@@ -415,7 +410,7 @@ object SettingsSearchIndex {
             id = SettingsRowIds.APP_THEME,
             titleRes = R.string.settings_theme,
             category = SettingsCategory.APPEARANCE,
-            extraKeywords = "dark light system تم تیره روشن"
+            extraKeywords = "dark light amoled system تم تیره روشن"
         ),
         SettingsIndexEntry(
             id = SettingsRowIds.APP_LANGUAGE,
@@ -431,33 +426,16 @@ object SettingsSearchIndex {
         ),
         SettingsIndexEntry(
             id = SettingsRowIds.APP_GLASS_MATERIAL,
-            titleRes = R.string.settings_glass_material,
+            titleRes = R.string.settings_tab_bar_opacity,
+            descRes = R.string.settings_glass_clarity_slider,
             category = SettingsCategory.APPEARANCE,
-            extraKeywords = "clear regular tinted opacity شیشه شفافیت"
+            extraKeywords = "clear regular tinted opacity glass material شیشه شفافیت نوار تب"
         ),
         SettingsIndexEntry(
-            id = SettingsRowIds.APP_REDUCE_TRANSPARENCY,
-            titleRes = R.string.settings_reduce_transparency,
+            id = SettingsRowIds.APP_SHRINK_TAB_BAR,
+            titleRes = R.string.settings_shrink_tab_bar,
             category = SettingsCategory.APPEARANCE,
-            extraKeywords = "transparency opacity کاهش شفافیت"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.APP_GLASS_LISTS,
-            titleRes = R.string.settings_glass_lists,
-            category = SettingsCategory.APPEARANCE,
-            extraKeywords = "cards borders حاشیه کارت شیشه"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.APP_ADVANCED_GLASS,
-            titleRes = R.string.settings_advanced_glass_title,
-            category = SettingsCategory.APPEARANCE,
-            extraKeywords = "blur lens refraction جلوه"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.APP_WALLPAPER,
-            titleRes = R.string.settings_wallpaper,
-            category = SettingsCategory.APPEARANCE,
-            extraKeywords = "background wallpaper photo پس زمینه تصویر"
+            extraKeywords = "shrink tab bar scroll نوار تب"
         ),
         SettingsIndexEntry(
             id = SettingsRowIds.APP_CONNECT_CONTROL,
@@ -482,20 +460,6 @@ object SettingsSearchIndex {
             titleRes = R.string.settings_home_card,
             category = SettingsCategory.APPEARANCE,
             extraKeywords = "card home route کارت"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.APP_MOTION_TILT,
-            titleRes = R.string.settings_motion_tilt,
-            category = SettingsCategory.APPEARANCE,
-            parentGroupId = SettingsRowIds.GROUP_APP_ADVANCED_EFFECTS,
-            extraKeywords = "tilt sensor motion"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.APP_SHRINK_TAB_BAR,
-            titleRes = R.string.settings_shrink_tab_bar,
-            category = SettingsCategory.APPEARANCE,
-            parentGroupId = SettingsRowIds.GROUP_APP_ADVANCED_EFFECTS,
-            extraKeywords = "shrink tab bar scroll نوار تب"
         ),
 
         // Privacy

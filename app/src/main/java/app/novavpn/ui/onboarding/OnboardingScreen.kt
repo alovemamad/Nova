@@ -297,14 +297,7 @@ private fun WalkthroughHeroConnectPage() {
                 modifier = Modifier
                     .size(84.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                look.success.copy(alpha = 0.34f),
-                                look.accent.copy(alpha = 0.14f)
-                            )
-                        )
-                    )
+                    .background(look.success.copy(alpha = 0.16f))
                     .border(2.dp, look.success.copy(alpha = 0.75f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {

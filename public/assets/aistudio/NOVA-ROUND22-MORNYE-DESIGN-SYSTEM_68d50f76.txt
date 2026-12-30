@@ -1,0 +1,30 @@
+NOVA ROUND 22 - طراحی کامل اپ با سبک Mornye (جایگزین ROUND 20 و ظاهر ROUND 21)
+برای AI Studio؛ چت جدید؛ فایل مرجع NOVA-MORNYE-REFERENCE.txt را همراه این فایل ضمیمه کن؛ مرحله‌ای با "continue": بعد از هر مرحله بنویس "STEP Dx DONE (file+function)" و بایست.
+
+قوانین ثابت: UI فارسی (values-fa)+انگلیسی (values)؛ به workflows/Gradle/version.properties/GitHubUpdater.kt/نسخه‌ی هسته‌ها دست نزن؛ وابستگی جدید ممنوع؛ قبل از هر declaration grep کن؛ ادعای "build green" نکن؛ هر فایل Kotlin جدید = یک کلاس عمومی با همان نام فایل (تست CI این را چک می‌کند)؛ منطق اتصال/DataStore تغییر نکند؛ کلیدهای قدیمی (wallpaper، glass) بدون crash خوانده و نادیده گرفته شوند؛ AI Studio نمی‌تواند فایل پاک کند: فهرست فایل‌های بی‌استفاده را گزارش کن. می‌توانی منطق/چینش را از مرجع (LGPL-3.0، Dart) اقتباس کنی؛ بالای فایل اقتباسی: // Adapted from mornyeapp/Mornye (LGPL-3.0), <path>. آیکون/asset باینری کپی نشود.
+
+هدف: نوا مثل Mornye "تمیز و گروه‌بندی‌شده" شود، نه کپی آن. هویت نوا حفظ: رنگ accent نوا، فونت Vazirmatn/Plus Jakarta Sans (موجود)، RTL فارسی، آیکون‌های موجود. 
+تصمیم طراحی (بر اساس بازخورد کاربر: پس‌زمینه‌ی عکس/گرادیان/شیشه‌ای دوست‌داشتنی نیست): 
+- پس‌زمینه‌ی کاملا تخت (flat). هیچ wallpaper/عکس/mesh نمایش داده نشود.
+- محتوا روی کارت‌های تخت گروه‌بندی‌شده (inset grouped)؛ شیشه فقط برای نوار تب پایین، sheet ها و dialog ها.
+
+ارقام از Mornye (مرجع فایل ضمیمه):
+- رنگ‌ها: روشن: پس‌زمینه #F2F2F7، کارت سفید #FFFFFF؛ تیره: پس‌زمینه #000000 (AMOLED) و کارت #1C1C1E، در sheet کارت #2C2C2E؛ متن ثانویه روشن #6C6C70 و تیره #98989F؛ جداکننده روشن #C6C6C8 و تیره #38383A؛ سطح بالاتر روشن #E5E5EA/تیره #3A3A3C؛ accent پیش‌فرض Mornye قرمز (روشن 204,46,51 / تیره 255,69,58) — برای نوا accent فعلی نوا بماند، با 7 انتخاب (قرمز، نارنجی، سبز، فیروزه‌ای، آبی، بنفش، صورتی)؛ سبز/آبی روشن کمی تیره‌تر برای کنتراست (#24863D / #0071E3).
+- شعاع‌ها: badge 6، thumb 8، cover 12، control 16، card 20 (در گروه‌های تنظیمات 28)، sheet 28. فاصله‌ها: 4/8/12/16/24.
+- ردیف: padding افقی 20، عمودی 16 (با کنترل بلند مثل switch: 12)، فاصله‌ی آیکون تا متن 16، شروع divider زیر متن (indent 56)، chevron 24dp (RTL: آینه)، حداقل لمس 48.
+- تایپ: عنوان بزرگ 28 (collapse به 20/600)، عنوان ردیف 15-17 (600 برای تیتر)، توضیح 13، caption 11/500؛ letterSpacing منفی کم فقط برای لاتین.
+- حرکت: 150/250/400ms؛ spring های ملایم؛ احترام به reduce-motion.
+- دسته (SettingsCategoryRow): نشان گرد آیکون (StateBadge) + عنوان + یک خط توضیح (حداکثر 2 خط) + chevron؛ حداقل ارتفاع 64.
+
+D1 - سیستم طراحی (فایل‌های جدید در ui/design/، هر کلاس یک فایل): NovaTokens (ارقام بالا)، NovaPalette (light/dark/amoled)، NovaTheme provider که روی تم فعلی (ui/theme/NovaTheme.kt و GlassTheme) سوار شود؛ ابتدا grep کن چه رنگ/شعاعی تعریف شده و فقط جایگزین کن، موازی نساز.
+D2 - حذف پس‌زمینه: در NovaVpnRoot (~526) به جای GlassWallpaperLayer رنگ تخت palette.background؛ WallpaperPickerSheet / WallpaperImages / WallpaperPalette / WallpaperLegibility از مسیر رسم و تنظیمات کنار گذاشته شوند (فایل‌ها را حذف نکن؛ در گزارش پایانی "قابل حذف" لیست کن). مقدار قدیمی wallpaper در DataStore نادیده گرفته شود.
+D3 - کامپوننت‌ها (ui/design/): NovaGroup (کارت گروه با شعاع 28، hairline بین ردیف‌ها)، NovaRow (leading icon/badge، title، subtitle، trailing، chevron، busy، destructive)، NovaSwitchRow، NovaChoiceRow، NovaSegmentedRow، NovaSliderRow (برچسب دو سر)، NovaSectionHeader (24dp بالا، 8 پایین)، NovaCategoryRow، NovaLargeHeader (عنوان بزرگ 28 که به 20 فرو می‌ریزد، ارتفاع 120)، NovaSearchField. کامپوننت‌های ad-hoc فعلی در settings/SettingsRows.kt به این‌ها مهاجرت کنند.
+D4 - تنظیمات: ساختار R21 (جستجو بالا، دسته‌ها، صفحه‌ی جدا) حفظ؛ ظاهر با D3 جایگزین شود؛ صفحه‌ی ظاهر: پیش‌نمایش زنده (کارت کوچک: ردیف نمونه + نوار تب)، رنگ accent، تم (سیستم/روشن/تیره/AMOLED)، زبان، ارقام، "شفافیت نوار تب" (slider فقط برای نوار و sheet ها)، حذف کامل بخش پس‌زمینه.
+D5 - نوار تب پایین: شناور، گرد (pill)، شیشه‌ای در tier مجاز (LENS/BLUR) و تخت-نیمه‌شفاف در بقیه (از GlassTier پیشنهادی R20-G1 اگر پیاده شده، وگرنه شرط SDK فعلی)؛ با اسکرول عمودی عمدی ≥28dp پایین، نوار به شکل جمع‌وجود (گرد 52dp با تب فعال) در می‌آید و در بالای صفحه یا اسکرول معکوس برمی‌گردد (منطق MornyeChromeController در مرجع). شمارنده‌ها/نقطه‌ها بدون تغییر.
+D6 - صفحه‌ی خانه: کارت‌ها تخت با D3 (کارت وضعیت، کارت سرعت، کارت مسیر/IP)، دکمه‌ی اتصال اصلی حفظ ولی بدون glow/گرادیان شیشه‌ای؛ سلسله‌مراتب: وضعیت > دکمه > انتخاب کشور/سریع > جزئیات.
+D7 - پروفایل‌ها، آمار، Firefox، عیب‌یابی: هر صفحه با NovaLargeHeader + NovaGroup؛ لیست‌ها ردیف‌های NovaRow؛ نمودارها بدون پس‌زمینه‌ی شیشه‌ای.
+D8 - sheet ها و dialog ها: شعاع 28، رنگ sheet #2C2C2E (تیره)/سفید (روشن)، دسته‌ی بالا؛ شیشه اختیاری فقط پشت دکمه‌های شناور.
+D9 - TV/D-pad focus روی ردیف‌ها و نوار تب؛ RTL (آینه‌ی chevron/back)؛ font scale تا 1.3 بدون برش.
+D10 - تمیزکاری و تست: شمارش استفاده‌ی Glass* بعد از تغییر (کدام فایل‌ها دیگر ارجاعی ندارند)، unit test برای palette (کنتراست متن اصلی/ثانویه ≥4.5/3 روی کارت و پس‌زمینه در 3 تم)، تست "هیچ wallpaper رسم نمی‌شود"، تست decode کلیدهای قدیمی.
+
+COMPLETION GATE: D1..D10 با فایل+تابع و DONE/NOT DONE با شاهد؛ ظاهر را فقط توصیف کن، نگو تست شد.

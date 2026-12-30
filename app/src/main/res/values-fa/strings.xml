@@ -152,12 +152,14 @@
     <string name="settings_battery_not_exempted">محدود شده · برای باز کردن تنظیمات باتری لمس کنید</string>
     <string name="settings_theme">تم</string>
     <string name="settings_dark">تیره</string>
+    <string name="settings_amoled">مشکی خالص (AMOLED)</string>
     <string name="settings_light">روشن</string>
     <string name="settings_system">سیستم</string>
     <string name="settings_language">زبان</string>
     <string name="settings_digits">ارقام</string>
     <string name="settings_auto">خودکار</string>
     <string name="settings_glass_material">جنس شیشه</string>
+    <string name="settings_tab_bar_opacity">شفافیت نوار تب</string>
     <string name="settings_clear">شفاف</string>
     <string name="settings_tinted">رنگی</string>
     <string name="settings_wallpaper">پس‌زمینه</string>

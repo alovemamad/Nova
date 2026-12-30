@@ -97,7 +97,7 @@ class Round21SettingsIaTest {
         )
         assertTrue(batteryHits.any { it.id == SettingsRowIds.CONN_PERM_BATTERY })
 
-        // Collapsed Appearance > Advanced effects entry retains parentGroupId
+        // Appearance > Tab Bar shrink entry is directly indexed under Appearance
         val shrinkHits = SettingsSearchIndex.filter(
             query = "shrink tab",
             titleProvider = { titles[it].orEmpty() },
@@ -106,7 +106,7 @@ class Round21SettingsIaTest {
         )
         assertEquals(listOf(SettingsRowIds.APP_SHRINK_TAB_BAR), shrinkHits.map { it.id })
         assertEquals(SettingsCategory.APPEARANCE, shrinkHits.first().category)
-        assertEquals(SettingsRowIds.GROUP_APP_ADVANCED_EFFECTS, shrinkHits.first().parentGroupId)
+        assertNull(shrinkHits.first().parentGroupId)
 
         // Multi-token match across category name + row title
         val networkGeoHits = SettingsSearchIndex.filter(
@@ -187,22 +187,17 @@ class Round21SettingsIaTest {
             SettingsRowIds.NET_H3_OPENER,
             // Firefox VPN (single canonical entry in Group 0)
             SettingsRowIds.FIREFOX_VPN,
-            // Appearance
+            // Appearance (Round 22 Mornye simplified)
             SettingsRowIds.APP_DYNAMIC_COLOR,
             SettingsRowIds.APP_ACCENT_TINT,
             SettingsRowIds.APP_THEME,
             SettingsRowIds.APP_LANGUAGE,
             SettingsRowIds.APP_DIGITS,
             SettingsRowIds.APP_GLASS_MATERIAL,
-            SettingsRowIds.APP_REDUCE_TRANSPARENCY,
-            SettingsRowIds.APP_GLASS_LISTS,
-            SettingsRowIds.APP_ADVANCED_GLASS,
-            SettingsRowIds.APP_WALLPAPER,
             SettingsRowIds.APP_CONNECT_CONTROL,
             SettingsRowIds.APP_HOME_SPEED,
             SettingsRowIds.APP_HOME_TIMER,
             SettingsRowIds.APP_HOME_CARD,
-            SettingsRowIds.APP_MOTION_TILT,
             SettingsRowIds.APP_SHRINK_TAB_BAR,
             // Privacy
             SettingsRowIds.PRIV_KEEP_TUN,
@@ -236,14 +231,5 @@ class Round21SettingsIaTest {
         }
         assertEquals(11, connAdvancedEntries.size)
         assertTrue(connAdvancedEntries.all { it.category == SettingsCategory.CONNECTION })
-
-        val appAdvancedEntries = SettingsSearchIndex.entries.filter {
-            it.parentGroupId == SettingsRowIds.GROUP_APP_ADVANCED_EFFECTS
-        }
-        assertEquals(
-            setOf(SettingsRowIds.APP_MOTION_TILT, SettingsRowIds.APP_SHRINK_TAB_BAR),
-            appAdvancedEntries.map { it.id }.toSet()
-        )
-        assertTrue(appAdvancedEntries.all { it.category == SettingsCategory.APPEARANCE })
     }
 }

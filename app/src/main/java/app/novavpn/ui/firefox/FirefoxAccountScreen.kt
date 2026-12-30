@@ -73,7 +73,10 @@ import java.util.Locale
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.VpnRuntimeStatus
+import androidx.compose.ui.graphics.lerp
 import app.novavpn.domain.model.VpnState
+import app.novavpn.ui.design.NovaLargeHeader
+import app.novavpn.ui.design.NovaPalette
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -477,65 +480,44 @@ fun FirefoxAccountScreen(
     ) {
         // Header with Back arrow
         item(key = "fx_account_header") {
-            Row(
+            val subtitle = accounts?.let {
+                when {
+                    it.isEmpty() -> stringResource(R.string.fx_noacc_title)
+                    it.size == 1 -> stringResource(R.string.fx_one_account_note)
+                    else -> stringResource(R.string.fx_multi_note)
+                }
+            }
+            NovaLargeHeader(
+                title = stringResource(R.string.fx_account_manage),
+                subtitle = subtitle,
+                listState = listState,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.fx_screen_back),
+                backTestTag = "fx_account_back_button",
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
+                actions = {
                     GlassCircleButton(
-                        icon = GlassIcons.ChevronLeft,
-                        contentDescription = stringResource(R.string.fx_screen_back),
-                        onClick = onBack,
+                        icon = GlassIcons.Refresh,
+                        contentDescription = stringResource(R.string.fx_refresh_data),
+                        onClick = { load() },
                         size = 48.dp,
-                        tint = look.textPrimary,
-                        backdrop = LocalGlassChrome.current?.wall,
-                        modifier = Modifier.testTag("fx_account_back_button")
+                        tint = look.accent,
+                        modifier = Modifier.testTag("fx_account_refresh_button")
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = stringResource(R.string.fx_account_manage),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = look.textPrimary
-                        )
-                        if (accounts != null) {
-                            Text(
-                                text = when {
-                                    accounts.isEmpty() -> stringResource(R.string.fx_noacc_title)
-                                    accounts.size == 1 -> stringResource(R.string.fx_one_account_note)
-                                    else -> stringResource(R.string.fx_multi_note)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = look.textSecondary
-                            )
-                        }
-                    }
                 }
-                GlassCircleButton(
-                    icon = GlassIcons.Refresh,
-                    contentDescription = stringResource(R.string.fx_refresh_data),
-                    onClick = { load() },
-                    size = 48.dp,
-                    tint = look.accent,
-                    modifier = Modifier.testTag("fx_account_refresh_button")
-                )
-            }
+            )
         }
 
         if (!notice.isNullOrBlank()) {
             item(key = "fx_account_notice") {
+                val palette = NovaPalette.current
                 GlassCard(
                     modifier = Modifier
                         .widthIn(max = contentMaxWidth)
                         .fillMaxWidth(),
-                    tintOverride = look.accent.copy(alpha = 0.14f)
+                    tintOverride = lerp(palette.activeCard(), palette.accent, 0.08f)
                 ) {
                     Row(
                         modifier = Modifier

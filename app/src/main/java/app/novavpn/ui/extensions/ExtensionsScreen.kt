@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,6 +55,8 @@ import app.novavpn.domain.model.ExtensionCoreCompat
 import app.novavpn.domain.model.ExtensionPlugin
 import app.novavpn.domain.model.GeoResourceItem
 import app.novavpn.domain.model.GeoResourceStatus
+import app.novavpn.ui.design.NovaLargeHeader
+import app.novavpn.ui.design.NovaPalette
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -205,47 +208,25 @@ fun ExtensionsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "extensions_header") {
-            Row(
+            NovaLargeHeader(
+                title = stringResource(R.string.ext_title),
+                subtitle = stringResource(R.string.ext_subtitle),
+                listState = listState,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.ext_back),
+                backTestTag = "extensions_back_button",
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                GlassCircleButton(
-                    icon = GlassIcons.ChevronLeft,
-                    contentDescription = stringResource(R.string.ext_back),
-                    onClick = onBack,
-                    size = 48.dp,
-                    tint = look.textPrimary,
-                    backdrop = LocalGlassChrome.current?.wall,
-                    modifier = Modifier.testTag("extensions_back_button")
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.ext_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = look.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = stringResource(R.string.ext_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+                    .fillMaxWidth()
+            )
         }
 
         item(key = "extensions_core_banner") {
+            val palette = NovaPalette.current
             GlassCard(
                 modifier = Modifier.widthIn(max = contentMaxWidth),
                 elevated = true,
-                tintOverride = look.accent.copy(alpha = 0.14f)
+                tintOverride = lerp(palette.activeCard(), palette.accent, 0.08f)
             ) {
                 Column(
                     modifier = Modifier

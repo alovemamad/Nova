@@ -130,6 +130,13 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.util.fastCoerceAtMost
 import androidx.compose.ui.util.fastCoerceIn
+import app.novavpn.ui.design.NovaDivider
+import app.novavpn.ui.design.NovaGroup
+import app.novavpn.ui.design.NovaPalette
+import app.novavpn.ui.design.NovaRow
+import app.novavpn.ui.design.NovaSectionHeader
+import app.novavpn.ui.design.NovaSwitchRow
+import app.novavpn.ui.design.NovaTokens
 import com.example.R
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberBackdrop
@@ -408,32 +415,31 @@ private val LocalInsideGlassCard = compositionLocalOf { false }
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = MornyeTokens.radiusCard,
-    elevated: Boolean = false,
+    cornerRadius: Dp = NovaTokens.radiusCard,
+    @Suppress("UNUSED_PARAMETER") elevated: Boolean = false,
     tintOverride: Color? = null,
-    backdrop: GlassBackdrop? = null,
+    @Suppress("UNUSED_PARAMETER") backdrop: GlassBackdrop? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val look = LocalGlassLook.current
-    val insideCard = LocalInsideGlassCard.current
-    val chromeWall = LocalGlassChrome.current?.wall
-    val resolvedBackdrop = backdrop ?: if (
-        !insideCard &&
-        !look.reduced &&
-        look.prefs.glassLists &&
-        isGlassRenderEffectSupported()
-    ) {
-        chromeWall
-    } else {
-        null
+    val palette = NovaPalette.current
+    val base = palette.activeCard()
+    val containerColor = when {
+        tintOverride == null -> base
+        tintOverride.alpha < 1f -> tintOverride.compositeOver(base)
+        else -> tintOverride
     }
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
-        modifier = modifier.liquidGlass(
-            shape = mornyeSquircle(cornerRadius),
-            elevated = elevated,
-            tintOverride = tintOverride,
-            backdrop = resolvedBackdrop
-        )
+        modifier = modifier
+            .clip(shape)
+            .background(containerColor, shape)
+            .then(
+                if (tintOverride != null) {
+                    Modifier.border(NovaTokens.hairlineWidth, palette.divider.copy(alpha = 0.65f), shape)
+                } else {
+                    Modifier
+                }
+            )
     ) {
         CompositionLocalProvider(LocalInsideGlassCard provides true) {
             content()
@@ -447,31 +453,11 @@ fun GlassSectionHeader(
     modifier: Modifier = Modifier,
     trailing: String? = null
 ) {
-    val look = LocalGlassLook.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.2.sp),
-            color = look.textSecondary,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (!trailing.isNullOrBlank()) {
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.labelSmall,
-                color = look.textMuted,
-                maxLines = 1
-            )
-        }
-    }
+    NovaSectionHeader(
+        title = title,
+        modifier = modifier,
+        trailing = trailing
+    )
 }
 
 @Composable
@@ -480,19 +466,11 @@ fun GlassGroup(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        if (!title.isNullOrBlank()) {
-            GlassSectionHeader(title = title)
-        }
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                content = content
-            )
-        }
-    }
+    NovaGroup(
+        title = title,
+        modifier = modifier,
+        content = content
+    )
 }
 
 @Composable
@@ -506,94 +484,21 @@ fun GlassRow(
     focusRequester: FocusRequester? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    val look = LocalGlassLook.current
-    val source = remember { MutableInteractionSource() }
-    val pressIndication = glassRowIndication()
-    val rowShape = RoundedCornerShape(14.dp)
-    val clickableMod = if (onClick != null) {
-        modifier.tvFocusable(
-            shape = rowShape,
-            scaleOnFocus = 1.02f,
-            interactionSource = source,
-            indication = pressIndication,
-            role = Role.Button,
-            focusRequester = focusRequester,
-            onClick = onClick
-        )
-    } else {
-        modifier
-    }
-
-    val effectiveTint = iconTint ?: look.accent
-    val iconShape = mornyeSquircle(MornyeTokens.radiusCover)
-    val iconBrush = remember(effectiveTint) {
-        Brush.verticalGradient(
-            0f to lerpColor(effectiveTint, Color.White, 0.24f),
-            0.62f to effectiveTint,
-            1f to lerpColor(effectiveTint, Color.Black, 0.14f)
-        )
-    }
-
-    Row(
-        modifier = clickableMod
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(MornyeTokens.rowIconSize)
-                    .clip(iconShape)
-                    .background(iconBrush)
-                    .glassHighlight(iconShape, Color.White.copy(alpha = 0.42f), 0.5.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = look.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = look.textSecondary,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (trailing != null) {
-            Spacer(modifier = Modifier.width(12.dp))
-            trailing()
-        }
-    }
+    NovaRow(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        iconTint = iconTint,
+        onClick = onClick,
+        modifier = modifier,
+        focusRequester = focusRequester,
+        trailing = trailing
+    )
 }
 
 @Composable
-fun GlassDivider(insetStart: Dp = 16.dp) {
-    val look = LocalGlassLook.current
-    HorizontalDivider(
-        modifier = Modifier.padding(start = insetStart, end = 16.dp),
-        thickness = 0.5.dp,
-        color = look.separator
-    )
+fun GlassDivider(insetStart: Dp = NovaTokens.rowPaddingH) {
+    NovaDivider(insetStart = insetStart, insetEnd = NovaTokens.rowPaddingH)
 }
 
 @Composable
@@ -876,32 +781,14 @@ fun GlassSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isTv = LocalIsTv.current
-    val haptic = LocalHapticFeedback.current
-    val source = remember { MutableInteractionSource() }
-    GlassRow(
+    NovaSwitchRow(
         title = title,
-        subtitle = subtitle,
+        desc = subtitle,
         icon = icon,
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onCheckedChange(!checked)
-        },
+        checked = checked,
+        onCheckedChange = onCheckedChange,
         modifier = modifier
-    ) {
-        GlassSwitch(
-            checked = checked,
-            onCheckedChange = if (isTv) {
-                null
-            } else {
-                {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCheckedChange(it)
-                }
-            },
-            interactionSource = source
-        )
-    }
+    )
 }
 
 @Composable
@@ -919,22 +806,20 @@ fun <T> GlassSegmented(
     val density = LocalDensity.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val capsule = RoundedCornerShape(22.dp)
-    val thumbShape = RoundedCornerShape(19.dp)
     val selectedIdx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val animationScope = rememberCoroutineScope()
 
-    val trackBackdrop = LocalGlassChrome.current?.wall
+    val palette = NovaPalette.current
+    val trackShape = RoundedCornerShape(NovaTokens.radiusControl)
+    val thumbShape = RoundedCornerShape(NovaTokens.radiusCover)
+    val trackColor = if (palette.isDark) Color(0xFF2C2C2E) else palette.elevated
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(if (isTv) 50.dp else 44.dp)
-            .liquidGlass(
-                shape = capsule,
-                elevated = false,
-                tintOverride = if (look.reduced) (if (look.isDark) Color(0xFF2C2C2E) else Color(0xFFE9E9EE)) else look.fill2,
-                backdrop = if (isTv) null else trackBackdrop
-            )
+            .clip(trackShape)
+            .background(trackColor, trackShape)
             .padding(3.dp)
     ) {
         val slotWidth = maxWidth / options.size
@@ -1015,25 +900,7 @@ fun <T> GlassSegmented(
             }
         }
 
-        val thumbBrush = remember(
-            look.isDark,
-            look.accent,
-            look.secondaryAccent,
-            look.thumb,
-            look.prefs.material
-        ) {
-            if (look.isDark) {
-                Brush.horizontalGradient(
-                    listOf(look.accent.copy(alpha = 0.30f), look.secondaryAccent.copy(alpha = 0.24f))
-                )
-            } else {
-                val base = lerpColor(look.thumb, look.accent, 0.14f)
-                Brush.horizontalGradient(listOf(base, lerpColor(base, look.secondaryAccent, 0.08f)))
-            }
-        }
-
-        val wall = LocalGlassChrome.current?.wall
-        val useThumbBackdrop = !look.reduced && isGlassRenderEffectSupported() && wall != null && !isTv
+        val thumbSurface = if (palette.isDark) palette.elevated else palette.card
 
         Box(
             modifier = Modifier
@@ -1046,42 +913,10 @@ fun <T> GlassSegmented(
                     scaleY = dampedDragAnimation.scaleY
                 }
                 .clip(thumbShape)
-                .background(thumbBrush)
-                .then(
-                    if (useThumbBackdrop && wall != null) {
-                        Modifier.drawBackdrop(
-                            backdrop = wall,
-                            shape = { thumbShape },
-                            effects = {
-                                val progress = dampedDragAnimation.pressProgress
-                                if (progress > 0f && isGlassLensSupported()) {
-                                    lens(
-                                        6f.dp.toPx() * progress,
-                                        12f.dp.toPx() * progress,
-                                        chromaticAberration = true
-                                    )
-                                }
-                            },
-                            highlight = {
-                                val progress = dampedDragAnimation.pressProgress
-                                Highlight.Ambient.copy(alpha = 0.35f + 0.65f * progress)
-                            },
-                            innerShadow = {
-                                val progress = dampedDragAnimation.pressProgress
-                                if (progress > 0f) {
-                                    InnerShadow(radius = 4f.dp * progress, alpha = progress)
-                                } else {
-                                    null
-                                }
-                            }
-                        )
-                    } else {
-                        Modifier.glassHighlight(thumbShape, look.highlight, 0.75.dp)
-                    }
-                )
+                .background(thumbSurface, thumbShape)
                 .border(
-                    width = 0.8.dp,
-                    color = look.accent.copy(alpha = if (look.isDark) 0.62f else 0.44f),
+                    width = 0.75.dp,
+                    color = palette.accent.copy(alpha = if (palette.isDark) 0.55f else 0.30f),
                     shape = thumbShape
                 )
         )
@@ -1272,167 +1107,71 @@ fun GlassCapsuleButton(
     prominent: Boolean = false,
     enabled: Boolean = true,
     tint: Color? = null,
-    backdrop: GlassBackdrop? = null,
+    @Suppress("UNUSED_PARAMETER") backdrop: GlassBackdrop? = null,
     focusRequester: FocusRequester? = null
 ) {
-    val look = LocalGlassLook.current
+    val palette = app.novavpn.ui.design.NovaPalette.current
     val haptic = LocalHapticFeedback.current
-    val isTv = LocalIsTv.current
     val capsule = CircleShape
-    val accent = tint ?: look.accent
-    val bgOverride = if (prominent) accent.copy(alpha = 0.24f) else null
-    val wall = backdrop ?: LocalGlassChrome.current?.wall
-    val animationScope = rememberCoroutineScope()
-    val interactiveHighlight = remember(animationScope) {
-        InteractiveHighlight(animationScope = animationScope)
+    val accent = tint ?: palette.accent
+    val bgColor = when {
+        prominent -> accent
+        tint != null && tint.isSpecified -> tint.copy(alpha = 0.14f)
+        else -> palette.elevated
     }
+    val fgColor = when {
+        prominent -> palette.onAccent
+        tint != null && tint.isSpecified -> tint
+        else -> palette.textPrimary
+    }
+    val source = remember { MutableInteractionSource() }
 
-    val useLiquid = !look.reduced && isGlassRenderEffectSupported() && wall != null && !isTv
-
-    if (useLiquid) {
-        Row(
-            modifier = modifier
-                .defaultMinSize(minHeight = 48.dp)
-                .drawBackdrop(
-                    backdrop = wall,
-                    shape = { capsule },
-                    effects = {
-                        val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
-                        val progress = interactiveHighlight.pressProgress
-                        vibrancy()
-                        blur(if (prominent) lensParams.blurRadius.toPx() * 0.65f else 4f.dp.toPx())
-                        if (isGlassLensSupported()) {
-                            val minSide = size.minDimension.coerceAtLeast(1f)
-                            val scale = if (prominent) 1f else 0.62f
-                            lens(
-                                refractionHeight = lensParams.lensHeightPx(minSide, progress) * scale,
-                                refractionAmount = lensParams.lensAmountPx(minSide, progress) * scale,
-                                chromaticAberration = lensParams.dispersion > 0.01f
-                            )
-                        }
-                    },
-                    layerBlock = if (enabled) {
-                        {
-                            val width = this.size.width
-                            val height = this.size.height
-                            val progress = interactiveHighlight.pressProgress
-                            val scale = lerpFloat(1f, 1f + 4f.dp.toPx() / height, progress)
-
-                            val maxOffset = this.size.minDimension
-                            val initialDerivative = 0.05f
-                            val offset = interactiveHighlight.offset
-                            translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
-                            translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
-
-                            val maxDragScale = 4f.dp.toPx() / height
-                            val offsetAngle = atan2(offset.y, offset.x)
-                            scaleX = scale + maxDragScale * abs(cos(offsetAngle) * offset.x / this.size.maxDimension) *
-                                (width / height).fastCoerceAtMost(1f)
-                            scaleY = scale + maxDragScale * abs(sin(offsetAngle) * offset.y / this.size.maxDimension) *
-                                (height / width).fastCoerceAtMost(1f)
-                        }
-                    } else null,
-                    onDrawSurface = {
-                        if (bgOverride != null) {
-                            drawRect(bgOverride)
-                        } else if (tint != null && tint.isSpecified) {
-                            drawRect(tint, blendMode = BlendMode.Hue)
-                            drawRect(tint.copy(alpha = 0.28f))
-                        }
-                        drawRect(look.pillSurface.copy(alpha = (look.pillSurface.alpha * 0.80f).coerceIn(0.34f, 0.76f)))
-                        drawRect(
-                            Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (look.isDark) 0.14f else 0.28f),
-                                0.5f to Color.Transparent
-                            )
-                        )
-                    }
-                )
-                .glassHighlight(capsule, look.highlight.copy(alpha = 0.80f), 0.9.dp)
-                .mornyeGlassRim(shape = capsule, isDark = look.isDark, strokeWidth = 0.9.dp)
-                .clickable(
-                    interactionSource = null,
-                    indication = null,
-                    enabled = enabled,
-                    role = Role.Button,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    }
-                )
-                .then(
-                    if (enabled) {
-                        Modifier
-                            .then(interactiveHighlight.modifier)
-                            .then(interactiveHighlight.gestureModifier)
-                    } else Modifier
-                )
-                .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (prominent) accent else look.textPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = look.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+    Row(
+        modifier = modifier
+            .glassPress(source, scale = 0.97f)
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(capsule)
+            .background(bgColor, capsule)
+            .border(
+                width = if (prominent) 0.dp else app.novavpn.ui.design.NovaTokens.hairlineWidth,
+                color = if (prominent) Color.Transparent else palette.divider,
+                shape = capsule
             )
-        }
-    } else {
-        val source = remember { MutableInteractionSource() }
-        Row(
-            modifier = modifier
-                .glassPress(source, scale = 1.06f)
-                .defaultMinSize(minHeight = 48.dp)
-                .liquidGlass(shape = capsule, elevated = prominent, tintOverride = bgOverride, backdrop = backdrop)
-                .tvFocusable(
-                    shape = capsule,
-                    scaleOnFocus = 1.05f,
-                    enabled = enabled,
-                    role = Role.Button,
-                    interactionSource = source,
-                    indication = ripple(bounded = true, color = accent),
-                    focusRequester = focusRequester,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    }
-                )
-                .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (prominent) accent else look.textPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = look.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            .tvFocusable(
+                shape = capsule,
+                scaleOnFocus = 1.04f,
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = source,
+                indication = ripple(bounded = true, color = accent),
+                focusRequester = focusRequester,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
             )
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
         }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1443,13 +1182,13 @@ fun GlassBadge(
     modifier: Modifier = Modifier,
     showDot: Boolean = false
 ) {
-    val look = LocalGlassLook.current
+    val palette = app.novavpn.ui.design.NovaPalette.current
     val capsule = CircleShape
     Surface(
-        modifier = modifier.glassHighlight(capsule, look.highlight.copy(alpha = 0.45f), 0.6.dp),
+        modifier = modifier,
         shape = capsule,
-        color = color.copy(alpha = if (look.isDark) 0.18f else 0.14f),
-        border = BorderStroke(0.65.dp, color.copy(alpha = if (look.isDark) 0.36f else 0.28f))
+        color = color.copy(alpha = if (palette.isDark) 0.16f else 0.12f),
+        border = BorderStroke(app.novavpn.ui.design.NovaTokens.hairlineWidth, color.copy(alpha = 0.28f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1519,34 +1258,36 @@ fun GlassModalDialog(
                 }
             }
         }
+        val sheetPalette = NovaPalette.current
         CompositionLocalProvider(
             LocalGlassChrome provides null,
+            NovaPalette.LocalInsideSheet provides true,
             LocalLastTvFocusRequester provides dialogFocusState
         ) {
             AnimatedVisibility(
                 visible = visible,
-                enter = fadeIn(tween(200)) + scaleIn(
-                    initialScale = 0.93f,
-                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f)
+                enter = fadeIn(tween(NovaTokens.motionFastMs)) + scaleIn(
+                    initialScale = 0.94f,
+                    animationSpec = NovaTokens.gentleSpring()
                 ),
-                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.95f)
+                exit = fadeOut(tween(NovaTokens.motionFastMs)) + scaleOut(targetScale = 0.96f)
             ) {
-                GlassCard(
-                    cornerRadius = 28.dp,
-                    elevated = true,
-                    tintOverride = look.sheet,
-                    backdrop = null,
+                val modalShape = RoundedCornerShape(NovaTokens.radiusSheet)
+                Box(
                     modifier = modifier
                         .padding(horizontal = if (isTv) 32.dp else 20.dp, vertical = 24.dp)
                         .widthIn(max = if (isTv) 680.dp else 520.dp)
                         .then(if (isTv) Modifier.heightIn(max = 480.dp) else Modifier)
                         .fillMaxWidth()
+                        .clip(modalShape)
+                        .background(sheetPalette.sheet, modalShape)
+                        .border(NovaTokens.hairlineWidth, sheetPalette.divider.copy(alpha = 0.6f), modalShape)
                         .then(if (isTv) Modifier.focusGroup() else Modifier)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp)
+                            .padding(NovaTokens.rowPaddingH)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1561,24 +1302,24 @@ fun GlassModalDialog(
                                     Box(
                                         modifier = Modifier
                                             .size(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(look.accent.copy(alpha = 0.16f)),
+                                            .clip(RoundedCornerShape(NovaTokens.radiusCover))
+                                            .background(sheetPalette.accent.copy(alpha = 0.14f)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = icon,
                                             contentDescription = null,
-                                            tint = look.accent,
+                                            tint = sheetPalette.accent,
                                             modifier = Modifier.size(19.dp)
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Spacer(modifier = Modifier.width(NovaTokens.gapMd))
                                 }
                                 Text(
                                     text = title,
                                     style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = look.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = sheetPalette.textPrimary,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1647,8 +1388,10 @@ fun GlassSheet(
                 }
             }
         }
+        val sheetPalette = NovaPalette.current
         CompositionLocalProvider(
             LocalGlassChrome provides null,
+            NovaPalette.LocalInsideSheet provides true,
             LocalLastTvFocusRequester provides dialogFocusState
         ) {
             Box(
@@ -1672,14 +1415,17 @@ fun GlassSheet(
                     visible = visible,
                     enter = slideInVertically(
                         initialOffsetY = { it / 2 },
-                        animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f)
-                    ) + fadeIn(tween(180)),
-                    exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140))
+                        animationSpec = NovaTokens.gentleSpring()
+                    ) + fadeIn(tween(NovaTokens.motionMediumMs)),
+                    exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(NovaTokens.motionFastMs))
                 ) {
                     val sheetShape = if (isTv) {
-                        RoundedCornerShape(28.dp)
+                        RoundedCornerShape(NovaTokens.radiusSheet)
                     } else {
-                        RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+                        RoundedCornerShape(
+                            topStart = NovaTokens.radiusSheet,
+                            topEnd = NovaTokens.radiusSheet
+                        )
                     }
                     Box(
                         modifier = modifier
@@ -1687,7 +1433,9 @@ fun GlassSheet(
                             .widthIn(max = if (isTv) 720.dp else 600.dp)
                             .fillMaxWidth()
                             .heightIn(max = if (isTv) 470.dp else 680.dp)
-                            .liquidGlass(shape = sheetShape, elevated = true, tintOverride = look.sheet, backdrop = null)
+                            .clip(sheetShape)
+                            .background(sheetPalette.sheet, sheetShape)
+                            .border(NovaTokens.hairlineWidth, sheetPalette.divider.copy(alpha = 0.5f), sheetShape)
                             .then(if (isTv) Modifier.focusGroup() else Modifier)
                             .then(
                                 if (!isTv) {
@@ -1710,7 +1458,7 @@ fun GlassSheet(
                                         .align(Alignment.CenterHorizontally)
                                         .size(width = 40.dp, height = 4.dp)
                                         .clip(CircleShape)
-                                        .background(look.textMuted.copy(alpha = 0.55f))
+                                        .background(sheetPalette.textMuted.copy(alpha = 0.55f))
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                             }
@@ -1727,24 +1475,24 @@ fun GlassSheet(
                                         Box(
                                             modifier = Modifier
                                                 .size(34.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(look.accent.copy(alpha = 0.16f)),
+                                                .clip(RoundedCornerShape(NovaTokens.radiusCover))
+                                                .background(sheetPalette.accent.copy(alpha = 0.14f)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = icon,
                                                 contentDescription = null,
-                                                tint = look.accent,
+                                                tint = sheetPalette.accent,
                                                 modifier = Modifier.size(19.dp)
                                             )
                                         }
-                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Spacer(modifier = Modifier.width(NovaTokens.gapMd))
                                     }
                                     Text(
                                         text = title,
                                         style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = look.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = sheetPalette.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1806,33 +1554,24 @@ fun GlassOptionPill(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    val look = LocalGlassLook.current
+    val palette = app.novavpn.ui.design.NovaPalette.current
     val shape = CircleShape
-    val bgBrush = if (selected) {
-        Brush.horizontalGradient(
-            colors = listOf(
-                look.accent.copy(alpha = if (look.isDark) 0.36f else 0.24f),
-                look.secondaryAccent.copy(alpha = if (look.isDark) 0.26f else 0.18f)
-            )
-        )
-    } else {
-        Brush.horizontalGradient(colors = listOf(look.fill2, look.fill2))
-    }
+    val bgColor = if (selected) palette.accent.copy(alpha = 0.16f) else palette.elevated
     Row(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .defaultMinSize(minHeight = 38.dp)
+            .defaultMinSize(minHeight = 40.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
-            .background(bgBrush)
+            .background(bgColor, shape)
             .border(
-                width = if (selected) 1.25.dp else 0.8.dp,
-                color = if (selected) look.accent.copy(alpha = 0.82f) else look.separator,
+                width = if (selected) 1.dp else app.novavpn.ui.design.NovaTokens.hairlineWidth,
+                color = if (selected) palette.accent else palette.divider,
                 shape = shape
             )
             .then(
                 if (enabled) {
-                    Modifier.tvFocusable(shape = shape, scaleOnFocus = 1.05f, onClick = onClick)
+                    Modifier.tvFocusable(shape = shape, scaleOnFocus = 1.04f, onClick = onClick)
                 } else {
                     Modifier
                 }
@@ -1843,8 +1582,8 @@ fun GlassOptionPill(
         Text(
             text = label,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) look.textPrimary else look.textSecondary,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) palette.accent else palette.textSecondary,
             maxLines = 1
         )
     }

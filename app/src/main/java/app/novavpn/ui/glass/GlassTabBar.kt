@@ -99,6 +99,9 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import app.novavpn.domain.model.GlassMaterial
+import app.novavpn.ui.design.MornyeChromeController
+import app.novavpn.ui.design.NovaPalette
+import app.novavpn.ui.design.NovaTokens
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.floor
@@ -241,24 +244,26 @@ fun GlassTabBar(
     shrunk: Boolean = false,
     backdrop: GlassBackdrop? = LocalGlassChrome.current?.combined
 ) {
-    val horizontalPad by animateDpAsState(
-        targetValue = if (shrunk) 44.dp else 16.dp,
-        animationSpec = MornyeMotion.glassMorph(),
-        label = "tab_pad"
-    )
     val barHeight by animateDpAsState(
-        targetValue = if (shrunk) 50.dp else 64.dp,
-        animationSpec = MornyeMotion.glassMorph(),
+        targetValue = if (shrunk) NovaTokens.tabBarCompactSize else 64.dp,
+        animationSpec = NovaTokens.fastSpring(),
         label = "tab_height"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = horizontalPad, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
+        val expandedWidth = maxWidth.coerceAtMost(520.dp)
+        val compactWidth = 264.dp.coerceAtMost(expandedWidth)
+        val targetWidth by animateDpAsState(
+            targetValue = if (shrunk) compactWidth else expandedWidth,
+            animationSpec = NovaTokens.fastSpring(),
+            label = "tab_width"
+        )
         GlassBottomTabPill(
             tabs = novaTabs,
             current = current,
@@ -266,8 +271,7 @@ fun GlassTabBar(
             shrunk = shrunk,
             backdrop = backdrop,
             modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
+                .width(targetWidth)
                 .height(barHeight)
         )
     }
@@ -345,23 +349,25 @@ private fun GlassBottomTabPill(
             label = "glass_bar_platter_alpha"
         )
 
+        val palette = NovaPalette.current
         val shape = CircleShape
         val canRenderLive = backdrop != null && !look.reduced && isGlassRenderEffectSupported()
         val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
         val hasBarLensSlot = rememberLensSlot(requested = canRenderLive)
         val surface = if (canRenderLive) {
             when (look.prefs.material) {
-                GlassMaterial.CLEAR -> if (look.isDark) Color(0x611E1E24) else Color(0x70FFFFFF)
-                GlassMaterial.REGULAR -> if (look.isDark) Color(0x941E1E24) else Color(0x9EFFFFFF)
-                GlassMaterial.TINTED -> if (look.isDark) {
-                    lerp(Color(0xFF20222A), look.accent, 0.14f).copy(alpha = 0.80f)
+                GlassMaterial.CLEAR -> if (palette.isDark) palette.sheet.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.56f)
+                GlassMaterial.REGULAR -> if (palette.isDark) palette.sheet.copy(alpha = 0.74f) else Color.White.copy(alpha = 0.80f)
+                GlassMaterial.TINTED -> if (palette.isDark) {
+                    lerp(palette.sheet, palette.accent, 0.14f).copy(alpha = 0.86f)
                 } else {
-                    lerp(Color.White, look.accent, 0.08f).copy(alpha = 0.84f)
+                    lerp(Color.White, palette.accent, 0.08f).copy(alpha = 0.88f)
                 }
             }
         } else {
             look.pillSurface
         }
+        val hairlineColor = palette.divider.copy(alpha = if (palette.isDark) 0.55f else 0.70f)
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
 
         Box(
@@ -381,7 +387,7 @@ private fun GlassBottomTabPill(
                                 shape = { shape },
                                 effects = {
                                     vibrancy()
-                                    blur(lensParams.blurRadius.toPx() * 0.78f)
+                                    blur(lensParams.blurRadius.toPx() * 0.68f)
                                     if (hasBarLensSlot) {
                                         val minSide = size.minDimension.coerceAtLeast(1f)
                                         lens(
@@ -399,27 +405,24 @@ private fun GlassBottomTabPill(
                                     }
                                     glassHighlightOf(angle)
                                 },
-                                shadow = { Shadow(radius = (14.dp * lensParams.shadowStrength).coerceIn(8.dp, 24.dp), color = look.shadow) },
+                                shadow = { Shadow(radius = (12.dp * lensParams.shadowStrength).coerceIn(6.dp, 20.dp), color = look.shadow) },
                                 exportedBackdrop = exported,
                                 onDrawSurface = {
                                     drawRect(surface)
                                     drawRect(
                                         Brush.verticalGradient(
-                                            0f to Color.White.copy(alpha = if (look.isDark) 0.14f else 0.28f),
+                                            0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.24f),
                                             0.48f to Color.Transparent
                                         )
                                     )
                                 }
                             )
-                            .glassHighlight(shape, look.highlight.copy(alpha = 0.80f), 0.9.dp)
-                            .mornyeGlassRim(shape = shape, isDark = look.isDark, strokeWidth = 0.95.dp)
+                            .border(NovaTokens.hairlineWidth, hairlineColor, shape)
                     } else {
-                        Modifier.liquidGlass(
-                            shape = shape,
-                            elevated = true,
-                            tintOverride = surface,
-                            backdrop = null
-                        )
+                        Modifier
+                            .clip(shape)
+                            .background(surface, shape)
+                            .border(NovaTokens.hairlineWidth, hairlineColor, shape)
                     }
                 )
                 .then(
@@ -630,12 +633,10 @@ private fun GlassBottomTabPill(
                                 }
                             )
                     } else {
-                        Modifier.liquidGlass(
-                            shape = bubbleShape,
-                            elevated = true,
-                            tintOverride = look.thumb,
-                            backdrop = null
-                        )
+                        Modifier
+                            .clip(bubbleShape)
+                            .background(palette.elevated, bubbleShape)
+                            .border(NovaTokens.hairlineWidth, hairlineColor, bubbleShape)
                     }
                 )
             )
@@ -754,14 +755,17 @@ fun GlassNavigationRail(
         return
     }
 
-    val railShape = RoundedCornerShape(24.dp)
+    val palette = NovaPalette.current
+    val railShape = RoundedCornerShape(NovaTokens.radiusGroup)
     val itemShape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier
             .fillMaxHeight()
             .padding(start = 24.dp, top = 36.dp, bottom = 36.dp, end = 8.dp)
             .width(124.dp)
-            .liquidGlass(shape = railShape, elevated = true, tintOverride = look.pillSurface, backdrop = null)
+            .clip(railShape)
+            .background(palette.card, railShape)
+            .border(NovaTokens.hairlineWidth, palette.divider, railShape)
             .focusGroup()
             .padding(horizontal = 10.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -826,38 +830,42 @@ fun ReportScrollShrink(
     onShrinkChanged: (Boolean) -> Unit
 ) {
     val currentCallback by rememberUpdatedState(onShrinkChanged)
-    LaunchedEffect(listState) {
-        var anchorIndex = listState.firstVisibleItemIndex
-        var anchorOffset = listState.firstVisibleItemScrollOffset
+    val density = LocalDensity.current
+    val controller = remember {
+        MornyeChromeController(
+            collapseThresholdDp = 28f,
+            topExpandThresholdDp = 12f
+        )
+    }
+    LaunchedEffect(listState, density) {
+        var prevIndex = listState.firstVisibleItemIndex
+        var prevOffset = listState.firstVisibleItemScrollOffset
         var lastReported: Boolean? = null
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
-                val targetShrunk = when {
-                    index == 0 && offset < 24 -> {
-                        anchorIndex = index
-                        anchorOffset = offset
-                        false
-                    }
-                    else -> {
-                        val delta = (index - anchorIndex) * 400 + (offset - anchorOffset)
-                        when {
-                            delta > 48 -> {
-                                anchorIndex = index
-                                anchorOffset = offset
-                                true
-                            }
-                            delta < -48 -> {
-                                anchorIndex = index
-                                anchorOffset = offset
-                                false
-                            }
-                            else -> lastReported ?: false
-                        }
-                    }
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val avgItemHeightPx = if (visible.isNotEmpty()) {
+                    visible.sumOf { it.size }.toFloat() / visible.size.toFloat()
+                } else {
+                    200f * density.density
                 }
-                if (lastReported != targetShrunk) {
-                    lastReported = targetShrunk
-                    currentCallback(targetShrunk)
+                val deltaYPx = if (index == prevIndex) {
+                    (offset - prevOffset).toFloat()
+                } else {
+                    (index - prevIndex) * avgItemHeightPx + (offset - prevOffset)
+                }
+                prevIndex = index
+                prevOffset = offset
+                val topOffsetPx = if (index == 0) offset.toFloat() else Float.MAX_VALUE
+                val collapsed = controller.onVerticalScroll(
+                    deltaYPx = deltaYPx,
+                    topOffsetPx = topOffsetPx,
+                    density = density.density,
+                    isOutOfRange = false
+                )
+                if (lastReported != collapsed) {
+                    lastReported = collapsed
+                    currentCallback(collapsed)
                 }
             }
     }

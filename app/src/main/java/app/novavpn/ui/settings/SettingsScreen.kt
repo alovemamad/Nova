@@ -2,22 +2,16 @@
 package app.novavpn.ui.settings
 
 import android.Manifest
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,8 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -91,32 +83,26 @@ import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.service.AutoConnectCoordinator
 import app.novavpn.service.AutoConnectDecision
 import app.novavpn.ui.NovaVpnViewModel
+import app.novavpn.ui.design.NovaCategoryRow
+import app.novavpn.ui.design.NovaDivider
+import app.novavpn.ui.design.NovaGroup
+import app.novavpn.ui.design.NovaLargeHeader
+import app.novavpn.ui.design.NovaPalette
+import app.novavpn.ui.design.NovaSearchField
+import app.novavpn.ui.design.NovaStateBadge
+import app.novavpn.ui.design.NovaTokens
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
-import app.novavpn.ui.glass.GlassCard
-import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
-import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
-import app.novavpn.ui.glass.MornyePalette
-import app.novavpn.ui.glass.MornyeTokens
 import app.novavpn.ui.glass.ReportScrollShrink
-import app.novavpn.ui.glass.WallpaperCatalog
-import app.novavpn.ui.glass.WallpaperImportException
-import app.novavpn.ui.glass.WallpaperImportFailure
-import app.novavpn.ui.glass.glassHighlight
-import app.novavpn.ui.glass.liquidGlass
-import app.novavpn.ui.glass.mornyeGlassRim
-import app.novavpn.ui.glass.mornyeSquircle
-import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.theme.fmtDigits
 import com.example.BuildConfig
 import com.example.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 
 /**
  * Round 21 Settings Hub:
@@ -232,7 +218,6 @@ fun SettingsScreen(
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val coroutineScope = rememberCoroutineScope()
 
     // H2: Saveable sub-page & search state survives rotation/process death
     var activeCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -294,71 +279,6 @@ fun SettingsScreen(
     var showSniFallbackDialog by remember { mutableStateOf(false) }
     var showSystemKillSwitchDialog by remember { mutableStateOf(false) }
     var showGeoResourcesDialog by rememberSaveable { mutableStateOf(false) }
-
-    var wallpaperIds by remember(context) { mutableStateOf(WallpaperCatalog.listIds(context)) }
-    var isImportingWallpaper by remember { mutableStateOf(false) }
-    var pendingDeleteWallpaperId by remember { mutableStateOf<String?>(null) }
-    var showWallpaperSheet by remember { mutableStateOf(false) }
-
-    val hasVisualPicker = remember(context) {
-        ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
-    }
-    val hasGetContentPicker = remember(context) {
-        Intent(Intent.ACTION_GET_CONTENT).setType("image/*").resolveActivity(context.packageManager) != null
-    }
-    val canPickWallpaper = !isTv || hasVisualPicker || hasGetContentPicker
-
-    val handlePickedWallpaperUri: (Uri?) -> Unit = { uri ->
-        if (uri != null && !isImportingWallpaper) {
-            isImportingWallpaper = true
-            coroutineScope.launch {
-                val result = WallpaperCatalog.importFromUri(context, uri)
-                isImportingWallpaper = false
-                result.onSuccess { newId ->
-                    wallpaperIds = WallpaperCatalog.listIds(context)
-                    onUpdateSettings { it.copy(glass = it.glass.copy(wallpaperImage = newId)) }
-                }.onFailure { err ->
-                    val failure = (err as? WallpaperImportException)?.failure
-                    val msgRes = when (failure) {
-                        WallpaperImportFailure.TOO_LARGE -> R.string.settings_wallpaper_err_too_large
-                        WallpaperImportFailure.INVALID_IMAGE -> R.string.settings_wallpaper_err_invalid
-                        else -> R.string.settings_wallpaper_err_io
-                    }
-                    onPostMessage(context.getString(msgRes))
-                }
-            }
-        }
-    }
-
-    val fallbackGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri -> handlePickedWallpaperUri(uri) }
-
-    val visualMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> handlePickedWallpaperUri(uri) }
-
-    val launchWallpaperPicker: () -> Unit = {
-        if (!isImportingWallpaper) {
-            try {
-                if (hasVisualPicker) {
-                    visualMediaLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                } else {
-                    fallbackGalleryLauncher.launch("image/*")
-                }
-            } catch (_: ActivityNotFoundException) {
-                try {
-                    fallbackGalleryLauncher.launch("image/*")
-                } catch (_: Throwable) {
-                    onPostMessage(context.getString(R.string.settings_wallpaper_err_picker_unavailable))
-                }
-            } catch (_: Throwable) {
-                onPostMessage(context.getString(R.string.settings_wallpaper_err_picker_unavailable))
-            }
-        }
-    }
 
     val logEntryCount = logsFlow?.value?.size ?: logs.size
     val goBackToHub = {
@@ -464,12 +384,10 @@ fun SettingsScreen(
 
             SettingsCategory.APPEARANCE -> SettingsAppearancePage(
                 settings = settings,
-                wallpaperIds = wallpaperIds,
                 highlightedRowId = highlightedRowId,
                 scrollToRowId = scrollToRowId,
                 onScrollHandled = { scrollToRowId = null },
                 onUpdateSettings = onUpdateSettings,
-                onOpenWallpaperSheet = { showWallpaperSheet = true },
                 onBack = goBackToHub,
                 onTabBarShrinkChanged = onTabBarShrinkChanged
             )
@@ -676,61 +594,6 @@ fun SettingsScreen(
             }
         )
     }
-
-    if (showWallpaperSheet) {
-        WallpaperPickerSheet(
-            settings = settings,
-            wallpaperIds = wallpaperIds,
-            canPickWallpaper = canPickWallpaper,
-            isImportingWallpaper = isImportingWallpaper,
-            onLaunchGalleryPicker = launchWallpaperPicker,
-            onRequestDeletePhoto = { id -> pendingDeleteWallpaperId = id },
-            onUpdateSettings = onUpdateSettings,
-            onDismiss = { showWallpaperSheet = false }
-        )
-    }
-
-    pendingDeleteWallpaperId?.let { targetId ->
-        val confirmFocus = remember { FocusRequester() }
-        GlassModalDialog(
-            onDismissRequest = { pendingDeleteWallpaperId = null },
-            title = stringResource(R.string.settings_wallpaper_delete_title),
-            icon = GlassIcons.Trash,
-            initialFocusRequester = confirmFocus
-        ) {
-            Text(
-                text = stringResource(R.string.settings_wallpaper_delete_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = look.textSecondary
-            )
-            Spacer(modifier = Modifier.size(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                GlassCapsuleButton(
-                    text = stringResource(R.string.common_cancel),
-                    onClick = { pendingDeleteWallpaperId = null }
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                GlassCapsuleButton(
-                    text = stringResource(R.string.settings_wallpaper_delete),
-                    icon = GlassIcons.Trash,
-                    tint = look.danger,
-                    prominent = true,
-                    focusRequester = confirmFocus,
-                    onClick = {
-                        WallpaperCatalog.deleteWallpaper(context, targetId)
-                        wallpaperIds = WallpaperCatalog.listIds(context)
-                        if (settings.glass.wallpaperImage == targetId) {
-                            onUpdateSettings { it.copy(glass = it.glass.copy(wallpaperImage = "")) }
-                        }
-                        pendingDeleteWallpaperId = null
-                    }
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -788,6 +651,7 @@ private fun SettingsHubContent(
     }.joinToString(" · ")
     val themeLabel = when (settings.themeMode) {
         AppThemeMode.DARK -> stringResource(R.string.settings_dark)
+        AppThemeMode.AMOLED -> stringResource(R.string.settings_amoled)
         AppThemeMode.LIGHT -> stringResource(R.string.settings_light)
         AppThemeMode.SYSTEM -> stringResource(R.string.settings_system)
     }
@@ -799,6 +663,7 @@ private fun SettingsHubContent(
     }
     val aboutSummary = fmtDigits("v${BuildConfig.VERSION_NAME} · ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
 
+    val palette = NovaPalette.current
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -807,92 +672,45 @@ private fun SettingsHubContent(
         contentPadding = if (isTv) {
             PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp, bottom = 48.dp)
         } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp)
         },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "header") {
-            Text(
-                text = stringResource(R.string.settings_title),
-                style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = MornyeTokens.headerExpandedTitleSize,
-                    letterSpacing = (-0.8).sp
-                ),
-                fontWeight = FontWeight.Bold,
-                color = look.textPrimary,
-                modifier = Modifier
-                    .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            NovaLargeHeader(
+                title = stringResource(R.string.settings_title),
+                listState = listState,
+                modifier = Modifier.widthIn(max = contentMaxWidth)
             )
         }
 
-        // H1: Mornye floating liquid glass capsule search bar
+        // H1: Flat rounded Mornye search bar
         item(key = "search_bar") {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth()
-                    .liquidGlass(
-                        shape = CircleShape,
-                        elevated = false,
-                        tintOverride = look.pillSurface,
-                        backdrop = LocalGlassChrome.current?.wall
-                    )
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    placeholder = { Text(stringResource(R.string.settings_search_placeholder)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = GlassIcons.Search,
-                            contentDescription = null,
-                            tint = look.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onSearchQueryChange("") },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("settings_search_clear")
-                            ) {
-                                Icon(
-                                    imageVector = GlassIcons.Close,
-                                    contentDescription = stringResource(R.string.settings_search_clear),
-                                    tint = look.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = CircleShape,
-                    colors = novaOutlinedTextFieldColors(transparentContainer = true),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_search_input")
-                )
-            }
+            NovaSearchField(
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange,
+                placeholder = stringResource(R.string.settings_search_placeholder),
+                clearContentDescription = stringResource(R.string.settings_search_clear),
+                inputTestTag = "settings_search_input",
+                clearTestTag = "settings_search_clear",
+                modifier = Modifier.widthIn(max = contentMaxWidth)
+            )
         }
 
         if (searchQuery.isNotBlank()) {
             item(key = "search_results") {
-                SettingsGroupCard(modifier = Modifier.widthIn(max = contentMaxWidth)) {
+                NovaGroup(modifier = Modifier.widthIn(max = contentMaxWidth)) {
                     if (searchResults.isEmpty()) {
                         Text(
                             text = stringResource(R.string.settings_search_no_results),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = look.textSecondary,
-                            modifier = Modifier.padding(16.dp)
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(NovaTokens.rowPaddingH)
                         )
                     } else {
                         searchResults.forEachIndexed { idx, entry ->
-                            if (idx > 0) GlassDivider()
+                            if (idx > 0) NovaDivider()
                             val catTitle = stringResource(entry.category.titleRes)
                             val rowTitle = stringResource(entry.titleRes)
                             val descText = entry.descRes?.let { stringResource(it) }
@@ -900,7 +718,7 @@ private fun SettingsHubContent(
                                 title = "$catTitle › $rowTitle",
                                 desc = descText,
                                 icon = categoryIcon(entry.category),
-                                iconTint = categoryAccentColor(entry.category, look.accent),
+                                iconTint = categoryAccentColor(entry.category, palette.accent),
                                 onClick = { onJumpToEntry(entry) },
                                 modifier = Modifier.testTag("settings_search_result_${entry.id}")
                             )
@@ -909,15 +727,15 @@ private fun SettingsHubContent(
                 }
             }
         } else {
-            // Mornye Live Status & Appearance Quick Glass Hero Card
+            // Clean flat Mornye status & appearance overview card
             item(key = "mornye_settings_hero") {
                 val isConnected = runtimeStatus.state == VpnState.CONNECTED
                 val statusColor = when (runtimeStatus.state) {
-                    VpnState.CONNECTED -> look.success
-                    VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING -> look.secondaryAccent
-                    VpnState.DEGRADED, VpnState.PAUSED -> look.warning
-                    VpnState.ERROR -> look.danger
-                    VpnState.DISCONNECTED -> look.textSecondary
+                    VpnState.CONNECTED -> palette.green
+                    VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING -> palette.blue
+                    VpnState.DEGRADED, VpnState.PAUSED -> palette.orange
+                    VpnState.ERROR -> palette.red
+                    VpnState.DISCONNECTED -> palette.textSecondary
                 }
                 val statusText = when (runtimeStatus.state) {
                     VpnState.CONNECTED -> stringResource(R.string.status_connected)
@@ -928,91 +746,45 @@ private fun SettingsHubContent(
                     VpnState.ERROR -> stringResource(R.string.status_error)
                     else -> stringResource(R.string.status_disconnected)
                 }
-                val wallpaperName = settings.glass.wallpaper.name.lowercase().replace('_', ' ').replaceFirstChar(Char::uppercase)
-                GlassCard(
-                    cornerRadius = 24.dp,
-                    elevated = true,
-                    modifier = Modifier
-                        .widthIn(max = contentMaxWidth)
-                        .fillMaxWidth()
-                ) {
-                    Box(
+                NovaGroup(modifier = Modifier.widthIn(max = contentMaxWidth)) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(role = Role.Button) { onOpenCategory(SettingsCategory.APPEARANCE) }
+                            .padding(horizontal = NovaTokens.rowPaddingH, vertical = NovaTokens.rowPaddingV),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(NovaTokens.rowIconGap)
                     ) {
-                        Canvas(modifier = Modifier.matchParentSize()) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        look.accent.copy(alpha = if (look.isDark) 0.18f else 0.14f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(size.width * 0.88f, size.height * 0.15f),
-                                    radius = size.maxDimension * 0.7f
-                                ),
-                                radius = size.maxDimension * 0.7f,
-                                center = Offset(size.width * 0.88f, size.height * 0.15f)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        NovaStateBadge(
+                            icon = if (isConnected) GlassIcons.Shield else GlassIcons.Palette,
+                            tint = palette.accent,
+                            size = NovaTokens.badgeInlineSize
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Box(
-                                modifier = Modifier.size(46.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                WallpaperSwatch(
-                                    wallpaper = settings.glass.wallpaper,
-                                    photoId = settings.glass.wallpaperImage,
-                                    modifier = Modifier.size(46.dp)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.Black.copy(alpha = if (look.isDark) 0.28f else 0.14f))
-                                        .glassHighlight(RoundedCornerShape(10.dp), look.highlight.copy(alpha = 0.65f), 0.7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isConnected) GlassIcons.Shield else GlassIcons.Palette,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.home_brand_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = look.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "$appearanceSummary · $wallpaperName",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = look.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            GlassBadge(
-                                text = statusText,
-                                color = statusColor,
-                                showDot = true
+                            Text(
+                                text = stringResource(R.string.home_brand_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = appearanceSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        GlassBadge(
+                            text = statusText,
+                            color = statusColor,
+                            showDot = true
+                        )
                     }
                 }
             }
@@ -1020,9 +792,9 @@ private fun SettingsHubContent(
             // H1: 3 grouped category cards — [Connection | Network & Sharing | Firefox VPN], [Appearance | Privacy], [Updates | About]
             SettingsCategory.grouped.forEachIndexed { groupIdx, categories ->
                 item(key = "cat_group_$groupIdx") {
-                    SettingsGroupCard(modifier = Modifier.widthIn(max = contentMaxWidth)) {
+                    NovaGroup(modifier = Modifier.widthIn(max = contentMaxWidth)) {
                         categories.forEachIndexed { itemIdx, category ->
-                            if (itemIdx > 0) GlassDivider()
+                            if (itemIdx > 0) NovaDivider(insetStart = NovaTokens.rowCategoryDividerIndent)
                             val summary = when (category) {
                                 SettingsCategory.CONNECTION -> connectionSummary
                                 SettingsCategory.NETWORK -> networkSummary
@@ -1032,17 +804,17 @@ private fun SettingsHubContent(
                                 SettingsCategory.UPDATES -> updatesSummary
                                 SettingsCategory.ABOUT -> aboutSummary
                             }
-                            SettingsLinkRow(
+                            NovaCategoryRow(
                                 title = stringResource(category.titleRes),
-                                desc = summary,
+                                description = summary,
                                 icon = categoryIcon(category),
                                 iconTint = if (category == SettingsCategory.UPDATES && updateInfo.updateAvailable) {
-                                    look.warning
+                                    palette.orange
                                 } else {
-                                    categoryAccentColor(category, look.accent)
+                                    categoryAccentColor(category, palette.accent)
                                 },
                                 badgeText = if (category == SettingsCategory.UPDATES && updateInfo.updateAvailable) "!" else null,
-                                badgeColor = look.warning,
+                                badgeColor = palette.orange,
                                 focusRequester = if (groupIdx == 0 && itemIdx == 0) firstCategoryFocus else null,
                                 onClick = { onOpenCategory(category) },
                                 modifier = Modifier.testTag("settings_category_${category.id}")

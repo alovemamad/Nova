@@ -14,7 +14,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,33 +22,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -61,18 +52,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import app.novavpn.ui.glass.GlassBadge
-import app.novavpn.ui.glass.GlassCard
-import app.novavpn.ui.glass.GlassDivider
+import app.novavpn.ui.design.NovaDivider
+import app.novavpn.ui.design.NovaGroup
+import app.novavpn.ui.design.NovaPalette
+import app.novavpn.ui.design.NovaRow
+import app.novavpn.ui.design.NovaSegmentedRow
+import app.novavpn.ui.design.NovaSliderRow
+import app.novavpn.ui.design.NovaSwitchRow
+import app.novavpn.ui.design.NovaTokens
 import app.novavpn.ui.glass.GlassIcons
-import app.novavpn.ui.glass.GlassSegmented
-import app.novavpn.ui.glass.GlassSwitch
-import app.novavpn.ui.glass.LocalGlassChrome
-import app.novavpn.ui.glass.LocalGlassLook
-import app.novavpn.ui.glass.LocalIsTv
-import app.novavpn.ui.glass.glassHighlight
-import app.novavpn.ui.glass.liquidGlass
-import app.novavpn.ui.glass.mornyeGlassRim
+import app.novavpn.ui.glass.MornyeMotion
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import com.example.R
@@ -82,45 +71,26 @@ import com.example.R
  */
 @Composable
 fun Modifier.settingsRowHighlight(highlighted: Boolean): Modifier {
-    val look = LocalGlassLook.current
+    val palette = NovaPalette.current
     val bg by animateColorAsState(
-        targetValue = if (highlighted) look.accent.copy(alpha = 0.16f) else Color.Transparent,
+        targetValue = if (highlighted) palette.accent.copy(alpha = 0.14f) else Color.Transparent,
         animationSpec = tween(durationMillis = if (highlighted) 180 else 450),
         label = "settings_row_highlight_bg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (highlighted) look.accent.copy(alpha = 0.55f) else Color.Transparent,
+        targetValue = if (highlighted) palette.accent.copy(alpha = 0.50f) else Color.Transparent,
         animationSpec = tween(durationMillis = if (highlighted) 180 else 450),
         label = "settings_row_highlight_border"
     )
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(NovaTokens.radiusControl)
     return this
         .clip(shape)
         .background(bg, shape)
         .border(if (highlighted) 1.dp else 0.dp, borderColor, shape)
 }
 
-@Composable
-private fun SettingsIconBadge(
-    icon: ImageVector,
-    tint: Color
-) {
-    // Authentic Mornye style: clean naked vector glyph directly on the card surface (no boxed background).
-    Box(
-        modifier = Modifier.size(28.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(22.dp)
-        )
-    }
-}
-
 /**
- * Uniform grouped card container with small section header matching Nova's glass visual identity.
+ * Uniform Mornye grouped container (`28.dp` radius, flat card surface, clean section header).
  */
 @Composable
 fun SettingsGroupCard(
@@ -128,35 +98,15 @@ fun SettingsGroupCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val look = LocalGlassLook.current
-    Column(modifier = modifier.fillMaxWidth()) {
-        if (!title.isNullOrBlank()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
-                color = look.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
-            )
-        }
-        GlassCard(
-            cornerRadius = app.novavpn.ui.glass.MornyeTokens.radiusCard,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                content = content
-            )
-        }
-    }
+    NovaGroup(
+        title = title,
+        modifier = modifier,
+        content = content
+    )
 }
 
 /**
- * H2: Glassmorphic top bar for dedicated category sub-pages with RTL-mirrored back chevron.
+ * Clean flat Mornye sub-page top bar with `48.dp` circular back button and centered title.
  */
 @Composable
 fun SettingsSubPageTopBar(
@@ -165,9 +115,8 @@ fun SettingsSubPageTopBar(
     modifier: Modifier = Modifier,
     backFocusRequester: FocusRequester? = null
 ) {
-    val look = LocalGlassLook.current
-    val circleShape = androidx.compose.foundation.shape.CircleShape
-    // Exact Mornye sub-page chrome: floating circular frosted back button + centered clean title.
+    val palette = NovaPalette.current
+    val circleShape = CircleShape
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -177,7 +126,7 @@ fun SettingsSubPageTopBar(
             onClick = onBack,
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .size(48.dp)
+                .size(NovaTokens.minTouchTarget)
                 .tvFocusable(
                     shape = circleShape,
                     scaleOnFocus = 1.06f,
@@ -188,18 +137,15 @@ fun SettingsSubPageTopBar(
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .liquidGlass(
-                        shape = circleShape,
-                        elevated = true,
-                        backdrop = LocalGlassChrome.current?.wall
-                    ),
+                    .size(38.dp)
+                    .clip(circleShape)
+                    .background(palette.activeGroup(), circleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = GlassIcons.ChevronLeft,
                     contentDescription = stringResource(R.string.settings_back_cd),
-                    tint = look.textPrimary,
+                    tint = palette.textPrimary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -208,7 +154,7 @@ fun SettingsSubPageTopBar(
             text = title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = look.textPrimary,
+            color = palette.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -219,7 +165,7 @@ fun SettingsSubPageTopBar(
 }
 
 /**
- * H3: Uniform toggle row with optional short description (<= 2 lines).
+ * Uniform Mornye toggle row with optional short description.
  */
 @Composable
 fun SettingsToggleRow(
@@ -234,79 +180,21 @@ fun SettingsToggleRow(
     highlighted: Boolean = false,
     focusRequester: FocusRequester? = null
 ) {
-    val look = LocalGlassLook.current
-    val isTv = LocalIsTv.current
-    val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(14.dp)
-
-    val rowClickMod = if (enabled) {
-        modifier
-            .settingsRowHighlight(highlighted)
-            .tvFocusable(
-                shape = shape,
-                scaleOnFocus = 1.02f,
-                role = Role.Switch,
-                focusRequester = focusRequester,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCheckedChange(!checked)
-                }
-            )
-    } else {
-        modifier
-            .settingsRowHighlight(highlighted)
-            .alpha(0.55f)
-    }
-
-    Row(
-        modifier = rowClickMod
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            SettingsIconBadge(icon = icon, tint = iconTint ?: look.accent)
-            Spacer(modifier = Modifier.width(12.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = look.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!desc.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = desc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = look.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        GlassSwitch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = if (isTv || !enabled) {
-                null
-            } else {
-                {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCheckedChange(it)
-                }
-            }
-        )
-    }
+    NovaSwitchRow(
+        title = title,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        desc = desc,
+        icon = icon,
+        iconTint = iconTint,
+        enabled = enabled,
+        focusRequester = focusRequester,
+        modifier = modifier.settingsRowHighlight(highlighted)
+    )
 }
 
 /**
- * H3: Uniform segmented picker row for small option sets.
+ * Uniform segmented picker row for small option sets.
  */
 @Composable
 fun <T> SettingsSegmentedRow(
@@ -322,51 +210,22 @@ fun <T> SettingsSegmentedRow(
     segmentedModifier: Modifier = Modifier,
     firstOptionFocusRequester: FocusRequester? = null
 ) {
-    val look = LocalGlassLook.current
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .settingsRowHighlight(highlighted)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) {
-                SettingsIconBadge(icon = icon, tint = iconTint ?: look.accent)
-                Spacer(modifier = Modifier.width(12.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = look.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!desc.isNullOrBlank()) {
-                    Text(
-                        text = desc,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = look.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-        GlassSegmented(
-            options = options,
-            selected = selected,
-            onSelect = onSelect,
-            modifier = segmentedModifier,
-            firstOptionFocusRequester = firstOptionFocusRequester
-        )
-    }
+    NovaSegmentedRow(
+        title = title,
+        options = options,
+        selected = selected,
+        onSelect = onSelect,
+        desc = desc,
+        icon = icon,
+        iconTint = iconTint,
+        segmentedModifier = segmentedModifier,
+        firstOptionFocusRequester = firstOptionFocusRequester,
+        modifier = modifier.settingsRowHighlight(highlighted)
+    )
 }
 
 /**
- * H3: Uniform slider row with labels on both ends (startLabel / endLabel) and optional current value badge.
+ * Uniform slider row with labels on both ends (startLabel / endLabel) and optional live badge.
  */
 @Composable
 fun SettingsSliderRow(
@@ -385,88 +244,25 @@ fun SettingsSliderRow(
     highlighted: Boolean = false,
     sliderTestTag: String? = null
 ) {
-    val look = LocalGlassLook.current
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .settingsRowHighlight(highlighted)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                if (icon != null) {
-                    SettingsIconBadge(icon = icon, tint = iconTint ?: look.accent)
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = look.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!desc.isNullOrBlank()) {
-                        Text(
-                            text = desc,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.textSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            if (!valueLabel.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(8.dp))
-                GlassBadge(text = valueLabel, color = look.accent)
-            }
-        }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = look.accent,
-                inactiveTrackColor = look.fill,
-                activeTickColor = look.accent.copy(alpha = 0.5f),
-                inactiveTickColor = Color.Transparent
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (sliderTestTag != null) Modifier.testTag(sliderTestTag) else Modifier)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = startLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = look.textMuted
-            )
-            Text(
-                text = endLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = look.textMuted
-            )
-        }
-    }
+    NovaSliderRow(
+        title = title,
+        value = value,
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        startLabel = startLabel,
+        endLabel = endLabel,
+        valueLabel = valueLabel,
+        steps = steps,
+        desc = desc,
+        icon = icon,
+        iconTint = iconTint,
+        sliderTestTag = sliderTestTag,
+        modifier = modifier.settingsRowHighlight(highlighted)
+    )
 }
 
 /**
- * H3: Uniform navigation/action link row with optional summary value, badge, and RTL-mirrored chevron.
+ * Uniform navigation/action link row with optional summary value, badge, and RTL-mirrored chevron.
  */
 @Composable
 fun SettingsLinkRow(
@@ -485,82 +281,25 @@ fun SettingsLinkRow(
     focusRequester: FocusRequester? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    val look = LocalGlassLook.current
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .settingsRowHighlight(highlighted)
-            .tvFocusable(
-                shape = shape,
-                scaleOnFocus = 1.02f,
-                role = Role.Button,
-                focusRequester = focusRequester,
-                onClick = onClick
-            )
-            .defaultMinSize(minHeight = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (leadingContent != null) {
-            leadingContent()
-            Spacer(modifier = Modifier.width(12.dp))
-        } else if (icon != null) {
-            SettingsIconBadge(icon = icon, tint = iconTint ?: look.accent)
-            Spacer(modifier = Modifier.width(12.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = look.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            val subtitle = desc?.takeIf { it.isNotBlank() }
-            if (subtitle != null) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = look.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (!value.isNullOrBlank()) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodySmall,
-                color = look.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (!badgeText.isNullOrBlank()) {
-            Spacer(modifier = Modifier.width(8.dp))
-            GlassBadge(text = badgeText, color = badgeColor ?: look.accent)
-        }
-        if (trailing != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            trailing()
-        } else if (showChevron) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = GlassIcons.ChevronRight,
-                contentDescription = null,
-                tint = look.textMuted,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
+    NovaRow(
+        title = title,
+        subtitle = desc,
+        value = value,
+        icon = icon,
+        iconTint = iconTint,
+        leadingContent = leadingContent,
+        badgeText = badgeText,
+        badgeColor = badgeColor,
+        showChevron = showChevron,
+        focusRequester = focusRequester,
+        trailing = trailing,
+        onClick = onClick,
+        modifier = modifier.settingsRowHighlight(highlighted)
+    )
 }
 
 /**
- * H3: Uniform read-only info row with optional tap-to-copy.
+ * Uniform read-only info row with optional tap-to-copy.
  */
 @Composable
 fun SettingsInfoRow(
@@ -575,8 +314,8 @@ fun SettingsInfoRow(
     highlighted: Boolean = false
 ) {
     val context = LocalContext.current
-    val look = LocalGlassLook.current
-    val shape = RoundedCornerShape(14.dp)
+    val palette = NovaPalette.current
+    val shape = RoundedCornerShape(NovaTokens.radiusControl)
     val canCopy = copyable && value.isNotBlank() && value != "—"
     val copyAction: () -> Unit = {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -587,7 +326,7 @@ fun SettingsInfoRow(
     val rowMod = if (canCopy) {
         modifier
             .settingsRowHighlight(highlighted)
-            .tvFocusable(shape = shape, scaleOnFocus = 1.02f, role = Role.Button, onClick = copyAction)
+            .tvFocusable(shape = shape, scaleOnFocus = 1.015f, role = Role.Button, onClick = copyAction)
     } else {
         modifier
             .settingsRowHighlight(highlighted)
@@ -597,27 +336,37 @@ fun SettingsInfoRow(
     Row(
         modifier = rowMod
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .defaultMinSize(minHeight = NovaTokens.minTouchTarget)
+            .padding(horizontal = NovaTokens.rowPaddingH, vertical = NovaTokens.rowPaddingVCompact),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            SettingsIconBadge(icon = icon, tint = iconTint ?: look.secondaryAccent)
-            Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint ?: palette.secondaryAccent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(NovaTokens.rowIconGap))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
-                color = look.textPrimary,
-                maxLines = 1,
+                color = palette.textPrimary,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodySmall,
-                color = look.textSecondary,
+                color = palette.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -625,18 +374,18 @@ fun SettingsInfoRow(
                 Text(
                     text = desc,
                     style = MaterialTheme.typography.labelSmall,
-                    color = look.textMuted,
-                    maxLines = 1,
+                    color = palette.textMuted,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
         if (canCopy) {
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(NovaTokens.gapSm))
             Icon(
                 imageVector = GlassIcons.Copy,
                 contentDescription = stringResource(R.string.settings_copy_value_cd),
-                tint = look.textMuted,
+                tint = palette.textMuted,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -644,7 +393,7 @@ fun SettingsInfoRow(
 }
 
 /**
- * Progressive-disclosure collapsible group used for H4 "Advanced effects" and H5 "Advanced".
+ * Progressive-disclosure collapsible group for Connection > Advanced and Appearance > Tab Bar.
  */
 @Composable
 fun SettingsCollapsibleGroup(
@@ -657,92 +406,97 @@ fun SettingsCollapsibleGroup(
     summary: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val look = LocalGlassLook.current
+    val palette = NovaPalette.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val stateLabel = stringResource(
         if (expanded) R.string.settings_section_expanded else R.string.settings_section_collapsed
     )
     val chevronRot by animateFloatAsState(
         targetValue = accordionChevronRotation(expanded = expanded, isRtl = isRtl),
-        animationSpec = app.novavpn.ui.glass.MornyeMotion.glassMorph(),
+        animationSpec = MornyeMotion.glassMorph(),
         label = "collapsible_chevron_$groupId"
     )
-    val headerShape = app.novavpn.ui.glass.mornyeSquircle(18.dp)
+    val headerShape = RoundedCornerShape(NovaTokens.radiusCard)
 
-    GlassCard(modifier = modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .tvFocusable(
-                        shape = headerShape,
-                        scaleOnFocus = 1.015f,
-                        role = Role.Button,
-                        onClick = onToggle
-                    )
-                    .semantics {
-                        stateDescription = stateLabel
-                        contentDescription = "$title, $stateLabel"
-                    }
-                    .testTag("settings_group_$groupId")
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SettingsIconBadge(
-                    icon = icon,
-                    tint = if (expanded) look.accent else look.textSecondary
+    NovaGroup(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = NovaTokens.minTouchTarget)
+                .tvFocusable(
+                    shape = headerShape,
+                    scaleOnFocus = 1.015f,
+                    role = Role.Button,
+                    onClick = onToggle
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                .semantics {
+                    stateDescription = stateLabel
+                    contentDescription = "$title, $stateLabel"
+                }
+                .testTag("settings_group_$groupId")
+                .padding(horizontal = NovaTokens.rowPaddingH, vertical = NovaTokens.rowPaddingVCompact),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (expanded) palette.accent else palette.textSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(NovaTokens.rowIconGap))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!summary.isNullOrBlank() && !expanded) {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = look.textPrimary,
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (!summary.isNullOrBlank() && !expanded) {
-                        Text(
-                            text = summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = look.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = GlassIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = look.textSecondary,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .graphicsLayer { rotationZ = chevronRot }
-                )
             }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            Spacer(modifier = Modifier.width(NovaTokens.gapSm))
+            Icon(
+                imageVector = GlassIcons.ChevronRight,
+                contentDescription = null,
+                tint = palette.textSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = chevronRot }
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp)
-                ) {
-                    GlassDivider()
-                    content()
-                }
+                NovaDivider()
+                content()
             }
         }
     }
 }
 
 /**
- * Shared selectable pill used for small multi-choice controls (connect control, H3 opener).
+ * Flat Mornye selectable pill used for small multi-choice controls (connect control, H3 opener).
  */
 @Composable
 fun SettingsChoicePill(
@@ -751,29 +505,27 @@ fun SettingsChoicePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val look = LocalGlassLook.current
-    val shape = RoundedCornerShape(50)
+    val palette = NovaPalette.current
+    val shape = CircleShape
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = NovaTokens.minTouchTarget)
             .clip(shape)
-            .background(if (selected) look.accent.copy(alpha = 0.24f) else look.pillSurface)
-            .glassHighlight(shape, look.highlight.copy(alpha = if (selected) 0.72f else 0.52f), 0.7.dp)
-            .mornyeGlassRim(shape = shape, isDark = look.isDark, strokeWidth = 0.75.dp)
+            .background(if (selected) palette.accent.copy(alpha = 0.16f) else palette.elevated, shape)
             .border(
-                width = 0.9.dp,
-                color = if (selected) look.accent.copy(alpha = 0.70f) else look.cardBorder,
+                width = if (selected) 1.dp else NovaTokens.hairlineWidth,
+                color = if (selected) palette.accent else palette.divider,
                 shape = shape
             )
-            .tvFocusable(shape = shape, scaleOnFocus = 1.04f, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .tvFocusable(shape = shape, scaleOnFocus = 1.03f, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) look.textPrimary else look.textSecondary,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) palette.accent else palette.textSecondary,
             maxLines = 1
         )
     }

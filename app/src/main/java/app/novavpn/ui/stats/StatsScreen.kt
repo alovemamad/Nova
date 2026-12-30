@@ -100,6 +100,7 @@ import app.novavpn.domain.model.DomainTestResult
 import app.novavpn.domain.model.SessionRecord
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.TunEngineType
+import app.novavpn.ui.design.NovaLargeHeader
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -215,30 +216,28 @@ fun StatsScreen(
             ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (!isTv) Spacer(modifier = Modifier.height(12.dp))
-        Row(
+        if (!isTv) Spacer(modifier = Modifier.height(4.dp))
+        NovaLargeHeader(
+            title = stringResource(R.string.stats_title),
+            collapsedFraction = 0f,
             modifier = Modifier
                 .widthIn(max = contentMaxWidth)
                 .fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.stats_title),
-                style = MaterialTheme.typography.headlineMedium,
-                color = look.textPrimary
-            )
-            if (subTab == StatsSubTab.USAGE && (dailyUsage.isNotEmpty() || sessions.isNotEmpty())) {
-                GlassCircleButton(
-                    icon = GlassIcons.Trash,
-                    contentDescription = stringResource(R.string.common_clear),
-                    onClick = onClearStats,
-                    size = 42.dp,
-                    tint = look.textSecondary,
-                    backdrop = LocalGlassChrome.current?.wall
-                )
+            actions = if (subTab == StatsSubTab.USAGE && (dailyUsage.isNotEmpty() || sessions.isNotEmpty())) {
+                {
+                    GlassCircleButton(
+                        icon = GlassIcons.Trash,
+                        contentDescription = stringResource(R.string.common_clear),
+                        onClick = onClearStats,
+                        size = 42.dp,
+                        tint = look.textSecondary,
+                        backdrop = LocalGlassChrome.current?.wall
+                    )
+                }
+            } else {
+                null
             }
-        }
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
         GlassSegmented(

@@ -97,6 +97,10 @@ import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
+import app.novavpn.ui.design.NovaDivider
+import app.novavpn.ui.design.NovaGroup
+import app.novavpn.ui.design.NovaPalette
+import app.novavpn.ui.design.NovaTokens
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -109,16 +113,10 @@ import app.novavpn.ui.glass.GlassSheet
 import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
-import app.novavpn.ui.glass.MornyePalette
-import app.novavpn.ui.glass.mornyeGlassRim
-import app.novavpn.ui.glass.mornyeSquircle
 import app.novavpn.ui.glass.NovaConnectControl
 import app.novavpn.ui.glass.ReportScrollShrink
 import app.novavpn.ui.glass.SpeedSparkline
-import app.novavpn.ui.glass.glassHighlight
-import app.novavpn.ui.glass.novaOutlinedTextFieldColors
 import app.novavpn.ui.glass.glassPress
-import app.novavpn.ui.glass.liquidGlass
 import app.novavpn.ui.glass.tvFocusVisual
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.theme.JetBrainsMonoFamily
@@ -240,12 +238,14 @@ fun HomeScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Zone 1: Mornye Editorial Header (Emblem + App name + Mode pill + Logs & Refresh circular controls)
+        // Zone 1: Mornye Editorial Header (App name + Mode pill + Logs & Refresh circular controls)
         item {
+            val palette = NovaPalette.current
             Row(
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -256,12 +256,12 @@ fun HomeScreen(
                     Text(
                         text = stringResource(R.string.home_brand_title),
                         style = MaterialTheme.typography.headlineLarge.copy(
-                            fontSize = 34.sp,
-                            lineHeight = 38.sp,
+                            fontSize = NovaTokens.headerExpandedTitleSize,
+                            lineHeight = 34.sp,
                             letterSpacing = (-0.6).sp
                         ),
                         fontWeight = FontWeight.Bold,
-                        color = look.textPrimary,
+                        color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -272,7 +272,7 @@ fun HomeScreen(
                             fmtDigits(stringResource(R.string.home_local_proxy_only, status.socksPort))
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = look.textSecondary,
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -291,7 +291,7 @@ fun HomeScreen(
                         contentDescription = stringResource(R.string.home_logs),
                         onClick = onOpenLogs,
                         size = 44.dp,
-                        tint = look.textPrimary,
+                        tint = palette.textPrimary,
                         backdrop = LocalGlassChrome.current?.wall,
                         modifier = Modifier.testTag("home_logs_button")
                     )
@@ -300,7 +300,7 @@ fun HomeScreen(
                         contentDescription = stringResource(R.string.home_refresh_telemetry),
                         onClick = onRefreshTelemetry,
                         size = 44.dp,
-                        tint = if (testingTelemetry) look.accent else look.textPrimary,
+                        tint = if (testingTelemetry) palette.accent else palette.textPrimary,
                         backdrop = LocalGlassChrome.current?.wall,
                         modifier = Modifier.testTag("home_refresh_telemetry_button")
                     )
@@ -308,309 +308,233 @@ fun HomeScreen(
             }
         }
 
-        // Zone 2: Mornye + ZedSecure Liquid Glass Hero Stage (translucent glass when idle, luminous translucent Mix-Banner glass when active)
+        // Zone 2: Clean Flat Mornye Hero Stage (Status -> Connect Control -> Tagline/Timer -> Controls)
         item {
-            val heroShape = mornyeSquircle(28.dp, smoothing = 0.65f)
-            val isVibrantBanner = status.state != VpnState.DISCONNECTED
-            val heroBaseStart = when (status.state) {
-                VpnState.CONNECTED -> Color(0xD91CAE9C)
+            val palette = NovaPalette.current
+            val heroShape = RoundedCornerShape(NovaTokens.radiusGroup)
+            val heroBorderColor = when (status.state) {
+                VpnState.CONNECTED -> palette.green.copy(alpha = 0.45f)
                 VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
-                    Color(0xD91F9FE0)
-                VpnState.DEGRADED, VpnState.PAUSED ->
-                    Color(0xD9F7A823)
-                VpnState.ERROR ->
-                    Color(0xD9EE4A3A)
-                VpnState.DISCONNECTED ->
-                    look.cardSurface
+                    palette.blue.copy(alpha = 0.40f)
+                VpnState.DEGRADED, VpnState.PAUSED -> palette.orange.copy(alpha = 0.45f)
+                VpnState.ERROR -> palette.red.copy(alpha = 0.45f)
+                VpnState.DISCONNECTED -> Color.Transparent
             }
-            val heroBaseEnd = when (status.state) {
-                VpnState.CONNECTED -> Color(0xCC0F6569)
-                VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
-                    Color(0xCC0D50B4)
-                VpnState.DEGRADED, VpnState.PAUSED ->
-                    Color(0xCCDF5F12)
-                VpnState.ERROR ->
-                    Color(0xCC9C1D22)
-                VpnState.DISCONNECTED ->
-                    look.cardSurface
+            val heroBadgeColor = when (status.state) {
+                VpnState.CONNECTED -> palette.green
+                VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING -> palette.blue
+                VpnState.DEGRADED, VpnState.PAUSED -> palette.orange
+                VpnState.ERROR -> palette.red
+                VpnState.DISCONNECTED -> palette.textSecondary
             }
-            val heroBloomColor = when (status.state) {
-                VpnState.CONNECTED -> Color(0xFF58D6C0)
-                VpnState.CONNECTING, VpnState.VALIDATING, VpnState.RECONNECTING, VpnState.RECOVERING, VpnState.DISCONNECTING ->
-                    Color(0xFF82E4F2)
-                VpnState.DEGRADED, VpnState.PAUSED -> Color(0xFFFFD87A)
-                VpnState.ERROR -> Color(0xFFFF968A)
-                VpnState.DISCONNECTED -> look.accent
-            }
-            val heroPrimaryText = if (isVibrantBanner) Color.White else look.textPrimary
-            val heroSecondaryText = if (isVibrantBanner) Color.White.copy(alpha = 0.88f) else look.textSecondary
-            val chromeWall = LocalGlassChrome.current?.wall
 
-            Box(
+            Column(
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
-                    .liquidGlass(
-                        shape = heroShape,
-                        elevated = true,
-                        tintOverride = if (isVibrantBanner) Color.Transparent else null,
-                        backdrop = chromeWall
-                    )
+                    .clip(heroShape)
+                    .background(palette.activeCard(), heroShape)
                     .then(
-                        if (isVibrantBanner) {
-                            Modifier.background(
-                                Brush.linearGradient(
-                                    colors = listOf(heroBaseStart, heroBaseEnd)
-                                ),
-                                heroShape
-                            )
+                        if (heroBorderColor != Color.Transparent) {
+                            Modifier.border(1.dp, heroBorderColor, heroShape)
                         } else {
                             Modifier
                         }
                     )
+                    .padding(horizontal = NovaTokens.rowPaddingH, vertical = NovaTokens.gapLg),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                heroBloomColor.copy(alpha = if (isVibrantBanner) 0.36f else if (look.isDark) 0.14f else 0.10f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.86f, size.height * 0.14f),
-                            radius = size.width * 0.72f
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AnimatedContent(
+                        targetState = stateLabel to heroBadgeColor,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                        label = "home_status_badge_anim"
+                    ) { (label, color) ->
+                        GlassBadge(
+                            text = label,
+                            color = color,
+                            showDot = true,
+                            modifier = Modifier.testTag("home_status_badge")
                         )
+                    }
+
+                    if (!status.smartProbeStatus.isNullOrBlank()) {
+                        GlassBadge(
+                            text = status.smartProbeStatus,
+                            color = palette.secondaryAccent
+                        )
+                    }
+                    if (status.waitingForNetwork) {
+                        GlassBadge(
+                            text = stringResource(R.string.status_waiting_network_badge),
+                            color = palette.orange,
+                            modifier = Modifier.testTag("home_waiting_network_badge")
+                        )
+                    }
+                    if (status.optimizingConnection) {
+                        GlassBadge(
+                            text = stringResource(R.string.status_optimizing_connection),
+                            color = palette.blue,
+                            modifier = Modifier.testTag("home_optimizing_badge")
+                        )
+                    }
+                    if (status.applyingChanges) {
+                        GlassBadge(
+                            text = stringResource(R.string.status_applying_changes),
+                            color = palette.accent,
+                            modifier = Modifier.testTag("home_applying_changes_badge")
+                        )
+                    }
+                    if (status.psiphonSlow) {
+                        GlassBadge(
+                            text = stringResource(R.string.psiphon_slow_notice),
+                            color = palette.orange,
+                            modifier = Modifier.testTag("home_psiphon_slow_badge")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(NovaTokens.gapMd))
+
+                NovaConnectControl(
+                    controlType = settings.glass.connectControl,
+                    vpnState = status.state,
+                    onToggle = onToggleConnect,
+                    focusRequester = connectFocusRequester
+                )
+
+                val fallbackReqCc = status.exitCountryRequested?.trim()?.uppercase().orEmpty()
+                if (!status.exitCountryNotice.isNullOrBlank() && fallbackReqCc.isNotEmpty() && status.state == VpnState.CONNECTED) {
+                    val countryLabel = app.novavpn.core.tun.CountryFallbackPolicy.displayCountryName(fallbackReqCc, isPersian = faUi)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                            .testTag("home_country_fallback_notice")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.country_fallback_iran_notice, countryLabel),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        TextButton(
+                            onClick = { onSelectCountryAndConnect(fallbackReqCc) },
+                            modifier = Modifier.testTag("home_country_fallback_retry_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.country_fallback_retry_btn, countryLabel),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.accent
+                            )
+                        }
+                    }
+                }
+
+                if (showProcessKillNotice) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                            .testTag("home_process_kill_notice")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.process_kill_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        TextButton(
+                            onClick = {
+                                onDismissProcessKillNotice()
+                                onOpenBatteryGuide()
+                            },
+                            modifier = Modifier.testTag("home_process_kill_battery_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.process_kill_notice_action),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.accent
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = status.state == VpnState.CONNECTED || status.state == VpnState.VALIDATING || status.state == VpnState.DEGRADED,
+                    enter = fadeIn(tween(240)) + expandVertically(),
+                    exit = fadeOut(tween(180)) + shrinkVertically()
+                ) {
+                    val taglineRes = when {
+                        status.state == VpnState.VALIDATING -> R.string.home_validating_tagline
+                        status.state == VpnState.DEGRADED && status.deadTunnelRepairing -> R.string.status_dead_tunnel_repairing
+                        status.state == VpnState.DEGRADED -> R.string.home_degraded_tagline
+                        else -> R.string.home_connected_tagline
+                    }
+                    Text(
+                        text = stringResource(taglineRes),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .padding(top = 10.dp, start = 16.dp, end = 16.dp)
+                            .testTag("home_connected_tagline")
                     )
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                AnimatedVisibility(
+                    visible = settings.glass.homeTimer && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED),
+                    enter = fadeIn(tween(240)) + expandVertically(),
+                    exit = fadeOut(tween(180)) + shrinkVertically()
                 ) {
-                    NovaConnectControl(
-                        controlType = settings.glass.connectControl,
-                        vpnState = status.state,
-                        onToggle = onToggleConnect,
-                        focusRequester = connectFocusRequester
-                    )
+                    HomeUptimeTimer(uptimeSeconds = status.uptimeSeconds)
+                }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AnimatedContent(
-                            targetState = stateLabel to stateColor,
-                            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                            label = "home_status_badge_anim"
-                        ) { (label, color) ->
-                            if (isVibrantBanner) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.22f))
-                                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                                        .testTag("home_status_badge"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                    )
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        maxLines = 1
-                                    )
-                                }
-                            } else {
-                                GlassBadge(
-                                    text = label,
-                                    color = color,
-                                    showDot = true,
-                                    modifier = Modifier.testTag("home_status_badge")
-                                )
-                            }
-                        }
-
-                        if (!status.smartProbeStatus.isNullOrBlank()) {
-                            GlassBadge(
-                                text = status.smartProbeStatus,
-                                color = if (isVibrantBanner) Color.White else look.secondaryAccent
-                            )
-                        }
-                        if (status.waitingForNetwork) {
-                            GlassBadge(
-                                text = stringResource(R.string.status_waiting_network_badge),
-                                color = if (isVibrantBanner) Color.White else look.warning,
-                                modifier = Modifier.testTag("home_waiting_network_badge")
-                            )
-                        }
-                        if (status.optimizingConnection) {
-                            GlassBadge(
-                                text = stringResource(R.string.status_optimizing_connection),
-                                color = if (isVibrantBanner) Color.White else look.secondaryAccent,
-                                modifier = Modifier.testTag("home_optimizing_badge")
-                            )
-                        }
-                        if (status.applyingChanges) {
-                            GlassBadge(
-                                text = stringResource(R.string.status_applying_changes),
-                                color = if (isVibrantBanner) Color.White else look.accent,
-                                modifier = Modifier.testTag("home_applying_changes_badge")
-                            )
-                        }
-                        if (status.psiphonSlow) {
-                            GlassBadge(
-                                text = stringResource(R.string.psiphon_slow_notice),
-                                color = if (isVibrantBanner) Color.White else look.warning,
-                                modifier = Modifier.testTag("home_psiphon_slow_badge")
-                            )
-                        }
-                    }
-
-                    val fallbackReqCc = status.exitCountryRequested?.trim()?.uppercase().orEmpty()
-                    if (!status.exitCountryNotice.isNullOrBlank() && fallbackReqCc.isNotEmpty() && status.state == VpnState.CONNECTED) {
-                        val countryLabel = app.novavpn.core.tun.CountryFallbackPolicy.displayCountryName(fallbackReqCc, isPersian = faUi)
+                AnimatedVisibility(
+                    visible = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED,
+                    enter = fadeIn(tween(240)) + expandVertically(),
+                    exit = fadeOut(tween(180)) + shrinkVertically()
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(modifier = Modifier.height(14.dp))
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .padding(top = 6.dp, start = 16.dp, end = 16.dp)
-                                .testTag("home_country_fallback_notice")
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = stringResource(R.string.country_fallback_iran_notice, countryLabel),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = heroSecondaryText
+                            if (settings.vpnMode == VpnMode.VPN) {
+                                GlassCapsuleButton(
+                                    text = stringResource(
+                                        if (status.state == VpnState.PAUSED) R.string.notif_action_resume
+                                        else R.string.notif_action_pause
+                                    ),
+                                    icon = if (status.state == VpnState.PAUSED) GlassIcons.Play else GlassIcons.Pause,
+                                    prominent = false,
+                                    onClick = onPauseResume,
+                                    modifier = Modifier.testTag("pause_resume_button")
+                                )
+                            }
+                            if (status.state == VpnState.PAUSED) {
+                                GlassCapsuleButton(
+                                    text = stringResource(R.string.action_disconnect_completely),
+                                    icon = GlassIcons.Power,
+                                    prominent = false,
+                                    onClick = onDisconnectCompletely,
+                                    modifier = Modifier.testTag("disconnect_completely_button")
+                                )
+                            }
+                            GlassCircleButton(
+                                icon = GlassIcons.Bolt,
+                                contentDescription = stringResource(R.string.home_fresh_scan),
+                                onClick = onFreshScanReconnect,
+                                tint = palette.accent,
+                                backdrop = LocalGlassChrome.current?.wall,
+                                modifier = Modifier.testTag("fresh_scan_button")
                             )
-                            androidx.compose.material3.TextButton(
-                                onClick = { onSelectCountryAndConnect(fallbackReqCc) },
-                                modifier = Modifier.testTag("home_country_fallback_retry_button")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.country_fallback_retry_btn, countryLabel),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = heroPrimaryText
-                                )
-                            }
-                        }
-                    }
-
-                    if (showProcessKillNotice) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .padding(top = 6.dp, start = 16.dp, end = 16.dp)
-                                .testTag("home_process_kill_notice")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.process_kill_notice),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = heroSecondaryText,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            androidx.compose.material3.TextButton(
-                                onClick = {
-                                    onDismissProcessKillNotice()
-                                    onOpenBatteryGuide()
-                                },
-                                modifier = Modifier.testTag("home_process_kill_battery_btn")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.process_kill_notice_action),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = heroPrimaryText
-                                )
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = status.state == VpnState.CONNECTED || status.state == VpnState.VALIDATING || status.state == VpnState.DEGRADED,
-                        enter = fadeIn(tween(240)) + expandVertically(),
-                        exit = fadeOut(tween(180)) + shrinkVertically()
-                    ) {
-                        val taglineRes = when {
-                            status.state == VpnState.VALIDATING -> R.string.home_validating_tagline
-                            status.state == VpnState.DEGRADED && status.deadTunnelRepairing -> R.string.status_dead_tunnel_repairing
-                            status.state == VpnState.DEGRADED -> R.string.home_degraded_tagline
-                            else -> R.string.home_connected_tagline
-                        }
-                        Text(
-                            text = stringResource(taglineRes),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = heroSecondaryText,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .padding(top = 8.dp, start = 16.dp, end = 16.dp)
-                                .testTag("home_connected_tagline")
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = settings.glass.homeTimer && (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED),
-                        enter = fadeIn(tween(240)) + expandVertically(),
-                        exit = fadeOut(tween(180)) + shrinkVertically()
-                    ) {
-                        HomeUptimeTimer(
-                            uptimeSeconds = status.uptimeSeconds,
-                            onVibrantBanner = isVibrantBanner
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.PAUSED,
-                        enter = fadeIn(tween(240)) + expandVertically(),
-                        exit = fadeOut(tween(180)) + shrinkVertically()
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (settings.vpnMode == VpnMode.VPN) {
-                                    GlassCapsuleButton(
-                                        text = stringResource(
-                                            if (status.state == VpnState.PAUSED) R.string.notif_action_resume
-                                            else R.string.notif_action_pause
-                                        ),
-                                        icon = if (status.state == VpnState.PAUSED) GlassIcons.Play else GlassIcons.Pause,
-                                        prominent = false,
-                                        onClick = onPauseResume,
-                                        backdrop = LocalGlassChrome.current?.wall,
-                                        modifier = Modifier.testTag("pause_resume_button")
-                                    )
-                                }
-                                if (status.state == VpnState.PAUSED) {
-                                    GlassCapsuleButton(
-                                        text = stringResource(R.string.action_disconnect_completely),
-                                        icon = GlassIcons.Power,
-                                        prominent = false,
-                                        onClick = onDisconnectCompletely,
-                                        backdrop = LocalGlassChrome.current?.wall,
-                                        modifier = Modifier.testTag("disconnect_completely_button")
-                                    )
-                                }
-                                GlassCircleButton(
-                                    icon = GlassIcons.Bolt,
-                                    contentDescription = stringResource(R.string.home_fresh_scan),
-                                    onClick = onFreshScanReconnect,
-                                    tint = if (isVibrantBanner) Color.White else look.accent,
-                                    backdrop = LocalGlassChrome.current?.wall,
-                                    modifier = Modifier.testTag("fresh_scan_button")
-                                )
-                            }
                         }
                     }
                 }
@@ -1373,7 +1297,9 @@ fun HomeScreen(
                 else -> null
             }
 
-            GlassCard(
+            val palette = NovaPalette.current
+            val exitCapsuleShape = RoundedCornerShape(NovaTokens.radiusControl)
+            NovaGroup(
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
@@ -1382,19 +1308,18 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = NovaTokens.rowPaddingH, vertical = NovaTokens.rowPaddingVCompact),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(look.fill2)
-                            .glassHighlight(RoundedCornerShape(50), look.highlight.copy(alpha = 0.55f), 0.75.dp)
-                            .mornyeGlassRim(RoundedCornerShape(50), isDark = look.isDark, strokeWidth = 0.7.dp)
+                            .defaultMinSize(minHeight = NovaTokens.minTouchTarget)
+                            .clip(exitCapsuleShape)
+                            .background(palette.elevated, exitCapsuleShape)
+                            .border(NovaTokens.hairlineWidth, palette.divider, exitCapsuleShape)
                             .tvFocusable(
-                                shape = RoundedCornerShape(50),
+                                shape = exitCapsuleShape,
                                 scaleOnFocus = 1.02f,
                                 role = Role.Button,
                                 onClick = { showCountrySheet = true }
@@ -1483,19 +1408,15 @@ private fun HeaderModeTogglePill(
     mode: VpnMode,
     onSelect: (VpnMode) -> Unit
 ) {
-    val look = LocalGlassLook.current
+    val palette = NovaPalette.current
     val isTv = LocalIsTv.current
     val haptic = LocalHapticFeedback.current
     val capsule = CircleShape
-    val wall = LocalGlassChrome.current?.wall
     Row(
         modifier = Modifier
-            .liquidGlass(
-                shape = capsule,
-                elevated = false,
-                tintOverride = look.fill2,
-                backdrop = if (isTv) null else wall
-            )
+            .clip(capsule)
+            .background(palette.elevated, capsule)
+            .border(NovaTokens.hairlineWidth, palette.divider, capsule)
             .then(if (isTv) Modifier.focusGroup() else Modifier)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1510,16 +1431,7 @@ private fun HeaderModeTogglePill(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 36.dp)
                     .clip(capsule)
-                    .then(
-                        if (selected) {
-                            Modifier
-                                .background(look.thumb)
-                                .glassHighlight(capsule, look.highlight.copy(alpha = 0.72f), 0.75.dp)
-                                .mornyeGlassRim(shape = capsule, isDark = look.isDark, strokeWidth = 0.7.dp)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .background(if (selected) palette.card else Color.Transparent, capsule)
                     .tvFocusable(
                         shape = capsule,
                         scaleOnFocus = 1.04f,
@@ -1538,7 +1450,7 @@ private fun HeaderModeTogglePill(
                     text = stringResource(resId),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) look.textPrimary else look.textSecondary,
+                    color = if (selected) palette.textPrimary else palette.textSecondary,
                     maxLines = 1
                 )
             }
@@ -1669,16 +1581,17 @@ private fun ExitModePickerSheet(
                                         selectedCountryCode.equals(code, ignoreCase = true)
                                     val shape = RoundedCornerShape(14.dp)
                                     val source = remember { MutableInteractionSource() }
+                                    val palette = NovaPalette.current
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = 52.dp)
                                             .glassPress(source, scale = 0.96f)
                                             .clip(shape)
-                                            .background(if (isSelected) look.accent.copy(alpha = 0.22f) else look.fill2)
+                                            .background(if (isSelected) palette.accent.copy(alpha = 0.18f) else palette.activeCard())
                                             .border(
-                                                width = 1.dp,
-                                                color = if (isSelected) look.accent.copy(alpha = 0.72f) else look.separator,
+                                                width = if (isSelected) 1.dp else NovaTokens.hairlineWidth,
+                                                color = if (isSelected) palette.accent.copy(alpha = 0.72f) else palette.divider,
                                                 shape = shape
                                             )
                                             .tvFocusable(
@@ -1760,18 +1673,20 @@ private fun ExitModeOptionCard(
     modifier: Modifier = Modifier
 ) {
     val look = LocalGlassLook.current
+    val palette = NovaPalette.current
     val haptic = LocalHapticFeedback.current
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(18.dp)
+    val baseCard = palette.activeCard()
     val bg = when {
-        !enabled -> look.fill2.copy(alpha = 0.4f)
-        selected -> look.accent.copy(alpha = 0.2f)
-        else -> look.fill2
+        !enabled -> baseCard.copy(alpha = 0.45f)
+        selected -> palette.accent.copy(alpha = 0.18f)
+        else -> baseCard
     }
     val borderColor = when {
-        !enabled -> look.separator.copy(alpha = 0.4f)
-        selected -> look.accent.copy(alpha = 0.72f)
-        else -> look.separator
+        !enabled -> palette.divider.copy(alpha = 0.4f)
+        selected -> palette.accent.copy(alpha = 0.72f)
+        else -> palette.divider
     }
 
     Row(
@@ -1781,7 +1696,7 @@ private fun ExitModeOptionCard(
             .then(if (enabled) Modifier.glassPress(source, scale = 0.98f) else Modifier)
             .clip(shape)
             .background(bg)
-            .border(1.dp, borderColor, shape)
+            .border(if (selected) 1.dp else NovaTokens.hairlineWidth, borderColor, shape)
             .then(
                 if (enabled) {
                     Modifier.tvFocusable(
@@ -1863,20 +1778,15 @@ private fun suggestedFixLabel(action: SuggestedFixAction): String = when (action
 
 @Composable
 private fun HomeUptimeTimer(
-    uptimeSeconds: Long,
-    onVibrantBanner: Boolean = false
+    uptimeSeconds: Long
 ) {
-    val look = LocalGlassLook.current
-    val bgColor = if (onVibrantBanner) Color.White.copy(alpha = 0.22f) else look.fill2
-    val fgColor = if (onVibrantBanner) Color.White else look.textPrimary
-    val iconColor = if (onVibrantBanner) Color.White else look.accent
+    val palette = NovaPalette.current
     Row(
         modifier = Modifier
             .padding(top = 10.dp)
             .clip(CircleShape)
-            .background(bgColor)
-            .glassHighlight(CircleShape, Color.White.copy(alpha = if (onVibrantBanner) 0.55f else 0.35f), 0.7.dp)
-            .border(0.6.dp, if (onVibrantBanner) Color.White.copy(alpha = 0.32f) else look.cardBorder, CircleShape)
+            .background(palette.elevated, CircleShape)
+            .border(NovaTokens.hairlineWidth, palette.divider, CircleShape)
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .testTag("home_uptime_timer"),
         verticalAlignment = Alignment.CenterVertically,
@@ -1885,7 +1795,7 @@ private fun HomeUptimeTimer(
         Icon(
             imageVector = GlassIcons.Timer,
             contentDescription = null,
-            tint = iconColor,
+            tint = palette.accent,
             modifier = Modifier.size(16.dp)
         )
         Text(
@@ -1894,7 +1804,7 @@ private fun HomeUptimeTimer(
                 fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.SemiBold
             ),
-            color = fgColor
+            color = palette.textPrimary
         )
     }
 }
@@ -1910,11 +1820,12 @@ private fun HomeLiveTelemetryBlock(
     operatorLabel: String,
     speedHistory: List<Pair<Long, Long>>
 ) {
+    val palette = NovaPalette.current
     val look = LocalGlassLook.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .padding(horizontal = NovaTokens.gapMd, vertical = NovaTokens.gapMd)
             .testTag("home_live_telemetry_block")
     ) {
         Row(
@@ -1925,7 +1836,7 @@ private fun HomeLiveTelemetryBlock(
             TelemetryStatColumn(
                 modifier = Modifier.weight(1f),
                 icon = GlassIcons.Down,
-                iconTint = look.accent,
+                iconTint = palette.accent,
                 label = stringResource(R.string.home_download_tunnel),
                 primaryValue = if (statsLive) fmtDigits(formatSpeedRate(downSpeedBps)) else "—",
                 secondaryValue = if (statsLive) fmtDigits(formatBytes(sessionDownBytes)) else ""
@@ -1941,7 +1852,7 @@ private fun HomeLiveTelemetryBlock(
             TelemetryStatColumn(
                 modifier = Modifier.weight(1f),
                 icon = GlassIcons.Up,
-                iconTint = look.secondaryAccent,
+                iconTint = palette.secondaryAccent,
                 label = stringResource(R.string.home_upload_tunnel),
                 primaryValue = if (statsLive) fmtDigits(formatSpeedRate(upSpeedBps)) else "—",
                 secondaryValue = if (statsLive) fmtDigits(formatBytes(sessionUpBytes)) else ""
@@ -1952,19 +1863,19 @@ private fun HomeLiveTelemetryBlock(
             Text(
                 text = stringResource(R.string.home_traffic_unavailable),
                 style = MaterialTheme.typography.bodySmall,
-                color = look.textMuted,
+                color = palette.textMuted,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
         } else if (speedHistory.size >= 2) {
             Spacer(modifier = Modifier.height(10.dp))
-            val sparkShape = mornyeSquircle(16.dp)
+            val sparkShape = RoundedCornerShape(NovaTokens.radiusControl)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(sparkShape)
-                    .background(if (look.isDark) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.54f))
-                    .border(0.75.dp, look.separator, sparkShape)
+                    .background(palette.elevated, sparkShape)
+                    .border(NovaTokens.hairlineWidth, palette.divider, sparkShape)
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 SpeedSparkline(samples = speedHistory)

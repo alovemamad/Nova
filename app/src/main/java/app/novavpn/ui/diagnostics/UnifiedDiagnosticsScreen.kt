@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +47,7 @@ import app.novavpn.core.net.diag.UnifiedDiagFinding
 import app.novavpn.core.net.diag.UnifiedDiagState
 import app.novavpn.core.net.diag.UnifiedDiagStepState
 import app.novavpn.core.net.diag.UnifiedDiagStepStatus
+import app.novavpn.ui.design.NovaLargeHeader
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -106,8 +108,10 @@ fun UnifiedDiagnosticsScreen(
         doneSteps.toFloat() / state.steps.size.toFloat()
     } else 0f
 
+    val listState = rememberLazyListState()
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
@@ -117,41 +121,23 @@ fun UnifiedDiagnosticsScreen(
         ) {
             // Header
             item(key = "udiag_header") {
-                Row(
+                val subtitle = state.lastRunTimestampMs?.let { ts ->
+                    val formatted = remember(ts) {
+                        SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(ts))
+                    }
+                    fmtDigits(stringResource(R.string.udiag_last_run, formatted))
+                }
+                NovaLargeHeader(
+                    title = stringResource(R.string.udiag_title),
+                    subtitle = subtitle,
+                    listState = listState,
+                    onBack = onBack,
+                    backContentDescription = stringResource(R.string.fx_screen_back),
+                    backTestTag = "udiag_back_button",
                     modifier = Modifier
                         .widthIn(max = contentMaxWidth)
-                        .fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    GlassCircleButton(
-                        icon = GlassIcons.ChevronRight,
-                        contentDescription = stringResource(R.string.fx_screen_back),
-                        onClick = onBack,
-                        size = 48.dp,
-                        tint = look.textPrimary,
-                        backdrop = LocalGlassChrome.current?.wall,
-                        modifier = Modifier.testTag("udiag_back_button")
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.udiag_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = look.textPrimary
-                        )
-                        state.lastRunTimestampMs?.let { ts ->
-                            val formatted = remember(ts) {
-                                SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(ts))
-                            }
-                            Text(
-                                text = fmtDigits(stringResource(R.string.udiag_last_run, formatted)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = look.textSecondary
-                            )
-                        }
-                    }
-                }
+                        .fillMaxWidth()
+                )
             }
 
             // Primary action card

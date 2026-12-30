@@ -12,10 +12,12 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import app.novavpn.domain.model.AppThemeMode
 import app.novavpn.domain.model.GlassMaterial
 import app.novavpn.domain.model.GlassPrefs
 import app.novavpn.domain.model.GlassTint
 import app.novavpn.domain.model.GlassWallpaper
+import app.novavpn.ui.design.NovaPalette
 import kotlin.math.max
 import kotlin.math.min
 
@@ -56,7 +58,7 @@ data class GlassLook(
     val wallpaperTheme: WallpaperThemeOverride? = null
 ) {
     val reduced: Boolean get() = prefs.reduceTransparency
-    val translucent: Boolean get() = prefs.glassLists && !prefs.reduceTransparency
+    val translucent: Boolean get() = false
 
     fun pingColor(ms: Int?): Color = when {
         ms == null -> textMuted
@@ -72,34 +74,34 @@ val LocalGlassLook = compositionLocalOf {
         isDark = true,
         prefs = GlassPrefs(),
         dynamicColor = false,
-        accent = Color(0xFF00D2E0),
-        secondaryAccent = Color(0xFF6D7CFF),
-        textPrimary = Color.White,
-        textSecondary = Color(0xCCEBEBF5),
-        textMuted = Color(0x6BEBEBF5),
-        cardSurface = Color(0x73262830),
-        solidSurface = Color(0xFF1C1C1E),
-        cardBorder = Color(0x42FFFFFF),
-        pillSurface = Color(0x881C1D24),
-        moduleSurface = Color(0x73262830),
-        chrome = Color(0x881C1D24),
-        chromeSolid = Color(0xFF28282C),
-        page = Color(0xFF000000),
-        rimHi = Color(0x78FFFFFF),
-        rimMid = Color(0x1EFFFFFF),
-        rimLo = Color(0x3DFFFFFF),
-        highlight = Color(0x38FFFFFF),
+        accent = NovaPalette.Dark.accent,
+        secondaryAccent = NovaPalette.Dark.secondaryAccent,
+        textPrimary = NovaPalette.Dark.textPrimary,
+        textSecondary = NovaPalette.Dark.textSecondary,
+        textMuted = NovaPalette.Dark.textMuted,
+        cardSurface = NovaPalette.Dark.card,
+        solidSurface = NovaPalette.Dark.card,
+        cardBorder = NovaPalette.Dark.divider,
+        pillSurface = NovaPalette.Dark.sheet.copy(alpha = 0.78f),
+        moduleSurface = NovaPalette.Dark.card,
+        chrome = NovaPalette.Dark.sheet.copy(alpha = 0.78f),
+        chromeSolid = NovaPalette.Dark.sheet,
+        page = NovaPalette.Dark.background,
+        rimHi = Color(0x42FFFFFF),
+        rimMid = Color(0x18FFFFFF),
+        rimLo = Color(0x28FFFFFF),
+        highlight = Color(0x28FFFFFF),
         platter = Color(0x22FFFFFF),
         thumb = Color(0x38FFFFFF),
         dim = Color(0x78000000),
-        sheet = Color(0xF21C1C1E),
-        separator = Color(0x24FFFFFF),
-        fill = Color(0x5C787880),
-        fill2 = Color(0x3D767680),
-        shadow = Color(0x70000000),
-        danger = Color(0xFFFF453A),
-        warning = Color(0xFFFF9F0A),
-        success = Color(0xFF30D158),
+        sheet = NovaPalette.Dark.sheet,
+        separator = NovaPalette.Dark.divider,
+        fill = NovaPalette.Dark.elevated,
+        fill2 = NovaPalette.Dark.sheet,
+        shadow = Color(0x52000000),
+        danger = NovaPalette.Dark.red,
+        warning = NovaPalette.Dark.orange,
+        success = NovaPalette.Dark.green,
         latin = true
     )
 }
@@ -114,21 +116,8 @@ fun wcagContrastRatio(foreground: Color, background: Color): Float {
     return (brighter + 0.05f) / (darker + 0.05f)
 }
 
-fun resolveGlassTintColor(tint: GlassTint, isDark: Boolean = true): Pair<Color, Color> = when (tint) {
-    GlassTint.TEAL -> if (isDark) Color(0xFF4FD1C5) to Color(0xFFBBEBEC) else Color(0xFF1E4E4F) to Color(0xFF008F96)
-    GlassTint.VIOLET -> if (isDark) Color(0xFF9E7BFF) to Color(0xFF4FD1C5) else Color(0xFF7C4DFF) to Color(0xFF1E4E4F)
-    GlassTint.BLUE -> if (isDark) Color(0xFF0A84FF) to Color(0xFF5AC8FA) else Color(0xFF0071E3) to Color(0xFF00B4D8)
-    GlassTint.CYAN -> if (isDark) Color(0xFF3CD3FE) to Color(0xFF6D7CFF) else Color(0xFF0088B8) to Color(0xFF5E5CE6)
-    GlassTint.MINT -> if (isDark) Color(0xFF00DAC3) to Color(0xFFBBEBEC) else Color(0xFF009B8A) to Color(0xFF0071E3)
-    GlassTint.INDIGO -> if (isDark) Color(0xFF6D7CFF) to Color(0xFFBF5AF2) else Color(0xFF5856D6) to Color(0xFFAF52DE)
-    GlassTint.PURPLE -> if (isDark) Color(0xFFBF5AF2) to Color(0xFF9E7BFF) else Color(0xFFAF52DE) to Color(0xFF7C4DFF)
-    GlassTint.PINK -> if (isDark) Color(0xFFFF375F) to Color(0xFF9E7BFF) else Color(0xFFFF2D55) to Color(0xFF7C4DFF)
-    GlassTint.RED -> if (isDark) Color(0xFFFF453A) to Color(0xFFFF9F0A) else Color(0xFFCC2E33) to Color(0xFFFF8D28)
-    GlassTint.ORANGE -> if (isDark) Color(0xFFFF9F0A) to Color(0xFFFF375F) else Color(0xFFE67700) to Color(0xFFFF2D55)
-    GlassTint.GREEN -> if (isDark) Color(0xFF30D158) to Color(0xFF4FD1C5) else Color(0xFF24863D) to Color(0xFF1E4E4F)
-    GlassTint.BROWN -> if (isDark) Color(0xFFB78A66) to Color(0xFFFF9F0A) else Color(0xFF9A6F4E) to Color(0xFFE67700)
-    GlassTint.GRAPHITE -> if (isDark) Color(0xFF98989F) to Color(0xFF636366) else Color(0xFF6C6C70) to Color(0xFF8E8E93)
-}
+fun resolveGlassTintColor(tint: GlassTint, isDark: Boolean = true): Pair<Color, Color> =
+    NovaPalette.accentPair(tint, isDark)
 
 fun wallpaperStops(
     wallpaper: GlassWallpaper,
@@ -280,180 +269,98 @@ fun computeGlassLook(
     dynamicColor: Boolean = false,
     colorScheme: ColorScheme? = null,
     latin: Boolean = true,
-    wallpaperTheme: WallpaperThemeOverride? = null
+    wallpaperTheme: WallpaperThemeOverride? = null,
+    themeMode: AppThemeMode = if (isDark) AppThemeMode.DARK else AppThemeMode.LIGHT
 ): GlassLook {
-    val photoActive = wallpaperTheme?.isActive == true
-    val photoSyncAccentActive = photoActive &&
-        glassPrefs.wallpaperSyncTheme &&
-        wallpaperTheme?.accent?.isSpecified == true
-
-    // Priority: active photo theme sync > dynamicColor > user tint
-    val dynamicScheme = if (dynamicColor && !photoSyncAccentActive) colorScheme else null
+    val dynamicScheme = if (dynamicColor) colorScheme else null
     val useDynamic = dynamicScheme != null
-    val (accent, secondary) = when {
-        photoSyncAccentActive -> {
-            val primary = wallpaperTheme!!.accent
-            val sec = if (wallpaperTheme.secondary.isSpecified) wallpaperTheme.secondary else lerp(primary, Color.White, 0.25f)
-            primary to sec
-        }
-        dynamicScheme != null -> {
-            val primary = dynamicScheme.primary
-            val sec = when {
-                dynamicScheme.tertiary != primary -> dynamicScheme.tertiary
-                dynamicScheme.secondary != primary -> dynamicScheme.secondary
-                else -> lerp(primary, Color.White, 0.25f)
-            }
-            primary to sec
-        }
-        else -> resolveGlassTintColor(glassPrefs.tint, isDark)
+
+    val resolvedMode = when {
+        themeMode == AppThemeMode.AMOLED && isDark -> AppThemeMode.AMOLED
+        isDark -> AppThemeMode.DARK
+        else -> AppThemeMode.LIGHT
     }
 
-    val regular = glassPrefs.material == GlassMaterial.REGULAR
-    val tinted = glassPrefs.material == GlassMaterial.TINTED
+    val customAccent = dynamicScheme?.primary
+    val customSecondary = dynamicScheme?.let {
+        when {
+            it.tertiary != it.primary -> it.tertiary
+            it.secondary != it.primary -> it.secondary
+            else -> lerp(it.primary, Color.White, 0.25f)
+        }
+    }
+
+    val palette = NovaPalette.resolve(
+        themeMode = resolvedMode,
+        systemIsDark = isDark,
+        tint = glassPrefs.tint,
+        customAccent = customAccent,
+        customSecondaryAccent = customSecondary
+    )
+
     val reduced = glassPrefs.reduceTransparency
+    val solidCell = palette.card
+    val chromeSolid = if (isDark) palette.sheet else palette.card
 
-    val solidCell = when {
-        dynamicScheme != null && isDark -> dynamicScheme.surfaceContainerHigh
-        dynamicScheme != null && !isDark -> dynamicScheme.surfaceContainerLowest
-        isDark -> MornyePalette.DarkGrouped
-        else -> MornyePalette.LightSurface
-    }
-
-    // Genuine ZedSecure + Mornye Liquid Glass translucency: cards and pills visibly refract
-    // the atmospheric backdrop while keeping WCAG AA contrast across Clear, Regular, and Tinted.
-    val moduleSurface = when {
-        reduced -> solidCell
-        dynamicScheme != null && isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainerHigh, dynamicScheme.primaryContainer, 0.24f)
-                .copy(alpha = 0.84f)
-        dynamicScheme != null && isDark && regular ->
-            lerp(dynamicScheme.surfaceContainer, Color.Black, MornyeTokens.darkBackdropDimAlpha * 0.65f)
-                .copy(alpha = 0.66f)
-        dynamicScheme != null && isDark ->
-            lerp(dynamicScheme.surfaceContainer, Color.Black, MornyeTokens.darkBackdropDimAlpha * 0.80f)
-                .copy(alpha = 0.48f)
-        dynamicScheme != null && !isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainerLow, dynamicScheme.primaryContainer, 0.20f).copy(alpha = 0.86f)
-        dynamicScheme != null && !isDark && regular ->
-            lerp(dynamicScheme.surfaceContainerLowest, Color.White, 0.45f).copy(alpha = 0.72f)
-        dynamicScheme != null ->
-            lerp(dynamicScheme.surfaceContainerLowest, Color.White, 0.35f).copy(alpha = 0.54f)
-        isDark && tinted -> lerp(MornyePalette.DarkGrouped, accent, 0.14f).copy(alpha = 0.84f)
-        isDark && regular -> lerp(MornyePalette.DarkGroupedHigh, Color.Black, 0.18f).copy(alpha = 0.68f)
-        isDark -> MornyePalette.DarkGroupedHigh.copy(alpha = 0.52f)
-        tinted -> lerp(MornyePalette.LightSurface, accent, 0.08f).copy(alpha = 0.86f)
-        regular -> MornyePalette.LightSurface.copy(alpha = 0.72f)
-        else -> MornyePalette.LightSurface.copy(alpha = 0.56f)
-    }
-
-    val chromeSolid = when {
-        dynamicScheme != null && isDark -> dynamicScheme.surfaceContainerHighest
-        dynamicScheme != null && !isDark -> dynamicScheme.surfaceContainerLow
-        isDark -> MornyePalette.DarkGroupedHigh
-        else -> MornyePalette.LightGrouped
-    }
-
+    // Restrained glass: only floating tab bar pillSurface and modal overlays vary opacity
+    // by GlassMaterial (CLEAR / REGULAR / TINTED). Page & content cards remain completely flat.
     val pillSurface = when {
         reduced -> chromeSolid
-        dynamicScheme != null && isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainerHighest, dynamicScheme.primaryContainer, 0.24f).copy(alpha = 0.86f)
-        dynamicScheme != null && isDark && regular ->
-            lerp(dynamicScheme.surfaceContainerHigh, Color.Black, 0.25f).copy(alpha = 0.64f)
-        dynamicScheme != null && isDark ->
-            lerp(dynamicScheme.surfaceContainerHigh, Color.Black, 0.35f).copy(alpha = 0.46f)
-        dynamicScheme != null && !isDark && tinted ->
-            lerp(dynamicScheme.surfaceContainer, dynamicScheme.primaryContainer, 0.20f).copy(alpha = 0.88f)
-        dynamicScheme != null && !isDark && regular ->
-            lerp(dynamicScheme.surfaceContainerLowest, Color.White, 0.4f).copy(alpha = 0.70f)
-        dynamicScheme != null ->
-            lerp(dynamicScheme.surfaceContainerLowest, Color.White, 0.3f).copy(alpha = 0.52f)
-        isDark && tinted -> lerp(MornyePalette.DarkGroupedHigh, accent, 0.18f).copy(alpha = 0.86f)
-        isDark && regular -> lerp(MornyePalette.DarkGroupedHigh, Color.Black, 0.22f).copy(alpha = 0.64f)
-        isDark -> lerp(MornyePalette.DarkGroupedHigh, Color.Black, MornyeTokens.darkBackdropDimAlpha).copy(alpha = 0.46f)
-        tinted -> lerp(MornyePalette.LightSurface, accent, 0.10f).copy(alpha = 0.88f)
-        regular -> MornyePalette.LightSurface.copy(alpha = 0.70f)
-        else -> MornyePalette.LightSurface.copy(alpha = 0.52f)
+        isDark && glassPrefs.material == GlassMaterial.TINTED ->
+            lerp(palette.card, palette.accent, 0.08f).copy(alpha = 0.90f)
+        isDark && glassPrefs.material == GlassMaterial.REGULAR ->
+            palette.sheet.copy(alpha = 0.76f)
+        isDark ->
+            palette.sheet.copy(alpha = 0.60f)
+        glassPrefs.material == GlassMaterial.TINTED ->
+            lerp(palette.card, palette.accent, 0.04f).copy(alpha = 0.94f)
+        glassPrefs.material == GlassMaterial.REGULAR ->
+            palette.card.copy(alpha = 0.84f)
+        else ->
+            palette.card.copy(alpha = 0.72f)
     }
 
-    val cardSurface = if (glassPrefs.glassLists && !reduced) moduleSurface else solidCell
-    val basePageBg = wallpaperStops(glassPrefs.wallpaper, isDark, useDynamic, dynamicScheme).first()
-    val pageBg = if (photoActive && wallpaperTheme != null) {
-        lerp(basePageBg, wallpaperTheme.scrim.color, 0.72f)
-    } else {
-        basePageBg
+    val sheetSurface = if (reduced) {
+        palette.sheet
+    } else when (glassPrefs.material) {
+        GlassMaterial.TINTED -> palette.sheet.copy(alpha = 0.96f)
+        GlassMaterial.REGULAR -> palette.sheet.copy(alpha = 0.93f)
+        GlassMaterial.CLEAR -> palette.sheet.copy(alpha = 0.90f)
     }
 
-    val sheetColor = when {
-        reduced && dynamicScheme != null && isDark -> dynamicScheme.surfaceContainerHigh
-        reduced && dynamicScheme != null -> dynamicScheme.surfaceContainerLowest
-        reduced && isDark -> MornyePalette.DarkGrouped
-        reduced -> MornyePalette.LightGrouped
-        dynamicScheme != null && isDark ->
-            lerp(dynamicScheme.surfaceContainer, Color.Black, 0.22f).copy(alpha = 0.88f)
-        dynamicScheme != null ->
-            dynamicScheme.surfaceContainerLowest.copy(alpha = 0.92f)
-        isDark -> MornyePalette.DarkGrouped.copy(alpha = 0.88f)
-        else -> MornyePalette.LightGrouped.copy(alpha = 0.92f)
-    }
-
-    val baseTextPrimary = when {
-        dynamicScheme != null -> dynamicScheme.onSurface
-        isDark -> MornyePalette.Paper
-        else -> MornyePalette.Ink
-    }
-    val textPrimary = if (photoActive && wallpaperTheme?.forcePureTextPrimary == true) {
-        if (isDark) Color.White else Color.Black
-    } else {
-        baseTextPrimary
-    }
-    val textSecondary = when {
-        dynamicScheme != null -> dynamicScheme.onSurfaceVariant
-        isDark -> MornyePalette.DarkSecondaryText
-        else -> MornyePalette.LightSecondaryText
-    }
-    val textMuted = when {
-        dynamicScheme != null -> dynamicScheme.onSurfaceVariant.copy(alpha = 0.65f)
-        isDark -> Color(0x8AEBEBF5)
-        else -> Color(0x8A3C3C43)
-    }
-    val separatorColor = when {
-        dynamicScheme != null -> dynamicScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.55f)
-        isDark -> MornyePalette.DarkSeparator.copy(alpha = 0.65f)
-        else -> MornyePalette.LightSeparator.copy(alpha = 0.60f)
-    }
-
+    val usePhotoTheme = wallpaperTheme != null && wallpaperTheme.isActive
     return GlassLook(
         isDark = isDark,
         prefs = glassPrefs,
-        dynamicColor = useDynamic,
-        accent = accent,
-        secondaryAccent = secondary,
-        textPrimary = textPrimary,
-        textSecondary = textSecondary,
-        textMuted = textMuted,
-        cardSurface = cardSurface,
+        dynamicColor = if (usePhotoTheme) false else useDynamic,
+        accent = if (usePhotoTheme) wallpaperTheme.accent else palette.accent,
+        secondaryAccent = if (usePhotoTheme) wallpaperTheme.secondary else palette.secondaryAccent,
+        textPrimary = palette.textPrimary,
+        textSecondary = palette.textSecondary,
+        textMuted = palette.textMuted,
+        cardSurface = solidCell,
         solidSurface = solidCell,
-        cardBorder = if (isDark) Color(0x36FFFFFF) else Color(0x40FFFFFF),
+        cardBorder = palette.divider.copy(alpha = if (isDark) 0.55f else 0.45f),
         pillSurface = pillSurface,
-        moduleSurface = moduleSurface,
+        moduleSurface = solidCell,
         chrome = pillSurface,
         chromeSolid = chromeSolid,
-        page = pageBg,
-        rimHi = if (isDark) Color(0x70FFFFFF) else Color(0xF0FFFFFF),
-        rimMid = if (isDark) Color(0x1EFFFFFF) else Color(0x38FFFFFF),
-        rimLo = if (isDark) Color(0x34FFFFFF) else Color(0x28000000),
-        highlight = if (isDark) Color(0x42FFFFFF) else Color(0xECFFFFFF),
-        platter = if (isDark) Color(0x24FFFFFF) else Color(0x14000000),
-        thumb = if (isDark) Color(0xB85C5C62) else Color(0xEBFFFFFF),
+        page = palette.background,
+        rimHi = if (isDark) Color(0x48FFFFFF) else Color(0xCCFFFFFF),
+        rimMid = if (isDark) Color(0x16FFFFFF) else Color(0x2EFFFFFF),
+        rimLo = if (isDark) Color(0x24FFFFFF) else Color(0x1A000000),
+        highlight = if (isDark) Color(0x2EFFFFFF) else Color(0xCCFFFFFF),
+        platter = if (isDark) Color(0x22FFFFFF) else Color(0x12000000),
+        thumb = if (isDark) Color(0xFF636366) else Color(0xFFFFFFFF),
         dim = if (isDark) Color(0x78000000) else Color(0x36000000),
-        sheet = sheetColor,
-        separator = separatorColor,
-        fill = if (isDark) Color(0x40787880) else Color(0x22787880),
-        fill2 = if (isDark) Color(0x32767680) else Color(0x1A767680),
-        shadow = if (isDark) Color(0x62000000) else Color(0x1A000000),
-        danger = if (isDark) MornyePalette.DarkRed else MornyePalette.LightRed,
-        warning = if (isDark) Color(0xFFFF9F0A) else Color(0xFFD97706),
-        success = if (isDark) Color(0xFF30D158) else MornyePalette.LightGreen,
+        sheet = sheetSurface,
+        separator = palette.divider,
+        fill = palette.elevated,
+        fill2 = if (isDark) Color(0xFF2C2C2E) else Color(0xFFEBEBF0),
+        shadow = if (isDark) Color(0x52000000) else Color(0x16000000),
+        danger = palette.red,
+        warning = palette.orange,
+        success = palette.green,
         latin = latin,
         wallpaperTheme = wallpaperTheme
     )
@@ -467,6 +374,7 @@ fun GlassThemeProvider(
     colorScheme: ColorScheme = MaterialTheme.colorScheme,
     latin: Boolean = true,
     wallpaperTheme: WallpaperThemeOverride? = null,
+    themeMode: AppThemeMode = if (isDark) AppThemeMode.DARK else AppThemeMode.LIGHT,
     content: @Composable () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -488,14 +396,15 @@ fun GlassThemeProvider(
             else -> glassPrefs
         }
     }
-    val look = remember(isDark, effectivePrefs, dynamicColor, colorScheme, latin, wallpaperTheme) {
+    val look = remember(isDark, effectivePrefs, dynamicColor, colorScheme, latin, themeMode) {
         computeGlassLook(
             isDark = isDark,
             glassPrefs = effectivePrefs,
             dynamicColor = dynamicColor,
             colorScheme = colorScheme,
             latin = latin,
-            wallpaperTheme = wallpaperTheme
+            wallpaperTheme = null,
+            themeMode = themeMode
         )
     }
 

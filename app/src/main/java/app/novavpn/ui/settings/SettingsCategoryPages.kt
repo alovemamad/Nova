@@ -79,6 +79,7 @@ import app.novavpn.domain.model.GeoResourceStatus
 import app.novavpn.domain.model.UpdateInfo
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.ui.about.WhatsNew
+import app.novavpn.ui.design.NovaLargeHeader
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
@@ -158,9 +159,11 @@ fun SettingsNetworkPage(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "topbar") {
-            SettingsSubPageTopBar(
+            NovaLargeHeader(
                 title = stringResource(R.string.settings_cat_network_sharing),
+                listState = listState,
                 onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
                 backFocusRequester = backFocus,
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             )
@@ -451,9 +454,11 @@ fun SettingsPrivacyPage(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "topbar") {
-            SettingsSubPageTopBar(
+            NovaLargeHeader(
                 title = stringResource(R.string.settings_cat_privacy),
+                listState = listState,
                 onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
                 backFocusRequester = backFocus,
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             )
@@ -560,9 +565,11 @@ fun SettingsUpdatesPage(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "topbar") {
-            SettingsSubPageTopBar(
+            NovaLargeHeader(
                 title = stringResource(R.string.settings_cat_updates),
+                listState = listState,
                 onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
                 backFocusRequester = backFocus,
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             )
@@ -864,9 +871,11 @@ fun SettingsAboutPage(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "topbar") {
-            SettingsSubPageTopBar(
+            NovaLargeHeader(
                 title = stringResource(R.string.settings_cat_about),
+                listState = listState,
                 onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
                 backFocusRequester = backFocus,
                 modifier = Modifier.widthIn(max = contentMaxWidth)
             )

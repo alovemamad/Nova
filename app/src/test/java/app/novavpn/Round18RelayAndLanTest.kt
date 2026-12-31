@@ -252,4 +252,159 @@ class Round18RelayAndLanTest {
         assertTrue(LanShareHelper.isHotspotOrWifi("ap0"))
         assertTrue(LanShareHelper.isHotspotOrWifi("swlan0"))
     }
+
+    @Test
+    fun a2_a3_dualHttpConnectPlainHttpAndSocks5NoPasswordOnSamePort() {
+        val logs = CopyOnWriteArrayList<String>()
+        val upAuth = SessionProxyAuth("up_dual", "sec_dual")
+        val upstream = MockSocks5EchoServer("DUAL", expectedAuth = upAuth)
+        val relay = FixedPortSocksRelay(logger = { logs.add(it) }, upstreamReadyTimeoutMs = 2_000L)
+        try {
+            val res = relay.startOrUpdate(
+                bindHost = "127.0.0.1",
+                requestedPort = 0,
+                clientAuth = null,
+                upstream = FixedPortSocksRelay.UpstreamTarget("127.0.0.1", upstream.port, upAuth),
+                enforcePrivateLanAcl = true
+            )
+            assertTrue(res.actualPort > 0)
+
+            // 1) SOCKS5 no-auth works on the dual port
+            val socksOk = socksRoundTrip(res.actualPort, null, "socks_ping")
+            assertTrue(socksOk.first)
+            assertEquals("DUAL:socks_ping", socksOk.second)
+
+            // 2) HTTP CONNECT works on the exact same port with no password
+            Socket("127.0.0.1", res.actualPort).use { s ->
+                s.soTimeout = 3_000
+                val out = s.getOutputStream()
+                val inp = BufferedInputStream(s.getInputStream())
+                val req = "CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n"
+                out.write(req.toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                val statusBuf = ByteArray(128)
+                val n = inp.read(statusBuf)
+                assertTrue(n > 0)
+                val statusText = String(statusBuf, 0, n, StandardCharsets.US_ASCII)
+                assertTrue("Expected 200 Connection Established, got: $statusText", statusText.startsWith("HTTP/1.1 200 Connection Established"))
+                out.write("connect_tunnel_msg".toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+                val echoBuf = ByteArray(256)
+                val en = inp.read(echoBuf)
+                assertTrue(en > 0)
+                assertEquals("DUAL:connect_tunnel_msg", String(echoBuf, 0, en, StandardCharsets.UTF_8))
+            }
+
+            // 3) Plain HTTP GET strips Proxy-Connection / Proxy-Authorization and rewrites URI path
+            Socket("127.0.0.1", res.actualPort).use { s ->
+                s.soTimeout = 3_000
+                val out = s.getOutputStream()
+                val inp = BufferedInputStream(s.getInputStream())
+                val plainReq = buildString {
+                    append("GET http://example.com/hello?x=1 HTTP/1.1\r\n")
+                    append("Host: example.com\r\n")
+                    append("Proxy-Connection: keep-alive\r\n")
+                    append("X-Custom: yes\r\n\r\n")
+                }
+                out.write(plainReq.toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                val echoBuf = ByteArray(512)
+                val n = inp.read(echoBuf)
+                assertTrue(n > 0)
+                val forwarded = String(echoBuf, 0, n, StandardCharsets.UTF_8)
+                assertTrue(forwarded.startsWith("DUAL:GET /hello?x=1 HTTP/1.1"))
+                assertFalse("Must not forward Proxy-Connection header", forwarded.contains("Proxy-Connection:", ignoreCase = true))
+                assertTrue("Must rewrite Proxy-Connection to Connection header", forwarded.contains("Connection: keep-alive"))
+                assertTrue(forwarded.contains("X-Custom: yes"))
+            }
+
+            assertTrue(logs.any { it == "FixedRelay accept proto=socks5 peer=127.0.0.1" })
+            assertTrue(logs.any { it == "FixedRelay accept proto=http peer=127.0.0.1" })
+        } finally {
+            relay.stop()
+            upstream.close()
+        }
+    }
+
+    @Test
+    fun a3_httpBasicAuth407ProtocolAndUpstreamRejectLogs() {
+        val logs = CopyOnWriteArrayList<String>()
+        val upAuth = SessionProxyAuth("up3", "pass3")
+        val upstream = MockSocks5EchoServer("A3", expectedAuth = upAuth)
+        val relay = FixedPortSocksRelay(logger = { logs.add(it) }, upstreamReadyTimeoutMs = 1_000L)
+        val creds = SessionProxyAuth("lan_user", "lan_pass")
+        try {
+            val res = relay.startOrUpdate(
+                bindHost = "127.0.0.1",
+                requestedPort = 0,
+                clientAuth = creds,
+                upstream = FixedPortSocksRelay.UpstreamTarget("127.0.0.1", upstream.port, upAuth),
+                enforcePrivateLanAcl = true
+            )
+
+            // Missing auth -> 407 + auth reject log
+            Socket("127.0.0.1", res.actualPort).use { s ->
+                s.soTimeout = 3_000
+                val out = s.getOutputStream()
+                val inp = BufferedInputStream(s.getInputStream())
+                out.write("CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                val resp = ByteArray(256).let { buf -> String(buf, 0, inp.read(buf).coerceAtLeast(0), StandardCharsets.US_ASCII) }
+                assertTrue(resp.startsWith("HTTP/1.1 407 Proxy Authentication Required"))
+                assertTrue(resp.contains("Proxy-Authenticate: Basic"))
+            }
+            assertTrue(logs.any { it == "FixedRelay reject reason=auth peer=127.0.0.1" })
+
+            // Valid Basic auth -> succeeds and strips Proxy-Authorization
+            val b64 = java.util.Base64.getEncoder()
+                .encodeToString("${creds.username}:${creds.password}".toByteArray(StandardCharsets.UTF_8))
+            Socket("127.0.0.1", res.actualPort).use { s ->
+                s.soTimeout = 3_000
+                val out = s.getOutputStream()
+                val inp = BufferedInputStream(s.getInputStream())
+                val req = buildString {
+                    append("GET http://example.org/test HTTP/1.1\r\n")
+                    append("Host: example.org\r\n")
+                    append("Proxy-Authorization: Basic $b64\r\n\r\n")
+                }
+                out.write(req.toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                val buf = ByteArray(512)
+                val n = inp.read(buf)
+                assertTrue(n > 0)
+                val forwarded = String(buf, 0, n, StandardCharsets.UTF_8)
+                assertTrue(forwarded.startsWith("A3:GET /test HTTP/1.1"))
+                assertFalse("Proxy-Authorization must be stripped", forwarded.contains("Proxy-Authorization", ignoreCase = true))
+            }
+
+            // Malformed request -> 400 + protocol reject log
+            Socket("127.0.0.1", res.actualPort).use { s ->
+                s.soTimeout = 3_000
+                val out = s.getOutputStream()
+                val inp = BufferedInputStream(s.getInputStream())
+                out.write("INVALID_LINE\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                val resp = ByteArray(256).let { buf -> String(buf, 0, inp.read(buf).coerceAtLeast(0), StandardCharsets.US_ASCII) }
+                assertTrue(resp.startsWith("HTTP/1.1 400 Bad Request"))
+            }
+            assertTrue(logs.any { it == "FixedRelay reject reason=protocol peer=127.0.0.1" })
+
+            // Unreachable upstream -> 502 + upstream reject log
+            upstream.close()
+            Socket("127.0.0.1", res.actualPort).use { s ->
+                s.soTimeout = 3_000
+                val out = s.getOutputStream()
+                val inp = BufferedInputStream(s.getInputStream())
+                val req = "CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\nProxy-Authorization: Basic $b64\r\n\r\n"
+                out.write(req.toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                val resp = ByteArray(256).let { buf -> String(buf, 0, inp.read(buf).coerceAtLeast(0), StandardCharsets.US_ASCII) }
+                assertTrue(resp.startsWith("HTTP/1.1 502 Bad Gateway"))
+            }
+            assertTrue(logs.any { it == "FixedRelay reject reason=upstream peer=127.0.0.1" })
+        } finally {
+            relay.stop()
+            upstream.close()
+        }
+    }
 }

@@ -763,10 +763,58 @@ class NovaVpnService : VpnService() {
                 }
             }
             ACTION_RECONNECT_NOW -> {
+                runCatching {
+                    getSystemService(NotificationManager::class.java)
+                        ?.cancel(NovaVpnApplication.KILL_RESTORE_NOTIFICATION_ID)
+                }
                 if (!coordinator.isUserStopping) {
                     if (coordinator.isPaused) {
                         serviceScope.launch {
                             coordinator.resume()
+                        }
+                    } else if (coordinator.state == VpnState.DISCONNECTED ||
+                        coordinator.state == VpnState.ERROR
+                    ) {
+                        val cmdGen = commandGeneration.incrementAndGet()
+                        val enqueueEpoch = coordinator.currentStopEpoch()
+                        stopStartedElapsedMs = 0L
+                        startForegroundCompat(buildNotification(getString(R.string.status_reconnecting), isPaused = false))
+                        val causeExtra = intent.getStringExtra(EXTRA_RESTORE_CAUSE).orEmpty()
+                        val pathExtra = intent.getStringExtra(EXTRA_RESTORE_PATH).orEmpty()
+                        val killTsExtra = intent.getLongExtra(EXTRA_RESTORE_KILL_TS, 0L)
+                        serviceScope.launch {
+                            val settings = ServiceLocator.settingsRepository.getSettings()
+                            if (commandGeneration.get() != cmdGen || coordinator.currentStopEpoch() != enqueueEpoch) {
+                                return@launch
+                            }
+                            if (!settings.wasFirefoxActiveBeforeKill && !settings.wasVpnActiveBeforeKill) {
+                                stopForegroundAndSelf("reconnect_inactive")
+                                return@launch
+                            }
+                            val effectiveCause = causeExtra.ifBlank {
+                                app.novavpn.core.ProcessExitTracker.getLastKillCause(applicationContext)
+                            }
+                            val effectivePath = pathExtra.ifBlank { "notification" }
+                            val effectiveKillTs = if (killTsExtra > 0L) killTsExtra else System.currentTimeMillis()
+                            app.novavpn.core.ProcessExitTracker.markRestoreStarted(
+                                context = applicationContext,
+                                killTimestampMs = effectiveKillTs,
+                                causeTag = effectiveCause,
+                                path = effectivePath
+                            )
+                            activeSessionIsFirefox = settings.wasFirefoxActiveBeforeKill
+                            activeSessionFirefoxSettings = if (activeSessionIsFirefox) {
+                                ServiceLocator.firefoxSettingsRepository.getSettings()
+                            } else {
+                                null
+                            }
+                            if (activeSessionIsFirefox) {
+                                firefoxStuckDetector.resetAll()
+                            }
+                            hadBeenConnectedOnce = false
+                            tunFailoverTracker.resetSession()
+                            activeConnectJob = coroutineContext[Job]
+                            coordinator.start(useFreshScan = false, preCapturedEpoch = enqueueEpoch)
                         }
                     } else if (coordinator.state == VpnState.CONNECTED ||
                         coordinator.state == VpnState.DEGRADED ||
@@ -803,29 +851,50 @@ class NovaVpnService : VpnService() {
             }
             null -> {
                 // Service restarted by OS (START_STICKY)
+                runCatching {
+                    getSystemService(NotificationManager::class.java)
+                        ?.cancel(NovaVpnApplication.KILL_RESTORE_NOTIFICATION_ID)
+                }
                 serviceScope.launch {
                     val settings = ServiceLocator.settingsRepository.getSettings()
+                    val lastCause = app.novavpn.core.ProcessExitTracker.getLastKillCause(applicationContext)
                     when {
                         settings.wasFirefoxActiveBeforeKill -> {
-                            LogRepository.i("NovaVpnService", "Restoring Firefox tunnel after process kill")
-                            activeSessionIsFirefox = true
-                            activeSessionFirefoxSettings = ServiceLocator.firefoxSettingsRepository.getSettings()
-                            firefoxStuckDetector.resetAll()
-                            coordinator.start(useFreshScan = false)
+                            if (app.novavpn.core.ProcessExitTracker.shouldAllowStickyRestore(applicationContext)) {
+                                LogRepository.i("NovaVpnService", "Restoring Firefox tunnel after process kill")
+                                app.novavpn.core.ProcessExitTracker.markRestoreStarted(
+                                    context = applicationContext,
+                                    causeTag = lastCause,
+                                    path = "sticky"
+                                )
+                                activeSessionIsFirefox = true
+                                activeSessionFirefoxSettings = ServiceLocator.firefoxSettingsRepository.getSettings()
+                                firefoxStuckDetector.resetAll()
+                                coordinator.start(useFreshScan = false)
+                            } else {
+                                LogRepository.w("ProcessExit", "Sticky restore blocked by backoff (firefox)")
+                                app.novavpn.core.ProcessExitTracker.logRestoreAttempt(lastCause, "sticky", "blocked", 0L)
+                                stopForegroundAndSelf("sticky_backoff")
+                            }
                         }
                         settings.wasVpnActiveBeforeKill -> {
                             if (app.novavpn.core.ProcessExitTracker.shouldAllowStickyRestore(applicationContext)) {
                                 LogRepository.i("NovaVpnService", "Restoring tunnel after process kill")
-                                app.novavpn.core.ProcessExitTracker.markRestoreStarted(applicationContext)
+                                app.novavpn.core.ProcessExitTracker.markRestoreStarted(
+                                    context = applicationContext,
+                                    causeTag = lastCause,
+                                    path = "sticky"
+                                )
                                 activeSessionIsFirefox = false
                                 activeSessionFirefoxSettings = null
                                 coordinator.start(useFreshScan = false)
                             } else {
-                                LogRepository.w("ProcessExit", "Sticky restore paused by OEM_CLEANER backoff; showing notice")
-                                stopForegroundAndSelf()
+                                LogRepository.w("ProcessExit", "Sticky restore blocked by backoff")
+                                app.novavpn.core.ProcessExitTracker.logRestoreAttempt(lastCause, "sticky", "blocked", 0L)
+                                stopForegroundAndSelf("sticky_backoff")
                             }
                         }
-                        else -> stopForegroundAndSelf()
+                        else -> stopForegroundAndSelf("sticky_inactive")
                     }
                 }
             }
@@ -849,7 +918,7 @@ class NovaVpnService : VpnService() {
         }
         markIntentionalStopImmediate()
         cancelBackgroundJobs()
-        removeForegroundNotificationAndCancel()
+        removeForegroundNotificationAndCancel("on_revoke")
         coreManager.forceAbort()
         serviceScope.launch {
             withContext(NonCancellable) {
@@ -869,7 +938,7 @@ class NovaVpnService : VpnService() {
         if (state != VpnState.DISCONNECTED && state != VpnState.ERROR) {
             LogRepository.i("NovaVpnService", "Task removed while state=${state.name}; keeping VPN alive")
         } else {
-            removeForegroundNotificationAndCancel()
+            removeForegroundNotificationAndCancel("on_task_removed_idle")
         }
     }
 
@@ -892,7 +961,7 @@ class NovaVpnService : VpnService() {
             powerStateMonitor.stop()
         }
         releaseLocks()
-        removeForegroundNotificationAndCancel()
+        removeForegroundNotificationAndCancel("on_destroy")
         val fdToClose = tunInterface
         tunInterface = null
         val capturedIdentity = fdToClose?.let {
@@ -2251,7 +2320,7 @@ class NovaVpnService : VpnService() {
                 }
                 if (stopService) {
                     controller.stopFixedRelay()
-                    stopForegroundAndSelf()
+                    stopForegroundAndSelf("coordinator_stopped_${reason.name.lowercase()}")
                 } else {
                     controller.clearFixedRelayUpstream()
                 }
@@ -3783,14 +3852,15 @@ class NovaVpnService : VpnService() {
         }
     }
 
-    private fun removeForegroundNotificationAndCancel() {
+    private fun removeForegroundNotificationAndCancel(reason: String) {
         isForegroundStarted = false
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+        LogRepository.i("NovaVpnService", "Foreground notification removed reason=$reason")
     }
 
-    private fun stopForegroundAndSelf() {
-        removeForegroundNotificationAndCancel()
+    private fun stopForegroundAndSelf(reason: String) {
+        removeForegroundNotificationAndCancel(reason)
         stopSelf()
     }
 
@@ -4690,6 +4760,9 @@ class NovaVpnService : VpnService() {
         const val EXTRA_FORCE_FRESH_TUN = "extra_force_fresh_tun"
         const val EXTRA_FIREFOX_SESSION = "extra_firefox_session"
         const val EXTRA_FIREFOX_SETTINGS_JSON = "extra_firefox_settings_json"
+        const val EXTRA_RESTORE_CAUSE = "extra_restore_cause"
+        const val EXTRA_RESTORE_PATH = "extra_restore_path"
+        const val EXTRA_RESTORE_KILL_TS = "extra_restore_kill_ts"
         private const val NOTIFICATION_ID = 4201
         private const val CONSISTENCY_CHECK_INTERVAL_MS = 10_000L
         private const val CORE_TUNNEL_ENDED_WAIT_MS = 25_000L
@@ -4698,6 +4771,8 @@ class NovaVpnService : VpnService() {
 
         @Volatile
         private var activeInstance: NovaVpnService? = null
+
+        fun isRunning(): Boolean = activeInstance != null
 
         @Volatile
         private var temporaryDiagnosticsOverride: Pair<VpnProfile, Long>? = null

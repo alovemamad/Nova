@@ -1709,14 +1709,6 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         vpnController.reconfigureFixedRelayIfActive()
     }
 
-    fun regenerateFixedSocksCredentials() {
-        viewModelScope.launch {
-            settingsRepo.regenerateFixedSocksCredentials()
-            vpnController.reconfigureFixedRelayIfActive()
-            _uiMessage.value = appCtx.getString(R.string.settings_fixed_socks_regen_done)
-        }
-    }
-
     fun testLanShareReachability(onResult: (String) -> Unit) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val st = runtimeStatus.value

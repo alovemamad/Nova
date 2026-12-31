@@ -64,7 +64,7 @@ class NovaProxyForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 ServiceLocator.vpnController.disconnect(DropReason.USER_DISCONNECTED)
-                stopForegroundCompat()
+                stopForegroundCompat("proxy_action_stop")
             }
             ACTION_RECONNECT_NOW -> {
                 val text = getString(R.string.status_reconnecting)
@@ -82,7 +82,14 @@ class NovaProxyForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        val wasStarted = isForegroundStarted
         isForegroundStarted = false
+        if (wasStarted) {
+            app.novavpn.data.log.LogRepository.i(
+                "NovaProxyService",
+                "Foreground notification removed reason=proxy_on_destroy"
+            )
+        }
         super.onDestroy()
     }
 
@@ -100,10 +107,14 @@ class NovaProxyForegroundService : Service() {
         }
     }
 
-    private fun stopForegroundCompat() {
+    private fun stopForegroundCompat(reason: String) {
         isForegroundStarted = false
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+        app.novavpn.data.log.LogRepository.i(
+            "NovaProxyService",
+            "Foreground notification removed reason=$reason"
+        )
         stopSelf()
     }
 

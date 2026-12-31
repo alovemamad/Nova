@@ -1,6 +1,9 @@
 // Structure inspired by mornyeapp/Mornye (LGPL-3.0) settings architecture (adapted to Jetpack Compose for Nova)
 package app.novavpn.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -40,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +75,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.net.GitHubUpdater
+import app.novavpn.core.net.LanShareHelper
 import app.novavpn.core.net.NetworkProfile
 import app.novavpn.domain.model.AppSettings
 import app.novavpn.domain.model.ExtensionCatalog
@@ -308,7 +313,17 @@ fun SettingsNetworkPage(
                     highlighted = highlightedRowId == SettingsRowIds.NET_LAN_SHARE
                 )
                 if (settings.shareProxyOnLan) {
+                    val ctx = LocalContext.current
                     var lanTestStatus by remember { mutableStateOf<String?>(null) }
+                    var lanAddrs by remember { mutableStateOf<List<LanShareHelper.Addr>>(emptyList()) }
+                    val activePort = runtimeStatus.fixedRelayPort.takeIf { it in 1..65535 }
+                        ?: settings.localSocksPort.coerceIn(1024, 65535)
+                    val copiedText = stringResource(R.string.home_proxy_endpoints_copied)
+                    LaunchedEffect(settings.shareProxyOnLan, runtimeStatus.state, activePort) {
+                        lanAddrs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            LanShareHelper.addresses()
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -321,6 +336,55 @@ fun SettingsNetworkPage(
                             color = look.warning,
                             modifier = Modifier.testTag("settings_lan_share_warning")
                         )
+                        if (lanAddrs.isNotEmpty()) {
+                            lanAddrs.forEach { addr ->
+                                val ifaceLabel = when {
+                                    LanShareHelper.isHotspotOrWifi(addr.iface) -> stringResource(R.string.home_lan_wifi_hotspot)
+                                    LanShareHelper.isUsbOrEthernet(addr.iface) -> stringResource(R.string.home_lan_usb_eth)
+                                    else -> addr.iface
+                                }
+                                val dualText = "$ifaceLabel · " + fmtDigits(
+                                    stringResource(R.string.home_lan_dual_endpoint, addr.ip, activePort)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Nova LAN Proxy", "${addr.ip}:$activePort"))
+                                            onPostMessage(copiedText)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .testTag("settings_lan_endpoint_${addr.iface}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = dualText,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = app.novavpn.ui.theme.JetBrainsMonoFamily),
+                                        color = look.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = GlassIcons.Copy,
+                                        contentDescription = stringResource(R.string.home_proxy_endpoints_copy),
+                                        tint = look.textMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            val hints = LanShareHelper.fallbackHints
+                                .distinctBy { it.ip }
+                                .joinToString(" · ") { "${it.ip}:$activePort" }
+                            Text(
+                                text = fmtDigits("${stringResource(R.string.home_lan_share_hint)} $hints"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = look.textMuted
+                            )
+                        }
                         GlassCapsuleButton(
                             text = stringResource(R.string.settings_lan_test_btn),
                             icon = GlassIcons.Speed,

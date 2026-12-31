@@ -176,7 +176,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val diagReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
         val networkProfile by viewModel.networkProfile.collectAsStateWithLifecycle()
         val networkProfileRunning by viewModel.networkProfileRunning.collectAsStateWithLifecycle()
-        val antiFilterUiState by viewModel.antiFilterUiState.collectAsStateWithLifecycle()
         val unifiedDiagState by viewModel.unifiedDiagState.collectAsStateWithLifecycle()
         val profileBuilderState by viewModel.profileBuilderState.collectAsStateWithLifecycle()
         val profileBatchTestState by viewModel.profileBatchTestState.collectAsStateWithLifecycle()
@@ -716,7 +715,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         !notifGranted &&
                                                         !notifHintDismissedThisStart &&
                                                         settings.firstRunPermissionsSheetDone
-                                                    val showProcessKillNotice by app.novavpn.core.ProcessExitTracker.pendingKillNotice.collectAsStateWithLifecycle()
                                                     HomeScreen(
                                                         status = status,
                                                         speedHistory = speedHistory,
@@ -729,9 +727,6 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onRequestNotifications = handleRequestNotifications,
                                                         onOpenNotificationSettings = { viewModel.openAppNotificationSettings() },
                                                         onDismissNotificationHint = { viewModel.dismissNotificationHintForSession() },
-                                                        showProcessKillNotice = showProcessKillNotice,
-                                                        onOpenBatteryGuide = { viewModel.requestOpenBatteryGuideSection() },
-                                                        onDismissProcessKillNotice = { app.novavpn.core.ProcessExitTracker.dismissKillNotice(context) },
                                                         onToggleConnect = handleConnectOrFix,
                                                         onFreshScanReconnect = { viewModel.connectWithFreshScan() },
                                                         onRefreshTelemetry = { viewModel.refreshTelemetry() },
@@ -947,19 +942,12 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         networkProfile = networkProfile,
                                                         onRunAutoNetworkProfile = { viewModel.runAutoNetworkProfile() },
                                                         onOpenUnifiedDiagnostics = { navController.navigate(NovaDestination.Diagnostics) },
-                                                        antiFilterUiState = antiFilterUiState,
-                                                        onRunAntiFilterScanAndFix = { viewModel.runAntiFilterScanAndFix() },
-                                                        onCancelAntiFilterScan = { viewModel.cancelAntiFilterScan() },
-                                                        onSaveAntiFilterRemedy = { viewModel.saveAntiFilterRemedy() },
-                                                        onRevertAntiFilterRemedy = { viewModel.revertAntiFilterRemedy() },
-                                                        onForgetAntiFilter = { viewModel.forgetAntiFilterStore() },
                                                         onResetLearnedSettings = { viewModel.resetLearnedSettings() },
                                                         onTestAutoConnect = { draft -> viewModel.testAutoConnectRules(draft) },
                                                         userStoppedAtMs = viewModel.userStoppedAtMs(),
                                                         onOpenExtensions = { navController.navigate(NovaDestination.Extensions) },
                                                         onOpenFirefox = { navigateTo(NovaDestination.Firefox) },
                                                         onBuildDiagnosticReport = { viewModel.buildDiagnosticsReportText() },
-                                                        onRegenerateFixedSocksCredentials = { viewModel.regenerateFixedSocksCredentials() },
                                                         onReconfigureFixedRelay = { viewModel.reconfigureFixedRelayIfActive() },
                                                         onTestLanReachability = { cb -> viewModel.testLanShareReachability(cb) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },

@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -106,6 +107,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -410,15 +412,137 @@ fun Modifier.liquidGlass(
         .glassHighlight(shape, look.highlight.copy(alpha = look.highlight.alpha * 0.78f), 0.9.dp)
 }
 
+/**
+ * Unified Liquid Glass modifier driven by [GlassSpec]. Uses Kyant backdrop refraction
+ * on API 31+ when [backdrop] and shader effects are enabled, and renders calibrated
+ * gradient + rim + specular bevel highlight on API < 31 or reduced transparency.
+ */
+@Composable
+fun Modifier.applyGlassSpec(
+    spec: GlassSpec,
+    shape: Shape,
+    backdrop: GlassBackdrop? = LocalGlassChrome.current?.wall,
+    elevated: Boolean = spec.role != GlassSurfaceRole.CARD,
+    pressProgress: Float = 0f,
+    tintOverride: Color? = null
+): Modifier {
+    val look = LocalGlassLook.current
+    val isTv = LocalIsTv.current
+    val tiltState = LocalGlassTiltState.current
+    val fallbackTilt = LocalGlassTiltOffset.current
+    val surfaceColor = tintOverride ?: spec.tintColor
+
+    if (look.reduced || isTv) {
+        val opaqueSurface = if (surfaceColor.alpha < 1f) {
+            surfaceColor.compositeOver(look.solidSurface)
+        } else {
+            surfaceColor
+        }
+        return this
+            .clip(shape)
+            .background(opaqueSurface, shape)
+            .border(spec.rimWidth, look.separator.copy(alpha = 0.75f), shape)
+    }
+
+    val renderLive = spec.enableBlur && backdrop != null && isGlassRenderEffectSupported()
+    val hasLensSlot = rememberLensSlot(requested = spec.enableLens && renderLive)
+
+    if (renderLive && backdrop != null) {
+        val tiltEnabled = look.prefs.motionHighlights
+        return this
+            .clip(shape)
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = {
+                    if (spec.enableVibrancy) vibrancy()
+                    if (spec.blurRadius > 0.dp) blur(spec.blurRadius.toPx())
+                    if (hasLensSlot) {
+                        val minSide = size.minDimension.coerceAtLeast(1f)
+                        lens(
+                            refractionHeight = spec.resolveLensHeightPx(minSide, pressProgress),
+                            refractionAmount = spec.resolveLensAmountPx(minSide, pressProgress),
+                            chromaticAberration = spec.dispersion > 0.01f
+                        )
+                    }
+                },
+                highlight = {
+                    val angle = if (tiltEnabled) {
+                        glassTiltAngleDegrees(tiltState?.value ?: fallbackTilt)
+                    } else {
+                        null
+                    }
+                    glassHighlightOf(angle)
+                },
+                shadow = if (elevated && spec.shadowRadius > 0.dp) {
+                    { Shadow(radius = spec.shadowRadius, color = look.shadow) }
+                } else {
+                    null
+                },
+                onDrawSurface = {
+                    drawRect(surfaceColor)
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to spec.specularColor.copy(alpha = spec.specularAlpha),
+                            0.45f to look.accent.copy(alpha = if (look.isDark) 0.04f else 0.02f),
+                            1f to Color.Transparent
+                        )
+                    )
+                }
+            )
+            .glassHighlight(shape, spec.specularColor.copy(alpha = (spec.specularAlpha * 1.4f).coerceIn(0.10f, 0.55f)), 0.9.dp)
+            .border(
+                width = spec.rimWidth,
+                brush = Brush.verticalGradient(
+                    0f to spec.rimTopColor,
+                    0.5f to Color.Transparent,
+                    1f to spec.rimBottomColor
+                ),
+                shape = shape
+            )
+    }
+
+    // API < 31 or overlay-window path (e.g. Dialog/Sheet without window backdrop): translucent fill + gradient sheen + rim
+    return this
+        .clip(shape)
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val rimPx = spec.rimWidth.toPx().coerceAtLeast(1f)
+            val contactWidth = 0.5.dp.toPx()
+            val contactColor = Color.Black.copy(alpha = if (look.isDark) 0.34f else 0.08f)
+            val rimBrush = Brush.verticalGradient(
+                0f to spec.rimTopColor,
+                0.5f to Color.Transparent,
+                1f to spec.rimBottomColor
+            )
+            val fillGradient = Brush.verticalGradient(
+                0f to surfaceColor.copy(alpha = (surfaceColor.alpha + 0.04f).coerceIn(0f, 1f)),
+                1f to surfaceColor
+            )
+            val sheenGradient = Brush.verticalGradient(
+                0f to spec.specularColor.copy(alpha = spec.specularAlpha * 0.72f),
+                0.48f to Color.Transparent,
+                1f to look.accent.copy(alpha = if (look.isDark) 0.03f else 0.02f)
+            )
+            onDrawBehind {
+                drawOutline(outline = outline, brush = fillGradient)
+                drawOutline(outline = outline, brush = sheenGradient)
+                drawOutline(outline = outline, color = contactColor, style = Stroke(width = contactWidth))
+                drawOutline(outline = outline, brush = rimBrush, style = Stroke(width = rimPx))
+            }
+        }
+        .glassHighlight(shape, spec.specularColor.copy(alpha = (spec.specularAlpha * 1.1f).coerceIn(0.08f, 0.48f)), 0.85.dp)
+}
+
 private val LocalInsideGlassCard = compositionLocalOf { false }
 
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = NovaTokens.radiusCard,
-    @Suppress("UNUSED_PARAMETER") elevated: Boolean = false,
+    elevated: Boolean = false,
     tintOverride: Color? = null,
-    @Suppress("UNUSED_PARAMETER") backdrop: GlassBackdrop? = null,
+    backdrop: GlassBackdrop? = LocalGlassChrome.current?.wall,
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = NovaPalette.current
@@ -429,15 +553,36 @@ fun GlassCard(
         else -> tintOverride
     }
     val shape = RoundedCornerShape(cornerRadius)
+    val spec = resolveGlassSpec(
+        role = GlassSurfaceRole.CARD,
+        isActive = tintOverride != null || elevated,
+        accentColor = tintOverride,
+        backdropAvailable = elevated && backdrop != null
+    )
     Box(
         modifier = modifier
-            .clip(shape)
-            .background(containerColor, shape)
             .then(
-                if (tintOverride != null) {
-                    Modifier.border(NovaTokens.hairlineWidth, palette.divider.copy(alpha = 0.65f), shape)
+                if (elevated) {
+                    Modifier.applyGlassSpec(
+                        spec = spec,
+                        shape = shape,
+                        backdrop = backdrop,
+                        elevated = true,
+                        tintOverride = tintOverride
+                    )
                 } else {
                     Modifier
+                        .clip(shape)
+                        .background(containerColor, shape)
+                        .border(
+                            width = if (tintOverride != null) spec.rimWidth else NovaTokens.hairlineWidth,
+                            color = if (tintOverride != null) {
+                                palette.divider.copy(alpha = 0.65f)
+                            } else {
+                                palette.divider.copy(alpha = 0.35f)
+                            },
+                            shape = shape
+                        )
                 }
             )
     ) {
@@ -511,35 +656,73 @@ fun GlassSwitch(
 ) {
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val capsule = CircleShape
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val wall = LocalGlassChrome.current?.wall
-    val useLiquid = !look.reduced && isGlassRenderEffectSupported() && wall != null
+    val reduceMotion = remember(context, look.prefs.motionHighlights) {
+        !look.prefs.motionHighlights || GlassPerfGate.snapshotDeviceSignals(context).reduceAnimations
+    }
+    // Live Kyant switch renders using its own trackBackdrop even when LocalGlassChrome wall is null (e.g. inside sheets/dialogs).
+    val useLiquid = !look.reduced && isGlassRenderEffectSupported() && !isTv
+
+    val isDark = look.isDark
+    val systemGreen = if (isDark) Color(0xFF30D158) else Color(0xFF34C759)
+    val isGreenAccent = (look.accent.green > 0.6f && look.accent.red < 0.4f)
+    val accentColor = if (isGreenAccent) systemGreen else look.accent
+    val controlSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.CONTROL,
+        isActive = checked,
+        accentColor = accentColor,
+        backdropAvailable = useLiquid
+    )
+
+    val touchModifier = if (onCheckedChange != null) {
+        Modifier.minimumInteractiveComponentSize()
+    } else {
+        Modifier
+    }
 
     if (!useLiquid) {
         val source = interactionSource ?: remember { MutableInteractionSource() }
         val pressed by source.collectIsPressedAsState()
         val track by animateColorAsState(
-            targetValue = if (checked) look.accent else look.fill,
-            animationSpec = tween(220),
+            targetValue = if (checked) accentColor else look.fill,
+            animationSpec = if (reduceMotion) snap() else tween(220),
             label = "glass_switch_track"
         )
         val endPx = with(density) { 34.dp.toPx() }
         val startPx = with(density) { 2.dp.toPx() }
         val topPadPx = with(density) { 2.dp.toPx() }.roundToInt()
+        val targetThumbX = when {
+            checked && isLtr -> endPx
+            checked && !isLtr -> startPx
+            !checked && isLtr -> startPx
+            else -> endPx
+        }
         val thumbX by animateFloatAsState(
-            targetValue = if (checked) endPx else startPx,
-            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
+            targetValue = targetThumbX,
+            animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.65f, stiffness = 380f),
             label = "glass_switch_knob"
         )
         val squash by animateFloatAsState(
-            targetValue = if (pressed && enabled) 1f else 0f,
-            animationSpec = spring(dampingRatio = 0.6f, stiffness = 380f),
+            targetValue = if (!reduceMotion && pressed && enabled) 1f else 0f,
+            animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.6f, stiffness = 380f),
             label = "glass_switch_press"
+        )
+        val trackBrush = Brush.verticalGradient(
+            0f to lerpColor(track, Color.White, if (isDark) 0.12f else 0.18f),
+            1f to track
+        )
+        val thumbBrush = Brush.verticalGradient(
+            0f to Color.White,
+            1f to Color(0xFFECEFF4)
         )
         Box(
             modifier = modifier
+                .then(touchModifier)
                 .size(width = 64.dp, height = 28.dp)
                 .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
                 .then(
@@ -550,8 +733,12 @@ fun GlassSwitch(
                     }
                 )
                 .clip(capsule)
-                .background(track)
-                .border(0.6.dp, if (checked) look.accent else look.separator, capsule)
+                .background(trackBrush, capsule)
+                .border(
+                    width = controlSpec.rimWidth,
+                    color = if (checked) accentColor.copy(alpha = 0.85f) else look.separator,
+                    shape = capsule
+                )
                 .then(
                     if (onCheckedChange != null) {
                         Modifier.toggleable(
@@ -560,7 +747,10 @@ fun GlassSwitch(
                             indication = null,
                             enabled = enabled,
                             role = Role.Switch,
-                            onValueChange = onCheckedChange
+                            onValueChange = { next ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCheckedChange(next)
+                            }
                         )
                     } else {
                         Modifier
@@ -574,39 +764,36 @@ fun GlassSwitch(
                     .graphicsLayer {
                         scaleX = 1f + 0.18f * squash
                         scaleY = 1f + 0.10f * squash
+                        alpha = lerpFloat(1f, 0.86f, squash)
                     }
                     .clip(capsule)
-                    .background(lerpColor(Color.White, Color.White.copy(alpha = 0.78f), squash))
-                    .border(0.5.dp, Color.Black.copy(alpha = 0.08f), capsule)
-                    .glassHighlight(capsule, Color.White, 0.8.dp)
+                    .background(thumbBrush, capsule)
+                    .border(0.6.dp, Color.Black.copy(alpha = if (isDark) 0.20f else 0.10f), capsule)
+                    .glassHighlight(capsule, Color.White, 0.9.dp)
             )
         }
         return
     }
 
-    val isDark = look.isDark
-    val systemGreen = if (isDark) Color(0xFF30D158) else Color(0xFF34C759)
-    val isGreenAccent = (look.accent.green > 0.6f && look.accent.red < 0.4f)
-    val accentColor = if (isGreenAccent) systemGreen else look.accent
     val trackColor = if (isDark) Color(0xFF787880).copy(alpha = 0.36f) else Color(0xFF787878).copy(alpha = 0.20f)
-
     val dragWidth = with(density) { 20f.dp.toPx() }
     val animationScope = rememberCoroutineScope()
     val currentChecked by rememberUpdatedState(checked)
     val currentEnabled by rememberUpdatedState(enabled)
     val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
     val currentIsLtr by rememberUpdatedState(isLtr)
+    val currentHaptic by rememberUpdatedState(haptic)
     var didDrag by remember { mutableStateOf(false) }
     var fraction by remember { mutableFloatStateOf(if (checked) 1f else 0f) }
 
-    val dampedDragAnimation = remember(animationScope) {
+    val dampedDragAnimation = remember(animationScope, reduceMotion) {
         DampedDragAnimation(
             animationScope = animationScope,
             initialValue = fraction,
             valueRange = 0f..1f,
             visibilityThreshold = 0.001f,
             initialScale = 1f,
-            pressedScale = 1.5f,
+            pressedScale = if (reduceMotion) 1f else 1.5f,
             onDragStarted = { didDrag = false },
             onDragStopped = {
                 val cb = currentOnCheckedChange
@@ -614,11 +801,15 @@ fun GlassSwitch(
                     if (didDrag) {
                         val newChecked = targetValue >= 0.5f
                         fraction = if (newChecked) 1f else 0f
+                        if (newChecked != currentChecked) {
+                            currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                         cb(newChecked)
                         didDrag = false
                     } else {
                         val newChecked = !currentChecked
                         fraction = if (newChecked) 1f else 0f
+                        currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         cb(newChecked)
                     }
                 }
@@ -649,24 +840,34 @@ fun GlassSwitch(
         val target = if (checked) 1f else 0f
         if (target != fraction) {
             fraction = target
-            dampedDragAnimation.animateToValue(target)
+            if (reduceMotion) {
+                dampedDragAnimation.updateValue(target)
+            } else {
+                dampedDragAnimation.animateToValue(target)
+            }
         }
     }
 
     val trackBackdrop = rememberLayerBackdrop()
+    val trackRefractBackdrop = rememberBackdrop(trackBackdrop) { drawBackdrop ->
+        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
+        val sX = lerpFloat(2f / 3f, 0.75f, progress)
+        val sY = lerpFloat(0f, 0.75f, progress)
+        scale(sX, sY) {
+            drawBackdrop()
+        }
+    }
+    val thumbBackdrop: GlassBackdrop = if (wall != null) {
+        rememberCombinedBackdrop(wall, trackRefractBackdrop)
+    } else {
+        trackRefractBackdrop
+    }
+    val hasSwitchLensSlot = rememberLensSlot(requested = controlSpec.enableLens && !reduceMotion)
 
     Box(
         modifier = modifier
-            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
-            .then(
-                if (isTv && onCheckedChange != null) {
-                    Modifier
-                        .tvFocusVisual(shape = capsule, scaleOnFocus = 1.08f)
-                        .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
-                } else {
-                    Modifier
-                }
-            ),
+            .then(touchModifier)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f },
         contentAlignment = Alignment.CenterStart
     ) {
         Box(
@@ -675,8 +876,19 @@ fun GlassSwitch(
                 .clip(capsule)
                 .drawBehind {
                     val f = dampedDragAnimation.value
-                    drawRect(lerpColor(trackColor, accentColor, f))
+                    val base = lerpColor(trackColor, accentColor, f)
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to lerpColor(base, Color.White, 0.08f),
+                            1f to base
+                        )
+                    )
                 }
+                .border(
+                    width = controlSpec.rimWidth,
+                    color = if (checked) accentColor.copy(alpha = 0.50f) else look.cardBorder.copy(alpha = 0.55f),
+                    shape = capsule
+                )
                 .size(64f.dp, 28f.dp)
         )
 
@@ -695,6 +907,7 @@ fun GlassSwitch(
                     if (onCheckedChange != null) {
                         onClick {
                             if (enabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onCheckedChange(!checked)
                                 true
                             } else {
@@ -704,38 +917,28 @@ fun GlassSwitch(
                     }
                 }
                 .then(
-                    if (enabled && onCheckedChange != null && !isTv) {
+                    if (enabled && onCheckedChange != null) {
                         dampedDragAnimation.modifier
                     } else {
                         Modifier
                     }
                 )
                 .drawBackdrop(
-                    backdrop = rememberCombinedBackdrop(
-                        wall,
-                        rememberBackdrop(trackBackdrop) { drawBackdrop ->
-                            val progress = dampedDragAnimation.pressProgress
-                            val scaleX = lerpFloat(2f / 3f, 0.75f, progress)
-                            val scaleY = lerpFloat(0f, 0.75f, progress)
-                            scale(scaleX, scaleY) {
-                                drawBackdrop()
-                            }
-                        }
-                    ),
+                    backdrop = thumbBackdrop,
                     shape = { capsule },
                     effects = {
-                        val progress = dampedDragAnimation.pressProgress
+                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
                         blur(8f.dp.toPx() * (1f - progress))
-                        if (isGlassLensSupported()) {
+                        if (hasSwitchLensSlot) {
                             lens(
-                                5f.dp.toPx() * progress,
-                                10f.dp.toPx() * progress,
-                                chromaticAberration = true
+                                refractionHeight = 5f.dp.toPx() * progress,
+                                refractionAmount = 10f.dp.toPx() * progress,
+                                chromaticAberration = controlSpec.dispersion > 0.01f
                             )
                         }
                     },
                     highlight = {
-                        val progress = dampedDragAnimation.pressProgress
+                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
                         Highlight.Ambient.copy(
                             width = Highlight.Ambient.width / 1.5f,
                             blurRadius = Highlight.Ambient.blurRadius / 1.5f,
@@ -744,29 +947,32 @@ fun GlassSwitch(
                     },
                     shadow = {
                         Shadow(
-                            radius = 4f.dp,
-                            color = Color.Black.copy(alpha = 0.05f)
+                            radius = controlSpec.shadowRadius.coerceAtLeast(4.dp),
+                            color = Color.Black.copy(alpha = 0.08f)
                         )
                     },
                     innerShadow = {
-                        val progress = dampedDragAnimation.pressProgress
+                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
                         InnerShadow(
                             radius = 4f.dp * progress,
                             alpha = progress
                         )
                     },
                     layerBlock = {
-                        scaleX = dampedDragAnimation.scaleX
-                        scaleY = dampedDragAnimation.scaleY
-                        val velocity = dampedDragAnimation.velocity / 50f
-                        scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                        scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                        if (!reduceMotion) {
+                            scaleX = dampedDragAnimation.scaleX
+                            scaleY = dampedDragAnimation.scaleY
+                            val velocity = dampedDragAnimation.velocity / 50f
+                            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                        }
                     },
                     onDrawSurface = {
-                        val progress = dampedDragAnimation.pressProgress
+                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
                         drawRect(Color.White.copy(alpha = 1f - progress))
                     }
                 )
+                .glassHighlight(capsule, Color.White.copy(alpha = 0.85f), 0.75.dp)
                 .size(40f.dp, 24f.dp)
         )
     }
@@ -810,6 +1016,15 @@ fun <T> GlassSegmented(
     val animationScope = rememberCoroutineScope()
 
     val palette = NovaPalette.current
+    val context = LocalContext.current
+    val reduceMotion = remember(context, look.prefs.motionHighlights) {
+        !look.prefs.motionHighlights || GlassPerfGate.snapshotDeviceSignals(context).reduceAnimations
+    }
+    val controlSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.CONTROL,
+        isActive = true,
+        backdropAvailable = false
+    )
     val trackShape = RoundedCornerShape(NovaTokens.radiusControl)
     val thumbShape = RoundedCornerShape(NovaTokens.radiusCover)
     val trackColor = if (palette.isDark) Color(0xFF2C2C2E) else palette.elevated
@@ -820,6 +1035,7 @@ fun <T> GlassSegmented(
             .height(if (isTv) 50.dp else 44.dp)
             .clip(trackShape)
             .background(trackColor, trackShape)
+            .border(NovaTokens.hairlineWidth, look.cardBorder.copy(alpha = 0.55f), trackShape)
             .padding(3.dp)
     ) {
         val slotWidth = maxWidth / options.size
@@ -841,14 +1057,14 @@ fun <T> GlassSegmented(
         var downPosition by remember { mutableStateOf<Offset?>(null) }
         var cumulativeDragPx by remember { mutableFloatStateOf(0f) }
 
-        val dampedDragAnimation = remember(animationScope, options.size) {
+        val dampedDragAnimation = remember(animationScope, options.size, reduceMotion) {
             DampedDragAnimation(
                 animationScope = animationScope,
                 initialValue = currentSelectedIdx.toFloat(),
                 valueRange = 0f..(options.size - 1).toFloat(),
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
-                pressedScale = 1.06f,
+                pressedScale = if (reduceMotion) 1f else 1.06f,
                 onDragStarted = { pos ->
                     downPosition = pos
                     didDrag = false
@@ -912,12 +1128,12 @@ fun <T> GlassSegmented(
                     scaleX = dampedDragAnimation.scaleX
                     scaleY = dampedDragAnimation.scaleY
                 }
-                .clip(thumbShape)
-                .background(thumbSurface, thumbShape)
-                .border(
-                    width = 0.75.dp,
-                    color = palette.accent.copy(alpha = if (palette.isDark) 0.55f else 0.30f),
-                    shape = thumbShape
+                .applyGlassSpec(
+                    spec = controlSpec,
+                    shape = thumbShape,
+                    backdrop = null,
+                    elevated = false,
+                    tintOverride = thumbSurface
                 )
         )
 
@@ -1114,10 +1330,17 @@ fun GlassCapsuleButton(
     val haptic = LocalHapticFeedback.current
     val capsule = CircleShape
     val accent = tint ?: palette.accent
+    val resolvedBackdrop = backdrop ?: LocalGlassChrome.current?.wall
+    val buttonSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.BUTTON,
+        isActive = prominent,
+        accentColor = accent,
+        backdropAvailable = !prominent && resolvedBackdrop != null
+    )
     val bgColor = when {
         prominent -> accent
-        tint != null && tint.isSpecified -> tint.copy(alpha = 0.14f)
-        else -> palette.elevated
+        tint != null && tint.isSpecified -> tint.copy(alpha = 0.16f)
+        else -> buttonSpec.tintColor
     }
     val fgColor = when {
         prominent -> palette.onAccent
@@ -1130,12 +1353,12 @@ fun GlassCapsuleButton(
         modifier = modifier
             .glassPress(source, scale = 0.97f)
             .defaultMinSize(minHeight = 48.dp)
-            .clip(capsule)
-            .background(bgColor, capsule)
-            .border(
-                width = if (prominent) 0.dp else app.novavpn.ui.design.NovaTokens.hairlineWidth,
-                color = if (prominent) Color.Transparent else palette.divider,
-                shape = capsule
+            .applyGlassSpec(
+                spec = buttonSpec,
+                shape = capsule,
+                backdrop = if (prominent) null else resolvedBackdrop,
+                elevated = prominent,
+                tintOverride = bgColor
             )
             .tvFocusable(
                 shape = capsule,
@@ -1273,15 +1496,23 @@ fun GlassModalDialog(
                 exit = fadeOut(tween(NovaTokens.motionFastMs)) + scaleOut(targetScale = 0.96f)
             ) {
                 val modalShape = RoundedCornerShape(NovaTokens.radiusSheet)
+                val modalSpec = resolveGlassSpec(
+                    role = GlassSurfaceRole.SURFACE,
+                    backdropAvailable = false
+                )
                 Box(
                     modifier = modifier
                         .padding(horizontal = if (isTv) 32.dp else 20.dp, vertical = 24.dp)
                         .widthIn(max = if (isTv) 680.dp else 520.dp)
                         .then(if (isTv) Modifier.heightIn(max = 480.dp) else Modifier)
                         .fillMaxWidth()
-                        .clip(modalShape)
-                        .background(sheetPalette.sheet, modalShape)
-                        .border(NovaTokens.hairlineWidth, sheetPalette.divider.copy(alpha = 0.6f), modalShape)
+                        .applyGlassSpec(
+                            spec = modalSpec,
+                            shape = modalShape,
+                            backdrop = null,
+                            elevated = true,
+                            tintOverride = sheetPalette.sheet
+                        )
                         .then(if (isTv) Modifier.focusGroup() else Modifier)
                 ) {
                     Column(
@@ -1427,15 +1658,23 @@ fun GlassSheet(
                             topEnd = NovaTokens.radiusSheet
                         )
                     }
+                    val sheetSpec = resolveGlassSpec(
+                        role = GlassSurfaceRole.SURFACE,
+                        backdropAvailable = false
+                    )
                     Box(
                         modifier = modifier
                             .then(if (isTv) Modifier.padding(horizontal = 32.dp, vertical = 20.dp) else Modifier)
                             .widthIn(max = if (isTv) 720.dp else 600.dp)
                             .fillMaxWidth()
                             .heightIn(max = if (isTv) 470.dp else 680.dp)
-                            .clip(sheetShape)
-                            .background(sheetPalette.sheet, sheetShape)
-                            .border(NovaTokens.hairlineWidth, sheetPalette.divider.copy(alpha = 0.5f), sheetShape)
+                            .applyGlassSpec(
+                                spec = sheetSpec,
+                                shape = sheetShape,
+                                backdrop = null,
+                                elevated = true,
+                                tintOverride = sheetPalette.sheet
+                            )
                             .then(if (isTv) Modifier.focusGroup() else Modifier)
                             .then(
                                 if (!isTv) {
@@ -1786,17 +2025,21 @@ fun GlassToastBanner(
 ) {
     val look = LocalGlassLook.current
     val shape = CircleShape
+    val surfaceSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.SURFACE,
+        backdropAvailable = backdrop != null
+    )
     Row(
         modifier = modifier
             .widthIn(max = 460.dp)
             .padding(horizontal = 16.dp)
-            .novaGlass(
+            .applyGlassSpec(
+                spec = surfaceSpec,
                 shape = shape,
                 backdrop = backdrop,
                 elevated = true,
                 tintOverride = if (look.isDark) Color(0xCC12151E) else Color(0xCCF4F7FC)
             )
-            .border(0.85.dp, look.cardBorder, shape)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)

@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -143,9 +144,6 @@ fun HomeScreen(
     onRequestNotifications: () -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
     onDismissNotificationHint: () -> Unit = {},
-    showProcessKillNotice: Boolean = false,
-    onOpenBatteryGuide: () -> Unit = {},
-    onDismissProcessKillNotice: () -> Unit = {},
     onToggleConnect: () -> Unit,
     onFreshScanReconnect: () -> Unit,
     onRefreshTelemetry: () -> Unit = {},
@@ -434,36 +432,6 @@ fun HomeScreen(
                     }
                 }
 
-                if (showProcessKillNotice) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(top = 8.dp, start = 12.dp, end = 12.dp)
-                            .testTag("home_process_kill_notice")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.process_kill_notice),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        TextButton(
-                            onClick = {
-                                onDismissProcessKillNotice()
-                                onOpenBatteryGuide()
-                            },
-                            modifier = Modifier.testTag("home_process_kill_battery_btn")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.process_kill_notice_action),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.accent
-                            )
-                        }
-                    }
-                }
-
                 AnimatedVisibility(
                     visible = status.state == VpnState.CONNECTED || status.state == VpnState.VALIDATING || status.state == VpnState.DEGRADED,
                     enter = fadeIn(tween(240)) + expandVertically(),
@@ -631,10 +599,10 @@ fun HomeScreen(
                 } else {
                     stringResource(R.string.home_proxy_endpoints_copied)
                 }
-                val clipValue = if (hasCreds) {
-                    "127.0.0.1:$displaySocksPort ($user:$pass)"
-                } else {
-                    "$primaryLanIp:$displaySocksPort" + (status.httpPort?.let { " / $primaryLanIp:$it" } ?: "")
+                val clipValue = when {
+                    hasCreds -> "127.0.0.1:$displaySocksPort ($user:$pass)"
+                    relayActive -> "$primaryLanIp:$displaySocksPort"
+                    else -> "$primaryLanIp:$displaySocksPort" + (status.httpPort?.let { " / $primaryLanIp:$it" } ?: "")
                 }
 
                 GlassCard(
@@ -736,11 +704,15 @@ fun HomeScreen(
                                         LanShareHelper.isUsbOrEthernet(addr.iface) -> stringResource(R.string.home_lan_usb_eth)
                                         else -> addr.iface
                                     }
-                                    val httpSuffix = status.httpPort?.let { " / :$it" } ?: ""
-                                    val endpointLine = "$label: ${addr.ip}:$displaySocksPort$httpSuffix"
+                                    val endpointLine = "$label · " + stringResource(
+                                        R.string.home_lan_dual_endpoint,
+                                        addr.ip,
+                                        displaySocksPort
+                                    )
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .minimumInteractiveComponentSize()
                                             .tvFocusable(
                                                 shape = RoundedCornerShape(10.dp),
                                                 scaleOnFocus = 1.02f,

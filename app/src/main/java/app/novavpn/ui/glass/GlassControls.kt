@@ -203,6 +203,14 @@ private fun NovaOrbControl(
     val source = remember { MutableInteractionSource() }
     val desc = stringResource(if (isConnected) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
 
+    val wall = LocalGlassChrome.current?.wall
+    val buttonSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.BUTTON,
+        isActive = isConnected || isBusy || isPaused || isError,
+        accentColor = stateAccent,
+        backdropAvailable = wall != null
+    )
+
     Box(
         modifier = modifier
             .size(180.dp)
@@ -233,10 +241,15 @@ private fun NovaOrbControl(
                     scaleX = btnScale
                     scaleY = btnScale
                 }
-                .clip(CircleShape)
-                .background(orbFill, CircleShape)
+                .applyGlassSpec(
+                    spec = buttonSpec,
+                    shape = CircleShape,
+                    backdrop = wall,
+                    elevated = true,
+                    tintOverride = orbFill
+                )
                 .border(
-                    width = if (isConnected || isBusy || isPaused || isError) 1.5.dp else NovaTokens.hairlineWidth,
+                    width = if (isConnected || isBusy || isPaused || isError) 1.5.dp else buttonSpec.rimWidth,
                     color = ringBorder,
                     shape = CircleShape
                 )
@@ -340,6 +353,14 @@ private fun NovaZedGlassControl(
     val source = remember { MutableInteractionSource() }
     val desc = stringResource(if (isConnected) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
 
+    val wall = LocalGlassChrome.current?.wall
+    val buttonSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.BUTTON,
+        isActive = isConnected || isBusy || isPaused || isError,
+        accentColor = stateAccent,
+        backdropAvailable = wall != null
+    )
+
     Box(
         modifier = modifier
             .size(168.dp)
@@ -369,10 +390,15 @@ private fun NovaZedGlassControl(
                     scaleX = scaleAnim
                     scaleY = scaleAnim
                 }
-                .clip(shape)
-                .background(cardFill, shape)
+                .applyGlassSpec(
+                    spec = buttonSpec,
+                    shape = shape,
+                    backdrop = wall,
+                    elevated = true,
+                    tintOverride = cardFill
+                )
                 .border(
-                    width = if (isConnected || isBusy || isPaused || isError) 1.5.dp else NovaTokens.hairlineWidth,
+                    width = if (isConnected || isBusy || isPaused || isError) 1.5.dp else buttonSpec.rimWidth,
                     color = if (isConnected || isBusy || isPaused || isError) stateAccent else palette.divider,
                     shape = shape
                 )
@@ -455,18 +481,24 @@ private fun NovaPillButtonControl(
     }
     val haptic = LocalHapticFeedback.current
     val source = remember { MutableInteractionSource() }
+    val buttonSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.BUTTON,
+        isActive = isConnected || isBusy,
+        accentColor = if (isConnected) palette.red else palette.accent,
+        backdropAvailable = false
+    )
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(58.dp)
             .glassPress(source, scale = 0.97f)
-            .clip(pillShape)
-            .background(bgColor, pillShape)
-            .border(
-                width = if (isConnected || isBusy) 1.dp else 0.dp,
-                color = if (isConnected) palette.red.copy(alpha = 0.45f) else palette.divider,
-                shape = pillShape
+            .applyGlassSpec(
+                spec = buttonSpec,
+                shape = pillShape,
+                backdrop = null,
+                elevated = true,
+                tintOverride = bgColor
             )
             .tvFocusable(
                 shape = pillShape,
@@ -583,15 +615,27 @@ fun NovaSwitchControl(
     val switchShape = CircleShape
     val desc = stringResource(if (isActive) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
     val source = remember { MutableInteractionSource() }
+    val wall = LocalGlassChrome.current?.wall
+    val buttonSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.BUTTON,
+        isActive = isActive || isPaused || isError,
+        accentColor = thumbColor,
+        backdropAvailable = wall != null
+    )
 
     Box(
         modifier = modifier
             .width(148.dp)
             .height(74.dp)
-            .clip(switchShape)
-            .background(trackColor, switchShape)
+            .applyGlassSpec(
+                spec = buttonSpec,
+                shape = switchShape,
+                backdrop = wall,
+                elevated = true,
+                tintOverride = trackColor
+            )
             .border(
-                width = if (isActive || isPaused || isError) 1.dp else NovaTokens.hairlineWidth,
+                width = if (isActive || isPaused || isError) 1.dp else buttonSpec.rimWidth,
                 color = if (isActive) thumbColor.copy(alpha = 0.45f) else palette.divider,
                 shape = switchShape
             )
@@ -683,13 +727,30 @@ fun NovaSlideControl(
     val slideShape = CircleShape
     val desc = stringResource(if (isActive) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
 
+    val wall = LocalGlassChrome.current?.wall
+    val buttonSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.BUTTON,
+        isActive = isActive || isPaused || isError,
+        accentColor = when {
+            isBusy -> palette.blue
+            isPaused -> palette.orange
+            isActive || isError -> palette.red
+            else -> palette.accent
+        },
+        backdropAvailable = wall != null
+    )
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(64.dp)
-            .clip(slideShape)
-            .background(palette.elevated, slideShape)
-            .border(NovaTokens.hairlineWidth, palette.divider, slideShape)
+            .applyGlassSpec(
+                spec = buttonSpec,
+                shape = slideShape,
+                backdrop = wall,
+                elevated = true,
+                tintOverride = palette.elevated
+            )
             .then(
                 if (isTv) {
                     Modifier.tvFocusable(

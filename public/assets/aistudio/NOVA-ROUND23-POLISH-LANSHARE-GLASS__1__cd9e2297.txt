@@ -1,0 +1,40 @@
+NOVA ROUND 23 (برای AI Studio؛ چت جدید؛ مرحله‌ای با "continue": بعد از هر مرحله "STEP Ax DONE (file+function)" و بایست)
+
+قوانین ثابت: UI فارسی (values-fa)+انگلیسی (values)؛ به workflows/Gradle/version.properties/GitHubUpdater.kt/نسخه‌ی هسته‌ها دست نزن؛ وابستگی جدید ممنوع (Kyant backdrop موجود است)؛ قبل از هر declaration grep کن؛ هر کلاس عمومی = یک فایل هم‌نام (تست CI)؛ ادعای "build green" نکن؛ فایل حذف‌کردنی را فقط گزارش کن؛ پایان: COMPLETION GATE (هر آیتم: فایل+تابع، DONE/NOT DONE با شاهد).
+
+A1 - هشدار "سیستم برنامه را بست" حذف شود
+- رشته‌ی process_kill_notice (values و values-fa) و تمام مسیرهای نمایش آن (نوتیفیکیشن/بنر/snackbar بعد از ProcessRestart با action=notice؛ grep کن: process_kill_notice, "action=notice") حذف شوند. لاگ ProcessExit و بازگشت خودکار تونل (RestoreAfterKill) بدون تغییر بماند. بدون جایگزین، بدون UI.
+
+A2 - پورت SOCKS ثابت پیش‌فرض، بدون گزینه در تنظیمات
+- در SettingsConnectionPage.kt (~828-860) ردیف‌های "پورت ثابت" (fixedSocksRelayEnabled)، "بدون رمز برای محلی" (fixedSocksNoAuthLocal) و نمایش user/pass حذف شوند.
+- رفتار جدید: رله‌ی FixedPortSocksRelay همیشه فعال است (VPN و Proxy-only)، روی 127.0.0.1 و settings.localSocksPort (پیش‌فرض 10808) بدون رمز. فیلدهای model (fixedSocks*) برای سازگاری بمانند ولی دیگر UI ندارند. اگر پورت اشغال بود fallback موجود و نمایش آدرس واقعی در کارت پراکسی خانه.
+- فقط وقتی shareProxyOnLan روشن است بایند 0.0.0.0 (A3).
+
+A3 - اشتراک روی شبکه محلی کار کند (فرضیه + لاگ شواهد، حدس نزن)
+علت محتمل (تایید نشده): دستگاه دیگر معمولا "پراکسی Wi-Fi" اندروید/iOS را روی نوع HTTP می‌گذارد و رله‌ی فعلی فقط SOCKS5 با رمز اجباری است. پس:
+- روی همان پورت، تشخیص پروتکل از بایت اول: 0x05 => SOCKS5؛ در غیر این صورت HTTP proxy (CONNECT host:port برای HTTPS، و GET/POST با URL مطلق برای HTTP ساده) که از طریق SOCKS5 بالادست (127.0.0.1:upstream با SessionProxyAuth) وصل می‌شود. پیاده‌سازی سبک، بدون کتابخانه.
+- حالت LAN: رمز اختیاری (پیش‌فرض بدون رمز) چون پراکسی سیستمی اندروید رمز ندارد؛ امنیت با ACL فقط آدرس‌های خصوصی (10/8، 172.16/12، 192.168/16، 169.254/16) + هشدار یک‌خطی هنگام روشن کردن. اگر کاربر رمز بخواهد: Basic proxy auth برای HTTP و user/pass برای SOCKS5.
+- لاگ شواهد برای هر اتصال ردشده: "FixedRelay reject reason=acl|auth|protocol|upstream peer=<ip>"، و برای پذیرفته: "FixedRelay accept proto=socks5|http peer=<ip>".
+- UI (همان یک سوییچ LAN): پایین آن آدرس قابل کپی "HTTP و SOCKS5: 192.168.x.x:10808" برای هر اینترفیس (wlan0، hotspot: wlan1/ap0/swlan0 و rndis/usb) و دکمه "تست دسترسی LAN" که به همان آدرس‌ها وصل می‌شود و نتیجه‌ی صریح فارسی/انگلیسی می‌دهد.
+- تست unit: sniff پروتکل، CONNECT موفق/ناموفق، ACL.
+
+A4 - "اسکن و رفع خودکار فیلترینگ" از تنظیمات حذف شود
+- AntiFilterSettingsCard (settings/AntiFilterSettingsCard.kt، استفاده در SettingsConnectionPage ~876) و ردیف‌های مربوطه از تنظیمات و از SettingsIndex حذف شود. عیب‌یابی (UnifiedDiagnostics) تنها ورودی است. اگر کارت تنظیم‌هایی (toggle/ساعت) داشت: فهرستشان را گزارش کن و مقدار پیش‌فرض منطقی را در کد ثابت کن؛ منطق AntiFilterScanner و DiagnosticsPlaybook دست نخورد. فایل کارت را در گزارش "قابل حذف" بنویس.
+
+A5 - سوییچ روشن/خاموش شیشه‌ای (بدون نیاز به پس‌زمینه)
+- کامپوننت سوییچ مشترک (جایگزین همه‌ی Switch های اپ؛ grep کن): track کپسولی با رنگ accent وقتی روشن (خاموش: رنگ خنثی)، thumb شیشه‌ای: Kyant lens/blur روی خود track + رنگ، rim روشن، specular، سایه‌ی نرم، حالت press: thumb کشیده/کوچک (squash) با spring، کشیدن با LiquidDampedDrag موجود، حرکت ملایم؛ haptic سبک. رفتار در tier ها: LENS/BLUR کامل؛ بدون RenderEffect (API<31): thumb تخت با گرادیان rim+specular ثابت (بدون blur)؛ reduced-motion: بدون squash. RTL درست (thumb به سمت درست). TV: focus ring.
+
+A6 - لیکوید گلس برای همه‌ی بخش‌ها
+مرجع‌ها (فقط الگو/پارامتر؛ سه‌تا وب‌اند، نه کد): Kyant AndroidLiquidGlass (همین الان در پروژه)، liquid-glass-react (rdev)، liquidglass (ybouane)، liquid-glass-studio (iyinchao). مفاهیم قابل‌استفاده در Kyant: lens با refractionHeight/refractionAmount (profile محدب لبه‌ای)، chromatic aberration لبه‌ها، blur کم + vibrancy/saturation، specular که با tilt/لمس حرکت می‌کند، سایه/rim داخلی، حرکت jelly با spring.
+- جدول المان→سطح (یک GlassSpec در یک جا؛ از GlassTheme/GlassKit موجود استفاده کن، موازی نساز): 
+  CONTROL (سوییچ، thumb اسلایدر، segmented selected pill، چیپ انتخاب‌شده): lens قوی کوچک.
+  BUTTON (دکمه‌ی اصلی اتصال، دکمه‌های اصلی): lens + highlight tilt؛ دکمه‌ی اتصال حالت‌های وصل/قطع/در حال اتصال با انیمیشن مایع.
+  CHROME (نوار تب، top bar، دکمه‌های شناور): lens + blur.
+  SURFACE (sheet، dialog، منو/popup، snackbar): blur + rim + سایه؛ بدون lens سنگین.
+  CARD (کارت‌ها/گروه‌های تنظیمات): تخت نیمه‌شفاف با rim نازک (بدون lens) تا خوانایی حفظ شود.
+- سقف: MAX_ACTIVE_LENS_LAYERS موجود حفظ؛ GlassTier/PerfGate موجود (LENS/BLUR/بدون-RenderEffect/SOLID) رعایت؛ در API<31 نسخه‌ی تخت با rim/specular بدون blur.
+- همه‌ی صفحات (خانه، پروفایل‌ها، آمار، Firefox، تنظیمات، عیب‌یابی، sheet ها) باید از همین کامپوننت‌ها استفاده کنند؛ کامپوننت ad-hoc باقی‌مانده را مهاجرت بده و فهرست "هنوز مهاجرت‌نشده" بده.
+
+A7 - تست و گزارش: unit test (A2 پیش‌فرض‌ها، A3 sniff/ACL، A4 حذف از index)، فهرست فایل‌های قابل حذف.
+
+COMPLETION GATE: A1..A7. ظاهر را فقط توصیف کن، نگو تست شد.

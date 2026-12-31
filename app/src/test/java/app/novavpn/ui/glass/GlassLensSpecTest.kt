@@ -152,4 +152,72 @@ class GlassLensSpecTest {
         assertEquals(26f, last.bottomStart.toPx(size, density), 1e-3f)
         assertEquals(26f, last.bottomEnd.toPx(size, density), 1e-3f)
     }
+
+    @Test
+    fun a6_unifiedGlassSpecCoversAllFiveRolesAndFallsBackWhenGated() {
+        val baseLook = computeGlassLook(
+            isDark = true,
+            glassPrefs = app.novavpn.domain.model.GlassPrefs(
+                material = GlassMaterial.REGULAR,
+                reduceTransparency = false
+            )
+        )
+
+        // All 5 roles produce consistent, differentiated presets when live effects are active
+        val specs = GlassSurfaceRole.entries.associateWith { role ->
+            computeGlassSpec(
+                role = role,
+                look = baseLook,
+                isTv = false,
+                renderEffectSupported = true,
+                lensAllowed = true,
+                isActive = true,
+                backdropAvailable = true
+            )
+        }
+        assertTrue(specs.getValue(GlassSurfaceRole.CONTROL).enableLens)
+        assertTrue(specs.getValue(GlassSurfaceRole.BUTTON).enableLens)
+        assertTrue(specs.getValue(GlassSurfaceRole.CHROME).enableLens)
+        assertTrue(specs.getValue(GlassSurfaceRole.SURFACE).enableLens)
+        assertFalse(
+            "CARD surfaces should stay blur/rim-only to reserve the 6-lens slot budget",
+            specs.getValue(GlassSurfaceRole.CARD).enableLens
+        )
+
+        // API < 31 / reduceTransparency / TV disable blur+lens+vibrancy cleanly
+        for (role in GlassSurfaceRole.entries) {
+            val preApi31 = computeGlassSpec(
+                role = role,
+                look = baseLook,
+                renderEffectSupported = false,
+                lensAllowed = false
+            )
+            assertFalse(preApi31.enableBlur)
+            assertFalse(preApi31.enableLens)
+            assertFalse(preApi31.enableVibrancy)
+
+            val tvSpec = computeGlassSpec(
+                role = role,
+                look = baseLook,
+                isTv = true,
+                renderEffectSupported = true,
+                lensAllowed = true
+            )
+            assertFalse(tvSpec.enableBlur)
+            assertFalse(tvSpec.enableLens)
+
+            val reducedLook = baseLook.copy(
+                prefs = baseLook.prefs.copy(reduceTransparency = true)
+            )
+            val reducedSpec = computeGlassSpec(
+                role = role,
+                look = reducedLook,
+                renderEffectSupported = true,
+                lensAllowed = true
+            )
+            assertFalse(reducedSpec.enableBlur)
+            assertFalse(reducedSpec.enableLens)
+            assertEquals(1f, reducedSpec.surfaceAlpha, 1e-4f)
+        }
+    }
 }

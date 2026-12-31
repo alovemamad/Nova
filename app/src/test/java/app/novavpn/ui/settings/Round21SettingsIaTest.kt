@@ -41,13 +41,12 @@ class Round21SettingsIaTest {
     @Test
     fun `search filter matches normalized Persian and English queries and preserves parent group`() {
         val titles = mapOf(
-            R.string.settings_fixed_socks_title to "پورت ثابت SOCKS",
+            R.string.settings_local_ports to "پورت‌های محلی",
             R.string.settings_geo_resources to "منابع Geo",
             R.string.settings_shrink_tab_bar to "کوچک شدن نوار تب",
             R.string.settings_battery_opt to "بهینه‌سازی باتری"
         )
         val descs = mapOf(
-            R.string.settings_fixed_socks_desc to "اتصال ثابت برای تلگرام",
             R.string.settings_geo_resources_desc to "فایل‌های geoip و geosite",
             R.string.battery_xiaomi_manual_steps to "تنظیمات شیائومی و MIUI"
         )
@@ -67,17 +66,17 @@ class Round21SettingsIaTest {
             ).isEmpty()
         )
 
-        // Arabic ي and ك query matches Persian title inside collapsed Connection > Advanced group
-        val fixedSocksHits = SettingsSearchIndex.filter(
-            query = "پورت ثابت",
+        // Arabic ي query matches Persian title inside collapsed Connection > Advanced group
+        val localPortsHits = SettingsSearchIndex.filter(
+            query = "پورت هاي محلي",
             titleProvider = { titles[it].orEmpty() },
             descProvider = { descs[it].orEmpty() },
             categoryTitleProvider = { categories[it].orEmpty() }
         )
-        assertTrue(fixedSocksHits.any { it.id == SettingsRowIds.CONN_FIXED_SOCKS })
-        val fixedSocksEntry = fixedSocksHits.first { it.id == SettingsRowIds.CONN_FIXED_SOCKS }
-        assertEquals(SettingsCategory.CONNECTION, fixedSocksEntry.category)
-        assertEquals(SettingsRowIds.GROUP_CONN_ADVANCED, fixedSocksEntry.parentGroupId)
+        assertTrue(localPortsHits.any { it.id == SettingsRowIds.CONN_LOCAL_PORTS })
+        val localPortsEntry = localPortsHits.first { it.id == SettingsRowIds.CONN_LOCAL_PORTS }
+        assertEquals(SettingsCategory.CONNECTION, localPortsEntry.category)
+        assertEquals(SettingsRowIds.GROUP_CONN_ADVANCED, localPortsEntry.parentGroupId)
 
         // Arabic variant "شيائومي" (ي instead of ی) matches battery row description
         val xiaomiHits = SettingsSearchIndex.filter(
@@ -166,11 +165,7 @@ class Round21SettingsIaTest {
             SettingsRowIds.CONN_PREFER_LAST_GOOD,
             SettingsRowIds.CONN_FRESH_AFTER_DROP,
             SettingsRowIds.CONN_LOCAL_PORTS,
-            SettingsRowIds.CONN_FIXED_SOCKS,
-            SettingsRowIds.CONN_FIXED_SOCKS_NO_AUTH,
-            SettingsRowIds.CONN_FIXED_SOCKS_REGEN,
             SettingsRowIds.CONN_SNI_FALLBACK,
-            SettingsRowIds.CONN_ANTI_FILTER,
             SettingsRowIds.CONN_RESET_LEARNED,
             // Network & Sharing
             SettingsRowIds.NET_OPERATOR,
@@ -229,7 +224,7 @@ class Round21SettingsIaTest {
         val connAdvancedEntries = SettingsSearchIndex.entries.filter {
             it.parentGroupId == SettingsRowIds.GROUP_CONN_ADVANCED
         }
-        assertEquals(11, connAdvancedEntries.size)
+        assertEquals(7, connAdvancedEntries.size)
         assertTrue(connAdvancedEntries.all { it.category == SettingsCategory.CONNECTION })
     }
 }

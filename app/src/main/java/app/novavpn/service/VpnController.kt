@@ -287,24 +287,8 @@ class VpnController(
         upstreamPort: Int,
         upstreamAuth: SessionProxyAuth?
     ): app.novavpn.core.net.FixedPortSocksRelay.StartResult? {
-        val enabled = settings.fixedSocksRelayEnabled || settings.shareProxyOnLan
-        if (!enabled) {
-            fixedRelay.stop()
-            _status.update {
-                it.copy(
-                    fixedRelayActive = false,
-                    fixedRelayRequestedPort = 0,
-                    fixedRelayPort = 0,
-                    fixedRelayAuthRequired = false,
-                    fixedRelayUser = null,
-                    fixedRelayPass = null,
-                    fixedRelayPortFallbackUsed = false
-                )
-            }
-            return null
-        }
-        val requireAuth = settings.shareProxyOnLan || !settings.fixedSocksNoAuthLocal
-        val creds = if (requireAuth) settingsRepo.ensureFixedSocksCredentials() else null
+        // A2/A3: Always active whenever tunnel/proxy runs; no password locally or on LAN (guarded by private LAN ACL).
+        val creds: SessionProxyAuth? = null
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
         val requestedPort = settings.localSocksPort.coerceIn(1024, 65535)
         val upstream = if (upstreamPort in 1..65535) {
@@ -369,13 +353,11 @@ class VpnController(
             val active = st.state == VpnState.CONNECTED ||
                 st.state == VpnState.DEGRADED ||
                 st.state == VpnState.RECONNECTING
-            val latest = settingsRepo.getSettings()
             if (!active) {
-                if (!latest.fixedSocksRelayEnabled && !latest.shareProxyOnLan) {
-                    stopFixedRelay()
-                }
+                stopFixedRelay()
                 return@launch
             }
+            val latest = settingsRepo.getSettings()
             syncFixedRelay(latest, st.tunnelSocksPort, currentSessionAuth)
         }
     }

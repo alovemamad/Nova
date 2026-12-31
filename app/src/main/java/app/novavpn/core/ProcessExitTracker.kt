@@ -5,20 +5,18 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import app.novavpn.data.log.LogRepository
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Z3: Tracks previous process exit reasons (API 30+), persists `lastSessionConnected`,
- * logs `PreviousExit` and `ProcessRestart` lines, and decides between notice vs cooldown-gated auto-reconnect.
+ * Z3 / M1 / M2 / Round 24 (K1-K3):
+ * Tracks previous process exit reasons (API 30+), persists `lastSessionConnected`,
+ * logs `PreviousExit`, `ProcessRestart`, and `RestoreAfterKill` lines,
+ * and decides unconditional kill-restore (with shared backoff + `PACKAGE_UPDATED` exemption).
  */
 object ProcessExitTracker {
     const val PREFS_NAME = "nova_process_exit"
     const val KEY_LAST_EXIT_TS = "last_exit_ts"
     const val KEY_LAST_SESSION_CONNECTED = "last_session_connected"
     const val KEY_LAST_AUTO_RECONNECT_TS = "last_auto_reconnect_ts"
-    const val KEY_PENDING_KILL_NOTICE = "pending_kill_notice"
 
     const val KEY_OEM_CLEANER_DAILY_COUNT = "oem_cleaner_daily_count"
     const val KEY_OEM_CLEANER_DAY_KEY = "oem_cleaner_day_key"
@@ -26,7 +24,11 @@ object ProcessExitTracker {
     const val KEY_LAST_KILL_CAUSE = "last_kill_cause"
     const val KEY_OEM_RESTORE_TIMESTAMPS = "oem_restore_timestamps"
     const val KEY_OEM_KILL_TIMESTAMPS = "oem_kill_timestamps"
+    const val KEY_RESTORE_TIMESTAMPS = "kill_restore_timestamps"
+    const val KEY_KILL_TIMESTAMPS = "kill_event_timestamps"
     const val KEY_PENDING_RESTORE_KILL_TS = "pending_restore_kill_ts"
+    const val KEY_PENDING_RESTORE_CAUSE = "pending_restore_cause"
+    const val KEY_PENDING_RESTORE_PATH = "pending_restore_path"
 
     const val AUTO_RECONNECT_COOLDOWN_MS = 10L * 60L * 1_000L // 10 minutes
     const val OEM_CLEANER_WINDOW_MS = 10L * 60L * 1_000L // 10 minutes
@@ -39,6 +41,17 @@ object ProcessExitTracker {
         "SIGNALED",
         "OTHER",
         "EXCESSIVE_RESOURCE_USAGE"
+    )
+
+    val NON_RESTORABLE_EXIT_REASONS: Set<String> = setOf(
+        "USER_REQUESTED",
+        "USER_STOPPED",
+        "EXIT_SELF",
+        "CRASH",
+        "CRASH_NATIVE",
+        "ANR",
+        "INITIALIZATION_FAILURE",
+        "PERMISSION_CHANGE"
     )
 
     enum class KillCause(val logName: String) {
@@ -55,6 +68,19 @@ object ProcessExitTracker {
         AUTO_RECONNECT("autoreconnect")
     }
 
+    enum class KillRestoreDecision(val logName: String) {
+        START("start"),
+        BLOCKED_BACKOFF("blocked_backoff"),
+        NONE("none")
+    }
+
+    data class KillRestoreEvaluation(
+        val decision: KillRestoreDecision,
+        val causeTag: String,
+        val killTimestampMs: Long = 0L,
+        val targetFirefox: Boolean = false
+    )
+
     data class ProcessExitSnapshot(
         val reasonCode: Int,
         val reasonName: String,
@@ -65,11 +91,14 @@ object ProcessExitTracker {
         val description: String
     )
 
-    private val _pendingKillNotice = MutableStateFlow(false)
-    val pendingKillNotice: StateFlow<Boolean> = _pendingKillNotice.asStateFlow()
-
     @Volatile
     private var pendingRestoreStartedAtMs: Long = 0L
+
+    @Volatile
+    private var pendingRestoreCauseTag: String = ""
+
+    @Volatile
+    private var pendingRestorePathTag: String = ""
 
     fun mapExitReasonName(reason: Int): String = when (reason) {
         ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
@@ -137,8 +166,7 @@ object ProcessExitTracker {
     }
 
     /**
-     * M2: Restart policy supporting immediate reuse_last_good restore on OEM_CLEANER kills
-     * with loop protection (max 3 restores in 10 minutes, and backoff after 2 consecutive kills in 2 minutes).
+     * M2: Legacy helper preserved for backwards compatibility with existing OEM cleaner unit tests.
      */
     fun decideRestartActionWithCause(
         prevExitReasonName: String?,
@@ -179,6 +207,99 @@ object ProcessExitTracker {
         )
     }
 
+    /**
+     * K1 / K2 / K3:
+     * Pure kill-restore evaluator across [LOW_MEMORY], [SYSTEM_EMPTY], [OEM_CLEANER], and `PACKAGE_UPDATED`:
+     * - Restores whenever [wasVpnActiveBeforeKill] or [wasFirefoxActiveBeforeKill] was true (even if auto-connect is disabled).
+     * - Never restores on user stop / swipe (`USER_REQUESTED`, `USER_STOPPED`, `USER_SWIPE`) or crash reasons or when session was inactive.
+     * - Applies shared backoff (max 3 restores in 10 min, 2 kills within 2 min) across non-update system/OEM kills.
+     * - Exempts `PACKAGE_UPDATED` from backoff.
+     */
+    fun evaluateKillRestore(
+        prevExitReasonName: String?,
+        killCause: KillCause,
+        wasVpnActiveBeforeKill: Boolean,
+        wasFirefoxActiveBeforeKill: Boolean,
+        recentRestoreTimestampsMs: List<Long>,
+        recentKillTimestampsMs: List<Long>,
+        nowMs: Long,
+        killTimestampMs: Long = nowMs
+    ): KillRestoreEvaluation {
+        val wasActive = wasVpnActiveBeforeKill || wasFirefoxActiveBeforeKill
+        if (!wasActive || prevExitReasonName.isNullOrBlank()) {
+            return KillRestoreEvaluation(KillRestoreDecision.NONE, "NONE")
+        }
+        if (prevExitReasonName in NON_RESTORABLE_EXIT_REASONS || killCause == KillCause.USER_SWIPE) {
+            val tag = if (killCause == KillCause.USER_SWIPE) KillCause.USER_SWIPE.logName else prevExitReasonName
+            return KillRestoreEvaluation(KillRestoreDecision.NONE, tag)
+        }
+        if (prevExitReasonName == "PACKAGE_UPDATED") {
+            return KillRestoreEvaluation(
+                decision = KillRestoreDecision.START,
+                causeTag = "PACKAGE_UPDATED",
+                killTimestampMs = killTimestampMs,
+                targetFirefox = wasFirefoxActiveBeforeKill
+            )
+        }
+        val isRestorable = killCause == KillCause.OEM_CLEANER ||
+            killCause == KillCause.SYSTEM_EMPTY ||
+            prevExitReasonName == "LOW_MEMORY" ||
+            prevExitReasonName in SYSTEM_KILL_REASONS
+        if (!isRestorable) {
+            return KillRestoreEvaluation(KillRestoreDecision.NONE, prevExitReasonName)
+        }
+
+        val causeTag = when {
+            killCause == KillCause.OEM_CLEANER -> KillCause.OEM_CLEANER.logName
+            killCause == KillCause.SYSTEM_EMPTY -> KillCause.SYSTEM_EMPTY.logName
+            prevExitReasonName == "LOW_MEMORY" -> "LOW_MEMORY"
+            else -> prevExitReasonName
+        }
+
+        val recentRestores = recentRestoreTimestampsMs.filter {
+            it > 0L && nowMs >= it && (nowMs - it) < OEM_CLEANER_WINDOW_MS
+        }
+        if (recentRestores.size >= OEM_CLEANER_MAX_RESTORES_PER_WINDOW) {
+            return KillRestoreEvaluation(
+                decision = KillRestoreDecision.BLOCKED_BACKOFF,
+                causeTag = causeTag,
+                killTimestampMs = killTimestampMs,
+                targetFirefox = wasFirefoxActiveBeforeKill
+            )
+        }
+        val recentKillsSorted = recentKillTimestampsMs
+            .filter { it > 0L && nowMs >= it && (nowMs - it) <= OEM_CLEANER_WINDOW_MS }
+            .sorted()
+        if (recentKillsSorted.size >= 2) {
+            val last = recentKillsSorted[recentKillsSorted.size - 1]
+            val prev = recentKillsSorted[recentKillsSorted.size - 2]
+            if ((last - prev) in 0L..OEM_CLEANER_RAPID_KILL_WINDOW_MS) {
+                return KillRestoreEvaluation(
+                    decision = KillRestoreDecision.BLOCKED_BACKOFF,
+                    causeTag = causeTag,
+                    killTimestampMs = killTimestampMs,
+                    targetFirefox = wasFirefoxActiveBeforeKill
+                )
+            }
+        }
+        return KillRestoreEvaluation(
+            decision = KillRestoreDecision.START,
+            causeTag = causeTag,
+            killTimestampMs = killTimestampMs,
+            targetFirefox = wasFirefoxActiveBeforeKill
+        )
+    }
+
+    fun isBackoffTrackedKill(reasonName: String?, killCause: KillCause): Boolean {
+        if (reasonName.isNullOrBlank()) return false
+        if (reasonName == "PACKAGE_UPDATED") return false
+        if (reasonName in NON_RESTORABLE_EXIT_REASONS || killCause == KillCause.USER_SWIPE) return false
+        return killCause == KillCause.OEM_CLEANER ||
+            killCause == KillCause.SYSTEM_EMPTY ||
+            reasonName == "LOW_MEMORY" ||
+            reasonName in SYSTEM_KILL_REASONS
+    }
+
     fun formatRestartDecisionLog(
         prevExitReasonName: String?,
         vpnWasActive: Boolean,
@@ -210,21 +331,6 @@ object ProcessExitTracker {
         }
     }
 
-    fun loadPendingKillNotice(context: Context): Boolean {
-        val pending = runCatching {
-            prefs(context).getBoolean(KEY_PENDING_KILL_NOTICE, false)
-        }.getOrDefault(false)
-        _pendingKillNotice.value = pending
-        return pending
-    }
-
-    fun dismissKillNotice(context: Context) {
-        runCatching {
-            prefs(context).edit().putBoolean(KEY_PENDING_KILL_NOTICE, false).apply()
-        }
-        _pendingKillNotice.value = false
-    }
-
     fun getDailyOemCleanerCount(context: Context, nowMs: Long = System.currentTimeMillis()): Int =
         runCatching {
             val sp = prefs(context)
@@ -249,64 +355,105 @@ object ProcessExitTracker {
         return "oem_cleaner_today=$today oem_cleaner_total=$total last_cause=$lastCause"
     }
 
-    fun markRestoreStarted(context: Context, killTimestampMs: Long = System.currentTimeMillis()) {
-        pendingRestoreStartedAtMs = if (killTimestampMs > 0L) killTimestampMs else System.currentTimeMillis()
+    fun markRestoreStarted(
+        context: Context,
+        killTimestampMs: Long = System.currentTimeMillis(),
+        causeTag: String = "SYSTEM_KILL",
+        path: String = "sticky"
+    ) {
+        val ts = if (killTimestampMs > 0L) killTimestampMs else System.currentTimeMillis()
+        pendingRestoreStartedAtMs = ts
+        pendingRestoreCauseTag = causeTag.ifBlank { "SYSTEM_KILL" }
+        pendingRestorePathTag = path.ifBlank { "sticky" }
         runCatching {
-            prefs(context).edit().putLong(KEY_PENDING_RESTORE_KILL_TS, pendingRestoreStartedAtMs).apply()
+            prefs(context).edit()
+                .putLong(KEY_PENDING_RESTORE_KILL_TS, ts)
+                .putString(KEY_PENDING_RESTORE_CAUSE, pendingRestoreCauseTag)
+                .putString(KEY_PENDING_RESTORE_PATH, pendingRestorePathTag)
+                .apply()
         }
     }
 
+    fun formatRestoreAfterKillLog(
+        causeTag: String,
+        path: String,
+        result: String,
+        elapsedMs: Long = 0L
+    ): String = "RestoreAfterKill cause=$causeTag path=$path result=$result ms=${elapsedMs.coerceAtLeast(0L)}"
+
+    fun logRestoreAttempt(causeTag: String, path: String, result: String, elapsedMs: Long = 0L) {
+        LogRepository.i("ProcessExit", formatRestoreAfterKillLog(causeTag, path, result, elapsedMs))
+    }
+
     /**
-     * M2: Logs `RestoreAfterKill ms=...` once tunnel transitions back to CONNECTED after a kill restore.
+     * K1 / M2: Logs `RestoreAfterKill cause=.. path=.. result=started ms=..` once tunnel transitions back to CONNECTED after a kill restore.
      */
     fun onTunnelConnectedAfterKill(context: Context, nowMs: Long = System.currentTimeMillis()) {
-        val startMs = pendingRestoreStartedAtMs.takeIf { it > 0L } ?: runCatching {
-            prefs(context).getLong(KEY_PENDING_RESTORE_KILL_TS, 0L)
-        }.getOrDefault(0L)
+        val sp = runCatching { prefs(context) }.getOrNull()
+        val startMs = pendingRestoreStartedAtMs.takeIf { it > 0L }
+            ?: sp?.getLong(KEY_PENDING_RESTORE_KILL_TS, 0L)
+            ?: 0L
         if (startMs <= 0L) return
+        val cause = pendingRestoreCauseTag.ifBlank {
+            sp?.getString(KEY_PENDING_RESTORE_CAUSE, "")?.takeIf { it.isNotBlank() } ?: "SYSTEM_KILL"
+        }
+        val path = pendingRestorePathTag.ifBlank {
+            sp?.getString(KEY_PENDING_RESTORE_PATH, "")?.takeIf { it.isNotBlank() } ?: "sticky"
+        }
         pendingRestoreStartedAtMs = 0L
+        pendingRestoreCauseTag = ""
+        pendingRestorePathTag = ""
         runCatching {
-            prefs(context).edit().putLong(KEY_PENDING_RESTORE_KILL_TS, 0L).apply()
+            sp?.edit()
+                ?.putLong(KEY_PENDING_RESTORE_KILL_TS, 0L)
+                ?.remove(KEY_PENDING_RESTORE_CAUSE)
+                ?.remove(KEY_PENDING_RESTORE_PATH)
+                ?.apply()
         }
         val elapsedMs = (nowMs - startMs).coerceAtLeast(0L)
         if (elapsedMs <= 30L * 60L * 1_000L) {
-            LogRepository.i("ProcessExit", "RestoreAfterKill ms=$elapsedMs")
+            logRestoreAttempt(causeTag = cause, path = path, result = "started", elapsedMs = elapsedMs)
         }
     }
 
     fun shouldAllowStickyRestore(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
         val sp = prefs(context)
-        val recentRestores = parseTimestampList(sp.getString(KEY_OEM_RESTORE_TIMESTAMPS, ""))
+        val recentRestores = (parseTimestampList(sp.getString(KEY_RESTORE_TIMESTAMPS, "")) +
+            parseTimestampList(sp.getString(KEY_OEM_RESTORE_TIMESTAMPS, "")))
+            .distinct()
             .filter { nowMs >= it && (nowMs - it) < OEM_CLEANER_WINDOW_MS }
-        val recentKills = parseTimestampList(sp.getString(KEY_OEM_KILL_TIMESTAMPS, ""))
+        val recentKills = (parseTimestampList(sp.getString(KEY_KILL_TIMESTAMPS, "")) +
+            parseTimestampList(sp.getString(KEY_OEM_KILL_TIMESTAMPS, "")))
+            .distinct()
             .filter { nowMs >= it && (nowMs - it) <= OEM_CLEANER_WINDOW_MS }
             .sorted()
         if (recentRestores.size >= OEM_CLEANER_MAX_RESTORES_PER_WINDOW) {
-            sp.edit().putBoolean(KEY_PENDING_KILL_NOTICE, true).apply()
-            _pendingKillNotice.value = true
             return false
         }
         if (recentKills.size >= 2) {
             val last = recentKills[recentKills.size - 1]
             val prev = recentKills[recentKills.size - 2]
             if ((last - prev) in 0L..OEM_CLEANER_RAPID_KILL_WINDOW_MS) {
-                sp.edit().putBoolean(KEY_PENDING_KILL_NOTICE, true).apply()
-                _pendingKillNotice.value = true
                 return false
             }
         }
         return true
     }
 
-    fun inspectAndRecord(
+    /**
+     * K1-K3: Inspects recent historical exits and evaluates unconditional kill-restore.
+     */
+    fun inspectAndEvaluateKillRestore(
         context: Context,
-        autoConnectEnabled: Boolean,
+        wasVpnActiveBeforeKill: Boolean,
+        wasFirefoxActiveBeforeKill: Boolean,
         nowMs: Long = System.currentTimeMillis()
-    ): RestartAction {
+    ): KillRestoreEvaluation {
         val sp = prefs(context)
         val lastSeenTs = sp.getLong(KEY_LAST_EXIT_TS, 0L)
-        val vpnWasActive = sp.getBoolean(KEY_LAST_SESSION_CONNECTED, false)
-        val lastAutoReconnectTs = sp.getLong(KEY_LAST_AUTO_RECONNECT_TS, 0L)
+        val wasActiveFlag = wasVpnActiveBeforeKill ||
+            wasFirefoxActiveBeforeKill ||
+            sp.getBoolean(KEY_LAST_SESSION_CONNECTED, false)
 
         val newExits = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
@@ -331,12 +478,23 @@ object ProcessExitTracker {
         }
 
         val editor = sp.edit()
-        var recentOemKills = parseTimestampList(sp.getString(KEY_OEM_KILL_TIMESTAMPS, ""))
+        val recentKills = (parseTimestampList(sp.getString(KEY_KILL_TIMESTAMPS, "")) +
+            parseTimestampList(sp.getString(KEY_OEM_KILL_TIMESTAMPS, "")))
+            .distinct()
             .filter { nowMs >= it && (nowMs - it) <= OEM_CLEANER_WINDOW_MS }
             .toMutableList()
-        var recentOemRestores = parseTimestampList(sp.getString(KEY_OEM_RESTORE_TIMESTAMPS, ""))
+        val recentOemKills = parseTimestampList(sp.getString(KEY_OEM_KILL_TIMESTAMPS, ""))
+            .filter { nowMs >= it && (nowMs - it) <= OEM_CLEANER_WINDOW_MS }
+            .toMutableList()
+        val recentRestores = (parseTimestampList(sp.getString(KEY_RESTORE_TIMESTAMPS, "")) +
+            parseTimestampList(sp.getString(KEY_OEM_RESTORE_TIMESTAMPS, "")))
+            .distinct()
             .filter { nowMs >= it && (nowMs - it) < OEM_CLEANER_WINDOW_MS }
             .toMutableList()
+        val recentOemRestores = parseTimestampList(sp.getString(KEY_OEM_RESTORE_TIMESTAMPS, ""))
+            .filter { nowMs >= it && (nowMs - it) < OEM_CLEANER_WINDOW_MS }
+            .toMutableList()
+
         val todayKey = dayKey(nowMs)
         var dailyOemCount = if (sp.getLong(KEY_OEM_CLEANER_DAY_KEY, -1L) == todayKey) {
             sp.getInt(KEY_OEM_CLEANER_DAILY_COUNT, 0)
@@ -351,10 +509,14 @@ object ProcessExitTracker {
             for (exit in newExits) {
                 LogRepository.i("ProcessExit", formatExitLogLine(exit))
                 val cause = classifyKillCause(exit.description, exit.reasonName)
-                if (cause == KillCause.OEM_CLEANER && vpnWasActive) {
+                val ts = exit.timestampMs.takeIf { it > 0L } ?: nowMs
+                if (cause == KillCause.OEM_CLEANER && wasActiveFlag) {
                     dailyOemCount++
                     totalOemCount++
-                    recentOemKills.add(exit.timestampMs.takeIf { it > 0L } ?: nowMs)
+                    recentOemKills.add(ts)
+                }
+                if (wasActiveFlag && isBackoffTrackedKill(exit.reasonName, cause)) {
+                    recentKills.add(ts)
                 }
             }
             val latestCause = classifyKillCause(newExits.last().description, newExits.last().reasonName)
@@ -363,6 +525,7 @@ object ProcessExitTracker {
             editor.putInt(KEY_OEM_CLEANER_DAILY_COUNT, dailyOemCount)
             editor.putInt(KEY_OEM_CLEANER_TOTAL_COUNT, totalOemCount)
             editor.putString(KEY_OEM_KILL_TIMESTAMPS, formatTimestampList(recentOemKills))
+            editor.putString(KEY_KILL_TIMESTAMPS, formatTimestampList(recentKills))
         }
 
         val latestExit = newExits.lastOrNull()
@@ -372,40 +535,56 @@ object ProcessExitTracker {
         } else {
             KillCause.NONE
         }
-        val action = decideRestartActionWithCause(
+        val killTs = latestExit?.timestampMs?.takeIf { it > 0L } ?: nowMs
+
+        val eval = evaluateKillRestore(
             prevExitReasonName = latestReason,
             killCause = latestCause,
-            vpnWasActive = vpnWasActive,
-            autoConnectEnabled = autoConnectEnabled,
-            lastAutoReconnectAtMs = lastAutoReconnectTs,
-            recentOemRestoreTimestampsMs = recentOemRestores,
-            recentOemKillTimestampsMs = recentOemKills,
-            nowMs = nowMs
+            wasVpnActiveBeforeKill = wasVpnActiveBeforeKill || (!wasFirefoxActiveBeforeKill && wasActiveFlag),
+            wasFirefoxActiveBeforeKill = wasFirefoxActiveBeforeKill,
+            recentRestoreTimestampsMs = recentRestores,
+            recentKillTimestampsMs = recentKills,
+            nowMs = nowMs,
+            killTimestampMs = killTs
         )
-        LogRepository.i("ProcessExit", formatRestartDecisionLog(latestReason, vpnWasActive, action, latestCause))
 
-        when (action) {
-            RestartAction.AUTO_RECONNECT -> {
-                editor.putLong(KEY_LAST_AUTO_RECONNECT_TS, nowMs)
-                editor.putBoolean(KEY_PENDING_KILL_NOTICE, false)
-                _pendingKillNotice.value = false
-                if (latestCause == KillCause.OEM_CLEANER) {
-                    recentOemRestores.add(nowMs)
-                    editor.putString(KEY_OEM_RESTORE_TIMESTAMPS, formatTimestampList(recentOemRestores))
-                }
-                val killTs = latestExit?.timestampMs?.takeIf { it > 0L } ?: nowMs
-                pendingRestoreStartedAtMs = killTs
-                editor.putLong(KEY_PENDING_RESTORE_KILL_TS, killTs)
-            }
-            RestartAction.NOTICE -> {
-                editor.putBoolean(KEY_PENDING_KILL_NOTICE, true)
-                _pendingKillNotice.value = true
-            }
-            RestartAction.NONE -> {
-                _pendingKillNotice.value = sp.getBoolean(KEY_PENDING_KILL_NOTICE, false)
+        val logAction = when (eval.decision) {
+            KillRestoreDecision.START -> RestartAction.AUTO_RECONNECT
+            KillRestoreDecision.BLOCKED_BACKOFF -> RestartAction.NOTICE
+            KillRestoreDecision.NONE -> RestartAction.NONE
+        }
+        LogRepository.i("ProcessExit", formatRestartDecisionLog(latestReason, wasActiveFlag, logAction, latestCause))
+
+        if (eval.decision == KillRestoreDecision.START && eval.causeTag != "PACKAGE_UPDATED") {
+            editor.putLong(KEY_LAST_AUTO_RECONNECT_TS, nowMs)
+            recentRestores.add(nowMs)
+            editor.putString(KEY_RESTORE_TIMESTAMPS, formatTimestampList(recentRestores))
+            if (latestCause == KillCause.OEM_CLEANER) {
+                recentOemRestores.add(nowMs)
+                editor.putString(KEY_OEM_RESTORE_TIMESTAMPS, formatTimestampList(recentOemRestores))
             }
         }
         editor.apply()
-        return action
+        return eval
+    }
+
+    fun inspectAndRecord(
+        context: Context,
+        autoConnectEnabled: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): RestartAction {
+        val sp = prefs(context)
+        val vpnWasActive = sp.getBoolean(KEY_LAST_SESSION_CONNECTED, false)
+        val eval = inspectAndEvaluateKillRestore(
+            context = context,
+            wasVpnActiveBeforeKill = vpnWasActive,
+            wasFirefoxActiveBeforeKill = false,
+            nowMs = nowMs
+        )
+        return when (eval.decision) {
+            KillRestoreDecision.START -> RestartAction.AUTO_RECONNECT
+            KillRestoreDecision.BLOCKED_BACKOFF -> RestartAction.NOTICE
+            KillRestoreDecision.NONE -> RestartAction.NONE
+        }
     }
 }

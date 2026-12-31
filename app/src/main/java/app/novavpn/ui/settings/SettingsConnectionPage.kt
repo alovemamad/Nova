@@ -95,7 +95,6 @@ fun SettingsConnectionPage(
     notifAllowedLive: Boolean,
     vpnGrantedLive: Boolean,
     usageAccessGrantedLive: Boolean,
-    antiFilterUiState: AntiFilterUiState,
     highlightedRowId: String?,
     scrollToRowId: String?,
     onScrollHandled: () -> Unit,
@@ -114,14 +113,8 @@ fun SettingsConnectionPage(
     onOpenXiaomiAutoStart: () -> Unit,
     onOpenOemBackgroundSettings: () -> Unit,
     onOpenUnifiedDiagnostics: () -> Unit,
-    onCancelAntiFilterScan: () -> Unit,
-    onSaveAntiFilterRemedy: () -> Unit,
-    onRevertAntiFilterRemedy: () -> Unit,
-    onForgetAntiFilter: () -> Unit,
     onResetLearnedSettings: () -> Unit,
     onBuildDiagnosticReport: () -> String,
-    onRegenerateFixedSocksCredentials: () -> Unit,
-    onReconfigureFixedRelay: () -> Unit,
     onPostMessage: (String) -> Unit,
     onBack: () -> Unit,
     onTabBarShrinkChanged: (Boolean) -> Unit
@@ -142,11 +135,7 @@ fun SettingsConnectionPage(
             SettingsRowIds.CONN_PREFER_LAST_GOOD,
             SettingsRowIds.CONN_FRESH_AFTER_DROP,
             SettingsRowIds.CONN_LOCAL_PORTS,
-            SettingsRowIds.CONN_FIXED_SOCKS,
-            SettingsRowIds.CONN_FIXED_SOCKS_NO_AUTH,
-            SettingsRowIds.CONN_FIXED_SOCKS_REGEN,
             SettingsRowIds.CONN_SNI_FALLBACK,
-            SettingsRowIds.CONN_ANTI_FILTER,
             SettingsRowIds.CONN_RESET_LEARNED
         )
     }
@@ -811,57 +800,6 @@ fun SettingsConnectionPage(
                     onClick = onOpenPortsDialog
                 )
                 GlassDivider()
-                SettingsToggleRow(
-                    title = stringResource(R.string.settings_fixed_socks_title),
-                    desc = if (runtimeStatus.fixedRelayActive && runtimeStatus.fixedRelayPortFallbackUsed) {
-                        fmtDigits(
-                            stringResource(
-                                R.string.settings_fixed_socks_port_fallback,
-                                runtimeStatus.fixedRelayRequestedPort,
-                                runtimeStatus.fixedRelayPort
-                            )
-                        )
-                    } else {
-                        stringResource(R.string.settings_fixed_socks_desc)
-                    },
-                    icon = GlassIcons.Lock,
-                    checked = settings.fixedSocksRelayEnabled,
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { it.copy(fixedSocksRelayEnabled = checked) }
-                        onReconfigureFixedRelay()
-                    },
-                    highlighted = highlightedRowId == SettingsRowIds.CONN_FIXED_SOCKS,
-                    modifier = Modifier.testTag("settings_fixed_socks_switch")
-                )
-                if (settings.fixedSocksRelayEnabled) {
-                    GlassDivider()
-                    SettingsToggleRow(
-                        title = stringResource(R.string.settings_fixed_socks_no_auth_local),
-                        desc = stringResource(R.string.settings_fixed_socks_no_auth_local_desc),
-                        icon = GlassIcons.LockShield,
-                        checked = settings.fixedSocksNoAuthLocal && !settings.shareProxyOnLan,
-                        enabled = !settings.shareProxyOnLan,
-                        onCheckedChange = { checked ->
-                            if (!settings.shareProxyOnLan) {
-                                onUpdateSettings { it.copy(fixedSocksNoAuthLocal = checked) }
-                                onReconfigureFixedRelay()
-                            }
-                        },
-                        highlighted = highlightedRowId == SettingsRowIds.CONN_FIXED_SOCKS_NO_AUTH,
-                        modifier = Modifier.testTag("settings_fixed_socks_no_auth_switch")
-                    )
-                    GlassDivider()
-                    SettingsLinkRow(
-                        title = stringResource(R.string.settings_fixed_socks_regen_btn),
-                        desc = settings.fixedSocksUser.takeIf { it.isNotBlank() }?.let { "User: $it" } ?: "",
-                        icon = GlassIcons.Refresh,
-                        showChevron = false,
-                        highlighted = highlightedRowId == SettingsRowIds.CONN_FIXED_SOCKS_REGEN,
-                        onClick = onRegenerateFixedSocksCredentials,
-                        modifier = Modifier.testTag("settings_fixed_socks_regen_row")
-                    )
-                }
-                GlassDivider()
                 SettingsLinkRow(
                     title = stringResource(R.string.settings_sni_fallback_list),
                     desc = fmtDigits(stringResource(R.string.settings_sni_fallback_list_desc, settings.sniFallbackList.size)),
@@ -870,20 +808,6 @@ fun SettingsConnectionPage(
                     onClick = onOpenSniFallbackDialog,
                     modifier = Modifier.testTag("settings_sni_fallback_row")
                 )
-                GlassDivider()
-                // H5/H6: Anti-filter scan lives once under Connection > Advanced
-                BoxSpacerWrap(highlighted = highlightedRowId == SettingsRowIds.CONN_ANTI_FILTER) {
-                    AntiFilterSettingsCard(
-                        state = antiFilterUiState,
-                        autoRunEnabled = settings.antiFilterAutoRun,
-                        onToggleAutoRun = { enabled -> onUpdateSettings { it.copy(antiFilterAutoRun = enabled) } },
-                        onRunScanAndFix = onOpenUnifiedDiagnostics,
-                        onCancelScan = onCancelAntiFilterScan,
-                        onSaveRemedy = onSaveAntiFilterRemedy,
-                        onRevertRemedy = onRevertAntiFilterRemedy,
-                        onForget = onForgetAntiFilter
-                    )
-                }
                 GlassDivider()
                 SettingsLinkRow(
                     title = stringResource(R.string.settings_reset_learned),
@@ -896,16 +820,6 @@ fun SettingsConnectionPage(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun BoxSpacerWrap(
-    highlighted: Boolean,
-    content: @Composable () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxWidth().settingsRowHighlight(highlighted)) {
-        content()
     }
 }
 

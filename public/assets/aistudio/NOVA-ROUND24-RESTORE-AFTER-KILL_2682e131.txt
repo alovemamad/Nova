@@ -1,0 +1,15 @@
+NOVA ROUND 24 - بازگشت خودکار بعد از kill (برای AI Studio؛ چت جدید؛ کوتاه)
+
+قوانین ثابت: UI فارسی+انگلیسی؛ به workflows/Gradle/version.properties/GitHubUpdater.kt/نسخه‌ی هسته‌ها دست نزن؛ قبل از declaration جدید grep کن؛ هر کلاس عمومی = یک فایل هم‌نام؛ ادعای "build green" نکن؛ پایان: COMPLETION GATE (فایل+تابع، DONE/NOT DONE با شاهد).
+
+شاهد لاگ (گوشی 7.4GB RAM، MCI، اندروید جدید):
+- 20:23:36 "PreviousExit reason=LOW_MEMORY importance=125" و "ProcessRestart prevExit=LOW_MEMORY cause=OTHER vpnWasActive=true action=notice" => پروسه‌ی VPN فعال توسط lmkd کشته شد، اپ فقط یک اطلاعیه گذاشت و دوباره وصل نشد؛ خط "Restoring tunnel after process kill" نیامد؛ کاربر VPN خاموش و اطلاعیه را دید.
+- 15:17:56 و 16:27:12: PACKAGE_UPDATED با vpnWasActive=true و action=none: بعد از آپدیت اپ VPN دوباره وصل نشد.
+- مسیر restore فعلی فقط در NovaVpnService.onStartCommand شاخه‌ی intent==null (START_STICKY) و فقط اگر settings.wasVpnActiveBeforeKill و ProcessExitTracker.shouldAllowStickyRestore است؛ وقتی سیستم سرویس را sticky-restart نکند (پروسه فقط با یک receiver یا کاربر بالا می‌آید) هیچ restore اتفاق نمی‌افتد.
+
+K1 - restore مستقل از START_STICKY: در Application.onCreate (جایی که ProcessRestart لاگ می‌شود) اگر vpnWasActive=true و علت یکی از LOW_MEMORY / SYSTEM_EMPTY / OEM_CLEANER / PACKAGE_UPDATED بود و سرویس در حال اجرا نیست: تلاش خودکار برای شروع سرویس با ACTION_RECONNECT_NOW (همان مسیر موجود) داخل try/catch؛ اگر اندروید 12+ شروع foreground service از پس‌زمینه را رد کرد (ForegroundServiceStartNotAllowedException)، fallback: اطلاعیه‌ی پرچم‌بالا با دکمه‌ی "اتصال مجدد" (PendingIntent) به جای اطلاعیه‌ی بی‌عمل فعلی. لاگ: "RestoreAfterKill cause=.. path=sticky|app_start|notification result=started|blocked ms=..".
+K2 - backoff موجود (shouldAllowStickyRestore, حداکثر 3 restore در 10 دقیقه) برای K1 هم اعمال شود؛ مسیر PACKAGE_UPDATED از backoff مستثنی باشد (آپدیت kill عادی نیست).
+K3 - محدودیت: اگر کاربر آخرین بار خودش VPN را قطع کرده بود (wasVpnActiveBeforeKill=false) هیچ restore ای نشود؛ تست unit برای ماتریس cause × userStopped × backoff.
+K4 - اطلاعیه‌ی foreground موجود وقتی VPN واقعا خاموش است نباید بماند (stopForegroundAndSelf در همه‌ی مسیرها)؛ در لاگ بنویس "Foreground notification removed reason=..".
+
+COMPLETION GATE: K1..K4.

@@ -3,6 +3,7 @@ package app.novavpn.core.net
 import app.novavpn.core.SessionProxyAuth
 import app.novavpn.data.log.LogRepository
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -21,14 +22,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Round 18 (S1 + S2): Lightweight persistent SOCKS5 TCP relay (RFC 1928 + RFC 1929).
+ * Round 18 + Round 23 (A2/A3): Persistent dual-protocol SOCKS5 + HTTP proxy relay on a single fixed port.
  *
- * - Keeps a stable listening port (default 10808, auto-falling back to the next free port if busy)
- *   and persistent credentials across core restarts / reconnects in both VPN and PROXY_ONLY modes.
+ * - Always active whenever tunnel or proxy is running (VPN and PROXY_ONLY modes).
+ * - Peeks first byte per client connection: `0x05` -> SOCKS5 (RFC 1928/1929),
+ *   ASCII HTTP method -> HTTP proxy (`CONNECT` tunnel + plain HTTP `GET`/`POST`/`PUT`/`DELETE`/`HEAD`/`OPTIONS`/`PATCH`).
  * - Dynamically swaps upstream `(host, port, auth)` via [updateUpstream] without dropping the listener.
- * - Rejects UDP ASSOCIATE / BIND with RFC 1928 command-not-supported (0x07).
- * - When bound for LAN sharing (`0.0.0.0`), accepts only private IPv4 ranges (10/8, 172.16/12,
- *   192.168/16, 169.254/16) plus loopback for local apps/self-tests.
+ * - Default mode uses no password (`clientAuth = null`), protected on LAN (`0.0.0.0`) by private IPv4 ACL
+ *   (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`) + loopback. If [clientAuth] is set, enforces both
+ *   SOCKS5 RFC 1929 and HTTP `Proxy-Authorization: Basic`.
  */
 class FixedPortSocksRelay(
     private val logger: (String) -> Unit = { LogRepository.i("FixedRelay", it) },
@@ -205,102 +207,40 @@ class FixedPortSocksRelay(
                 continue
             }
             val remote = client.inetAddress
+            val peerIp = remote?.hostAddress ?: "unknown"
             if (activeLanRestricted && !isClientAllowedForLan(remote)) {
-                logger("FixedRelay rejected non-LAN client=${remote?.hostAddress ?: "unknown"}")
+                logger("FixedRelay reject reason=acl peer=$peerIp")
                 runCatching { client.close() }
                 continue
             }
             activeSockets.add(client)
-            executor.submit { handleClient(client) }
+            executor.submit { handleClient(client, peerIp) }
         }
     }
 
-    private fun handleClient(client: Socket) {
+    private fun handleClient(client: Socket, peerIp: String) {
         var upstream: Socket? = null
         try {
             client.soTimeout = clientSocketTimeoutMs
             client.tcpNoDelay = true
-            val clientIn = BufferedInputStream(client.getInputStream())
+            val clientIn = BufferedInputStream(client.getInputStream(), 16 * 1024)
             val clientOut = client.getOutputStream()
 
-            // RFC 1928 Greeting
-            val ver = readByte(clientIn)
-            if (ver != SOCKS_VERSION_5) return
-            val nMethods = readByte(clientIn)
-            if (nMethods <= 0) return
-            val methods = readExact(clientIn, nMethods)
+            clientIn.mark(1)
+            val firstByte = clientIn.read()
+            if (firstByte < 0) return
+            clientIn.reset()
 
-            val requiredAuth = activeAuth
-            if (requiredAuth != null) {
-                if (!methods.contains(METHOD_USER_PASS)) {
-                    clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_NO_ACCEPTABLE.toByte()))
-                    clientOut.flush()
-                    return
+            upstream = when {
+                firstByte == SOCKS_VERSION_5 -> handleSocks5Client(client, clientIn, clientOut, peerIp)
+                firstByte in 0x41..0x5A || firstByte in 0x61..0x7A -> {
+                    handleHttpProxyClient(client, clientIn, clientOut, peerIp)
                 }
-                clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_USER_PASS.toByte()))
-                clientOut.flush()
-                if (!handleRfc1929Auth(clientIn, clientOut, requiredAuth)) {
-                    return
+                else -> {
+                    logger("FixedRelay reject reason=protocol peer=$peerIp")
+                    null
                 }
-            } else {
-                if (!methods.contains(METHOD_NO_AUTH)) {
-                    clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_NO_ACCEPTABLE.toByte()))
-                    clientOut.flush()
-                    return
-                }
-                clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_NO_AUTH.toByte()))
-                clientOut.flush()
             }
-
-            // RFC 1928 Request
-            val reqVer = readByte(clientIn)
-            val cmd = readByte(clientIn)
-            readByte(clientIn) // RSV
-            val atyp = readByte(clientIn)
-            if (reqVer != SOCKS_VERSION_5) return
-
-            val targetBytes = readTargetAddress(clientIn, atyp) ?: run {
-                sendReply(clientOut, REPLY_ADDR_TYPE_NOT_SUPPORTED)
-                return
-            }
-            val portBytes = readExact(clientIn, 2)
-
-            if (cmd != CMD_CONNECT) {
-                // Reject UDP ASSOCIATE (0x03) and BIND (0x02) cleanly per S1
-                sendReply(clientOut, REPLY_COMMAND_NOT_SUPPORTED)
-                return
-            }
-
-            // Wait up to upstreamReadyTimeoutMs for upstream SOCKS5 core to become available
-            val target = awaitUpstreamTarget(upstreamReadyTimeoutMs)
-            if (target == null) {
-                sendReply(clientOut, REPLY_GENERAL_FAILURE)
-                return
-            }
-
-            upstream = connectAndHandshakeUpstream(target, targetBytes, portBytes)
-            if (upstream == null) {
-                sendReply(clientOut, REPLY_GENERAL_FAILURE)
-                return
-            }
-            activeSockets.add(upstream)
-
-            val upIn = BufferedInputStream(upstream.getInputStream())
-            val upReply = readSocksReply(upIn)
-            if (upReply == null) {
-                sendReply(clientOut, REPLY_GENERAL_FAILURE)
-                return
-            }
-            clientOut.write(upReply)
-            clientOut.flush()
-            if (upReply.size < 2 || upReply[1].toInt() != REPLY_SUCCEEDED) {
-                return
-            }
-
-            // Remove short handshake timeout for long-lived streaming pipes
-            client.soTimeout = 0
-            upstream.soTimeout = 0
-            pipeBidirectional(clientIn, clientOut, upIn, upstream.getOutputStream(), client, upstream)
         } catch (_: IOException) {
             // Normal socket closure / timeout
         } finally {
@@ -310,6 +250,358 @@ class FixedPortSocksRelay(
             }
             activeSockets.remove(client)
             runCatching { client.close() }
+        }
+    }
+
+    private fun handleSocks5Client(
+        client: Socket,
+        clientIn: BufferedInputStream,
+        clientOut: OutputStream,
+        peerIp: String
+    ): Socket? {
+        // RFC 1928 Greeting
+        val ver = readByte(clientIn)
+        if (ver != SOCKS_VERSION_5) {
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+        val nMethods = readByte(clientIn)
+        if (nMethods <= 0) {
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+        val methods = readExact(clientIn, nMethods)
+
+        val requiredAuth = activeAuth
+        if (requiredAuth != null) {
+            if (!methods.contains(METHOD_USER_PASS)) {
+                clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_NO_ACCEPTABLE.toByte()))
+                clientOut.flush()
+                logger("FixedRelay reject reason=auth peer=$peerIp")
+                return null
+            }
+            clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_USER_PASS.toByte()))
+            clientOut.flush()
+            if (!handleRfc1929Auth(clientIn, clientOut, requiredAuth)) {
+                logger("FixedRelay reject reason=auth peer=$peerIp")
+                return null
+            }
+        } else {
+            if (!methods.contains(METHOD_NO_AUTH)) {
+                clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_NO_ACCEPTABLE.toByte()))
+                clientOut.flush()
+                logger("FixedRelay reject reason=auth peer=$peerIp")
+                return null
+            }
+            clientOut.write(byteArrayOf(SOCKS_VERSION_5.toByte(), METHOD_NO_AUTH.toByte()))
+            clientOut.flush()
+        }
+
+        // RFC 1928 Request
+        val reqVer = readByte(clientIn)
+        val cmd = readByte(clientIn)
+        readByte(clientIn) // RSV
+        val atyp = readByte(clientIn)
+        if (reqVer != SOCKS_VERSION_5) {
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+
+        val targetBytes = readTargetAddress(clientIn, atyp) ?: run {
+            sendReply(clientOut, REPLY_ADDR_TYPE_NOT_SUPPORTED)
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+        val portBytes = readExact(clientIn, 2)
+
+        if (cmd != CMD_CONNECT) {
+            sendReply(clientOut, REPLY_COMMAND_NOT_SUPPORTED)
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+
+        logger("FixedRelay accept proto=socks5 peer=$peerIp")
+
+        val target = awaitUpstreamTarget(upstreamReadyTimeoutMs)
+        if (target == null) {
+            logger("FixedRelay reject reason=upstream peer=$peerIp")
+            sendReply(clientOut, REPLY_GENERAL_FAILURE)
+            return null
+        }
+
+        val upstream = connectAndHandshakeUpstream(target, targetBytes, portBytes)
+        if (upstream == null) {
+            logger("FixedRelay reject reason=upstream peer=$peerIp")
+            sendReply(clientOut, REPLY_GENERAL_FAILURE)
+            return null
+        }
+        activeSockets.add(upstream)
+
+        val upIn = BufferedInputStream(upstream.getInputStream())
+        val upReply = readSocksReply(upIn)
+        if (upReply == null) {
+            logger("FixedRelay reject reason=upstream peer=$peerIp")
+            sendReply(clientOut, REPLY_GENERAL_FAILURE)
+            return upstream
+        }
+        clientOut.write(upReply)
+        clientOut.flush()
+        if (upReply.size < 2 || upReply[1].toInt() != REPLY_SUCCEEDED) {
+            logger("FixedRelay reject reason=upstream peer=$peerIp")
+            return upstream
+        }
+
+        client.soTimeout = 0
+        upstream.soTimeout = 0
+        pipeBidirectional(clientIn, clientOut, upIn, upstream.getOutputStream(), client, upstream)
+        return upstream
+    }
+
+    private fun handleHttpProxyClient(
+        client: Socket,
+        clientIn: BufferedInputStream,
+        clientOut: OutputStream,
+        peerIp: String
+    ): Socket? {
+        val headerLines = readHttpHeaderLines(clientIn)
+        if (headerLines.isNullOrEmpty()) {
+            writeHttpError(clientOut, 400, "Bad Request")
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+        val requestLine = headerLines.first()
+        val parts = requestLine.trim().split(' ').filter { it.isNotEmpty() }
+        if (parts.size != 3 || !parts[2].startsWith("HTTP/", ignoreCase = true)) {
+            writeHttpError(clientOut, 400, "Bad Request")
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+        val method = parts[0].uppercase()
+        val rawTarget = parts[1]
+        val httpVersion = parts[2]
+        if (method !in SUPPORTED_HTTP_METHODS) {
+            writeHttpError(clientOut, 400, "Bad Request")
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+
+        val headers = headerLines.drop(1).mapNotNull { line ->
+            val idx = line.indexOf(':')
+            if (idx <= 0) null else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+        }
+
+        val requiredAuth = activeAuth
+        if (requiredAuth != null) {
+            val proxyAuthVal = headers.firstOrNull { it.first.equals("Proxy-Authorization", ignoreCase = true) }?.second
+            if (!verifyBasicProxyAuth(proxyAuthVal, requiredAuth)) {
+                val resp = "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                    "Proxy-Authenticate: Basic realm=\"Nova\"\r\n" +
+                    "Connection: close\r\n\r\n"
+                clientOut.write(resp.toByteArray(StandardCharsets.US_ASCII))
+                clientOut.flush()
+                logger("FixedRelay reject reason=auth peer=$peerIp")
+                return null
+            }
+        }
+
+        val parsedTarget = parseHttpProxyTarget(method, rawTarget, headers)
+        if (parsedTarget == null) {
+            writeHttpError(clientOut, 400, "Bad Request")
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+
+        val (hostBytes, portBytes) = encodeSocksTarget(parsedTarget.host, parsedTarget.port) ?: run {
+            writeHttpError(clientOut, 400, "Bad Request")
+            logger("FixedRelay reject reason=protocol peer=$peerIp")
+            return null
+        }
+
+        logger("FixedRelay accept proto=http peer=$peerIp")
+
+        val upstreamTarget = awaitUpstreamTarget(upstreamReadyTimeoutMs)
+        if (upstreamTarget == null) {
+            logger("FixedRelay reject reason=upstream peer=$peerIp")
+            writeHttpError(clientOut, 502, "Bad Gateway")
+            return null
+        }
+
+        val upstream = connectAndHandshakeUpstream(upstreamTarget, hostBytes, portBytes)
+        if (upstream == null) {
+            logger("FixedRelay reject reason=upstream peer=$peerIp")
+            writeHttpError(clientOut, 502, "Bad Gateway")
+            return null
+        }
+        activeSockets.add(upstream)
+
+        val upIn = BufferedInputStream(upstream.getInputStream())
+        val upReply = readSocksReply(upIn)
+        if (upReply == null || upReply.size < 2 || upReply[1].toInt() != REPLY_SUCCEEDED) {
+            logger("FixedRelay reject reason=upstream peer=$peerIp")
+            writeHttpError(clientOut, 502, "Bad Gateway")
+            return upstream
+        }
+
+        val upOut = upstream.getOutputStream()
+        if (method == "CONNECT") {
+            clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+            clientOut.flush()
+        } else {
+            val reqBuilder = StringBuilder()
+            reqBuilder.append(method).append(' ').append(parsedTarget.originPath).append(' ').append(httpVersion).append("\r\n")
+            var hasHost = false
+            var hasConnection = false
+            for ((name, value) in headers) {
+                if (name.equals("Proxy-Authorization", ignoreCase = true)) continue
+                if (name.equals("Proxy-Connection", ignoreCase = true)) {
+                    reqBuilder.append("Connection: ").append(value).append("\r\n")
+                    hasConnection = true
+                    continue
+                }
+                if (name.equals("Connection", ignoreCase = true)) {
+                    hasConnection = true
+                }
+                if (name.equals("Host", ignoreCase = true)) {
+                    hasHost = true
+                }
+                reqBuilder.append(name).append(": ").append(value).append("\r\n")
+            }
+            if (!hasHost) {
+                val hostHdr = if (parsedTarget.port == 80) parsedTarget.host else "${parsedTarget.host}:${parsedTarget.port}"
+                reqBuilder.append("Host: ").append(hostHdr).append("\r\n")
+            }
+            if (!hasConnection) {
+                reqBuilder.append("Connection: close\r\n")
+            }
+            reqBuilder.append("\r\n")
+            upOut.write(reqBuilder.toString().toByteArray(StandardCharsets.ISO_8859_1))
+            upOut.flush()
+        }
+
+        client.soTimeout = 0
+        upstream.soTimeout = 0
+        pipeBidirectional(clientIn, clientOut, upIn, upOut, client, upstream)
+        return upstream
+    }
+
+    private data class ParsedHttpTarget(
+        val host: String,
+        val port: Int,
+        val originPath: String
+    )
+
+    private fun parseHttpProxyTarget(
+        method: String,
+        rawTarget: String,
+        headers: List<Pair<String, String>>
+    ): ParsedHttpTarget? {
+        if (method == "CONNECT") {
+            val (h, p) = parseHostPort(rawTarget, defaultPort = 443) ?: return null
+            return ParsedHttpTarget(host = h, port = p, originPath = rawTarget)
+        }
+        val lower = rawTarget.lowercase()
+        if (lower.startsWith("http://")) {
+            val rest = rawTarget.substring(7)
+            val slashIdx = rest.indexOf('/')
+            val authority = if (slashIdx >= 0) rest.substring(0, slashIdx) else rest
+            val originPath = if (slashIdx >= 0) rest.substring(slashIdx) else "/"
+            val (h, p) = parseHostPort(authority, defaultPort = 80) ?: return null
+            return ParsedHttpTarget(host = h, port = p, originPath = originPath)
+        }
+        if (rawTarget.startsWith("/")) {
+            val hostHeader = headers.firstOrNull { it.first.equals("Host", ignoreCase = true) }?.second ?: return null
+            val (h, p) = parseHostPort(hostHeader, defaultPort = 80) ?: return null
+            return ParsedHttpTarget(host = h, port = p, originPath = rawTarget)
+        }
+        return null
+    }
+
+    private fun parseHostPort(raw: String, defaultPort: Int): Pair<String, Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("[")) {
+            val closeIdx = trimmed.indexOf(']')
+            if (closeIdx <= 1) return null
+            val host = trimmed.substring(1, closeIdx)
+            val after = trimmed.substring(closeIdx + 1)
+            val port = if (after.isEmpty()) {
+                defaultPort
+            } else if (after.startsWith(":")) {
+                after.substring(1).toIntOrNull() ?: return null
+            } else {
+                return null
+            }
+            return if (host.isNotBlank() && port in 1..65535) host to port else null
+        }
+        val firstColon = trimmed.indexOf(':')
+        val lastColon = trimmed.lastIndexOf(':')
+        if (firstColon != lastColon) return null // unbracketed IPv6 without explicit port ambiguity
+        return if (firstColon < 0) {
+            trimmed to defaultPort
+        } else {
+            val host = trimmed.substring(0, firstColon).trim()
+            val port = trimmed.substring(firstColon + 1).trim().toIntOrNull() ?: return null
+            if (host.isNotBlank() && port in 1..65535) host to port else null
+        }
+    }
+
+    private fun encodeSocksTarget(host: String, port: Int): Pair<ByteArray, ByteArray>? {
+        val hBytes = host.toByteArray(StandardCharsets.US_ASCII)
+        if (hBytes.isEmpty() || hBytes.size > 255) return null
+        val atypBytes = byteArrayOf(ATYP_DOMAIN.toByte(), hBytes.size.toByte()) + hBytes
+        val pBytes = byteArrayOf(((port ushr 8) and 0xFF).toByte(), (port and 0xFF).toByte())
+        return atypBytes to pBytes
+    }
+
+    private fun verifyBasicProxyAuth(headerVal: String?, expected: SessionProxyAuth): Boolean {
+        if (headerVal.isNullOrBlank()) return false
+        val parts = headerVal.trim().split(' ', limit = 2)
+        if (parts.size != 2 || !parts[0].equals("Basic", ignoreCase = true)) return false
+        val decodedBytes = decodeBase64(parts[1].trim()) ?: return false
+        val decoded = String(decodedBytes, StandardCharsets.UTF_8)
+        val colonIdx = decoded.indexOf(':')
+        if (colonIdx < 0) return false
+        val user = decoded.substring(0, colonIdx)
+        val pass = decoded.substring(colonIdx + 1)
+        return constantTimeEquals(user, expected.username) && constantTimeEquals(pass, expected.password)
+    }
+
+    private fun readHttpHeaderLines(input: InputStream): List<String>? {
+        val buf = ByteArrayOutputStream(512)
+        var prev = -1
+        var cur: Int
+        val lines = mutableListOf<String>()
+        var totalBytes = 0
+        while (totalBytes < MAX_HTTP_HEADER_BYTES) {
+            cur = input.read()
+            if (cur < 0) return if (lines.isEmpty()) null else lines
+            totalBytes++
+            if (cur == '\n'.code) {
+                val raw = buf.toByteArray()
+                val len = if (prev == '\r'.code && raw.isNotEmpty() && raw.last() == '\r'.code.toByte()) {
+                    raw.size - 1
+                } else {
+                    raw.size
+                }
+                val line = String(raw, 0, len, StandardCharsets.ISO_8859_1)
+                buf.reset()
+                if (line.isEmpty()) {
+                    return lines
+                }
+                lines.add(line)
+            } else {
+                buf.write(cur)
+            }
+            prev = cur
+        }
+        return null
+    }
+
+    private fun writeHttpError(output: OutputStream, code: Int, message: String) {
+        runCatching {
+            val payload = "HTTP/1.1 $code $message\r\nConnection: close\r\n\r\n"
+            output.write(payload.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
         }
     }
 
@@ -540,12 +832,17 @@ class FixedPortSocksRelay(
         private const val REPLY_GENERAL_FAILURE = 0x01
         private const val REPLY_COMMAND_NOT_SUPPORTED = 0x07
         private const val REPLY_ADDR_TYPE_NOT_SUPPORTED = 0x08
+        private const val MAX_HTTP_HEADER_BYTES = 64 * 1024
+
+        private val SUPPORTED_HTTP_METHODS = setOf(
+            "CONNECT", "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"
+        )
 
         const val DEFAULT_UPSTREAM_READY_TIMEOUT_MS = 5_000L
         const val DEFAULT_CLIENT_SO_TIMEOUT_MS = 10_000
 
         /**
-         * S2: Accepts only private IPv4 LAN ranges (10/8, 172.16/12, 192.168/16, 169.254/16)
+         * S2 / A3: Accepts only private IPv4 LAN ranges (10/8, 172.16/12, 192.168/16, 169.254/16)
          * plus loopback (for local apps and LAN self-tests).
          */
         fun isClientAllowedForLan(addr: InetAddress?): Boolean {
@@ -569,6 +866,41 @@ class FixedPortSocksRelay(
                 diff = diff or (ab[i].toInt() xor bb[i].toInt())
             }
             return diff == 0
+        }
+
+        private fun decodeBase64(input: String): ByteArray? {
+            val clean = input.trim()
+            if (clean.isEmpty() || clean.length % 4 != 0) return null
+            val out = ByteArrayOutputStream((clean.length * 3) / 4)
+            var i = 0
+            while (i < clean.length) {
+                val c0 = base64Val(clean[i]) ?: return null
+                val c1 = base64Val(clean[i + 1]) ?: return null
+                val ch2 = clean[i + 2]
+                val ch3 = clean[i + 3]
+                out.write((c0 shl 2) or (c1 ushr 4))
+                if (ch2 != '=') {
+                    val c2 = base64Val(ch2) ?: return null
+                    out.write(((c1 and 0x0F) shl 4) or (c2 ushr 2))
+                    if (ch3 != '=') {
+                        val c3 = base64Val(ch3) ?: return null
+                        out.write(((c2 and 0x03) shl 6) or c3)
+                    }
+                } else if (ch3 != '=') {
+                    return null
+                }
+                i += 4
+            }
+            return out.toByteArray()
+        }
+
+        private fun base64Val(ch: Char): Int? = when (ch) {
+            in 'A'..'Z' -> ch.code - 'A'.code
+            in 'a'..'z' -> ch.code - 'a'.code + 26
+            in '0'..'9' -> ch.code - '0'.code + 52
+            '+' -> 62
+            '/' -> 63
+            else -> null
         }
     }
 }

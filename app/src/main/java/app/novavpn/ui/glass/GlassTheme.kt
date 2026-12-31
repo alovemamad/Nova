@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import app.novavpn.domain.model.AppThemeMode
 import app.novavpn.domain.model.GlassMaterial
 import app.novavpn.domain.model.GlassPrefs
@@ -20,6 +22,49 @@ import app.novavpn.domain.model.GlassWallpaper
 import app.novavpn.ui.design.NovaPalette
 import kotlin.math.max
 import kotlin.math.min
+
+@Immutable
+enum class GlassSurfaceRole {
+    CONTROL,
+    BUTTON,
+    CHROME,
+    SURFACE,
+    CARD
+}
+
+@Immutable
+data class GlassSpec(
+    val role: GlassSurfaceRole,
+    val blurRadius: Dp,
+    val lensHeightFraction: Float,
+    val lensAmountFraction: Float,
+    val lensMinHeightPx: Float,
+    val lensMaxHeightPx: Float,
+    val lensMinAmountPx: Float,
+    val lensMaxAmountPx: Float,
+    val dispersion: Float,
+    val tintColor: Color,
+    val surfaceAlpha: Float,
+    val rimWidth: Dp,
+    val rimTopColor: Color,
+    val rimBottomColor: Color,
+    val specularColor: Color,
+    val specularAlpha: Float,
+    val shadowRadius: Dp,
+    val enableBlur: Boolean,
+    val enableLens: Boolean,
+    val enableVibrancy: Boolean
+) {
+    fun resolveLensHeightPx(minSidePx: Float, pressProgress: Float = 0f): Float {
+        val base = (minSidePx * lensHeightFraction).coerceIn(lensMinHeightPx, lensMaxHeightPx)
+        return base * (1f + 0.6f * pressProgress.coerceIn(0f, 1f))
+    }
+
+    fun resolveLensAmountPx(minSidePx: Float, pressProgress: Float = 0f): Float {
+        val base = (minSidePx * lensAmountFraction).coerceIn(lensMinAmountPx, lensMaxAmountPx)
+        return base * (1f + 0.6f * pressProgress.coerceIn(0f, 1f))
+    }
+}
 
 @Immutable
 data class GlassLook(
@@ -413,4 +458,240 @@ fun GlassThemeProvider(
         LocalAdvancedGlassEnabled provides (advancedGlassEnabled && !batterySaver),
         content = content
     )
+}
+
+fun computeGlassSpec(
+    role: GlassSurfaceRole,
+    look: GlassLook,
+    isTv: Boolean = false,
+    renderEffectSupported: Boolean = isGlassRenderEffectSupported(),
+    lensAllowed: Boolean = GlassPerfGate.isLensAllowed(),
+    isActive: Boolean = false,
+    accentColor: Color? = null,
+    backdropAvailable: Boolean = true
+): GlassSpec {
+    val params = GlassLensPresets.forMaterial(look.prefs.material)
+    val effectiveAccent = accentColor?.takeIf { it.isSpecified } ?: look.accent
+    val canLiveGlass = !look.reduced && !isTv && renderEffectSupported && backdropAvailable
+    val allowLensForRole = canLiveGlass && lensAllowed && role != GlassSurfaceRole.CARD
+
+    val tintMix = when (look.prefs.material) {
+        GlassMaterial.CLEAR -> if (look.isDark) 0.04f else 0.03f
+        GlassMaterial.REGULAR -> if (look.isDark) 0.08f else 0.05f
+        GlassMaterial.TINTED -> if (look.isDark) 0.16f else 0.10f
+    }
+    val activeBoost = if (isActive) 0.10f else 0f
+
+    val rimTop = Color.White.copy(alpha = if (look.isDark) 0.36f else 0.88f)
+    val rimBottom = if (isActive) {
+        effectiveAccent.copy(alpha = if (look.isDark) 0.42f else 0.32f)
+    } else {
+        Color.White.copy(alpha = if (look.isDark) 0.16f else 0.44f)
+    }
+
+    return when (role) {
+        GlassSurfaceRole.CONTROL -> {
+            val alpha = when {
+                look.reduced -> 1f
+                canLiveGlass -> if (look.isDark) 0.44f else 0.62f
+                else -> if (look.isDark) 0.82f else 0.88f
+            }
+            val baseTint = if (isActive) {
+                lerp(look.fill2, effectiveAccent, 0.22f + tintMix)
+            } else {
+                lerp(look.fill, effectiveAccent, tintMix)
+            }
+            GlassSpec(
+                role = role,
+                blurRadius = if (canLiveGlass) (params.blurRadius * 0.55f).coerceAtLeast(8.dp) else 0.dp,
+                lensHeightFraction = params.refractionEm * 0.20f,
+                lensAmountFraction = params.refractionEm * 0.42f,
+                lensMinHeightPx = 4f,
+                lensMaxHeightPx = 18f,
+                lensMinAmountPx = 8f,
+                lensMaxAmountPx = 32f,
+                dispersion = if (allowLensForRole) params.dispersion else 0f,
+                tintColor = baseTint.copy(alpha = alpha),
+                surfaceAlpha = alpha,
+                rimWidth = 0.8.dp,
+                rimTopColor = rimTop,
+                rimBottomColor = rimBottom,
+                specularColor = Color.White,
+                specularAlpha = if (look.isDark) 0.22f else 0.48f,
+                shadowRadius = if (look.reduced || isTv) 0.dp else 4.dp,
+                enableBlur = canLiveGlass,
+                enableLens = allowLensForRole,
+                enableVibrancy = canLiveGlass
+            )
+        }
+        GlassSurfaceRole.BUTTON -> {
+            val alpha = when {
+                look.reduced -> 1f
+                canLiveGlass -> if (isActive) 0.62f else 0.52f
+                else -> if (look.isDark) 0.88f else 0.92f
+            }
+            val baseTint = if (isActive || accentColor != null) {
+                lerp(look.pillSurface.copy(alpha = 1f), effectiveAccent, (0.18f + tintMix + activeBoost).coerceAtMost(0.42f))
+            } else {
+                look.pillSurface.copy(alpha = 1f)
+            }
+            GlassSpec(
+                role = role,
+                blurRadius = if (canLiveGlass) (params.blurRadius * 0.78f).coerceAtLeast(10.dp) else 0.dp,
+                lensHeightFraction = params.refractionEm * 0.24f,
+                lensAmountFraction = params.refractionEm * 0.48f,
+                lensMinHeightPx = 4f,
+                lensMaxHeightPx = 28f,
+                lensMinAmountPx = 8f,
+                lensMaxAmountPx = 56f,
+                dispersion = if (allowLensForRole) params.dispersion else 0f,
+                tintColor = baseTint.copy(alpha = alpha),
+                surfaceAlpha = alpha,
+                rimWidth = 0.95.dp,
+                rimTopColor = rimTop,
+                rimBottomColor = rimBottom,
+                specularColor = Color.White,
+                specularAlpha = if (look.isDark) 0.16f else 0.34f,
+                shadowRadius = if (look.reduced || isTv) 0.dp else (10.dp * params.shadowStrength).coerceIn(6.dp, 22.dp),
+                enableBlur = canLiveGlass,
+                enableLens = allowLensForRole,
+                enableVibrancy = canLiveGlass
+            )
+        }
+        GlassSurfaceRole.CHROME -> {
+            val alpha = when {
+                look.reduced -> 1f
+                canLiveGlass -> when (look.prefs.material) {
+                    GlassMaterial.CLEAR -> if (look.isDark) 0.50f else 0.56f
+                    GlassMaterial.REGULAR -> if (look.isDark) 0.74f else 0.80f
+                    GlassMaterial.TINTED -> if (look.isDark) 0.86f else 0.88f
+                }
+                else -> look.pillSurface.alpha
+            }
+            val baseTint = lerp(look.chromeSolid, effectiveAccent, tintMix)
+            GlassSpec(
+                role = role,
+                blurRadius = if (canLiveGlass) (params.blurRadius * 0.68f).coerceAtLeast(10.dp) else 0.dp,
+                lensHeightFraction = params.refractionEm * 0.24f,
+                lensAmountFraction = params.refractionEm * 0.48f,
+                lensMinHeightPx = 4f,
+                lensMaxHeightPx = 36f,
+                lensMinAmountPx = 8f,
+                lensMaxAmountPx = 68f,
+                dispersion = if (allowLensForRole) params.dispersion else 0f,
+                tintColor = baseTint.copy(alpha = alpha),
+                surfaceAlpha = alpha,
+                rimWidth = 0.9.dp,
+                rimTopColor = rimTop,
+                rimBottomColor = rimBottom,
+                specularColor = Color.White,
+                specularAlpha = if (look.isDark) 0.12f else 0.26f,
+                shadowRadius = if (look.reduced || isTv) 0.dp else (12.dp * params.shadowStrength).coerceIn(6.dp, 20.dp),
+                enableBlur = canLiveGlass,
+                enableLens = allowLensForRole,
+                enableVibrancy = canLiveGlass
+            )
+        }
+        GlassSurfaceRole.SURFACE -> {
+            val alpha = when {
+                look.reduced -> 1f
+                else -> when (look.prefs.material) {
+                    GlassMaterial.CLEAR -> if (look.isDark) 0.88f else 0.92f
+                    GlassMaterial.REGULAR -> if (look.isDark) 0.93f else 0.95f
+                    GlassMaterial.TINTED -> if (look.isDark) 0.96f else 0.97f
+                }
+            }
+            val baseTint = lerp(look.sheet.copy(alpha = 1f), effectiveAccent, tintMix * 0.65f)
+            GlassSpec(
+                role = role,
+                blurRadius = if (canLiveGlass) params.blurRadius else 0.dp,
+                lensHeightFraction = params.refractionEm * 0.18f,
+                lensAmountFraction = params.refractionEm * 0.36f,
+                lensMinHeightPx = 4f,
+                lensMaxHeightPx = 28f,
+                lensMinAmountPx = 8f,
+                lensMaxAmountPx = 48f,
+                dispersion = if (allowLensForRole) params.dispersion * 0.7f else 0f,
+                tintColor = baseTint.copy(alpha = alpha),
+                surfaceAlpha = alpha,
+                rimWidth = 0.85.dp,
+                rimTopColor = rimTop,
+                rimBottomColor = rimBottom,
+                specularColor = Color.White,
+                specularAlpha = if (look.isDark) 0.11f else 0.24f,
+                shadowRadius = if (look.reduced || isTv) 0.dp else (16.dp * params.shadowStrength).coerceIn(8.dp, 28.dp),
+                enableBlur = canLiveGlass,
+                enableLens = allowLensForRole,
+                enableVibrancy = canLiveGlass
+            )
+        }
+        GlassSurfaceRole.CARD -> {
+            val alpha = when {
+                look.reduced -> 1f
+                isActive -> if (look.isDark) 0.90f else 0.94f
+                else -> if (look.isDark) 0.94f else 0.96f
+            }
+            val baseTint = if (accentColor != null && accentColor.isSpecified) {
+                if (accentColor.alpha < 1f) accentColor.compositeOver(look.cardSurface) else accentColor
+            } else {
+                lerp(look.cardSurface, effectiveAccent, if (isActive) tintMix * 0.8f else 0f)
+            }
+            GlassSpec(
+                role = role,
+                blurRadius = if (canLiveGlass) (params.blurRadius * 0.60f).coerceAtLeast(8.dp) else 0.dp,
+                lensHeightFraction = params.refractionEm * 0.14f,
+                lensAmountFraction = params.refractionEm * 0.28f,
+                lensMinHeightPx = 4f,
+                lensMaxHeightPx = 16f,
+                lensMinAmountPx = 6f,
+                lensMaxAmountPx = 28f,
+                dispersion = 0f,
+                tintColor = baseTint.copy(alpha = alpha),
+                surfaceAlpha = alpha,
+                rimWidth = if (isActive) 0.9.dp else 0.7.dp,
+                rimTopColor = rimTop.copy(alpha = rimTop.alpha * 0.65f),
+                rimBottomColor = rimBottom.copy(alpha = rimBottom.alpha * 0.65f),
+                specularColor = Color.White,
+                specularAlpha = if (look.isDark) 0.08f else 0.16f,
+                shadowRadius = if (isActive && !look.reduced && !isTv) 8.dp else 0.dp,
+                enableBlur = canLiveGlass,
+                enableLens = false,
+                enableVibrancy = canLiveGlass
+            )
+        }
+    }
+}
+
+@Composable
+fun resolveGlassSpec(
+    role: GlassSurfaceRole,
+    isActive: Boolean = false,
+    accentColor: Color? = null,
+    backdropAvailable: Boolean = LocalGlassChrome.current?.wall != null
+): GlassSpec {
+    val look = LocalGlassLook.current
+    val isTv = LocalIsTv.current
+    val lensAllowed = LocalAdvancedGlassEnabled.current
+    val renderEffectSupported = isGlassRenderEffectSupported()
+    return remember(
+        role,
+        look,
+        isTv,
+        renderEffectSupported,
+        lensAllowed,
+        isActive,
+        accentColor,
+        backdropAvailable
+    ) {
+        computeGlassSpec(
+            role = role,
+            look = look,
+            isTv = isTv,
+            renderEffectSupported = renderEffectSupported,
+            lensAllowed = lensAllowed,
+            isActive = isActive,
+            accentColor = accentColor,
+            backdropAvailable = backdropAvailable
+        )
+    }
 }

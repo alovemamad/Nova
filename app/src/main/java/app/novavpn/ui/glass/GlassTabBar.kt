@@ -351,19 +351,15 @@ private fun GlassBottomTabPill(
 
         val palette = NovaPalette.current
         val shape = CircleShape
-        val canRenderLive = backdrop != null && !look.reduced && isGlassRenderEffectSupported()
+        val chromeSpec = resolveGlassSpec(
+            role = GlassSurfaceRole.CHROME,
+            backdropAvailable = backdrop != null
+        )
+        val canRenderLive = chromeSpec.enableBlur && backdrop != null
         val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
-        val hasBarLensSlot = rememberLensSlot(requested = canRenderLive)
+        val hasBarLensSlot = rememberLensSlot(requested = chromeSpec.enableLens && canRenderLive)
         val surface = if (canRenderLive) {
-            when (look.prefs.material) {
-                GlassMaterial.CLEAR -> if (palette.isDark) palette.sheet.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.56f)
-                GlassMaterial.REGULAR -> if (palette.isDark) palette.sheet.copy(alpha = 0.74f) else Color.White.copy(alpha = 0.80f)
-                GlassMaterial.TINTED -> if (palette.isDark) {
-                    lerp(palette.sheet, palette.accent, 0.14f).copy(alpha = 0.86f)
-                } else {
-                    lerp(Color.White, palette.accent, 0.08f).copy(alpha = 0.88f)
-                }
-            }
+            chromeSpec.tintColor
         } else {
             look.pillSurface
         }
@@ -386,14 +382,14 @@ private fun GlassBottomTabPill(
                                 backdrop = backdrop,
                                 shape = { shape },
                                 effects = {
-                                    vibrancy()
-                                    blur(lensParams.blurRadius.toPx() * 0.68f)
+                                    if (chromeSpec.enableVibrancy) vibrancy()
+                                    if (chromeSpec.blurRadius > 0.dp) blur(chromeSpec.blurRadius.toPx())
                                     if (hasBarLensSlot) {
                                         val minSide = size.minDimension.coerceAtLeast(1f)
                                         lens(
-                                            refractionHeight = lensParams.lensHeightPx(minSide, pressProgress),
-                                            refractionAmount = lensParams.lensAmountPx(minSide, pressProgress),
-                                            chromaticAberration = lensParams.dispersion > 0.01f
+                                            refractionHeight = chromeSpec.resolveLensHeightPx(minSide, pressProgress),
+                                            refractionAmount = chromeSpec.resolveLensAmountPx(minSide, pressProgress),
+                                            chromaticAberration = chromeSpec.dispersion > 0.01f
                                         )
                                     }
                                 },
@@ -405,24 +401,24 @@ private fun GlassBottomTabPill(
                                     }
                                     glassHighlightOf(angle)
                                 },
-                                shadow = { Shadow(radius = (12.dp * lensParams.shadowStrength).coerceIn(6.dp, 20.dp), color = look.shadow) },
+                                shadow = { Shadow(radius = chromeSpec.shadowRadius, color = look.shadow) },
                                 exportedBackdrop = exported,
                                 onDrawSurface = {
                                     drawRect(surface)
                                     drawRect(
                                         Brush.verticalGradient(
-                                            0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.24f),
+                                            0f to chromeSpec.specularColor.copy(alpha = chromeSpec.specularAlpha),
                                             0.48f to Color.Transparent
                                         )
                                     )
                                 }
                             )
-                            .border(NovaTokens.hairlineWidth, hairlineColor, shape)
+                            .border(chromeSpec.rimWidth, hairlineColor, shape)
                     } else {
                         Modifier
                             .clip(shape)
                             .background(surface, shape)
-                            .border(NovaTokens.hairlineWidth, hairlineColor, shape)
+                            .border(chromeSpec.rimWidth, hairlineColor, shape)
                     }
                 )
                 .then(
@@ -721,10 +717,26 @@ fun GlassNavigationRail(
 ) {
     val look = LocalGlassLook.current
     val isTv = LocalIsTv.current
+    val wall = LocalGlassChrome.current?.wall
+    val chromeSpec = resolveGlassSpec(
+        role = GlassSurfaceRole.CHROME,
+        backdropAvailable = wall != null
+    )
     if (!isTv) {
         NavigationRail(
-            modifier = modifier,
-            containerColor = look.pillSurface
+            modifier = modifier.then(
+                if (wall != null && chromeSpec.enableBlur) {
+                    Modifier.applyGlassSpec(
+                        spec = chromeSpec,
+                        shape = RoundedCornerShape(topEnd = NovaTokens.radiusGroup, bottomEnd = NovaTokens.radiusGroup),
+                        backdrop = wall,
+                        elevated = true
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+            containerColor = if (wall != null && chromeSpec.enableBlur) Color.Transparent else chromeSpec.tintColor
         ) {
             Spacer(modifier = Modifier.height(16.dp))
             novaTabs.forEach { tab ->
@@ -763,9 +775,13 @@ fun GlassNavigationRail(
             .fillMaxHeight()
             .padding(start = 24.dp, top = 36.dp, bottom = 36.dp, end = 8.dp)
             .width(124.dp)
-            .clip(railShape)
-            .background(palette.card, railShape)
-            .border(NovaTokens.hairlineWidth, palette.divider, railShape)
+            .applyGlassSpec(
+                spec = chromeSpec,
+                shape = railShape,
+                backdrop = null,
+                elevated = false,
+                tintOverride = palette.card
+            )
             .focusGroup()
             .padding(horizontal = 10.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),

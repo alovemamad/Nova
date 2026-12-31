@@ -67,11 +67,7 @@ object SettingsRowIds {
     const val CONN_PREFER_LAST_GOOD = "conn_prefer_last_good"
     const val CONN_FRESH_AFTER_DROP = "conn_fresh_after_drop"
     const val CONN_LOCAL_PORTS = "conn_local_ports"
-    const val CONN_FIXED_SOCKS = "conn_fixed_socks"
-    const val CONN_FIXED_SOCKS_NO_AUTH = "conn_fixed_socks_no_auth"
-    const val CONN_FIXED_SOCKS_REGEN = "conn_fixed_socks_regen"
     const val CONN_SNI_FALLBACK = "conn_sni_fallback"
-    const val CONN_ANTI_FILTER = "conn_anti_filter"
     const val CONN_RESET_LEARNED = "conn_reset_learned"
 
     // Network & Sharing
@@ -259,42 +255,11 @@ object SettingsSearchIndex {
             extraKeywords = "socks http port 10808 10809 پورت"
         ),
         SettingsIndexEntry(
-            id = SettingsRowIds.CONN_FIXED_SOCKS,
-            titleRes = R.string.settings_fixed_socks_title,
-            descRes = R.string.settings_fixed_socks_desc,
-            category = SettingsCategory.CONNECTION,
-            parentGroupId = SettingsRowIds.GROUP_CONN_ADVANCED,
-            extraKeywords = "telegram fixed socks relay تلگرام پورت ثابت"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.CONN_FIXED_SOCKS_NO_AUTH,
-            titleRes = R.string.settings_fixed_socks_no_auth_local,
-            descRes = R.string.settings_fixed_socks_no_auth_local_desc,
-            category = SettingsCategory.CONNECTION,
-            parentGroupId = SettingsRowIds.GROUP_CONN_ADVANCED,
-            extraKeywords = "password auth رمز محلی"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.CONN_FIXED_SOCKS_REGEN,
-            titleRes = R.string.settings_fixed_socks_regen_btn,
-            category = SettingsCategory.CONNECTION,
-            parentGroupId = SettingsRowIds.GROUP_CONN_ADVANCED,
-            extraKeywords = "regenerate password user credentials رمز"
-        ),
-        SettingsIndexEntry(
             id = SettingsRowIds.CONN_SNI_FALLBACK,
             titleRes = R.string.settings_sni_fallback_list,
             category = SettingsCategory.CONNECTION,
             parentGroupId = SettingsRowIds.GROUP_CONN_ADVANCED,
             extraKeywords = "sni fallback list دامنه"
-        ),
-        SettingsIndexEntry(
-            id = SettingsRowIds.CONN_ANTI_FILTER,
-            titleRes = R.string.antifilter_title,
-            descRes = R.string.antifilter_auto_run_desc,
-            category = SettingsCategory.CONNECTION,
-            parentGroupId = SettingsRowIds.GROUP_CONN_ADVANCED,
-            extraKeywords = "anti filter scan remedy ضدفیلتر اسکن"
         ),
         SettingsIndexEntry(
             id = SettingsRowIds.CONN_RESET_LEARNED,

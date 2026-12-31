@@ -118,6 +118,11 @@ class MainActivity : ComponentActivity() {
         super.finish()
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        app.novavpn.domain.model.StopSource.recordUiInteraction()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

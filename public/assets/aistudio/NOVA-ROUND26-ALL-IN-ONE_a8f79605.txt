@@ -1,0 +1,51 @@
+NOVA ROUND 26 - ALL-IN-ONE (برای AI Studio؛ چت جدید؛ مرحله‌ای: بعد از هر مرحله "STEP <X> DONE (file+function)" و بایست تا بنویسم continue)
+
+قوانین ثابت: UI فارسی (values-fa)+انگلیسی (values)، اصطلاحات فنی انگلیسی؛ به .github/workflows، Gradle، version.properties، GitHubUpdater.kt، نسخه‌ی aether/fxcore/libbox دست نزن؛ وابستگی جدید ممنوع؛ قبل از هر declaration جدید grep کن؛ هر کلاس عمومی = یک فایل هم‌نام (تست CI StringResourcesParityTest)؛ flag حدسی برای aether ممنوع؛ API libbox فقط از سورس sing-box v1.14.10؛ نمی‌توانی Gradle اجرا کنی یا فایل حذف کنی => ادعای "build green" نکن و فایل‌های قابل حذف را فقط فهرست کن؛ پرامپت کوتاه/مرحله‌ای؛ پایان: یک چک نهایی + COMPLETION GATE (هر آیتم: فایل+تابع، DONE/NOT DONE، بدون شاهد = NOT DONE).
+
+زمینه: بررسی گیت نشان داد کد TunnelStartOrchestrator.kt و DiagnosticsEngine.kt از 28 دسامبر تغییر نکرده، یعنی چند آیتم قبلی (کشور/کریر/StopRequest/RestoreAfterKill) روی کد فعلی نیستند. پس STEP 0 اجباری است.
+
+STEP 0 - AUDIT (فقط گزارش، بدون تغییر): برای هر آیتم grep کن و بنویس PRESENT/MISSING با فایل+تابع:
+ a) Country fallback chain: "Country fallback requested=" ، "Carrier rotate country=" ، "FirstCarrierChoice"
+ b) StopSource / "StopRequest source="
+ c) "RestoreAfterKill" در Application.onCreate (path=app_start) و اطلاعیه‌ی "اتصال مجدد"
+ d) "SNI rank skipped reason=no_measurements"
+ e) learned/last_good با کلید (network key + requested country)
+ f) "Nav request target=" (ناوبری Firefox->Home)
+فقط موارد MISSING را در STEPهای A..E پیاده کن؛ PRESENT را فقط راستی‌آزمایی کن (اگر ناقص بود کامل کن).
+
+STEP A - کشور انتخابی (شاهد: MCI، 27-31 دسامبر)
+ A1 کشور هرگز بی‌صدا حذف نشود: بعد از شکست helper (psiphon not up) به‌جای "retry بدون via و requested=NONE": (1) یک retry همان H3+via با state تازه‌ی psiphon، (2) H2+Psiphon با همان کشور، (3) فقط اگر هیچ‌کدام: fallback به IP ایران با notice صریح ("<کشور> الان در دسترس نبود؛ با IP ایران وصل شدم" / EN: "<country> wasn't reachable right now; connected with an Iran IP") + chip کشور واقعی + دکمه‌ی "دوباره <کشور>". fallback موقتی است؛ اتصال بعد دوباره کشور خواسته‌شده را از اول امتحان کند. لاگ: "Country fallback requested=<cc> stage=<via_retry|h2_psiphon|iran> reason=..".
+ A2 چرخش carrier در ladder کشور: بعد از شکست "تونل validated ولی TrafficCheck روی پورت Psiphon تایم‌اوت / Psiphon آماده نشد" تلاش بعدی همان carrier با SNI دیگر نباشد؛ ترتیب: H3+psiphon-through-tunnel، H3+--handshake-via، H2+psiphon (فقط حالت‌های موجود در کد). لاگ "Carrier rotate country=<cc> from=<old> to=<new> reason=<psiphon_no_traffic|psiphon_not_ready|refused|helper_slow>".
+ A3 انتخاب carrier اول از شواهد فعلی: ترتیب = آخرین موفقیت واقعی روی همین network key (≤6 ساعت، هر کشور) > NetProfile.plan فعلی > learned همان کشور > پیش‌فرض. quick-reconnect فقط وقتی با plan مخالف نیست یا آخرین موفقیت همین carrier بوده (لاگ 31 دسامبر: plan=H3 ولی quick-reconnect=h2+psiphon sni=www.chess.com انتخاب شد). لاگ "FirstCarrierChoice carrier=.. sni=.. reason=last_success|profile_plan|quick_reconnect_ok|quick_reconnect_rejected(<why>)".
+ A4 اگر در همین نشست handshake از طریق helper >8 ثانیه شد همان attempt ادامه یابد ولی carrier بعدی H2+Psiphon(کشور) باشد؛ بعد از موفقیت زمان‌های اندازه‌گیری‌شده را برای (key+کشور) ذخیره کن تا دفعه‌ی بعد carrier سریع‌تر اول بیاید. اگر Psiphon "can leave from" را چاپ کرد ولی ready نشد، در 18s کنار بگذار؛ سقف کل هر کشور ≈ 60s؛ زمان آماده‌شدن را در PsiphonHealthTracker با کلید (شبکه، کشور) ثبت کن. نتیجه‌ی کندی با انقضا ≤30 دقیقه (kind=psiphon_slow, source=real_tunnel).
+ A5 learned/last_good به ازای (network key + requested country)؛ آنچه با requested=NONE یا خروجی IR یاد گرفته شد هرگز برای درخواست دیگر استفاده/بازنویسی نشود؛ خروجی واقعی ≠ کشور خواسته‌شده => ذخیره به‌عنوان last_good آن کشور ممنوع.
+ A6 mark دقیق: شکست TrafficCheck روی پورت Psiphon => kind=psiphon_no_traffic با (کلید، کشور، carrier) نه "H2 عمومی". SniRanker: اگر همه kbps=0 ترتیب را عوض نکن ("SNI rank skipped reason=no_measurements"). probe بعد از stop هسته ≥2 ثانیه تأخیر/چک آماده بودن شبکه. TrafficCheck gstatic و 1.1.1.1/cdn-cgi/trace موازی (اولین موفق). هشدار لاگ "MTU compatibility (pre-finalization)" را اگر بی‌اثر است DEBUG کن.
+
+STEP B - عیب‌یابی (رفع عیب) واقعا کار کند
+ شاهد: verifyTemporaryRemedyWithTunnel (NovaVpnViewModel ~4421) سقف سخت 25s دارد ولی اتصال با کشور ≥33s طول می‌کشد => remedy "شکست" خورده حساب می‌شود؛ و remedy با evidence=knowledge_base_* در 1ms "rolled back" شده بود.
+ B1 سقف 25s را با بودجه‌ی پویا از RouteTimeoutBudgets عوض کن: بدون کشور ≈ 35s، با کشور ≈ 60s؛ تا وقتی مرحله‌ی پیشرفت جدیدی لاگ می‌شود (Psiphon up، handshake، connect-ip) ددلاین یک‌بار تا سقف 90s تمدید شود. verifyRealHttpsConnectivity بعد از آن جدا با 8s.
+ B2 remedy که فقط از evidence ذخیره‌شده تصمیم می‌گیرد و ms≈0 برمی‌گرداند هرگز "شکست" نیست؛ evidence فقط ترتیب کاندیدها را تعیین می‌کند؛ هر کاندید تونل واقعی + TrafficCheck + کشور واقعی دارد. برای درخواست کشور: حداکثر 3 کاندید به ترتیب A2 و بعد Firefox با آن کشور (notice "با Firefox به <کشور> وصل شدی (مسیر Nova کار نکرد)").
+ B3 لاگ دقیق: "RemedyVerify cause=.. remedy=.. budgetMs=.. extended=<n> failedAt=<stage> elapsedMs=..".
+
+STEP C - علت stop مشخص شود (R17)
+ C1 enum StopSource {UI_BUTTON, NOTIFICATION, TILE, WIDGET, PROXY_SERVICE, DIAGNOSTICS, BATCH_TEST, SETTINGS_CHANGE, MODE_SWITCH, REVOKE, SYSTEM_UNKNOWN} (فایل جدا هم‌نام)؛ disconnect/toggleConnect/toggleFirefoxConnect/ACTION_STOP (EXTRA_STOP_SOURCE) و NovaTileService/NovaWidgetActionReceiver/NovaProxyForegroundService/PendingIntent نوتیفیکیشن همه source پاس دهند؛ مسیرهای عیب‌یابی و batch test = DIAGNOSTICS/BATCH_TEST. لاگ "StopRequest source=X caller=<fn> state=<s> connectedForMs=<n>"؛ ACTION_STOP بی‌extra = SYSTEM_UNKNOWN؛ WARN اگر stop در 10 دقیقه‌ی اول بدون تعامل UI در 60s قبل.
+ C2 بعد از PACKAGE_UPDATED با vpnWasActive=true: اطلاعیه "اتصال بعد از به‌روزرسانی قطع شد" و اتصال خودکار اگر auto-reconnect روشن است (cooldown فقط برای stop واقعی کاربر).
+ C3 تغییر network key/اپراتور وقتی تونل مرده است => تونل را فورا رها کن و ریکاوری شروع شود (بدون انتظار Watchdog 25s).
+ C4 بعد از "Task removed ... keeping VPN alive" بازگشت سریع‌تر (restart فوری سرویس foreground با آخرین پیکربندی) و لاگ زمان بازگشت.
+
+STEP D - بازگشت بعد از kill (R24)
+ D1 در Application.onCreate اگر vpnWasActive=true و علت LOW_MEMORY/SYSTEM_EMPTY/OEM_CLEANER/PACKAGE_UPDATED بود و سرویس اجرا نیست: شروع سرویس با ACTION_RECONNECT_NOW در try/catch؛ اگر Android 12+ رد کرد (ForegroundServiceStartNotAllowedException) اطلاعیه‌ی پرچم‌بالا با دکمه "اتصال مجدد". لاگ "RestoreAfterKill cause=.. path=sticky|app_start|notification result=started|blocked ms=..".
+ D2 backoff موجود (حداکثر 3 در 10 دقیقه) برای D1 هم؛ PACKAGE_UPDATED مستثنی.
+ D3 اگر کاربر آخر خودش قطع کرده (wasVpnActiveBeforeKill=false) restore نشود.
+ D4 اطلاعیه‌ی foreground وقتی VPN واقعا خاموش است نماند (stopForegroundAndSelf در همه‌ی مسیرها)؛ لاگ "Foreground notification removed reason=..".
+
+STEP E - ناوبری Firefox->خانه (اگر هنوز حل نشده)
+ بعد از خاموش کردن دستی Firefox ضربه روی تب خانه گاهی در صفحه‌ی Firefox می‌ماند. مشکوک: NovaVpnRoot navigateTo (launchSingleTop+restoreState)، BackHandler در FxBrowserPage/FirefoxScreen و Fx.signInActive. هر مورد را با کد واقعی تایید کن و ساده‌ترین اصلاح را بده؛ مطمئن نشدی NOT DONE+دلیل. لاگ "Nav request target=<dest> currentDest=<dest> result=<navigated|ignored> reason=..".
+
+STEP F - ظاهر و پاکسازی (همان R25؛ U1..U6)
+
+
+STEP G - تست unit
+ (الف) US با شکست h2+psiphon => attempt بعد H3+psiphon؛ (ب) NetProfile quic=true + آخرین موفقیت H3 => اول H3+psiphon؛ (ج) helper timeout => H2+Psiphon(کشور) نه requested=NONE؛ همه شکست => fallback IR با notice؛ (د) learned با IR برای درخواست دیگر استفاده نشود؛ (ه) remedy با evidence و ms=0 شکست نیست؛ بودجه‌ی با کشور ≥60s؛ (و) kbps=0 => ترتیب SNI عوض نشود؛ (ز) هر مسیر stop یک StopSource غیر UNKNOWN (جز ACTION_STOP بی‌extra)؛ (ح) ماتریس restore: cause × userStopped × backoff؛ (ط) FirstCarrierChoice ماتریس plan × quick-reconnect × آخرین موفقیت؛ آدرس Latin/LTR کارت پراکسی.
+
+COMPLETION GATE: STEP 0, A1..A6, B1..B3, C1..C4, D1..D4, E, U1..U6, G.

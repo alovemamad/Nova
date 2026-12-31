@@ -195,6 +195,10 @@ class VpnController(
         }
     }
 
+    fun clearUserStoppedCooldown() {
+        userStoppedAtMs = 0L
+    }
+
     private val proxyProcessManager: CoreProcessManager = CoreProcessManager(
         context = context,
         scope = scope,
@@ -362,17 +366,28 @@ class VpnController(
         }
     }
 
-    fun toggleFirefoxConnect(fxSettings: FirefoxSettings? = null) {
+    fun toggleFirefoxConnect(
+        fxSettings: FirefoxSettings? = null,
+        source: app.novavpn.domain.model.StopSource = app.novavpn.domain.model.StopSource.UI_BUTTON
+    ) {
         scope.launch {
             val st = _status.value
             if (st.isFirefoxSession && st.state != VpnState.DISCONNECTED && st.state != VpnState.ERROR) {
-                markUserStopped()
+                app.novavpn.domain.model.StopSource.logStopRequest(
+                    source = source,
+                    caller = "VpnController.toggleFirefoxConnect",
+                    state = st.state,
+                    connectedForMs = st.uptimeSeconds.coerceAtLeast(0L) * 1_000L
+                )
+                if (app.novavpn.domain.model.StopSource.isExplicitUserDisconnect(source)) {
+                    markUserStopped()
+                }
                 proxyUserCancelled = true
                 NovaVpnService.markActiveStopRequested()
                 proxyProcessManager.markIntentionalStop()
                 proxyProcessManager.forceAbort()
                 proxyConnectJob?.cancel()
-                disconnectInternal(DropReason.USER_DISCONNECTED)
+                disconnectInternal(DropReason.USER_DISCONNECTED, source = source)
             } else {
                 connectFirefoxInternal(fxSettings = fxSettings, useFreshScan = false)
             }
@@ -412,18 +427,30 @@ class VpnController(
         }
     }
 
-    fun toggleConnect(useFreshScan: Boolean = false) {
+    fun toggleConnect(
+        useFreshScan: Boolean = false,
+        source: app.novavpn.domain.model.StopSource = app.novavpn.domain.model.StopSource.UI_BUTTON
+    ) {
         scope.launch {
-            when (decideToggleAction(_status.value.state)) {
+            val st = _status.value
+            when (decideToggleAction(st.state)) {
                 ToggleAction.CONNECT -> connectInternal(useFreshScan)
                 ToggleAction.DISCONNECT -> {
-                    markUserStopped()
+                    app.novavpn.domain.model.StopSource.logStopRequest(
+                        source = source,
+                        caller = "VpnController.toggleConnect",
+                        state = st.state,
+                        connectedForMs = st.uptimeSeconds.coerceAtLeast(0L) * 1_000L
+                    )
+                    if (app.novavpn.domain.model.StopSource.isExplicitUserDisconnect(source)) {
+                        markUserStopped()
+                    }
                     proxyUserCancelled = true
                     NovaVpnService.markActiveStopRequested()
                     proxyProcessManager.markIntentionalStop()
                     proxyProcessManager.forceAbort()
                     proxyConnectJob?.cancel()
-                    disconnectInternal(DropReason.USER_DISCONNECTED)
+                    disconnectInternal(DropReason.USER_DISCONNECTED, source = source)
                 }
             }
         }
@@ -437,8 +464,20 @@ class VpnController(
         connectInternal(useFreshScan)
     }
 
-    fun disconnect(reason: DropReason = DropReason.USER_DISCONNECTED) {
-        if (reason == DropReason.USER_DISCONNECTED) {
+    fun disconnect(
+        reason: DropReason = DropReason.USER_DISCONNECTED,
+        source: app.novavpn.domain.model.StopSource = app.novavpn.domain.model.StopSource.UI_BUTTON
+    ) {
+        val st = _status.value
+        app.novavpn.domain.model.StopSource.logStopRequest(
+            source = source,
+            caller = "VpnController.disconnect",
+            state = st.state,
+            connectedForMs = st.uptimeSeconds.coerceAtLeast(0L) * 1_000L
+        )
+        if (reason == DropReason.USER_DISCONNECTED &&
+            app.novavpn.domain.model.StopSource.isExplicitUserDisconnect(source)
+        ) {
             markUserStopped()
             app.novavpn.core.ProcessExitTracker.setLastSessionConnected(context, false)
         }
@@ -447,17 +486,27 @@ class VpnController(
         proxyProcessManager.markIntentionalStop()
         proxyProcessManager.forceAbort()
         proxyConnectJob?.cancel()
-        scope.launch { disconnectInternal(reason) }
+        scope.launch { disconnectInternal(reason, source = source) }
     }
 
-    suspend fun cancelInFlightConnectAndWait(timeoutMs: Long = 3_500L) {
+    suspend fun cancelInFlightConnectAndWait(
+        timeoutMs: Long = 3_500L,
+        source: app.novavpn.domain.model.StopSource = app.novavpn.domain.model.StopSource.SETTINGS_CHANGE
+    ) {
         pendingSettingsReconnect = null
-        val curState = _status.value.state
+        val curStatus = _status.value
+        val curState = curStatus.state
         if (curState == VpnState.DISCONNECTED || curState == VpnState.ERROR) {
             proxyProcessManager.markIntentionalStop()
             proxyProcessManager.forceAbort()
             return
         }
+        app.novavpn.domain.model.StopSource.logStopRequest(
+            source = source,
+            caller = "VpnController.cancelInFlightConnectAndWait",
+            state = curState,
+            connectedForMs = curStatus.uptimeSeconds.coerceAtLeast(0L) * 1_000L
+        )
         proxyUserCancelled = true
         NovaVpnService.markActiveStopRequested()
         proxyProcessManager.markIntentionalStop()
@@ -466,9 +515,9 @@ class VpnController(
 
         val settings = settingsRepo.getSettings()
         if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
-            sendServiceAction(NovaVpnService.ACTION_STOP)
+            sendServiceAction(NovaVpnService.ACTION_STOP, stopSource = source)
         } else {
-            scope.launch { disconnectInternal(DropReason.USER_DISCONNECTED) }
+            scope.launch { disconnectInternal(DropReason.USER_DISCONNECTED, source = source) }
         }
         withTimeoutOrNull(timeoutMs) {
             _status.first { it.state == VpnState.DISCONNECTED || it.state == VpnState.ERROR }
@@ -594,8 +643,17 @@ class VpnController(
                 return@launch
             }
             if (previousMode == VpnMode.VPN) {
+                app.novavpn.domain.model.StopSource.logStopRequest(
+                    source = app.novavpn.domain.model.StopSource.MODE_SWITCH,
+                    caller = "VpnController.switchModeAndReconnectIfActive",
+                    state = curState,
+                    connectedForMs = _status.value.uptimeSeconds.coerceAtLeast(0L) * 1_000L
+                )
                 NovaVpnService.markActiveStopRequested()
-                sendServiceAction(NovaVpnService.ACTION_STOP)
+                sendServiceAction(
+                    NovaVpnService.ACTION_STOP,
+                    stopSource = app.novavpn.domain.model.StopSource.MODE_SWITCH
+                )
                 var waitedMs = 0L
                 while (waitedMs < 6_500L) {
                     val s = _status.value.state
@@ -1001,12 +1059,15 @@ class VpnController(
         }
     }
 
-    private suspend fun disconnectInternal(reason: DropReason) = stateMutex.withLock {
+    private suspend fun disconnectInternal(
+        reason: DropReason,
+        source: app.novavpn.domain.model.StopSource = app.novavpn.domain.model.StopSource.SYSTEM_UNKNOWN
+    ) = stateMutex.withLock {
         pendingSettingsReconnect = null
         NovaVpnService.markActiveStopRequested()
         val settings = settingsRepo.getSettings()
         if (settings.vpnMode == VpnMode.VPN || _status.value.activeTunEngine != TunEngineType.NONE) {
-            sendServiceAction(NovaVpnService.ACTION_STOP)
+            sendServiceAction(NovaVpnService.ACTION_STOP, stopSource = source)
             // Never scan /proc with killOrphans=true here: NovaVpnService owns the active VPN core
             // process and must shut it down intentionally via SIGTERM without triggering 143 crash alerts.
             proxyMonitorJob?.cancel()
@@ -1686,7 +1747,8 @@ class VpnController(
         useFreshScan: Boolean = false,
         forceFreshTun: Boolean = false,
         isFirefoxSession: Boolean = false,
-        firefoxSettings: FirefoxSettings? = null
+        firefoxSettings: FirefoxSettings? = null,
+        stopSource: app.novavpn.domain.model.StopSource? = null
     ) {
         val intent = Intent(context, NovaVpnService::class.java).apply {
             this.action = action
@@ -1695,6 +1757,9 @@ class VpnController(
             putExtra(NovaVpnService.EXTRA_FIREFOX_SESSION, isFirefoxSession)
             if (isFirefoxSession && firefoxSettings != null) {
                 putExtra(NovaVpnService.EXTRA_FIREFOX_SETTINGS_JSON, fxJson.encodeToString(firefoxSettings))
+            }
+            if (stopSource != null) {
+                putExtra(NovaVpnService.EXTRA_STOP_SOURCE, stopSource.name)
             }
         }
         if (action == NovaVpnService.ACTION_STOP) {

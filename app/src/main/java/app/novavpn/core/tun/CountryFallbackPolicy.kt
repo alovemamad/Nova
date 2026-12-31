@@ -141,6 +141,13 @@ object CountryFallbackPolicy {
     const val REASON_PSIPHON_NO_TRAFFIC = "psiphon_no_traffic"
     const val REASON_PSIPHON_NOT_READY = "psiphon_not_ready"
     const val REASON_REFUSED = "refused"
+    const val REASON_HELPER_SLOW = "helper_slow"
+
+    fun scopedNetworkCountryKey(networkKey: String, country: String): String {
+        val net = networkKey.trim().lowercase(Locale.US).ifEmpty { "default" }
+        val cc = normalizeRequestedCountry(country).ifEmpty { "NONE" }
+        return "$net|$cc"
+    }
 
     /**
      * P1: Supported rotation order for a country request (no guessed aether flags).
@@ -186,8 +193,15 @@ object CountryFallbackPolicy {
 
     fun classifyPsiphonFailureReason(
         reason: String,
-        isVerifyTrafficFailed: Boolean
+        isVerifyTrafficFailed: Boolean,
+        helperWasSlowInSession: Boolean = false
     ): String? {
+        if (helperWasSlowInSession ||
+            reason.contains("helper_slow", ignoreCase = true) ||
+            reason.contains("slow", ignoreCase = true)
+        ) {
+            return REASON_HELPER_SLOW
+        }
         if (reason.contains("refused", ignoreCase = true)) return REASON_REFUSED
         if (isVerifyTrafficFailed || reason.contains("traffic", ignoreCase = true)) return REASON_PSIPHON_NO_TRAFFIC
         if (
@@ -213,6 +227,153 @@ object CountryFallbackPolicy {
         normalizeRequestedCountry(requestedCountry).isNotEmpty() &&
             netProfileQuicReachable == true &&
             hasRecentH3SuccessOnNetwork
+
+    data class FirstCarrierDecision(
+        val carrier: String,
+        val sni: String,
+        val reason: String,
+        val allowQuickReconnect: Boolean,
+        val rejectQuickReconnectReason: String? = null
+    )
+
+    fun formatFirstCarrierChoiceLog(decision: FirstCarrierDecision): String =
+        "FirstCarrierChoice carrier=${decision.carrier} sni=${decision.sni.ifBlank { "default" }} reason=${decision.reason}"
+
+    private fun isH2FamilyCarrier(carrierTag: String): Boolean {
+        val norm = carrierTag.trim().lowercase(Locale.US)
+        return norm == "h2" || norm.startsWith("h2+")
+    }
+
+    private fun isH3FamilyCarrier(carrierTag: String): Boolean {
+        val norm = carrierTag.trim().lowercase(Locale.US)
+        return norm == "h3" || norm.startsWith("h3+")
+    }
+
+    private fun mapCarrierForRequest(rawCarrier: String, hasCountry: Boolean): String {
+        val norm = rawCarrier.trim().lowercase(Locale.US)
+        if (!hasCountry) {
+            return when {
+                norm.isEmpty() -> "h3"
+                isH2FamilyCarrier(norm) -> "h2"
+                else -> "h3"
+            }
+        }
+        return when (norm) {
+            "h3+psiphon", "h3+via", "h2+psiphon" -> norm
+            "h3" -> CountryCarrier.H3_PSIPHON.tag
+            "h2" -> CountryCarrier.H2_PSIPHON.tag
+            else -> if (isH2FamilyCarrier(norm)) CountryCarrier.H2_PSIPHON.tag else CountryCarrier.H3_PSIPHON.tag
+        }
+    }
+
+    /**
+     * A3: Selects first carrier from current evidence in strict priority:
+     * 1) Last real success on same network key (<= 6h, any country)
+     * 2) Current NetProfile.plan ("H3" / "H2")
+     * 3) Learned combo for the same country
+     * 4) Default carrier
+     *
+     * Quick-reconnect is allowed ONLY when it does not conflict with [netProfilePlan]
+     * OR when [lastSuccessCarrierOnNetwork] is the same carrier family.
+     */
+    fun decideFirstCarrierChoice(
+        requestedCountry: String,
+        netProfilePlan: String?,
+        lastSuccessCarrierOnNetwork: String?,
+        lastSuccessSni: String?,
+        quickReconnectCarrier: String?,
+        quickReconnectSni: String?,
+        learnedSameCountryCarrier: String?,
+        learnedSameCountrySni: String?,
+        defaultCarrier: String = if (normalizeRequestedCountry(requestedCountry).isNotEmpty()) CountryCarrier.H3_PSIPHON.tag else "h3",
+        defaultSni: String = "chatgpt.com"
+    ): FirstCarrierDecision {
+        val hasCountry = normalizeRequestedCountry(requestedCountry).isNotEmpty()
+        val normPlan = netProfilePlan?.trim()?.uppercase(Locale.US)?.takeIf { it == "H3" || it == "H2" }
+        val cleanDefault = mapCarrierForRequest(defaultCarrier, hasCountry)
+        val lastCarrier = lastSuccessCarrierOnNetwork?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            ?.let { mapCarrierForRequest(it, hasCountry) }
+        val quickCarrier = quickReconnectCarrier?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            ?.let { mapCarrierForRequest(it, hasCountry) }
+        val learnedCarrier = learnedSameCountryCarrier?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            ?.let { mapCarrierForRequest(it, hasCountry) }
+
+        val quickConflictsWithPlan = quickCarrier != null && normPlan != null && (
+            (normPlan == "H3" && isH2FamilyCarrier(quickCarrier)) ||
+                (normPlan == "H2" && isH3FamilyCarrier(quickCarrier))
+            )
+        val quickMatchesLastSuccess = quickCarrier != null && lastCarrier != null &&
+            (isH2FamilyCarrier(quickCarrier) == isH2FamilyCarrier(lastCarrier))
+
+        if (quickConflictsWithPlan && !quickMatchesLastSuccess) {
+            val why = "plan_${normPlan}_conflicts_with_${quickCarrier}"
+            val (chosenCarrier, chosenSni) = when {
+                lastCarrier != null -> lastCarrier to (lastSuccessSni?.ifBlank { defaultSni } ?: defaultSni)
+                normPlan == "H3" -> mapCarrierForRequest("h3", hasCountry) to defaultSni
+                normPlan == "H2" -> mapCarrierForRequest("h2", hasCountry) to defaultSni
+                learnedCarrier != null -> learnedCarrier to (learnedSameCountrySni?.ifBlank { defaultSni } ?: defaultSni)
+                else -> cleanDefault to defaultSni
+            }
+            return FirstCarrierDecision(
+                carrier = chosenCarrier,
+                sni = chosenSni,
+                reason = "quick_reconnect_rejected($why)",
+                allowQuickReconnect = false,
+                rejectQuickReconnectReason = why
+            )
+        }
+
+        if (lastCarrier != null) {
+            val quickOkForLast = quickCarrier != null &&
+                (isH2FamilyCarrier(quickCarrier) == isH2FamilyCarrier(lastCarrier))
+            return FirstCarrierDecision(
+                carrier = lastCarrier,
+                sni = (if (quickOkForLast) quickReconnectSni else lastSuccessSni)?.takeIf { !it.isNullOrBlank() } ?: defaultSni,
+                reason = "last_success",
+                allowQuickReconnect = quickCarrier != null && (!quickConflictsWithPlan || quickMatchesLastSuccess)
+            )
+        }
+
+        if (quickCarrier != null) {
+            return FirstCarrierDecision(
+                carrier = quickCarrier,
+                sni = quickReconnectSni?.ifBlank { defaultSni } ?: defaultSni,
+                reason = "quick_reconnect_ok",
+                allowQuickReconnect = true
+            )
+        }
+
+        if (normPlan != null) {
+            val planCarrier = if (normPlan == "H3") mapCarrierForRequest("h3", hasCountry) else mapCarrierForRequest("h2", hasCountry)
+            val sniFromLearnedIfCompatible = if (learnedCarrier != null &&
+                (isH2FamilyCarrier(learnedCarrier) == isH2FamilyCarrier(planCarrier))
+            ) {
+                learnedSameCountrySni?.takeIf { it.isNotBlank() }
+            } else null
+            return FirstCarrierDecision(
+                carrier = planCarrier,
+                sni = sniFromLearnedIfCompatible ?: defaultSni,
+                reason = "profile_plan",
+                allowQuickReconnect = false
+            )
+        }
+
+        if (learnedCarrier != null) {
+            return FirstCarrierDecision(
+                carrier = learnedCarrier,
+                sni = learnedSameCountrySni?.ifBlank { defaultSni } ?: defaultSni,
+                reason = "profile_plan",
+                allowQuickReconnect = false
+            )
+        }
+
+        return FirstCarrierDecision(
+            carrier = cleanDefault,
+            sni = defaultSni,
+            reason = "profile_plan",
+            allowQuickReconnect = false
+        )
+    }
 
     /**
      * P2: Priority order for first carrier choice on a country request:

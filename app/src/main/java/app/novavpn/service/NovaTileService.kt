@@ -52,7 +52,7 @@ class NovaTileService : TileService() {
                 controller.connect()
             }
         } else if (status.state != VpnState.DISCONNECTING) {
-            controller.disconnect()
+            controller.disconnect(source = app.novavpn.domain.model.StopSource.TILE)
         }
         refreshTile()
     }

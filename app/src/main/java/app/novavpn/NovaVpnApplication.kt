@@ -85,6 +85,11 @@ class NovaVpnApplication : Application() {
                         )
                         when (eval.decision) {
                             ProcessExitTracker.KillRestoreDecision.START -> {
+                                if (eval.causeTag == "PACKAGE_UPDATED") {
+                                    ServiceLocator.vpnController.clearUserStoppedCooldown()
+                                    LogRepository.i("ProcessExit", getString(R.string.msg_disconnected_after_update) + " (auto-reconnecting)")
+                                    postPackageUpdatedNoticeNotification(this@NovaVpnApplication)
+                                }
                                 if (!ServiceLocator.vpnController.needsVpnPermission(latestSettings)) {
                                     ProcessExitTracker.markRestoreStarted(
                                         context = this@NovaVpnApplication,
@@ -179,6 +184,32 @@ class NovaVpnApplication : Application() {
         }
     }
 
+    private fun postPackageUpdatedNoticeNotification(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            val openIntent = Intent(context, com.example.MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                PACKAGE_UPDATED_NOTIFICATION_ID,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val msg = context.getString(R.string.msg_disconnected_after_update)
+            val notif = NotificationCompat.Builder(context, CHANNEL_VPN_ALERTS)
+                .setSmallIcon(R.drawable.ic_vpn_key)
+                .setContentTitle(context.getString(R.string.app_name))
+                .setContentText(msg)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(PACKAGE_UPDATED_NOTIFICATION_ID, notif)
+        }
+    }
+
     private fun cleanupLeftoverRaceDirs() {
         runCatching {
             val coreDir = File(filesDir, "nova_core")
@@ -193,6 +224,7 @@ class NovaVpnApplication : Application() {
         const val CHANNEL_VPN_STATUS = "nova_vpn_status"
         const val CHANNEL_VPN_ALERTS = "nova_vpn_alerts"
         const val KILL_RESTORE_NOTIFICATION_ID = 4203
+        const val PACKAGE_UPDATED_NOTIFICATION_ID = 4204
 
         fun createNotificationChannels(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

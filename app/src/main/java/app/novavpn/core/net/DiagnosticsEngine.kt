@@ -504,8 +504,7 @@ class DiagnosticsEngine {
         retryPortProvider: (suspend () -> Int?)? = null,
         maxAttemptsPerEndpoint: Int = TUNNEL_TRAFFIC_MAX_ATTEMPTS,
         fastFailOnFirstTimeout: Boolean = false,
-        parallelFirstSuccess: Boolean = route.contains("AETHER", ignoreCase = true) ||
-            route.contains("MASQUE", ignoreCase = true)
+        parallelFirstSuccess: Boolean = true
     ): Result<Int> {
         val isFa = languageCode.trim().lowercase(Locale.US).startsWith("fa")
         if (socksPort == null || socksPort !in 1..65535) {

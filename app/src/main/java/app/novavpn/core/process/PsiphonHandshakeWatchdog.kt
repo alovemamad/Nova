@@ -44,6 +44,15 @@ class PsiphonHandshakeWatchdog(
             return HandshakeWatchdogAction.START_TIMER
         }
 
+        if (!waitingForUp && !helperUp && lower.contains("psiphon") && lower.contains("can leave from")) {
+            timerStartedAtMs = nowMs
+            currentTimeoutMs = maxOf(initialTimeoutMs, extendedTimeoutMs).coerceAtMost(maxTimeoutMs)
+            extendedOnCanLeaveFrom = true
+            extendedOnProgress = false
+            waitingForUp = true
+            return HandshakeWatchdogAction.START_TIMER
+        }
+
         if (waitingForUp) {
             if (lower.contains("psiphon in") && lower.contains("is up on")) {
                 waitingForUp = false

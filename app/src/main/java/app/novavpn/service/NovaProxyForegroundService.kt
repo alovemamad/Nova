@@ -63,7 +63,10 @@ class NovaProxyForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                ServiceLocator.vpnController.disconnect(DropReason.USER_DISCONNECTED)
+                ServiceLocator.vpnController.disconnect(
+                    reason = DropReason.USER_DISCONNECTED,
+                    source = app.novavpn.domain.model.StopSource.PROXY_SERVICE
+                )
                 stopForegroundCompat("proxy_action_stop")
             }
             ACTION_RECONNECT_NOW -> {

@@ -214,7 +214,12 @@ class RemedyApplier(
         const val DEFAULT_TOTAL_BUDGET_MS = 60_000L
         const val INSTANT_KB_SKIP_THRESHOLD_MS = 50L
 
-        fun isInstantKnowledgeBaseSkip(remedy: Remedy, durationMs: Long): Boolean =
-            remedy.evidence.startsWith("knowledge_base_") && durationMs <= INSTANT_KB_SKIP_THRESHOLD_MS
+        fun isInstantKnowledgeBaseSkip(remedy: Remedy, durationMs: Long): Boolean {
+            if (durationMs > INSTANT_KB_SKIP_THRESHOLD_MS) return false
+            val ev = remedy.evidence.lowercase()
+            return ev.startsWith("knowledge_base_") ||
+                ev.startsWith("kb_") ||
+                ev.contains("evidence_only")
+        }
     }
 }

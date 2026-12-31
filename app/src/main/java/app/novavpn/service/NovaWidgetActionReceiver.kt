@@ -74,7 +74,7 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
 
         // If Firefox session is active, clicking the Nova widget disconnects it instead of starting Nova.
         if (status.isFirefoxSession && active) {
-            controller.disconnect(DropReason.USER_DISCONNECTED)
+            controller.disconnect(DropReason.USER_DISCONNECTED, source = app.novavpn.domain.model.StopSource.WIDGET)
             return
         }
 
@@ -97,7 +97,7 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
                     controller.connect()
                 }
             }
-            else -> controller.disconnect(DropReason.USER_DISCONNECTED)
+            else -> controller.disconnect(DropReason.USER_DISCONNECTED, source = app.novavpn.domain.model.StopSource.WIDGET)
         }
     }
 
@@ -108,7 +108,7 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
 
         // If standard Nova session is active, clicking Firefox widget disconnects it.
         if (!status.isFirefoxSession && active) {
-            controller.disconnect(DropReason.USER_DISCONNECTED)
+            controller.disconnect(DropReason.USER_DISCONNECTED, source = app.novavpn.domain.model.StopSource.WIDGET)
             return
         }
 
@@ -121,7 +121,7 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
             VpnState.RECONNECTING,
             VpnState.RECOVERING,
             VpnState.DISCONNECTING -> {
-                controller.toggleFirefoxConnect()
+                controller.toggleFirefoxConnect(source = app.novavpn.domain.model.StopSource.WIDGET)
             }
             VpnState.PAUSED -> {
                 val appSettings = runCatching { ServiceLocator.settingsRepository.getSettings() }.getOrNull()
@@ -149,7 +149,7 @@ class NovaWidgetActionReceiver : BroadcastReceiver() {
                 if (fxSettings != null) {
                     NovaWidgetUpdater.updateCachedFirefoxSettings(fxSettings)
                 }
-                controller.toggleFirefoxConnect(fxSettings)
+                controller.toggleFirefoxConnect(fxSettings, source = app.novavpn.domain.model.StopSource.WIDGET)
             }
         }
     }

@@ -807,7 +807,8 @@ class TunnelStartOrchestratorTest {
                         pingMs = null,
                         usedSavedEndpoint = false,
                         usedQuickCache = false,
-                        effectiveProfile = attemptProfile
+                        effectiveProfile = attemptProfile,
+                        detectedExitCountry = "DE"
                     )
                 }
             }
@@ -839,8 +840,14 @@ class TunnelStartOrchestratorTest {
             ),
             recordedAttempts
         )
-        val stored = repo.getSettings().learnedMasqueCombos["mobile|rightel"]
-        assertTrue(stored != null && stored.h3BlockedUntilMs > nowMs && stored.usesPsiphon)
+        val storedBlock = repo.getSettings().learnedMasqueCombos["mobile|rightel"]
+        val storedCountry = app.novavpn.core.net.diag.NetworkKnowledgeStore.resolveLearnedComboForCountry(
+            existing = repo.getSettings().learnedMasqueCombos,
+            key = "mobile|rightel",
+            requestedCountry = "DE"
+        )
+        assertTrue(storedBlock != null && storedBlock.h3BlockedUntilMs > nowMs)
+        assertTrue(storedCountry != null && storedCountry.usesPsiphon)
     }
 
     @Test

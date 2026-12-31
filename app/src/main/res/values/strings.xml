@@ -1231,6 +1231,7 @@
     <string name="msg_log_save_failed">Failed to save log file.</string>
     <string name="notif_kill_restore_title">Nova VPN paused after system cleanup</string>
     <string name="notif_kill_restore_body">Tap Reconnect to restore your previous VPN session.</string>
+    <string name="msg_disconnected_after_update">Connection was interrupted after app update</string>
     <string name="country_fallback_firefox_notice">Connected to %1$s via Firefox (Nova route did not work)</string>
     <string name="miui_killer_guide_title">Repeated MIUI background kills detected (%1$d)</string>
     <string name="miui_killer_guide_body">1. Security › Battery › App battery saver › Nova › No restrictions\n2. Apps › Permissions › Turn on Autostart\n3. Recents: press &amp; hold Nova and lock it\n4. Developer options › Turn off MIUI optimization (optional, requires restart)\n\nThese reduce the chance of being closed.</string>

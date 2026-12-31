@@ -37,6 +37,18 @@ object RouteTimeoutBudgets {
     /** Soft total cap across an automatic connect cycle. */
     const val TOTAL_AUTO_CAP_MS = 60_000L
 
+    /** Dynamic remedy verification base budget without exit country (~35s). */
+    const val REMEDY_VERIFY_NO_COUNTRY_MS = 35_000L
+
+    /** Dynamic remedy verification base budget with exit country (~60s). */
+    const val REMEDY_VERIFY_COUNTRY_MS = 60_000L
+
+    /** Hard ceiling after one handoff progress extension (~90s). */
+    const val REMEDY_VERIFY_MAX_EXTENDED_MS = 90_000L
+
+    /** Separate real-HTTPS TrafficCheck timeout run after connect (~8s). */
+    const val REMEDY_TRAFFIC_VERIFY_MS = 8_000L
+
     /** Max retry count allowed for a transient exit-location read failure (C2). */
     const val MAX_TRANSIENT_EXIT_READ_RETRIES = 1
 
@@ -69,6 +81,21 @@ object RouteTimeoutBudgets {
         !masqueOverH2 && quicDead -> PLAIN_H3_QUIC_DEAD_MS
         !masqueOverH2 -> H3_VIA_INITIAL_MS
         else -> H2_MS
+    }
+
+    /**
+     * B1: Returns dynamic connect timeout budget for temporary remedy verification:
+     * ~35s without country, ~60s with a requested exit country.
+     */
+    fun remedyVerifyBudgetMs(
+        hasCountry: Boolean,
+        route: RouteChain = RouteChain.AETHER,
+        protocol: AetherProtocol = AetherProtocol.MASQUE,
+        masqueOverH2: Boolean = false,
+        hasHandshakeVia: Boolean = false
+    ): Long {
+        val base = if (hasCountry) REMEDY_VERIFY_COUNTRY_MS else REMEDY_VERIFY_NO_COUNTRY_MS
+        return maxOf(base, budgetMsFor(route, protocol, masqueOverH2, hasHandshakeVia))
     }
 
     /**
@@ -105,6 +132,38 @@ object RouteTimeoutBudgets {
         )
         return extended to true
     }
+
+    /**
+     * B1: Extends a temporary remedy verification budget ONCE up to [REMEDY_VERIFY_MAX_EXTENDED_MS]
+     * (90s) when a fresh handoff/tunnel progress stage is observed in logs.
+     */
+    fun extendRemedyBudgetIfEligible(
+        currentBudgetMs: Long,
+        extendedCount: Int,
+        progressStage: String,
+        logTag: String = "AntiFilter"
+    ): Pair<Long, Int> {
+        if (extendedCount > 0 || progressStage.isBlank() || currentBudgetMs >= REMEDY_VERIFY_MAX_EXTENDED_MS) {
+            return currentBudgetMs to extendedCount
+        }
+        val nextBudget = REMEDY_VERIFY_MAX_EXTENDED_MS
+        val nextCount = extendedCount + 1
+        LogRepository.i(
+            logTag,
+            "Remedy budget extended reason=handoff_progress stage=$progressStage newBudgetMs=$nextBudget extended=$nextCount"
+        )
+        return nextBudget to nextCount
+    }
+
+    /** B3: Structured RemedyVerify diagnostic log line. */
+    fun formatRemedyVerifyLog(
+        cause: String,
+        remedy: String,
+        budgetMs: Long,
+        extended: Int,
+        failedAt: String,
+        elapsedMs: Long
+    ): String = "RemedyVerify cause=$cause remedy=$remedy budgetMs=$budgetMs extended=$extended failedAt=$failedAt elapsedMs=${elapsedMs.coerceAtLeast(0L)}"
 
     /**
      * C2: Classifies "the exit location could not be read" as a transient error

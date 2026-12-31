@@ -1231,6 +1231,7 @@
     <string name="msg_log_save_failed">ذخیره فایل لاگ ناموفق بود.</string>
     <string name="notif_kill_restore_title">VPN پس از بسته‌شدن توسط سیستم متوقف شد</string>
     <string name="notif_kill_restore_body">برای برقراری دوباره اتصال قبلی، دکمه «اتصال مجدد» را بزنید.</string>
+    <string name="msg_disconnected_after_update">اتصال بعد از به‌روزرسانی قطع شد</string>
     <string name="country_fallback_firefox_notice">با Firefox به %1$s وصل شدی (مسیر Nova کار نکرد)</string>
     <string name="miui_killer_guide_title">بسته‌شدن مکرر توسط MIUI شناسایی شد (%1$d)</string>
     <string name="miui_killer_guide_body">۱. امنیت › باتری › صرفه‌جویی باتری برنامه › Nova › بدون محدودیت\n۲. برنامه‌ها › مجوزها › Autostart روشن\n۳. صفحه برنامه‌های اخیر: روی Nova نگه دار و قفل کن\n۴. گزینه‌های توسعه‌دهنده › MIUI optimization خاموش (اختیاری، نیاز به ریستارت)\n\nاین‌ها احتمال بسته‌شدن را کم می‌کنند.</string>

@@ -124,6 +124,115 @@ class TunnelStartOrchestrator(
     private var fxWarmupJob: Job? = null
     @Volatile
     private var lastLinkQuality: app.novavpn.core.net.diag.LinkQualityResult? = null
+
+    private fun isUiPersian(): Boolean {
+        val lang = context?.resources?.configuration?.locales?.get(0)?.language
+            ?: Locale.getDefault().language
+        return lang.equals("fa", ignoreCase = true)
+    }
+
+    private fun buildFirstCarrierDecision(
+        profile: VpnProfile,
+        netProfile: app.novavpn.core.net.NetworkProfile?,
+        savedLastGood: app.novavpn.domain.model.LastGoodConnection?,
+        learnedCombo: app.novavpn.domain.model.LearnedMasqueCombo?,
+        networkOperatorKey: String,
+        nowMs: Long
+    ): CountryFallbackPolicy.FirstCarrierDecision {
+        val reqCc = CountryFallbackPolicy.normalizeRequestedCountry(profile.effectiveExitCountry)
+        val planStr = netProfile?.let {
+            if (NetworkProfiler.recommendPlan(it, reqCc.isNotEmpty()).carrier == CarrierChoice.H3) "H3" else "H2"
+        }
+        val lastRec = app.novavpn.core.net.diag.NetworkKnowledgeStore.lastNetworkCarrierSuccess(networkOperatorKey, nowMs)
+        val quickCarrier = savedLastGood?.let { LastGoodConnectionPolicy.carrierTag(it) }
+        val learnedCarrier = learnedCombo?.let {
+            when {
+                it.masqueOverH2 && it.usesPsiphon -> "h2+psiphon"
+                it.masqueOverH2 -> "h2"
+                it.usesPsiphon -> "h3+psiphon"
+                it.lastHandshakeVia.isNotBlank() -> "h3+via"
+                else -> "h3"
+            }
+        }
+        val defaultCarrier = when {
+            reqCc.isNotEmpty() -> if (profile.routeChain == RouteChain.AETHER_PSIPHON && profile.masqueOverH2) "h2+psiphon" else "h3+psiphon"
+            profile.masqueOverH2 -> "h2"
+            else -> "h3"
+        }
+        return CountryFallbackPolicy.decideFirstCarrierChoice(
+            requestedCountry = reqCc,
+            netProfilePlan = planStr,
+            lastSuccessCarrierOnNetwork = lastRec?.carrier,
+            lastSuccessSni = learnedCombo?.sni?.takeIf { it.isNotBlank() },
+            quickReconnectCarrier = quickCarrier,
+            quickReconnectSni = savedLastGood?.sni,
+            learnedSameCountryCarrier = learnedCarrier,
+            learnedSameCountrySni = learnedCombo?.sni,
+            defaultCarrier = defaultCarrier,
+            defaultSni = profile.masqueSni.trim().ifBlank { "chatgpt.com" }
+        )
+    }
+
+    private fun specForCountryCarrier(
+        carrier: CountryFallbackPolicy.CountryCarrier,
+        sni: String,
+        ipVersion: MasqueIpVersion,
+        requestedCountry: String
+    ): MasqueAttemptSpec = when (carrier) {
+        CountryFallbackPolicy.CountryCarrier.H3_PSIPHON -> MasqueAttemptSpec(
+            sni = sni,
+            masqueOverH2 = false,
+            ipVersion = ipVersion,
+            useFreshScan = true,
+            usesPsiphon = true,
+            handshakeVia = ""
+        )
+        CountryFallbackPolicy.CountryCarrier.H3_VIA -> MasqueAttemptSpec(
+            sni = sni,
+            masqueOverH2 = false,
+            ipVersion = ipVersion,
+            useFreshScan = true,
+            usesPsiphon = true,
+            handshakeVia = CountryFallbackPolicy.normalizeRequestedCountry(requestedCountry)
+        )
+        CountryFallbackPolicy.CountryCarrier.H2_PSIPHON -> MasqueAttemptSpec(
+            sni = sni,
+            masqueOverH2 = true,
+            ipVersion = ipVersion,
+            useFreshScan = true,
+            usesPsiphon = true,
+            handshakeVia = ""
+        )
+    }
+
+    private fun reorderRemainingSpecsForCarrier(
+        remaining: MutableList<MasqueAttemptSpec>,
+        nextCarrier: CountryFallbackPolicy.CountryCarrier,
+        protocol: AetherProtocol,
+        routeChain: RouteChain,
+        fallbackSni: String,
+        requestedCountry: String
+    ) {
+        val (matching, others) = remaining.partition { spec ->
+            CountryFallbackPolicy.normalizeCarrierTag(spec.carrierTag(protocol, routeChain)) == nextCarrier.tag
+        }
+        remaining.clear()
+        if (matching.isNotEmpty()) {
+            remaining.addAll(matching)
+            remaining.addAll(others)
+        } else {
+            remaining.add(
+                specForCountryCarrier(
+                    carrier = nextCarrier,
+                    sni = fallbackSni,
+                    ipVersion = MasqueIpVersion.V4,
+                    requestedCountry = requestedCountry
+                )
+            )
+            remaining.addAll(others)
+        }
+    }
+
     internal sealed class SmartCandidateResult {
         data class Success(
             val candidate: SmartAutoCandidate,
@@ -159,6 +268,7 @@ class TunnelStartOrchestrator(
         val workDir: File
         fun hasPsiphonBinary(): Boolean
         fun hasTorBinary(): Boolean
+        fun rotatePsiphonState() {}
         suspend fun stopAll(killOrphans: Boolean = true)
         suspend fun runCandidate(
             candidate: SmartAutoCandidate,
@@ -177,6 +287,7 @@ class TunnelStartOrchestrator(
     }
 
     internal interface SingleRouteBackend {
+        fun rotatePsiphonState() {}
         suspend fun stopAll(killOrphans: Boolean = true)
         suspend fun runAttempt(useFreshScan: Boolean): SmartCandidateResult
         suspend fun runAttemptWithSpec(
@@ -301,6 +412,48 @@ class TunnelStartOrchestrator(
             LastGoodConnectionPolicy.isCompatibleWithRequestedCountry(it, preReqExitCc)
         }
         val preCachedNetProf = networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
+        val preLearnedForCountry = app.novavpn.core.net.diag.NetworkKnowledgeStore.resolveLearnedComboForCountry(
+            existing = effectiveSettings.learnedMasqueCombos,
+            key = networkOperatorKey,
+            requestedCountry = preReqExitCc
+        )
+        val slowPsiphonInSession = java.util.concurrent.atomic.AtomicBoolean(false)
+        val psiphonMeasuredCallback: (String, Long) -> Unit = { _, durationMs ->
+            if (durationMs > app.novavpn.core.process.PsiphonHealthTracker.SLOW_THRESHOLD_MS) {
+                slowPsiphonInSession.set(true)
+            }
+        }
+        val usesMasqueForProfile = MasqueFallbackLadder.usesMasqueLadder(effectiveProfile.routeChain, effectiveProfile.aetherProtocol)
+        var activeCarrierDecision = if (usesMasqueForProfile && !isFirefoxSession) {
+            buildFirstCarrierDecision(
+                profile = effectiveProfile,
+                netProfile = preCachedNetProf,
+                savedLastGood = savedLastGood,
+                learnedCombo = preLearnedForCountry,
+                networkOperatorKey = networkOperatorKey,
+                nowMs = nowMsProvider()
+            ).also { dec ->
+                LogRepository.i("TunnelStart", CountryFallbackPolicy.formatFirstCarrierChoiceLog(dec))
+                if (!dec.allowQuickReconnect && dec.rejectQuickReconnectReason != null && savedLastGood != null) {
+                    LogRepository.i("TunnelStart", "FirstCarrierChoice quick_reconnect rejected reason=${dec.rejectQuickReconnectReason}")
+                }
+            }
+        } else null
+        var effectiveInitialAttemptSpec = initialAttemptSpec?.takeUnless { initSpec ->
+            val rejectReason = activeCarrierDecision?.rejectQuickReconnectReason
+            if (rejectReason != null && activeCarrierDecision != null) {
+                val decIsH2 = activeCarrierDecision!!.carrier.startsWith("h2")
+                initSpec.masqueOverH2 != decIsH2
+            } else {
+                false
+            }
+        }
+        if (effectiveInitialAttemptSpec == null && initialAttemptSpec != null && activeCarrierDecision?.rejectQuickReconnectReason != null) {
+            LogRepository.i(
+                "TunnelStart",
+                "FirstCarrierChoice rejected conflicting initialAttemptSpec (${initialAttemptSpec.sni}) reason=${activeCarrierDecision?.rejectQuickReconnectReason}"
+            )
+        }
         val preH3BlockedMark = LearnedComboPolicy.isH3Blocked(
             effectiveSettings.learnedMasqueCombos[networkOperatorKey],
             nowMsProvider()
@@ -325,8 +478,13 @@ class TunnelStartOrchestrator(
                 )
             )
         val skipLastGoodForDeadH3 = lastGoodIsH3 && (preH3BlockedMark || preQuicDead)
-        if (skipLastGoodForDeadH3 || lastGoodWgSuspicious || lastGoodIncompatibleWithCountry) {
+        val skipLastGoodForCarrierPlan = savedLastGood != null &&
+            activeCarrierDecision != null &&
+            !activeCarrierDecision!!.allowQuickReconnect &&
+            activeCarrierDecision!!.rejectQuickReconnectReason != null
+        if (skipLastGoodForDeadH3 || lastGoodWgSuspicious || lastGoodIncompatibleWithCountry || skipLastGoodForCarrierPlan) {
             val skipReason = when {
+                skipLastGoodForCarrierPlan -> activeCarrierDecision?.rejectQuickReconnectReason ?: "carrier_plan_conflict"
                 skipLastGoodForDeadH3 -> "h3_blocked_or_quic_dead"
                 lastGoodWgSuspicious -> "wg_data_plane_suspicious"
                 else -> "exit_country_incompatible"
@@ -419,7 +577,8 @@ class TunnelStartOrchestrator(
                     isPhysicalLinkHealthy = isPhysicalLinkHealthy,
                     isCancelled = isCancelled,
                     onProbeProgress = onProbeProgress,
-                    onPostHandshakeFailure = { reusedFailedAfterHandshake = true }
+                    onPostHandshakeFailure = { reusedFailedAfterHandshake = true },
+                    onPsiphonStartupMeasured = psiphonMeasuredCallback
                 )
                 if (reused != null) {
                     preProfileJob?.cancel()
@@ -496,7 +655,7 @@ class TunnelStartOrchestrator(
                 }
             }
             if (prof != null) {
-                val existingCombo = effectiveSettings.learnedMasqueCombos[networkOperatorKey]
+                val existingCombo = preLearnedForCountry ?: effectiveSettings.learnedMasqueCombos[networkOperatorKey]
                 val decision = NetworkProfiler.resolveH3Policy(
                     profile = prof,
                     learnedCombo = existingCombo,
@@ -523,10 +682,28 @@ class TunnelStartOrchestrator(
                         "network profile indicates H3 not viable on $networkOperatorKey (manual choice wins)"
                     )
                 }
+                if (usesMasqueForProfile && !isFirefoxSession) {
+                    val updatedDecision = buildFirstCarrierDecision(
+                        profile = effectiveProfile,
+                        netProfile = prof,
+                        savedLastGood = if (effectiveDropCached) null else savedLastGood,
+                        learnedCombo = if (effectiveDropCached) null else preLearnedForCountry,
+                        networkOperatorKey = networkOperatorKey,
+                        nowMs = nowMsProvider()
+                    )
+                    activeCarrierDecision = updatedDecision
+                    LogRepository.i("TunnelStart", CountryFallbackPolicy.formatFirstCarrierChoiceLog(updatedDecision))
+                    if (updatedDecision.rejectQuickReconnectReason != null) {
+                        effectiveInitialAttemptSpec = effectiveInitialAttemptSpec?.takeUnless { initSpec ->
+                            val decIsH2 = updatedDecision.carrier.startsWith("h2")
+                            initSpec.masqueOverH2 != decIsH2
+                        }
+                    }
+                }
             }
         }
 
-        val learnedForOp = effectiveSettings.learnedMasqueCombos[networkOperatorKey]
+        val learnedForOp = preLearnedForCountry ?: effectiveSettings.learnedMasqueCombos[networkOperatorKey]
         val hasLearnedH3Success = LearnedComboPolicy.hasFreshH3Success(
             combo = learnedForOp,
             networkOperatorKey = networkOperatorKey,
@@ -562,7 +739,9 @@ class TunnelStartOrchestrator(
                 usedAttemptPorts = usedAttemptPorts,
                 isCancelled = isCancelled,
                 h3NoGatewayAbortThreshold = h3AbortThreshold,
-                isPhysicalLinkHealthy = isPhysicalLinkHealthy
+                isPhysicalLinkHealthy = isPhysicalLinkHealthy,
+                networkOperatorKey = networkOperatorKey,
+                onPsiphonStartupMeasured = psiphonMeasuredCallback
             )
             return executeSmartAuto(
                 backend = backend,
@@ -582,10 +761,12 @@ class TunnelStartOrchestrator(
                 networkOperatorKey = networkOperatorKey,
                 hasGlobalIpv6 = hasGlobalIpv6,
                 isAutomaticRestart = isAutomaticRestart,
-                initialAttemptSpec = initialAttemptSpec,
+                initialAttemptSpec = effectiveInitialAttemptSpec,
                 onExitCountryFallbackNotice = onExitCountryFallbackNotice,
                 onUnstableRouteFallback = onUnstableRouteFallback,
-                dropCachedGatewayAndSni = effectiveDropCached
+                dropCachedGatewayAndSni = effectiveDropCached,
+                preferredFirstCarrier = activeCarrierDecision?.carrier,
+                slowPsiphonInSession = slowPsiphonInSession
             )
         }
 
@@ -628,6 +809,10 @@ class TunnelStartOrchestrator(
         }
 
         val singleBackend = object : SingleRouteBackend {
+            override fun rotatePsiphonState() {
+                coreManager.rotatePsiphonStateForFreshRetry(workDir)
+            }
+
             override suspend fun stopAll(killOrphans: Boolean) {
                 coreManager.stopAll(killOrphans = killOrphans)
             }
@@ -782,7 +967,9 @@ class TunnelStartOrchestrator(
                             buildForPorts(newSocks, newHttp, newInternal)
                         },
                         h3NoGatewayAbortThreshold = if (readinessTimeoutOverrideMs != null) 1 else h3AbortThreshold,
-                        isPhysicalLinkHealthy = isPhysicalLinkHealthy
+                        isPhysicalLinkHealthy = isPhysicalLinkHealthy,
+                        networkOperatorKey = networkOperatorKey,
+                        onPsiphonStartupMeasured = psiphonMeasuredCallback
                     )
                 ) {
                     is CoreStartResult.Ready -> {
@@ -896,11 +1083,13 @@ class TunnelStartOrchestrator(
             networkOperatorKey = networkOperatorKey,
             hasGlobalIpv6 = hasGlobalIpv6,
             isAutomaticRestart = isAutomaticRestart,
-            initialAttemptSpec = initialAttemptSpec,
+            initialAttemptSpec = effectiveInitialAttemptSpec,
             fxSettings = resolvedFxSettings,
             onExitCountryFallbackNotice = onExitCountryFallbackNotice,
             onUnstableRouteFallback = onUnstableRouteFallback,
-            dropCachedGatewayAndSni = effectiveDropCached
+            dropCachedGatewayAndSni = effectiveDropCached,
+            preferredFirstCarrier = activeCarrierDecision?.carrier,
+            slowPsiphonInSession = slowPsiphonInSession
         )
     }
 
@@ -921,7 +1110,8 @@ class TunnelStartOrchestrator(
         isPhysicalLinkHealthy: () -> Boolean,
         isCancelled: () -> Boolean,
         onProbeProgress: (String) -> Unit,
-        onPostHandshakeFailure: () -> Unit = {}
+        onPostHandshakeFailure: () -> Unit = {},
+        onPsiphonStartupMeasured: ((country: String, durationMs: Long) -> Unit)? = null
     ): CoreProbeOutcome? {
         var budgetMs = LastGoodConnectionPolicy.budgetMsFor(lastGood)
         var budgetExtended = false
@@ -1041,7 +1231,9 @@ class TunnelStartOrchestrator(
                                         deadlineMs.set(attemptStartMs + nextBudget)
                                     }
                                 }
-                            }
+                            },
+                            networkOperatorKey = networkOperatorKey,
+                            onPsiphonStartupMeasured = onPsiphonStartupMeasured
                         )
                         if (startRes !is CoreStartResult.Ready) {
                             failureReason = when (startRes) {
@@ -1176,13 +1368,18 @@ class TunnelStartOrchestrator(
         )
         runCatching {
             settingsRepo.updateSettings { s ->
-                val nextLastGood = app.novavpn.core.net.diag.NetworkKnowledgeStore.recordLastGoodSuccess(
-                    existing = s.lastGoodConnections,
-                    key = lastGoodKey,
-                    entry = updatedEntry,
-                    nowMs = nowEpochMs
-                )
-                val nextCombos = if (MasqueFallbackLadder.usesMasqueLadder(lastGood.route, attemptProfile.aetherProtocol)) {
+                val reqExitReuse = CountryFallbackPolicy.normalizeRequestedCountry(attemptProfile.effectiveExitCountry)
+                val actualExitReuse = ready.detectedExitCountry?.trim()?.uppercase().orEmpty()
+                val exitOkReuse = CountryFallbackPolicy.shouldAllowSaveForRequestedCountry(reqExitReuse, actualExitReuse)
+                val nextLastGood = if (exitOkReuse) {
+                    app.novavpn.core.net.diag.NetworkKnowledgeStore.recordLastGoodSuccess(
+                        existing = s.lastGoodConnections,
+                        key = lastGoodKey,
+                        entry = updatedEntry,
+                        nowMs = nowEpochMs
+                    )
+                } else s.lastGoodConnections
+                val nextCombos = if (exitOkReuse && MasqueFallbackLadder.usesMasqueLadder(lastGood.route, attemptProfile.aetherProtocol)) {
                     app.novavpn.core.net.diag.NetworkKnowledgeStore.recordSuccess(
                         existing = s.learnedMasqueCombos,
                         key = networkOperatorKey,
@@ -1190,7 +1387,8 @@ class TunnelStartOrchestrator(
                         nowMs = nowEpochMs,
                         simSubId = simSubId,
                         transport = transportLabel,
-                        logTag = "TunnelStart"
+                        logTag = "TunnelStart",
+                        requestedCountry = reqExitReuse
                     )
                 } else {
                     s.learnedMasqueCombos
@@ -1344,14 +1542,15 @@ class TunnelStartOrchestrator(
         val nowEpochMs = nowMsProvider()
         val simSubId = context?.let { NetworkProfiler.readActiveDataSimSubId(it) }
         val activeTransport = context?.let { NetworkProfiler.readActiveTransportLabel(it) }.orEmpty()
+        val reqExitCheck = fallbackRequestedCountry?.takeIf { it.isNotBlank() }
+            ?: CountryFallbackPolicy.normalizeRequestedCountry(winningProfile.effectiveExitCountry)
+        val actualExitCheck = res.detectedExitCountry?.trim()?.uppercase().orEmpty()
+        val exitMatchesOrUnrequested = CountryFallbackPolicy.shouldAllowSaveForRequestedCountry(
+            requestedCountry = reqExitCheck,
+            actualExitCountry = actualExitCheck
+        )
         runCatching {
             settingsRepo.updateSettings { s ->
-                val reqExitCheck = CountryFallbackPolicy.normalizeRequestedCountry(winningProfile.effectiveExitCountry)
-                val actualExitCheck = res.detectedExitCountry?.trim()?.uppercase().orEmpty()
-                val exitMatchesOrUnrequested = CountryFallbackPolicy.shouldAllowSaveForRequestedCountry(
-                    requestedCountry = reqExitCheck,
-                    actualExitCountry = actualExitCheck
-                )
                 val nextCombos = if (usesLadder && exitMatchesOrUnrequested) {
                     val savedVia = if (!step.masqueOverH2) {
                         InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.effectiveExitCountry })
@@ -1365,7 +1564,8 @@ class TunnelStartOrchestrator(
                         nowMs = nowEpochMs,
                         simSubId = simSubId,
                         transport = activeTransport,
-                        logTag = "TunnelStart"
+                        logTag = "TunnelStart",
+                        requestedCountry = reqExitCheck
                     )
                 } else {
                     if (usesLadder && !exitMatchesOrUnrequested) {
@@ -1411,15 +1611,17 @@ class TunnelStartOrchestrator(
                 )
             }
         }
-        if (usesLadder) {
+        if (usesLadder && exitMatchesOrUnrequested) {
             val viaLog = if (!step.masqueOverH2) {
                 InputValidators.normalizeExitCountry(step.handshakeVia.ifBlank { winningProfile.effectiveExitCountry }).ifBlank { "none" }
             } else "none"
             LogRepository.i(
                 "TunnelStart",
-                "learned: sni=$sniLabel carrier=$carrierTag handshakeVia=$viaLog ip=${step.ipVersion.logTag} net=$networkOperatorKey"
+                "learned: sni=$sniLabel carrier=$carrierTag handshakeVia=$viaLog ip=${step.ipVersion.logTag} net=$networkOperatorKey country=${reqExitCheck.ifEmpty { "NONE" }}"
             )
         }
+        val isPsiphonSlowNow = app.novavpn.core.process.PsiphonHealthTracker.isSlow(networkOperatorKey, reqExitCheck) ||
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.isPsiphonSlow(networkOperatorKey, reqExitCheck, nowEpochMs)
         return CoreProbeOutcome.Ready(
             route = res.route,
             plan = res.plan,
@@ -1446,37 +1648,37 @@ class TunnelStartOrchestrator(
                 ?: if (!fallbackRequestedCountry.isNullOrBlank()) "IR" else null,
             exitCountryFallbackNotice = fallbackNotice,
             exitCountryFallbackRequested = fallbackRequestedCountry,
-            psiphonSlow = app.novavpn.core.process.PsiphonHealthTracker.isSlow(res.route.name)
+            psiphonSlow = isPsiphonSlowNow
         ).also {
-            // P2: Record real carrier success on this network key (any country, 6h TTL).
-            val reqCc = fallbackRequestedCountry?.takeIf { c -> c.isNotBlank() }
-                ?: CountryFallbackPolicy.normalizeRequestedCountry(winningProfile.effectiveExitCountry)
-            val saveCc = res.detectedExitCountry?.trim()?.uppercase().orEmpty().ifEmpty { reqCc }
+            val saveCc = actualExitCheck.ifEmpty {
+                if (!fallbackRequestedCountry.isNullOrBlank()) "IR" else reqExitCheck
+            }
             app.novavpn.core.net.diag.NetworkKnowledgeStore.recordCarrierNetworkSuccess(
                 networkKey = networkOperatorKey,
                 country = saveCc,
                 carrier = carrierTag,
-                nowMs = nowMsProvider()
+                nowMs = nowEpochMs
             )
-            // E3: Record winning candidate outcome for short-memory scoring (half-life 6h).
-            AutoSelectPolicy.recordCandidateOutcome(
-                key = AutoSelectPolicy.CandidateKey(
-                    networkKey = networkOperatorKey,
-                    requestedCountry = reqCc,
-                    carrier = carrierTag,
-                    sni = sniLabel,
-                    handshakeVia = step.handshakeVia,
-                    ipVersion = step.ipVersion.logTag,
-                    variant = listOfNotNull(
-                        step.opener.takeIf { it.isNotBlank() },
-                        step.protocolOverride?.name,
-                        if (step.suppressExitCountryH3) "noexit" else null
-                    ).joinToString(",")
-                ),
-                ok = true,
-                durationMs = res.connectElapsedMs,
-                nowMs = nowMsProvider()
-            )
+            if (exitMatchesOrUnrequested) {
+                AutoSelectPolicy.recordCandidateOutcome(
+                    key = AutoSelectPolicy.CandidateKey(
+                        networkKey = networkOperatorKey,
+                        requestedCountry = reqExitCheck,
+                        carrier = carrierTag,
+                        sni = sniLabel,
+                        handshakeVia = step.handshakeVia,
+                        ipVersion = step.ipVersion.logTag,
+                        variant = listOfNotNull(
+                            step.opener.takeIf { it.isNotBlank() },
+                            step.protocolOverride?.name,
+                            if (step.suppressExitCountryH3) "noexit" else null
+                        ).joinToString(",")
+                    ),
+                    ok = true,
+                    durationMs = res.connectElapsedMs,
+                    nowMs = nowEpochMs
+                )
+            }
         }
     }
 
@@ -1582,7 +1784,9 @@ class TunnelStartOrchestrator(
         fxSettings: FirefoxSettings? = null,
         onExitCountryFallbackNotice: ((String) -> Unit)? = null,
         onUnstableRouteFallback: ((exitCountry: String, networkOpKey: String) -> Unit)? = null,
-        dropCachedGatewayAndSni: Boolean = false
+        dropCachedGatewayAndSni: Boolean = false,
+        preferredFirstCarrier: String? = null,
+        slowPsiphonInSession: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false)
     ): CoreProbeOutcome {
         val isManualRoute = profile.routeChain != RouteChain.SMART_AUTO
         val usesLadder = MasqueFallbackLadder.usesMasqueLadder(profile.routeChain, profile.aetherProtocol)
@@ -1593,8 +1797,22 @@ class TunnelStartOrchestrator(
         var emittedUnsupportedPsiphonNotice = false
         var cycleIndex = 0
         var cycleFreshScan = useFreshScan || dropCachedGatewayAndSni
-        var activeLearnedCombo = if (usesLadder && !dropCachedGatewayAndSni) settings.learnedMasqueCombos[networkOperatorKey] else null
-        val persistedLearnedCombo = if (usesLadder) settings.learnedMasqueCombos[networkOperatorKey] else null
+        val initReqCc = CountryFallbackPolicy.normalizeRequestedCountry(activeProfileForRun.effectiveExitCountry)
+        var activeLearnedCombo = if (usesLadder && !dropCachedGatewayAndSni) {
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.resolveLearnedComboForCountry(
+                existing = settings.learnedMasqueCombos,
+                key = networkOperatorKey,
+                requestedCountry = initReqCc
+            )
+        } else null
+        val persistedLearnedCombo = if (usesLadder) {
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.resolveLearnedComboForCountry(
+                existing = settings.learnedMasqueCombos,
+                key = networkOperatorKey,
+                requestedCountry = initReqCc
+            )
+        } else null
+        val persistedH3Entry = if (usesLadder) settings.learnedMasqueCombos[networkOperatorKey] else null
         val cachedNetProf = networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
         val h3ProbePartial = cachedNetProf?.h3ProbeState == app.novavpn.core.net.H3ProbeState.PARTIAL
         val quicCompletelyDead = !h3ProbePartial && cachedNetProf != null &&
@@ -1602,7 +1820,10 @@ class TunnelStartOrchestrator(
             cachedNetProf.quicAnsweredEndpoints.isEmpty() &&
             cachedNetProf.h3StunOpenerOk != true
         // R2/R3: Plain-H3 mark skips ONLY plain H3 (never H3+via). Manual Connect ignores mark on attempt #1.
-        var h3BlockedInThisRun = usesLadder && LearnedComboPolicy.isPlainH3Blocked(persistedLearnedCombo, nowMsProvider())
+        var h3BlockedInThisRun = usesLadder && (
+            LearnedComboPolicy.isPlainH3Blocked(persistedH3Entry, nowMsProvider()) ||
+                LearnedComboPolicy.isPlainH3Blocked(persistedLearnedCombo, nowMsProvider())
+            )
         var h3NoGatewayInThisRun = false
         val manualConnectIgnoresMark = !isAutomaticRestart && h3BlockedInThisRun
         if (manualConnectIgnoresMark) {
@@ -1850,7 +2071,7 @@ class TunnelStartOrchestrator(
                         }
                     if (
                         app.novavpn.core.process.PsiphonHealthTracker.shouldPreferH2PsiphonOverH3Via(
-                            networkKey = RouteChain.AETHER_PSIPHON.name,
+                            networkKey = networkOperatorKey,
                             country = reqCcForScore,
                             h2PsiphonMedianMs = h2Med,
                             h3ViaMedianMs = h3ViaMed
@@ -1875,11 +2096,33 @@ class TunnelStartOrchestrator(
                 List(ATTEMPTS_PER_CYCLE) { baseSpec }
             }
 
-            val totalAttempts = steps.size.coerceAtLeast(1)
+            val normPrefCarrier = preferredFirstCarrier?.let { CountryFallbackPolicy.normalizeCarrierTag(it) }.orEmpty()
+            val finalSteps = if (usesLadder && normPrefCarrier.isNotEmpty() && cycleIndex == 0 && reqCcForRun.isNotEmpty()) {
+                val prefEnum = CountryFallbackPolicy.carrierRotationOrder().firstOrNull { it.tag == normPrefCarrier }
+                val firstTag = steps.firstOrNull()?.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain).orEmpty()
+                if (prefEnum != null && CountryFallbackPolicy.normalizeCarrierTag(firstTag) != prefEnum.tag && !preferH3ForCountry) {
+                    val reordered = steps.toMutableList()
+                    reorderRemainingSpecsForCarrier(
+                        remaining = reordered,
+                        nextCarrier = prefEnum,
+                        protocol = activeProfileForRun.aetherProtocol,
+                        routeChain = activeProfileForRun.routeChain,
+                        fallbackSni = activeProfileForRun.masqueSni.trim().ifBlank { effectiveFallbackSnis.firstOrNull() ?: "chatgpt.com" },
+                        requestedCountry = reqCcForRun
+                    )
+                    reordered.toList()
+                } else steps
+            } else steps
+
+            val totalAttempts = finalSteps.size.coerceAtLeast(1)
             val displayCap = totalAttempts.coerceAtMost(MAX_ATTEMPTS_WITHOUT_PROGRESS)
             val skipCarriersInRun = mutableSetOf<String>()
             val triedCountryCarriers = mutableSetOf<String>()
-            for ((index, step) in steps.withIndex()) {
+            val remainingSteps = finalSteps.toMutableList()
+            var index = -1
+            while (remainingSteps.isNotEmpty()) {
+                val step = remainingSteps.removeAt(0)
+                index++
                 if (reqCcForRun.isNotEmpty() && usesLadder) {
                     val normStepCarrier = CountryFallbackPolicy.normalizeCarrierTag(
                         step.carrierTag(activeProfileForRun.aetherProtocol, activeProfileForRun.routeChain)
@@ -2235,15 +2478,21 @@ class TunnelStartOrchestrator(
                                     s.copy(learnedMasqueCombos = updatedHandshakeMap)
                                 }
                             }
-                            activeLearnedCombo = updatedHandshakeMap[networkOperatorKey]
+                            activeLearnedCombo = updatedHandshakeMap[
+                                app.novavpn.core.net.diag.NetworkKnowledgeStore.learnedComboKey(
+                                    networkOperatorKey,
+                                    CountryFallbackPolicy.normalizeRequestedCountry(attemptProfile.effectiveExitCountry)
+                                )
+                            ] ?: updatedHandshakeMap[networkOperatorKey]
                             val requestedCc = CountryFallbackPolicy.normalizeRequestedCountry(attemptProfile.effectiveExitCountry)
                             if (requestedCc.isNotEmpty()) {
-                                // Y1 (1): Retry same H3+via with fresh attempt before giving up the country
+                                // Y1 (1): Retry same H3+via with fresh state before giving up the country
                                 if (!isHandoffTimeout) {
                                     LogRepository.i(
                                         "TunnelStart",
                                         CountryFallbackPolicy.formatLogLine(requestedCc, CountryFallbackPolicy.Stage.VIA_RETRY)
                                     )
+                                    backend.rotatePsiphonState()
                                     val freshViaRes = runAttemptWithTraffic(useFreshScan = true, attemptProfile = attemptProfile)
                                     if (freshViaRes is SmartCandidateResult.Success && !isCancelled()) {
                                         return handleSingleRouteSuccess(
@@ -2297,12 +2546,26 @@ class TunnelStartOrchestrator(
 
                                 // Y1 (3): Only if both country-preserving stages fail, fall back to Iran IP temporarily with explicit notice
                                 if (!isCancelled()) {
+                                    val iranReason = CountryFallbackPolicy.classifyPsiphonFailureReason(
+                                        reason = res.reason,
+                                        isVerifyTrafficFailed = res.isVerifyTrafficFailed,
+                                        helperWasSlowInSession = slowPsiphonInSession.getAndSet(false)
+                                    ) ?: CountryFallbackPolicy.REASON_HELPER_TIMEOUT
                                     LogRepository.w(
                                         "TunnelStart",
-                                        CountryFallbackPolicy.formatLogLine(requestedCc, CountryFallbackPolicy.Stage.IRAN)
+                                        CountryFallbackPolicy.formatLogLine(requestedCc, CountryFallbackPolicy.Stage.IRAN, iranReason)
                                     )
-                                    val plainStep = step.copy(suppressExitCountryH3 = true)
-                                    val plainProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
+                                    val plainStep = step.copy(
+                                        suppressExitCountryH3 = true,
+                                        usesPsiphon = false,
+                                        handshakeVia = ""
+                                    )
+                                    val plainProfile = attemptProfile.copy(
+                                        routeChain = RouteChain.AETHER,
+                                        psiphonRegion = "",
+                                        exitCountry = "",
+                                        legacyExitCountryH3 = ""
+                                    )
                                     when (val plainRes = runAttemptWithTraffic(useFreshScan = attemptFresh, attemptProfile = plainProfile)) {
                                         is SmartCandidateResult.Success -> {
                                             if (isCancelled()) {
@@ -2312,7 +2575,7 @@ class TunnelStartOrchestrator(
                                                     SuggestedFixAction.NONE
                                                 )
                                             }
-                                            val notice = CountryFallbackPolicy.formatIranFallbackNotice(requestedCc, isPersian = true)
+                                            val notice = CountryFallbackPolicy.formatIranFallbackNotice(requestedCc, isPersian = isUiPersian())
                                             LogRepository.w("ExitCountry", notice)
                                             return handleSingleRouteSuccess(
                                                 res = plainRes,
@@ -2323,7 +2586,7 @@ class TunnelStartOrchestrator(
                                                 networkOperatorKey = networkOperatorKey,
                                                 modeLabel = modeLabel,
                                                 sniLabel = sniLabel,
-                                                carrierTag = carrierTag,
+                                                carrierTag = if (plainStep.masqueOverH2) "h2" else "h3",
                                                 startOverallMs = startOverallMs,
                                                 compiledGeo = compiledGeo,
                                                 fxSettings = fxSettings,
@@ -2393,21 +2656,31 @@ class TunnelStartOrchestrator(
                                     }
                                 }
                             }
-                            // P1: On country request Psiphon failure (no traffic / not ready / refused),
+                            // P1: On country request Psiphon failure (no traffic / not ready / refused / helper slow),
                             // skip remaining same-carrier SNI attempts and rotate to the next distinct carrier.
                             if (isCountryRequested && reqCcFail.isNotEmpty()) {
                                 val normFailedCarrier = CountryFallbackPolicy.normalizeCarrierTag(carrierTag)
                                 triedCountryCarriers.add(normFailedCarrier)
+                                val helperWasSlow = slowPsiphonInSession.getAndSet(false)
                                 val rotReason = CountryFallbackPolicy.classifyPsiphonFailureReason(
                                     reason = res.reason,
-                                    isVerifyTrafficFailed = res.isVerifyTrafficFailed
+                                    isVerifyTrafficFailed = res.isVerifyTrafficFailed,
+                                    helperWasSlowInSession = helperWasSlow
                                 )
                                 if (rotReason != null) {
                                     skipCarriersInRun.add(normFailedCarrier)
-                                    val nextCarrier = CountryFallbackPolicy.nextUntriedCarrier(
-                                        failedCarrierTag = normFailedCarrier,
-                                        triedCarriers = triedCountryCarriers + skipCarriersInRun
-                                    )
+                                    val allTried = triedCountryCarriers + skipCarriersInRun
+                                    val nextCarrier = if (
+                                        rotReason == CountryFallbackPolicy.REASON_HELPER_SLOW &&
+                                        CountryFallbackPolicy.CountryCarrier.H2_PSIPHON.tag !in allTried
+                                    ) {
+                                        CountryFallbackPolicy.CountryCarrier.H2_PSIPHON
+                                    } else {
+                                        CountryFallbackPolicy.nextUntriedCarrier(
+                                            failedCarrierTag = normFailedCarrier,
+                                            triedCarriers = allTried
+                                        )
+                                    }
                                     if (nextCarrier != null) {
                                         LogRepository.i(
                                             "TunnelStart",
@@ -2417,6 +2690,14 @@ class TunnelStartOrchestrator(
                                                 toCarrier = nextCarrier.tag,
                                                 reason = rotReason
                                             )
+                                        )
+                                        reorderRemainingSpecsForCarrier(
+                                            remaining = remainingSteps,
+                                            nextCarrier = nextCarrier,
+                                            protocol = activeProfileForRun.aetherProtocol,
+                                            routeChain = activeProfileForRun.routeChain,
+                                            fallbackSni = activeProfileForRun.masqueSni.trim().ifBlank { effectiveFallbackSnis.firstOrNull() ?: "chatgpt.com" },
+                                            requestedCountry = reqCcFail
                                         )
                                     }
                                 }
@@ -2429,17 +2710,22 @@ class TunnelStartOrchestrator(
                                 )
                                 if (step.matchesCombo(learnedSpec)) {
                                     var updatedMap = settings.learnedMasqueCombos
+                                    val scopedFailKey = app.novavpn.core.net.diag.NetworkKnowledgeStore.learnedComboKey(networkOperatorKey, reqCcFail)
                                     runCatching {
                                         settingsRepo.updateSettings { s ->
                                             updatedMap = app.novavpn.core.net.diag.NetworkKnowledgeStore.recordFailure(
                                                 existing = s.learnedMasqueCombos,
-                                                key = networkOperatorKey,
+                                                key = scopedFailKey,
                                                 failedSpec = step
                                             )
                                             s.copy(learnedMasqueCombos = updatedMap)
                                         }
                                     }
-                                    activeLearnedCombo = updatedMap[networkOperatorKey]
+                                    activeLearnedCombo = app.novavpn.core.net.diag.NetworkKnowledgeStore.resolveLearnedComboForCountry(
+                                        existing = updatedMap,
+                                        key = networkOperatorKey,
+                                        requestedCountry = reqCcFail
+                                    )
                                 }
                             }
                         }
@@ -2501,13 +2787,24 @@ class TunnelStartOrchestrator(
                             val requested = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
                             retriedWithoutExitCountry = true
                             activeProfileForRun = activeProfileForRun.copy(exitCountry = "", legacyExitCountryH3 = "")
-                            val notice = formatExitCountryAutoFallbackNotice(requested)
-                            LogRepository.w("TunnelStart", notice)
-                            onExitCountryFallbackNotice?.invoke(notice)
-                            onProbeProgress(notice)
+                            val retryNotice = formatExitCountryAutoFallbackNotice(requested)
+                            val iranNotice = CountryFallbackPolicy.formatIranFallbackNotice(requested, isPersian = isUiPersian())
+                            LogRepository.w(
+                                "TunnelStart",
+                                CountryFallbackPolicy.formatLogLine(requested, CountryFallbackPolicy.Stage.IRAN, "exit_mismatch")
+                            )
+                            LogRepository.w("TunnelStart", retryNotice)
+                            onExitCountryFallbackNotice?.invoke(retryNotice)
+                            onProbeProgress(retryNotice)
                             if (!isCancelled()) {
                                 delayFn(RETRY_PAUSE_MS)
-                                val fallbackProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
+                                val fallbackStep = step.copy(suppressExitCountryH3 = true, usesPsiphon = false, handshakeVia = "")
+                                val fallbackProfile = attemptProfile.copy(
+                                    routeChain = if (usesLadder) RouteChain.AETHER else attemptProfile.routeChain,
+                                    psiphonRegion = "",
+                                    exitCountry = "",
+                                    legacyExitCountryH3 = ""
+                                )
                                 when (val fbRes = runAttemptWithTraffic(useFreshScan = true, attemptProfile = fallbackProfile)) {
                                     is SmartCandidateResult.Success -> {
                                         if (isCancelled()) {
@@ -2520,16 +2817,18 @@ class TunnelStartOrchestrator(
                                         return handleSingleRouteSuccess(
                                             res = fbRes,
                                             attemptProfile = fallbackProfile,
-                                            step = step,
+                                            step = fallbackStep,
                                             usesLadder = usesLadder,
                                             networkKey = networkKey,
                                             networkOperatorKey = networkOperatorKey,
                                             modeLabel = "fresh scan",
                                             sniLabel = sniLabel,
-                                            carrierTag = carrierTag,
+                                            carrierTag = if (fallbackStep.masqueOverH2) "h2" else "h3",
                                             startOverallMs = startOverallMs,
                                             compiledGeo = compiledGeo,
-                                            fxSettings = fxSettings
+                                            fxSettings = fxSettings,
+                                            fallbackNotice = iranNotice,
+                                            fallbackRequestedCountry = requested
                                         )
                                     }
                                     is SmartCandidateResult.MissingBinary -> {
@@ -2655,7 +2954,9 @@ class TunnelStartOrchestrator(
         usedAttemptPorts: MutableSet<Int>,
         isCancelled: () -> Boolean,
         h3NoGatewayAbortThreshold: Int = CoreProcessManager.NO_GATEWAY_ABORT_THRESHOLD,
-        isPhysicalLinkHealthy: () -> Boolean = { true }
+        isPhysicalLinkHealthy: () -> Boolean = { true },
+        networkOperatorKey: String = "",
+        onPsiphonStartupMeasured: ((country: String, durationMs: Long) -> Unit)? = null
     ): SmartAutoBackend {
         val bindHost = if (settings.shareProxyOnLan) "0.0.0.0" else "127.0.0.1"
         val nonVpnDns = coreManager.nonVpnDnsServers()
@@ -2668,6 +2969,9 @@ class TunnelStartOrchestrator(
 
             override fun hasPsiphonBinary(): Boolean = File(nativeDir, "libpsiphon.so").canExecute()
             override fun hasTorBinary(): Boolean = File(nativeDir, "liblyrebird.so").canExecute()
+            override fun rotatePsiphonState() {
+                coreManager.rotatePsiphonStateForFreshRetry(mainWorkDir)
+            }
 
             override suspend fun stopAll(killOrphans: Boolean) {
                 coreManager.stopAll(killOrphans = killOrphans)
@@ -2767,7 +3071,9 @@ class TunnelStartOrchestrator(
                             buildForPorts(newSocks, newHttp, newInternal)
                         },
                         h3NoGatewayAbortThreshold = h3NoGatewayAbortThreshold,
-                        isPhysicalLinkHealthy = isPhysicalLinkHealthy
+                        isPhysicalLinkHealthy = isPhysicalLinkHealthy,
+                        networkOperatorKey = networkOperatorKey,
+                        onPsiphonStartupMeasured = onPsiphonStartupMeasured
                     )
                 ) {
                     is CoreStartResult.Ready -> {
@@ -2835,13 +3141,20 @@ class TunnelStartOrchestrator(
         initialAttemptSpec: MasqueAttemptSpec? = null,
         onExitCountryFallbackNotice: ((String) -> Unit)? = null,
         onUnstableRouteFallback: ((exitCountry: String, networkOpKey: String) -> Unit)? = null,
-        dropCachedGatewayAndSni: Boolean = false
+        dropCachedGatewayAndSni: Boolean = false,
+        preferredFirstCarrier: String? = null,
+        slowPsiphonInSession: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false)
     ): CoreProbeOutcome {
         val nowMs = nowMsProvider()
         val allowFixedPortError = settings.vpnMode == VpnMode.PROXY_ONLY && settings.customPortsFixed && !isAutomaticRestart
         val hasPsiphon = backend.hasPsiphonBinary()
         val hasTor = backend.hasTorBinary()
-        var activeLearnedCombo = settings.learnedMasqueCombos[networkOperatorKey]
+        val smartInitReqCc = CountryFallbackPolicy.normalizeRequestedCountry(profile.effectiveExitCountry)
+        var activeLearnedCombo = app.novavpn.core.net.diag.NetworkKnowledgeStore.resolveLearnedComboForCountry(
+            existing = settings.learnedMasqueCombos,
+            key = networkOperatorKey,
+            requestedCountry = smartInitReqCc
+        )
         val simSubId = context?.let { NetworkProfiler.readActiveDataSimSubId(it) }
         val transportLabel = context?.let { NetworkProfiler.readActiveTransportLabel(it) } ?: "unknown"
         val cachedProf = networkProfiler?.cached(networkOperatorKey) ?: networkProfiler?.latestProfile?.value
@@ -2859,8 +3172,11 @@ class TunnelStartOrchestrator(
                 "profile disagrees with history (smart_auto operatorKey=$networkOperatorKey sim=$simSubId transport=$transportLabel)"
             )
         }
-        var h3BlockedInThisRun = LearnedComboPolicy.isPlainH3Blocked(activeLearnedCombo, nowMs)
-        var h3ViaBlockedInThisRun = LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMs)
+        val smartH3Entry = settings.learnedMasqueCombos[networkOperatorKey]
+        var h3BlockedInThisRun = LearnedComboPolicy.isPlainH3Blocked(smartH3Entry, nowMs) ||
+            LearnedComboPolicy.isPlainH3Blocked(activeLearnedCombo, nowMs)
+        var h3ViaBlockedInThisRun = LearnedComboPolicy.isHandshakeViaBlocked(smartH3Entry, networkOperatorKey, nowMs) ||
+            LearnedComboPolicy.isHandshakeViaBlocked(activeLearnedCombo, networkOperatorKey, nowMs)
         val smartManualIgnoresMark = !isAutomaticRestart && h3BlockedInThisRun
         if (smartManualIgnoresMark) {
             LogRepository.i("TunnelStart", "Mark cleared key=$networkOperatorKey reason=manual_connect")
@@ -3026,12 +3342,16 @@ class TunnelStartOrchestrator(
             )
         }
 
+        val skipCarriersInSmartRun = mutableSetOf<String>()
+        val triedCountryCarriersSmart = mutableSetOf<String>()
+
         suspend fun runCandidateAttempt(
             candidate: SmartAutoCandidate,
             attemptProfileRaw: VpnProfile,
             step: MasqueAttemptSpec,
             attemptIndex: Int,
-            totalPlanned: Int
+            totalPlanned: Int,
+            onRotateCountryCarrier: ((CountryFallbackPolicy.CountryCarrier) -> Unit)? = null
         ): CoreProbeOutcome? {
             if (isCancelled()) {
                 return CoreProbeOutcome.Failure(DropReason.USER_DISCONNECTED, "Connection cancelled", SuggestedFixAction.NONE)
@@ -3221,7 +3541,9 @@ class TunnelStartOrchestrator(
                             step
                         }
                         val h3BlockedViaPsiphon =
-                            (h3BlockedInThisRun || LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())) &&
+                            (h3BlockedInThisRun ||
+                                LearnedComboPolicy.isH3Blocked(settings.learnedMasqueCombos[networkOperatorKey], nowMsProvider()) ||
+                                LearnedComboPolicy.isH3Blocked(activeLearnedCombo, nowMsProvider())) &&
                                 (effectiveStep.usesPsiphon || res.route == RouteChain.AETHER_PSIPHON) &&
                                 MasqueFallbackLadder.isTwoLetterCountryCode(attemptProfile.effectiveExitCountry) &&
                                 ExitCountryCatalog.isCountrySupported(attemptProfile.effectiveExitCountry, context)
@@ -3360,7 +3682,12 @@ class TunnelStartOrchestrator(
                                     s.copy(learnedMasqueCombos = updatedHandshakeMap)
                                 }
                             }
-                            activeLearnedCombo = updatedHandshakeMap[networkOperatorKey]
+                            activeLearnedCombo = updatedHandshakeMap[
+                                app.novavpn.core.net.diag.NetworkKnowledgeStore.learnedComboKey(
+                                    networkOperatorKey,
+                                    CountryFallbackPolicy.normalizeRequestedCountry(attemptProfile.effectiveExitCountry)
+                                )
+                            ] ?: updatedHandshakeMap[networkOperatorKey]
                             val requestedCc = CountryFallbackPolicy.normalizeRequestedCountry(attemptProfile.effectiveExitCountry)
                             if (requestedCc.isNotEmpty()) {
                                 // Y1 (1): Retry same H3+via with fresh state before dropping the requested country
@@ -3369,6 +3696,7 @@ class TunnelStartOrchestrator(
                                         "SmartAuto",
                                         CountryFallbackPolicy.formatLogLine(requestedCc, CountryFallbackPolicy.Stage.VIA_RETRY)
                                     )
+                                    backend.rotatePsiphonState()
                                     val freshViaRes = runCandidateWithTraffic(
                                         candidate = candidate,
                                         attemptProfile = attemptProfile,
@@ -3436,14 +3764,33 @@ class TunnelStartOrchestrator(
 
                                 // Y1 (3): Only if both country-preserving stages fail, fall back temporarily to Iran IP with notice
                                 if (!isCancelled()) {
+                                    val iranReason = CountryFallbackPolicy.classifyPsiphonFailureReason(
+                                        reason = res.reason,
+                                        isVerifyTrafficFailed = res.isVerifyTrafficFailed,
+                                        helperWasSlowInSession = slowPsiphonInSession.getAndSet(false)
+                                    ) ?: CountryFallbackPolicy.REASON_HELPER_TIMEOUT
                                     LogRepository.w(
                                         "SmartAuto",
-                                        CountryFallbackPolicy.formatLogLine(requestedCc, CountryFallbackPolicy.Stage.IRAN)
+                                        CountryFallbackPolicy.formatLogLine(requestedCc, CountryFallbackPolicy.Stage.IRAN, iranReason)
                                     )
-                                    val plainProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
+                                    val plainCandidate = candidate.copy(
+                                        route = RouteChain.AETHER,
+                                        handshakeVia = ""
+                                    )
+                                    val plainProfile = attemptProfile.copy(
+                                        routeChain = RouteChain.AETHER,
+                                        psiphonRegion = "",
+                                        exitCountry = "",
+                                        legacyExitCountryH3 = ""
+                                    )
+                                    val plainStep = step.copy(
+                                        suppressExitCountryH3 = true,
+                                        usesPsiphon = false,
+                                        handshakeVia = ""
+                                    )
                                     when (
                                         val plainRes = runCandidateWithTraffic(
-                                            candidate = candidate,
+                                            candidate = plainCandidate,
                                             attemptProfile = plainProfile,
                                             useQuickCache = useQuick,
                                             readinessTimeoutOverrideMs = candidateCapMs
@@ -3457,11 +3804,11 @@ class TunnelStartOrchestrator(
                                                     SuggestedFixAction.NONE
                                                 )
                                             }
-                                            val notice = CountryFallbackPolicy.formatIranFallbackNotice(requestedCc, isPersian = true)
+                                            val notice = CountryFallbackPolicy.formatIranFallbackNotice(requestedCc, isPersian = isUiPersian())
                                             LogRepository.w("ExitCountry", notice)
                                             val elapsedSec = String.format(Locale.US, "%.1f", plainRes.connectElapsedMs / 1000.0)
                                             val why = SmartAutoScorer.formatDecisionReason(
-                                                winner = candidate,
+                                                winner = plainCandidate,
                                                 modeLabel = "sequential ${elapsedSec}s · iran fallback",
                                                 score = 0.0,
                                                 alternativesTried = alternativesTried
@@ -3469,7 +3816,7 @@ class TunnelStartOrchestrator(
                                             return finalizeSuccess(
                                                 result = plainRes,
                                                 profile = plainProfile,
-                                                attemptSpec = step.copy(suppressExitCountryH3 = true),
+                                                attemptSpec = plainStep,
                                                 networkKey = networkKey,
                                                 networkOperatorKey = networkOperatorKey,
                                                 updatedNetworkScores = networkScores,
@@ -3478,11 +3825,9 @@ class TunnelStartOrchestrator(
                                                 smartAutoScore = 0.0,
                                                 startOverallMs = startOverallMs,
                                                 winnerSource = if (useQuick) "cached" else "scan",
-                                                h3BlockedAppliedViaPsiphon = false
-                                            ).copy(
-                                                detectedExitCountry = plainRes.detectedExitCountry?.takeIf { it.isNotBlank() } ?: "IR",
-                                                exitCountryFallbackNotice = notice,
-                                                exitCountryFallbackRequested = requestedCc
+                                                h3BlockedAppliedViaPsiphon = false,
+                                                fallbackNotice = notice,
+                                                fallbackRequestedCountry = requestedCc
                                             )
                                         }
                                         is SmartCandidateResult.Failed -> {
@@ -3495,6 +3840,45 @@ class TunnelStartOrchestrator(
                                             backend.stopAll(killOrphans = true)
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if (!isCancelled() && !res.isHandshakeViaFailed && requestedExit.isNotEmpty()) {
+                            val normFailedCarrier = CountryFallbackPolicy.normalizeCarrierTag(
+                                step.carrierTag(candidate.protocol, candidate.route)
+                            )
+                            triedCountryCarriersSmart.add(normFailedCarrier)
+                            val rotReason = CountryFallbackPolicy.classifyPsiphonFailureReason(
+                                reason = res.reason,
+                                isVerifyTrafficFailed = res.isVerifyTrafficFailed,
+                                helperWasSlowInSession = slowPsiphonInSession.getAndSet(false)
+                            )
+                            if (rotReason != null) {
+                                skipCarriersInSmartRun.add(normFailedCarrier)
+                                val allTried = triedCountryCarriersSmart + skipCarriersInSmartRun
+                                val nextCarrier = if (
+                                    rotReason == CountryFallbackPolicy.REASON_HELPER_SLOW &&
+                                    CountryFallbackPolicy.CountryCarrier.H2_PSIPHON.tag !in allTried
+                                ) {
+                                    CountryFallbackPolicy.CountryCarrier.H2_PSIPHON
+                                } else {
+                                    CountryFallbackPolicy.nextUntriedCarrier(
+                                        failedCarrierTag = normFailedCarrier,
+                                        triedCarriers = allTried
+                                    )
+                                }
+                                if (nextCarrier != null) {
+                                    LogRepository.i(
+                                        "SmartAuto",
+                                        CountryFallbackPolicy.formatCarrierRotateLog(
+                                            country = requestedExit,
+                                            fromCarrier = normFailedCarrier,
+                                            toCarrier = nextCarrier.tag,
+                                            reason = rotReason
+                                        )
+                                    )
+                                    onRotateCountryCarrier?.invoke(nextCarrier)
                                 }
                             }
                         }
@@ -3632,15 +4016,27 @@ class TunnelStartOrchestrator(
                             val req = InputValidators.normalizeExitCountry(activeProfileForRun.effectiveExitCountry)
                             retriedWithoutExitCountry = true
                             activeProfileForRun = activeProfileForRun.copy(exitCountry = "", legacyExitCountryH3 = "")
-                            val notice = formatExitCountryAutoFallbackNotice(req)
-                            LogRepository.w("SmartAuto", notice)
-                            onExitCountryFallbackNotice?.invoke(notice)
-                            onProbeProgress(notice)
+                            val retryNotice = formatExitCountryAutoFallbackNotice(req)
+                            val iranNotice = CountryFallbackPolicy.formatIranFallbackNotice(req, isPersian = isUiPersian())
+                            LogRepository.w(
+                                "SmartAuto",
+                                CountryFallbackPolicy.formatLogLine(req, CountryFallbackPolicy.Stage.IRAN, "exit_mismatch")
+                            )
+                            LogRepository.w("SmartAuto", retryNotice)
+                            onExitCountryFallbackNotice?.invoke(retryNotice)
+                            onProbeProgress(retryNotice)
                             if (!isCancelled()) {
                                 delayFn(RETRY_PAUSE_MS)
-                                val fbProfile = attemptProfile.copy(exitCountry = "", legacyExitCountryH3 = "")
+                                val fbCandidate = candidate.copy(route = RouteChain.AETHER, handshakeVia = "")
+                                val fbProfile = attemptProfile.copy(
+                                    routeChain = RouteChain.AETHER,
+                                    psiphonRegion = "",
+                                    exitCountry = "",
+                                    legacyExitCountryH3 = ""
+                                )
+                                val fbStep = step.copy(suppressExitCountryH3 = true, usesPsiphon = false, handshakeVia = "")
                                 val fbRes = runCandidateWithTraffic(
-                                    candidate = candidate,
+                                    candidate = fbCandidate,
                                     attemptProfile = fbProfile,
                                     useQuickCache = false,
                                     readinessTimeoutOverrideMs = SMART_AUTO_CANDIDATE_TIMEOUT_CAP_MS
@@ -3657,25 +4053,25 @@ class TunnelStartOrchestrator(
                                         val elapsedSec = String.format(Locale.US, "%.1f", fbRes.connectElapsedMs / 1000.0)
                                         networkScores = SmartAutoScorer.recordSuccess(
                                             existing = networkScores,
-                                            candidate = candidate,
+                                            candidate = fbCandidate,
                                             connectTimeMs = fbRes.connectElapsedMs,
                                             probeLatencyMs = fbRes.pingMs ?: 120,
                                             nowMs = nowMs
                                         )
                                         val scoreVal = SmartAutoScorer.computeScore(
-                                            networkScores.firstOrNull { candidate.matches(it) },
+                                            networkScores.firstOrNull { fbCandidate.matches(it) },
                                             nowMs
                                         )
                                         val why = SmartAutoScorer.formatDecisionReason(
-                                            winner = candidate,
-                                            modeLabel = "sequential ${elapsedSec}s · exit country not applied",
+                                            winner = fbCandidate,
+                                            modeLabel = "sequential ${elapsedSec}s · iran fallback",
                                             score = scoreVal,
                                             alternativesTried = alternativesTried
                                         )
                                         return finalizeSuccess(
                                             result = fbRes,
                                             profile = fbProfile,
-                                            attemptSpec = step,
+                                            attemptSpec = fbStep,
                                             networkKey = networkKey,
                                             networkOperatorKey = networkOperatorKey,
                                             updatedNetworkScores = networkScores,
@@ -3683,7 +4079,9 @@ class TunnelStartOrchestrator(
                                             smartAutoDecisionReason = why,
                                             smartAutoScore = scoreVal,
                                             startOverallMs = startOverallMs,
-                                            winnerSource = "scan"
+                                            winnerSource = "scan",
+                                            fallbackNotice = iranNotice,
+                                            fallbackRequestedCountry = req
                                         )
                                     }
                                     is SmartCandidateResult.MissingBinary -> {
@@ -3730,12 +4128,16 @@ class TunnelStartOrchestrator(
                     if (learnedCombo != null && MasqueFallbackLadder.usesMasqueLadder(candidate.route, candidate.protocol)) {
                         val learnedSpec = MasqueAttemptSpec(learnedCombo.sni, learnedCombo.masqueOverH2, learnedCombo.ipVersion)
                         if (step.matchesCombo(learnedSpec)) {
+                            val scopedFailKey = app.novavpn.core.net.diag.NetworkKnowledgeStore.learnedComboKey(
+                                key = networkOperatorKey,
+                                requestedCountry = CountryFallbackPolicy.normalizeRequestedCountry(attemptProfile.effectiveExitCountry)
+                            )
                             runCatching {
                                 settingsRepo.updateSettings { s ->
                                     s.copy(
                                         learnedMasqueCombos = app.novavpn.core.net.diag.NetworkKnowledgeStore.recordFailure(
                                             existing = s.learnedMasqueCombos,
-                                            key = networkOperatorKey,
+                                            key = scopedFailKey,
                                             failedSpec = step
                                         )
                                     )
@@ -3800,6 +4202,8 @@ class TunnelStartOrchestrator(
                 // On MCI: try remaining H3 openers/SNIs, then H2 IPv6 (www.chess.com) if global IPv6 exists, then H2 IPv4
                 if (!h3BlockedInThisRun) {
                     masqueH3Cand?.let { cand ->
+                        val h3UsesPsiphon = cand.route == RouteChain.AETHER_PSIPHON || (hasRequestedCountry && hasPsiphon && cand.handshakeVia.isBlank())
+                        val h3Via = if (hasRequestedCountry && cand.route == RouteChain.AETHER && cand.handshakeVia.isNotBlank()) cand.handshakeVia else ""
                         val h3Openers = if (activeProfileForRun.opener.isBlank()) {
                             operatorPreset.preferredH3Openers.ifEmpty { listOf("") }
                         } else {
@@ -3812,7 +4216,9 @@ class TunnelStartOrchestrator(
                                     masqueOverH2 = false,
                                     ipVersion = MasqueIpVersion.V4,
                                     useFreshScan = forceFreshAll,
-                                    opener = altOpener
+                                    usesPsiphon = h3UsesPsiphon || h3Via.isNotBlank(),
+                                    opener = altOpener,
+                                    handshakeVia = h3Via
                                 )
                                 add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
                             }
@@ -3824,7 +4230,9 @@ class TunnelStartOrchestrator(
                                     masqueOverH2 = false,
                                     ipVersion = MasqueIpVersion.V4,
                                     useFreshScan = forceFreshAll,
-                                    opener = op
+                                    usesPsiphon = h3UsesPsiphon || h3Via.isNotBlank(),
+                                    opener = op,
+                                    handshakeVia = h3Via
                                 )
                                 add(Triple(cand, step.applyToProfile(activeProfileForRun.copy(aetherProtocol = cand.protocol, tlsFragment = cand.tlsFragment)), step))
                             }
@@ -3928,7 +4336,7 @@ class TunnelStartOrchestrator(
                 }
             }
 
-            val allAttempts = buildList {
+            val rawAllAttempts = buildList {
                 initialStepPrepended?.let { add(it) }
                 pass1Steps.forEach { entry ->
                     if (initialStepPrepended == null ||
@@ -3940,11 +4348,32 @@ class TunnelStartOrchestrator(
                 }
                 addAll(extraLadderSteps)
             }
+            val normSmartPref = preferredFirstCarrier?.let { CountryFallbackPolicy.normalizeCarrierTag(it) }.orEmpty()
+            val allAttempts = if (initialStepPrepended == null && normSmartPref.isNotEmpty() && hasRequestedCountry) {
+                val (prefList, otherList) = rawAllAttempts.partition { (cand, _, step) ->
+                    CountryFallbackPolicy.normalizeCarrierTag(step.carrierTag(cand.protocol, cand.route)) == normSmartPref
+                }
+                if (prefList.isNotEmpty()) prefList + otherList else rawAllAttempts
+            } else {
+                rawAllAttempts
+            }
             val totalPlanned = allAttempts.size.coerceAtLeast(1).coerceAtMost(MAX_ATTEMPTS_WITHOUT_PROGRESS)
-            for ((idx, entry) in allAttempts.withIndex()) {
+            val remainingSmartAttempts = allAttempts.toMutableList()
+            var smartIdx = -1
+            while (remainingSmartAttempts.isNotEmpty()) {
+                val entry = remainingSmartAttempts.removeAt(0)
+                smartIdx++
+                val (cand, candProf, step) = entry
+                if (hasRequestedCountry && MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol)) {
+                    val normEntryCarrier = CountryFallbackPolicy.normalizeCarrierTag(step.carrierTag(cand.protocol, cand.route))
+                    if (normEntryCarrier in skipCarriersInSmartRun) {
+                        continue
+                    }
+                }
                 val elapsedSmartMs = (elapsedMsProvider() - smartLadderStartMs).coerceAtLeast(0L)
+                val effectiveSmartDurationCapMs = if (hasRequestedCountry) COUNTRY_REQUEST_LADDER_CAP_MS else MAX_LADDER_DURATION_MS
                 if (!hadBeenConnectedOnce &&
-                    (attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS || elapsedSmartMs >= MAX_LADDER_DURATION_MS)
+                    (attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS || elapsedSmartMs >= effectiveSmartDurationCapMs)
                 ) {
                     val capMsg = "SmartAuto stopped after $attemptsWithoutProgress attempts (${elapsedSmartMs / 1000}s); run auto-diagnostics"
                     LogRepository.w("SmartAuto", capMsg)
@@ -3954,8 +4383,7 @@ class TunnelStartOrchestrator(
                         suggestedFix = SuggestedFixAction.RUN_DIAGNOSTICS
                     )
                 }
-                val (cand, candProf, step) = entry
-                val isForcedInitial = idx == 0 && (initialStepPrepended != null || smartManualIgnoresMark)
+                val isForcedInitial = smartIdx == 0 && (initialStepPrepended != null || smartManualIgnoresMark)
                 val isPlainH3Step = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
                     !cand.masqueOverH2 && step.handshakeVia.isBlank()
                 val isViaH3Step = MasqueFallbackLadder.usesMasqueLadder(cand.route, cand.protocol) &&
@@ -3963,7 +4391,36 @@ class TunnelStartOrchestrator(
                 if (!isForcedInitial && ((isPlainH3Step && h3BlockedInThisRun) || (isViaH3Step && h3ViaBlockedInThisRun))) {
                     continue
                 }
-                val outcome = runCandidateAttempt(cand, candProf, step, idx + 1, totalPlanned)
+                val outcome = runCandidateAttempt(cand, candProf, step, smartIdx + 1, totalPlanned) { nextCarrier ->
+                    val (matching, others) = remainingSmartAttempts.partition { (c, _, s) ->
+                        CountryFallbackPolicy.normalizeCarrierTag(s.carrierTag(c.protocol, c.route)) == nextCarrier.tag
+                    }
+                    remainingSmartAttempts.clear()
+                    if (matching.isNotEmpty()) {
+                        remainingSmartAttempts.addAll(matching)
+                        remainingSmartAttempts.addAll(others)
+                    } else if (hasRequestedCountry) {
+                        val synSpec = specForCountryCarrier(
+                            carrier = nextCarrier,
+                            sni = primarySni,
+                            ipVersion = MasqueIpVersion.V4,
+                            requestedCountry = requestedExitNorm
+                        )
+                        val synRoute = if (synSpec.usesPsiphon && synSpec.handshakeVia.isBlank()) RouteChain.AETHER_PSIPHON else RouteChain.AETHER
+                        val synCand = SmartAutoCandidate(
+                            route = synRoute,
+                            protocol = AetherProtocol.MASQUE,
+                            masqueOverH2 = synSpec.masqueOverH2,
+                            tlsFragment = activeProfileForRun.tlsFragment,
+                            handshakeVia = synSpec.handshakeVia
+                        )
+                        val synProf = synSpec.applyToProfile(activeProfileForRun.copy(aetherProtocol = synCand.protocol))
+                        remainingSmartAttempts.add(Triple(synCand, synProf, synSpec))
+                        remainingSmartAttempts.addAll(others)
+                    } else {
+                        remainingSmartAttempts.addAll(others)
+                    }
+                }
                 if (outcome != null) return outcome
             }
 
@@ -4032,7 +4489,9 @@ class TunnelStartOrchestrator(
         smartAutoScore: Double,
         startOverallMs: Long,
         winnerSource: String,
-        h3BlockedAppliedViaPsiphon: Boolean = false
+        h3BlockedAppliedViaPsiphon: Boolean = false,
+        fallbackNotice: String? = null,
+        fallbackRequestedCountry: String? = null
     ): CoreProbeOutcome.Ready {
         val totalCorePhaseMs = (elapsedMsProvider() - startOverallMs).coerceAtLeast(0L)
         LogRepository.i("SmartAuto", smartAutoDecisionReason)
@@ -4052,14 +4511,15 @@ class TunnelStartOrchestrator(
         val simSubId = context?.let { NetworkProfiler.readActiveDataSimSubId(it) }
         val activeTransport = context?.let { NetworkProfiler.readActiveTransportLabel(it) }.orEmpty()
         var latestSettings = AppSettings()
+        val reqExitCheck = fallbackRequestedCountry?.takeIf { it.isNotBlank() }
+            ?: CountryFallbackPolicy.normalizeRequestedCountry(candidateProfile.effectiveExitCountry)
+        val actualExitCheck = result.detectedExitCountry?.trim()?.uppercase().orEmpty()
+        val exitMatchesOrUnrequested = CountryFallbackPolicy.shouldAllowSaveForRequestedCountry(
+            requestedCountry = reqExitCheck,
+            actualExitCountry = actualExitCheck
+        )
         runCatching {
             settingsRepo.updateSettings { s ->
-                val reqExitCheck = CountryFallbackPolicy.normalizeRequestedCountry(candidateProfile.effectiveExitCountry)
-                val actualExitCheck = result.detectedExitCountry?.trim()?.uppercase().orEmpty()
-                val exitMatchesOrUnrequested = CountryFallbackPolicy.shouldAllowSaveForRequestedCountry(
-                    requestedCountry = reqExitCheck,
-                    actualExitCountry = actualExitCheck
-                )
                 val nextCombos = if (isMasque && exitMatchesOrUnrequested) {
                     val savedVia = if (!attemptSpec.masqueOverH2) {
                         InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.effectiveExitCountry })
@@ -4073,7 +4533,8 @@ class TunnelStartOrchestrator(
                         nowMs = nowEpochMs,
                         simSubId = simSubId,
                         transport = activeTransport,
-                        logTag = "SmartAuto"
+                        logTag = "SmartAuto",
+                        requestedCountry = reqExitCheck
                     )
                 } else {
                     if (isMasque && !exitMatchesOrUnrequested) {
@@ -4139,21 +4600,42 @@ class TunnelStartOrchestrator(
         }
         if (isMasque) {
             val smartSuccessCarrier = attemptSpec.carrierTag(candidateProfile.aetherProtocol, result.route)
-            val smartSuccessCc = result.detectedExitCountry?.trim()?.uppercase().orEmpty()
-                .ifEmpty { CountryFallbackPolicy.normalizeRequestedCountry(candidateProfile.effectiveExitCountry) }
+            val smartSuccessCc = actualExitCheck.ifEmpty {
+                if (!fallbackRequestedCountry.isNullOrBlank()) "IR" else reqExitCheck
+            }
             app.novavpn.core.net.diag.NetworkKnowledgeStore.recordCarrierNetworkSuccess(
                 networkKey = networkOperatorKey,
                 country = smartSuccessCc,
                 carrier = smartSuccessCarrier,
                 nowMs = nowEpochMs
             )
-            val viaLog = if (!attemptSpec.masqueOverH2) {
-                InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.effectiveExitCountry }).ifBlank { "none" }
-            } else "none"
-            LogRepository.i(
-                "SmartAuto",
-                "learned: sni=${attemptSpec.sni.ifEmpty { "default" }} carrier=$smartSuccessCarrier handshakeVia=$viaLog ip=${attemptSpec.ipVersion.logTag} net=$networkOperatorKey"
-            )
+            if (exitMatchesOrUnrequested) {
+                AutoSelectPolicy.recordCandidateOutcome(
+                    key = AutoSelectPolicy.CandidateKey(
+                        networkKey = networkOperatorKey,
+                        requestedCountry = reqExitCheck,
+                        carrier = smartSuccessCarrier,
+                        sni = attemptSpec.sni.ifEmpty { "default" },
+                        handshakeVia = attemptSpec.handshakeVia,
+                        ipVersion = attemptSpec.ipVersion.logTag,
+                        variant = listOfNotNull(
+                            attemptSpec.opener.takeIf { it.isNotBlank() },
+                            attemptSpec.protocolOverride?.name,
+                            if (attemptSpec.suppressExitCountryH3) "noexit" else null
+                        ).joinToString(",")
+                    ),
+                    ok = true,
+                    durationMs = result.connectElapsedMs,
+                    nowMs = nowEpochMs
+                )
+                val viaLog = if (!attemptSpec.masqueOverH2) {
+                    InputValidators.normalizeExitCountry(attemptSpec.handshakeVia.ifBlank { candidateProfile.effectiveExitCountry }).ifBlank { "none" }
+                } else "none"
+                LogRepository.i(
+                    "SmartAuto",
+                    "learned: sni=${attemptSpec.sni.ifEmpty { "default" }} carrier=$smartSuccessCarrier handshakeVia=$viaLog ip=${attemptSpec.ipVersion.logTag} net=$networkOperatorKey country=${reqExitCheck.ifEmpty { "NONE" }}"
+                )
+            }
         }
 
         val winningCompiledGeo = if (result.route == profile.routeChain) {
@@ -4167,6 +4649,8 @@ class TunnelStartOrchestrator(
             ) ?: compiledGeo
         }
 
+        val smartPsiphonSlow = app.novavpn.core.process.PsiphonHealthTracker.isSlow(networkOperatorKey, reqExitCheck) ||
+            app.novavpn.core.net.diag.NetworkKnowledgeStore.isPsiphonSlow(networkOperatorKey, reqExitCheck, nowEpochMs)
         return CoreProbeOutcome.Ready(
             route = result.route,
             plan = result.plan,
@@ -4191,7 +4675,11 @@ class TunnelStartOrchestrator(
             h3BlockedAppliedViaPsiphon = h3BlockedAppliedViaPsiphon,
             activeMasqueOverH2 = candidateProfile.masqueOverH2,
             detectedEndpoint = result.detectedEndpoint,
-            detectedExitCountry = result.detectedExitCountry
+            detectedExitCountry = result.detectedExitCountry?.takeIf { it.isNotBlank() }
+                ?: if (!fallbackRequestedCountry.isNullOrBlank()) "IR" else null,
+            exitCountryFallbackNotice = fallbackNotice,
+            exitCountryFallbackRequested = fallbackRequestedCountry,
+            psiphonSlow = smartPsiphonSlow
         )
     }
 

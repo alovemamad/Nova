@@ -219,6 +219,15 @@ class CoreProcessManager(
     }
 
     /**
+     * A1: Advances the isolated Psiphon state directory slot and clears Aether state cache
+     * so `via_retry` starts with a completely fresh Psiphon helper state.
+     */
+    fun rotatePsiphonStateForFreshRetry(workDir: File? = null) {
+        psiphonSlot = (psiphonSlot + 1) % 8
+        workDir?.let { AetherCoreAdapter.clearAetherStateCacheFiles(it) }
+    }
+
+    /**
      * Immediately interrupts any in-flight readiness wait and begins stopping live processes.
      * When called off the Android UI main thread, polls up to 5s (sending SIGKILL after 1.5s) until
      * managed processes and own-UID helper processes have exited.
@@ -257,7 +266,9 @@ class CoreProcessManager(
         rebuildPlanWithPorts: ((socksPort: Int, httpPort: Int?, internalChainPort: Int?) -> Result<BuiltLaunchPlan>)? = null,
         h3NoGatewayAbortThreshold: Int = NO_GATEWAY_ABORT_THRESHOLD,
         isPhysicalLinkHealthy: () -> Boolean = { true },
-        onHandoffProgress: ((String) -> Unit)? = null
+        onHandoffProgress: ((String) -> Unit)? = null,
+        networkOperatorKey: String = "",
+        onPsiphonStartupMeasured: ((country: String, durationMs: Long) -> Unit)? = null
     ): CoreStartResult = mutex.withLock {
         shuttingDown = true
         stopInternal(killOrphans = cleanupOrphans)
@@ -513,8 +524,10 @@ class CoreProcessManager(
                                             }
                                             if (handshakeWatchdog.onTimerExpired(elapsedMsFn()) == HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA) {
                                                 val effSec = handshakeWatchdog.effectiveTimeoutMs / 1000L
+                                                val healthNetKey = networkOperatorKey.ifBlank { effectivePlan.effectiveRoute.name }
                                                 app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonSlow(
-                                                    key = effectivePlan.effectiveRoute.name,
+                                                    networkKey = healthNetKey,
+                                                    country = psiphonCountryForHealth,
                                                     evidence = "helper_timeout_${effSec}s"
                                                 )
                                                 LogRepository.w(
@@ -537,20 +550,23 @@ class CoreProcessManager(
                                 }
                                 HandshakeWatchdogAction.CANCEL_TIMER -> {
                                     handshakeWatchdog.elapsedSinceStart(elapsedMsFn())?.let { startupMs ->
+                                        val healthNetKey = networkOperatorKey.ifBlank { effectivePlan.effectiveRoute.name }
                                         PsiphonHealthTracker.recordStartupMs(
-                                            networkKey = effectivePlan.effectiveRoute.name,
+                                            networkKey = healthNetKey,
                                             country = psiphonCountryForHealth,
                                             durationMs = startupMs
                                         )
                                         if (startupMs > PsiphonHealthTracker.SLOW_THRESHOLD_MS) {
                                             app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonSlow(
-                                                key = effectivePlan.effectiveRoute.name,
+                                                networkKey = healthNetKey,
+                                                country = psiphonCountryForHealth,
                                                 evidence = "helper_up_${startupMs}ms"
                                             )
                                         }
+                                        onPsiphonStartupMeasured?.invoke(psiphonCountryForHealth, startupMs)
                                         LogRepository.i(
                                             "CoreProcess",
-                                            "Psiphon startup recorded country=${psiphonCountryForHealth.ifEmpty { "NONE" }} ms=$startupMs medianMs=${PsiphonHealthTracker.medianStartupMs(effectivePlan.effectiveRoute.name, psiphonCountryForHealth)} slow=${PsiphonHealthTracker.isSlow(effectivePlan.effectiveRoute.name, psiphonCountryForHealth)}"
+                                            "Psiphon startup recorded net=$healthNetKey country=${psiphonCountryForHealth.ifEmpty { "NONE" }} ms=$startupMs medianMs=${PsiphonHealthTracker.medianStartupMs(healthNetKey, psiphonCountryForHealth)} slow=${PsiphonHealthTracker.isSlow(healthNetKey, psiphonCountryForHealth)}"
                                         )
                                     }
                                     handshakeTimerJob?.cancel()
@@ -559,8 +575,10 @@ class CoreProcessManager(
                                 HandshakeWatchdogAction.TRIGGER_RETRY_WITHOUT_HANDSHAKE_VIA -> {
                                     handshakeTimerJob?.cancel()
                                     handshakeTimerJob = null
+                                    val healthNetKey = networkOperatorKey.ifBlank { effectivePlan.effectiveRoute.name }
                                     app.novavpn.core.net.diag.NetworkKnowledgeStore.markPsiphonSlow(
-                                        key = effectivePlan.effectiveRoute.name,
+                                        networkKey = healthNetKey,
+                                        country = psiphonCountryForHealth,
                                         evidence = "helper_fetch_failed"
                                     )
                                     LogRepository.w(

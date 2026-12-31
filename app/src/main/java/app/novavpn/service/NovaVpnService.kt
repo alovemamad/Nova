@@ -1,5 +1,6 @@
 package app.novavpn.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -82,6 +83,7 @@ import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.OperatorId
 import app.novavpn.domain.model.RouteChain
 import app.novavpn.domain.model.SessionRecord
+import app.novavpn.domain.model.StopSource
 import app.novavpn.domain.model.SuggestedFixAction
 import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.TunEngineType
@@ -314,7 +316,9 @@ class NovaVpnService : VpnService() {
         PendingIntent.getService(
             this,
             1,
-            Intent(this, NovaVpnService::class.java).setAction(ACTION_STOP),
+            Intent(this, NovaVpnService::class.java)
+                .setAction(ACTION_STOP)
+                .putExtra(EXTRA_STOP_SOURCE, StopSource.NOTIFICATION.name),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
@@ -724,13 +728,24 @@ class NovaVpnService : VpnService() {
                 }
             }
             ACTION_STOP -> {
-                ServiceLocator.vpnController.markUserStopped()
+                val stopSource = StopSource.fromExtra(intent.getStringExtra(EXTRA_STOP_SOURCE))
+                val stateNow = if (::coordinator.isInitialized) coordinator.state else VpnState.DISCONNECTED
+                val connectedForMs = ServiceLocator.vpnController.status.value.uptimeSeconds.coerceAtLeast(0L) * 1_000L
+                StopSource.logStopRequest(
+                    source = stopSource,
+                    caller = "NovaVpnService.ACTION_STOP",
+                    state = stateNow,
+                    connectedForMs = connectedForMs
+                )
+                if (StopSource.isExplicitUserDisconnect(stopSource)) {
+                    ServiceLocator.vpnController.markUserStopped()
+                }
                 if (stopStartedElapsedMs == 0L) {
                     stopStartedElapsedMs = SystemClock.elapsedRealtime()
                 }
                 val classified = ExitReasonClassifier.classify(
-                    intentionalStop = true,
-                    processName = "user"
+                    intentionalStop = StopSource.isExplicitUserDisconnect(stopSource),
+                    processName = if (StopSource.isExplicitUserDisconnect(stopSource)) "user" else stopSource.name.lowercase()
                 )
                 lastClassifiedExitReason = classified
                 ServiceLocator.vpnController.updateRuntimeStatus {
@@ -767,6 +782,25 @@ class NovaVpnService : VpnService() {
                     getSystemService(NotificationManager::class.java)
                         ?.cancel(NovaVpnApplication.KILL_RESTORE_NOTIFICATION_ID)
                 }
+                val taskRemovedAtMs = intent.getLongExtra(EXTRA_TASK_REMOVED_RESTART_AT_MS, 0L)
+                if (taskRemovedAtMs > 0L) {
+                    val returnMs = (SystemClock.elapsedRealtime() - taskRemovedAtMs).coerceAtLeast(0L)
+                    LogRepository.i(
+                        "NovaVpnService",
+                        "Task removed restart completed ms=$returnMs state=${coordinator.state.name}"
+                    )
+                }
+                val causePreCheck = intent.getStringExtra(EXTRA_RESTORE_CAUSE).orEmpty()
+                if (causePreCheck == "PACKAGE_UPDATED") {
+                    ServiceLocator.vpnController.clearUserStoppedCooldown()
+                    val updateNotice = getString(R.string.msg_disconnected_after_update)
+                    LogRepository.i("NovaVpnService", updateNotice)
+                    if (isForegroundStarted) {
+                        updateNotification(updateNotice, isPaused = false)
+                    } else {
+                        startForegroundCompat(buildNotification(updateNotice, isPaused = false))
+                    }
+                }
                 if (!coordinator.isUserStopping) {
                     if (coordinator.isPaused) {
                         serviceScope.launch {
@@ -778,8 +812,13 @@ class NovaVpnService : VpnService() {
                         val cmdGen = commandGeneration.incrementAndGet()
                         val enqueueEpoch = coordinator.currentStopEpoch()
                         stopStartedElapsedMs = 0L
-                        startForegroundCompat(buildNotification(getString(R.string.status_reconnecting), isPaused = false))
-                        val causeExtra = intent.getStringExtra(EXTRA_RESTORE_CAUSE).orEmpty()
+                        val initialText = if (causePreCheck == "PACKAGE_UPDATED") {
+                            getString(R.string.msg_disconnected_after_update)
+                        } else {
+                            getString(R.string.status_reconnecting)
+                        }
+                        startForegroundCompat(buildNotification(initialText, isPaused = false))
+                        val causeExtra = causePreCheck
                         val pathExtra = intent.getStringExtra(EXTRA_RESTORE_PATH).orEmpty()
                         val killTsExtra = intent.getLongExtra(EXTRA_RESTORE_KILL_TS, 0L)
                         serviceScope.launch {
@@ -793,6 +832,12 @@ class NovaVpnService : VpnService() {
                             }
                             val effectiveCause = causeExtra.ifBlank {
                                 app.novavpn.core.ProcessExitTracker.getLastKillCause(applicationContext)
+                            }
+                            if (effectiveCause == "PACKAGE_UPDATED") {
+                                ServiceLocator.vpnController.clearUserStoppedCooldown()
+                                val updateNotice = getString(R.string.msg_disconnected_after_update)
+                                LogRepository.i("NovaVpnService", updateNotice)
+                                updateNotification(updateNotice, isPaused = false)
                             }
                             val effectivePath = pathExtra.ifBlank { "notification" }
                             val effectiveKillTs = if (killTsExtra > 0L) killTsExtra else System.currentTimeMillis()
@@ -904,6 +949,14 @@ class NovaVpnService : VpnService() {
 
     override fun onRevoke() {
         super.onRevoke()
+        val stateNow = if (::coordinator.isInitialized) coordinator.state else VpnState.DISCONNECTED
+        val connectedForMs = ServiceLocator.vpnController.status.value.uptimeSeconds.coerceAtLeast(0L) * 1_000L
+        StopSource.logStopRequest(
+            source = StopSource.REVOKE,
+            caller = "NovaVpnService.onRevoke",
+            state = stateNow,
+            connectedForMs = connectedForMs
+        )
         if (stopStartedElapsedMs == 0L) {
             stopStartedElapsedMs = SystemClock.elapsedRealtime()
         }
@@ -935,8 +988,31 @@ class NovaVpnService : VpnService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         val state = if (::coordinator.isInitialized) coordinator.state else VpnState.DISCONNECTED
-        if (state != VpnState.DISCONNECTED && state != VpnState.ERROR) {
-            LogRepository.i("NovaVpnService", "Task removed while state=${state.name}; keeping VPN alive")
+        val userStopping = if (::coordinator.isInitialized) coordinator.isUserStopping else false
+        if (state != VpnState.DISCONNECTED && state != VpnState.ERROR && !userStopping) {
+            val taskRemovedAtMs = SystemClock.elapsedRealtime()
+            LogRepository.i(
+                "NovaVpnService",
+                "Task removed while state=${state.name}; scheduling immediate wake restart (taskRemovedAtMs=$taskRemovedAtMs)"
+            )
+            runCatching {
+                val restartIntent = Intent(applicationContext, NovaVpnService::class.java)
+                    .setAction(ACTION_RECONNECT_NOW)
+                    .putExtra(EXTRA_TASK_REMOVED_RESTART_AT_MS, taskRemovedAtMs)
+                val pendingIntent = PendingIntent.getService(
+                    applicationContext,
+                    4,
+                    restartIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                getSystemService(AlarmManager::class.java)?.set(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    taskRemovedAtMs + 150L,
+                    pendingIntent
+                )
+            }.onFailure { err ->
+                LogRepository.w("NovaVpnService", "Task removed wake restart schedule failed: ${err.message}")
+            }
         } else {
             removeForegroundNotificationAndCancel("on_task_removed_idle")
         }
@@ -1635,7 +1711,8 @@ class NovaVpnService : VpnService() {
                         val actualCc = outcome.detectedExitCountry?.trim()?.uppercase().orEmpty()
                             .ifEmpty { if (fallbackReqCc.isNotEmpty()) "IR" else "" }
                         val slowNow = outcome.psiphonSlow ||
-                            app.novavpn.core.process.PsiphonHealthTracker.isSlow(outcome.route.name)
+                            app.novavpn.core.process.PsiphonHealthTracker.isSlow(networkOpKey, reqCc) ||
+                            app.novavpn.core.net.diag.NetworkKnowledgeStore.isPsiphonSlow(networkOpKey, reqCc)
                         if (actualCc.isNotEmpty() || reqCc.isNotEmpty() || !outcome.exitCountryFallbackNotice.isNullOrBlank() || slowNow) {
                             controller.updateRuntimeStatus { st ->
                                 st.copy(
@@ -3695,6 +3772,30 @@ class NovaVpnService : VpnService() {
         when (val immediate = networkIdentityPolicy.onNetworkEvaluated(snapshotNow, validatedNow)) {
             is NetworkIdentityAction.NoOp -> {
                 refreshUnderlyingNetworks(network)
+                val stNow = coordinator.state
+                val deadTunnel = !coreManager.hasAliveProcess() ||
+                    coreTunnelEndedJob?.isActive == true ||
+                    stNow == VpnState.DEGRADED ||
+                    stNow == VpnState.RECOVERING ||
+                    trafficCheckInFlight
+                if (deadTunnel && !coordinator.isUserStopping && !coordinator.isPaused) {
+                    serviceScope.launch {
+                        val settings = ServiceLocator.settingsRepository.getSettings()
+                        val newKey = ConnectivityHelper.currentNetworkOperatorKey(
+                            applicationContext,
+                            settings.manualOperatorOverride
+                        )
+                        val oldKey = activeSessionNetworkOperatorKey
+                        if (oldKey.isNotBlank() && newKey.isNotBlank() && newKey != oldKey) {
+                            releaseDeadTunnelAndRestartOnNetworkKeyChange(
+                                oldKey = oldKey,
+                                newKey = newKey,
+                                settings = settings,
+                                stateBefore = stNow
+                            )
+                        }
+                    }
+                }
             }
             is NetworkIdentityAction.ScheduleIdentityConfirm -> {
                 networkDebounceJob?.cancel()
@@ -3711,14 +3812,32 @@ class NovaVpnService : VpnService() {
                             refreshUnderlyingNetworks()
                             ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                             val st = coordinator.state
+                            val settings = ServiceLocator.settingsRepository.getSettings()
+                            val newKey = ConnectivityHelper.currentNetworkOperatorKey(
+                                applicationContext,
+                                settings.manualOperatorOverride
+                            )
+                            val oldKey = activeSessionNetworkOperatorKey
+                            val keyChanged = oldKey.isNotBlank() && newKey.isNotBlank() && newKey != oldKey
+                            val deadTunnel = !coreManager.hasAliveProcess() ||
+                                coreTunnelEndedJob?.isActive == true ||
+                                st == VpnState.DEGRADED ||
+                                st == VpnState.RECOVERING ||
+                                trafficCheckInFlight
+                            if (keyChanged && deadTunnel) {
+                                releaseDeadTunnelAndRestartOnNetworkKeyChange(
+                                    oldKey = oldKey,
+                                    newKey = newKey,
+                                    settings = settings,
+                                    stateBefore = st
+                                )
+                                return@launch
+                            }
                             val midConnect = st == VpnState.CONNECTING || st == VpnState.VALIDATING || trafficCheckInFlight
                             if (midConnect || st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
                                 val switchStartMs = SystemClock.elapsedRealtime()
-                                val settings = ServiceLocator.settingsRepository.getSettings()
                                 if (midConnect) {
-                                    val opKeyNow = activeSessionNetworkOperatorKey.ifBlank {
-                                        ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
-                                    }
+                                    val opKeyNow = activeSessionNetworkOperatorKey.ifBlank { newKey }
                                     ServiceLocator.networkProfiler.clearCache(opKeyNow)
                                     activeConnectJob?.cancel()
                                     activeConnectJob = null
@@ -3756,14 +3875,32 @@ class NovaVpnService : VpnService() {
                     refreshUnderlyingNetworks(network)
                     ServiceLocator.vpnController.updateRuntimeStatus { it.copy(waitingForNetwork = false) }
                     val st = coordinator.state
+                    val settings = ServiceLocator.settingsRepository.getSettings()
+                    val newKey = ConnectivityHelper.currentNetworkOperatorKey(
+                        applicationContext,
+                        settings.manualOperatorOverride
+                    )
+                    val oldKey = activeSessionNetworkOperatorKey
+                    val keyChanged = oldKey.isNotBlank() && newKey.isNotBlank() && newKey != oldKey
+                    val deadTunnel = !coreManager.hasAliveProcess() ||
+                        coreTunnelEndedJob?.isActive == true ||
+                        st == VpnState.DEGRADED ||
+                        st == VpnState.RECOVERING ||
+                        trafficCheckInFlight
+                    if (keyChanged && deadTunnel) {
+                        releaseDeadTunnelAndRestartOnNetworkKeyChange(
+                            oldKey = oldKey,
+                            newKey = newKey,
+                            settings = settings,
+                            stateBefore = st
+                        )
+                        return@launch
+                    }
                     val midConnect = st == VpnState.CONNECTING || st == VpnState.VALIDATING || trafficCheckInFlight
                     if (midConnect || st == VpnState.CONNECTED || st == VpnState.DEGRADED || st == VpnState.RECONNECTING || st == VpnState.RECOVERING) {
                         val switchStartMs = SystemClock.elapsedRealtime()
-                        val settings = ServiceLocator.settingsRepository.getSettings()
                         if (midConnect) {
-                            val opKeyNow = activeSessionNetworkOperatorKey.ifBlank {
-                                ConnectivityHelper.currentNetworkOperatorKey(applicationContext, settings.manualOperatorOverride)
-                            }
+                            val opKeyNow = activeSessionNetworkOperatorKey.ifBlank { newKey }
                             ServiceLocator.networkProfiler.clearCache(opKeyNow)
                             activeConnectJob?.cancel()
                             activeConnectJob = null
@@ -3792,6 +3929,36 @@ class NovaVpnService : VpnService() {
             }
             is NetworkIdentityAction.EnterWaitingForNetwork -> Unit
         }
+    }
+
+    private suspend fun releaseDeadTunnelAndRestartOnNetworkKeyChange(
+        oldKey: String,
+        newKey: String,
+        settings: AppSettings,
+        stateBefore: VpnState
+    ) {
+        val hadPendingEndedJob = coreTunnelEndedJob?.isActive == true
+        coreTunnelEndedJob?.cancel()
+        coreTunnelEndedJob = null
+        activeConnectJob?.cancel()
+        activeConnectJob = null
+        autoRestartJob?.cancel()
+        autoRestartJob = null
+        isAutomaticRestartInFlight = false
+        ServiceLocator.networkProfiler.clearCache(oldKey)
+        val stopStartMs = SystemClock.elapsedRealtime()
+        runCatchingCancellable { coreManager.stopAll(killOrphans = true) }
+        val releaseMs = (SystemClock.elapsedRealtime() - stopStartMs).coerceAtLeast(0L)
+        LogRepository.w(
+            "Watchdog",
+            "Network key changed ($oldKey -> $newKey) with dead tunnel (state=${stateBefore.name} coreAlive=${coreManager.hasAliveProcess()} endedWait=$hadPendingEndedJob trafficCheck=$trafficCheckInFlight); released in ${releaseMs}ms without 25s wait"
+        )
+        requestSerializedAutoRestart(
+            trigger = "network_key_changed_dead_tunnel",
+            useFreshScan = false,
+            keepTunOpen = settings.keepTunOnReconnect,
+            forceFreshStart = false
+        )
     }
 
     private fun unregisterNetworkCallback() {
@@ -4763,6 +4930,8 @@ class NovaVpnService : VpnService() {
         const val EXTRA_RESTORE_CAUSE = "extra_restore_cause"
         const val EXTRA_RESTORE_PATH = "extra_restore_path"
         const val EXTRA_RESTORE_KILL_TS = "extra_restore_kill_ts"
+        const val EXTRA_STOP_SOURCE = "extra_stop_source"
+        const val EXTRA_TASK_REMOVED_RESTART_AT_MS = "extra_task_removed_restart_at_ms"
         private const val NOTIFICATION_ID = 4201
         private const val CONSISTENCY_CHECK_INTERVAL_MS = 10_000L
         private const val CORE_TUNNEL_ENDED_WAIT_MS = 25_000L

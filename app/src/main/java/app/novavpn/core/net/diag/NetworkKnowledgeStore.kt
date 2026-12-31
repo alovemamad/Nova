@@ -149,6 +149,34 @@ object NetworkKnowledgeStore {
         return updated
     }
 
+    /**
+     * A5: Scopes learned MASQUE combos by `(networkOperatorKey, requestedCountry)`.
+     * Explicit country codes (e.g. `US`, `DE`) get disjoint `"$base|$cc"` keys while unrequested
+     * (`NONE`) uses `base`, ensuring an IR/NONE learned combo never pollutes or overwrites an explicit
+     * country entry and vice versa.
+     */
+    fun learnedComboKey(key: String, requestedCountry: String = ""): String {
+        val base = key.trim()
+        val cc = app.novavpn.core.tun.CountryFallbackPolicy.normalizeRequestedCountry(requestedCountry)
+        return if (cc.isEmpty()) base else "$base|$cc"
+    }
+
+    fun resolveLearnedComboForCountry(
+        existing: Map<String, LearnedMasqueCombo>,
+        key: String,
+        requestedCountry: String = ""
+    ): LearnedMasqueCombo? {
+        if (key.isBlank()) return null
+        val cc = app.novavpn.core.tun.CountryFallbackPolicy.normalizeRequestedCountry(requestedCountry)
+        if (cc.isEmpty()) {
+            val unrequested = existing[key] ?: return null
+            // Never reuse a Psiphon/via-polluted entry for an unrequested (NONE) session.
+            if (unrequested.usesPsiphon || unrequested.lastHandshakeVia.isNotBlank()) return null
+            return if (unrequested.lastWorkedAtMs > 0L) unrequested else null
+        }
+        return existing[learnedComboKey(key, cc)]
+    }
+
     fun recordSuccess(
         existing: Map<String, LearnedMasqueCombo>,
         key: String,
@@ -156,17 +184,22 @@ object NetworkKnowledgeStore {
         nowMs: Long,
         simSubId: Int? = null,
         transport: String = "",
-        logTag: String = LOG_TAG
+        logTag: String = LOG_TAG,
+        requestedCountry: String = ""
     ): Map<String, LearnedMasqueCombo> {
         if (key.isBlank()) return existing
-        val prev = existing[key]
-        val hadH3Mark = LearnedComboPolicy.isPlainH3Blocked(prev, nowMs) ||
+        val scopedKey = learnedComboKey(key, requestedCountry)
+        val prevScoped = existing[scopedKey]
+        val prevRoot = existing[key]
+        val hadH3Mark = LearnedComboPolicy.isPlainH3Blocked(prevRoot, nowMs) ||
+            LearnedComboPolicy.isPlainH3Blocked(prevScoped, nowMs) ||
             activeMarks[markRegistryKey(key, KIND_PLAIN_H3)]?.let { !it.isExpired(nowMs) } == true
-        val hadViaMark = LearnedComboPolicy.isHandshakeViaBlocked(prev, key, nowMs) ||
+        val hadViaMark = LearnedComboPolicy.isHandshakeViaBlocked(prevRoot, key, nowMs) ||
+            LearnedComboPolicy.isHandshakeViaBlocked(prevScoped, key, nowMs) ||
             activeMarks[markRegistryKey(key, KIND_H3_VIA)]?.let { !it.isExpired(nowMs) } == true
-        val updated = LearnedComboPolicy.recordSuccess(
+        var updated = LearnedComboPolicy.recordSuccess(
             existing = existing,
-            networkOperatorKey = key,
+            networkOperatorKey = scopedKey,
             spec = spec,
             nowMs = nowMs,
             simSubId = simSubId,
@@ -176,6 +209,9 @@ object NetworkKnowledgeStore {
             activeMarks.remove(markRegistryKey(key, KIND_PLAIN_H3))
             if (spec.handshakeVia.isNotBlank()) {
                 activeMarks.remove(markRegistryKey(key, KIND_H3_VIA))
+            }
+            if (prevRoot != null) {
+                updated = LearnedComboPolicy.clearH3Blocked(updated, key)
             }
             if (hadH3Mark || (spec.handshakeVia.isNotBlank() && hadViaMark)) {
                 LogRepository.i(logTag, "Mark cleared key=$key reason=$REASON_SUCCESS")
@@ -248,7 +284,11 @@ object NetworkKnowledgeStore {
         activeMarks.keys.removeAll { it.startsWith(prefix) }
         recentCarrierSuccessByNetwork.remove(normKey)
         recentH3SuccessByNetwork.remove(normKey)
-        val updated = LearnedComboPolicy.clearAllForKey(existing, key)
+        var updated = LearnedComboPolicy.clearAllForKey(existing, key)
+        val scopedKeys = updated.keys.filter { it.equals(key, ignoreCase = true) || it.startsWith("$key|", ignoreCase = true) }
+        scopedKeys.forEach { sk ->
+            updated = LearnedComboPolicy.clearAllForKey(updated, sk)
+        }
         LogRepository.i(logTag, "Mark cleared key=$key reason=$reason")
         return updated
     }
@@ -315,6 +355,25 @@ object NetworkKnowledgeStore {
      * Never accepts `source=probe`.
      */
     fun markPsiphonSlow(
+        networkKey: String,
+        country: String,
+        nowMs: Long = System.currentTimeMillis(),
+        source: DiagnosticsPlaybook.EvidenceSource = DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL,
+        ttlMs: Long = MAX_MARK_TTL_MS,
+        evidence: String = "helper_slow"
+    ) {
+        if (networkKey.isBlank()) return
+        val scoped = app.novavpn.core.tun.CountryFallbackPolicy.scopedNetworkCountryKey(networkKey, country)
+        markPsiphonSlow(
+            key = scoped,
+            nowMs = nowMs,
+            source = source,
+            ttlMs = ttlMs,
+            evidence = evidence
+        )
+    }
+
+    fun markPsiphonSlow(
         key: String,
         nowMs: Long = System.currentTimeMillis(),
         source: DiagnosticsPlaybook.EvidenceSource = DiagnosticsPlaybook.EvidenceSource.REAL_TUNNEL,
@@ -342,11 +401,18 @@ object NetworkKnowledgeStore {
         )
     }
 
+    fun isPsiphonSlow(networkKey: String, country: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (networkKey.isBlank()) return false
+        val scoped = app.novavpn.core.tun.CountryFallbackPolicy.scopedNetworkCountryKey(networkKey, country)
+        return isPsiphonSlow(scoped, nowMs) || isPsiphonSlow(networkKey, nowMs)
+    }
+
     fun isPsiphonSlow(key: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (key.isBlank()) return false
-        val rec = activeMarks[markRegistryKey(key, KIND_PSIPHON_SLOW)] ?: return false
+        val regKey = markRegistryKey(key, KIND_PSIPHON_SLOW)
+        val rec = activeMarks[regKey] ?: return false
         if (rec.isExpired(nowMs)) {
-            activeMarks.remove(markRegistryKey(key, KIND_PSIPHON_SLOW))
+            activeMarks.remove(regKey)
             return false
         }
         return true

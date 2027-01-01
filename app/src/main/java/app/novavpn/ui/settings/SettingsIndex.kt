@@ -90,15 +90,26 @@ object SettingsRowIds {
     // Appearance
     const val APP_DYNAMIC_COLOR = "app_dynamic_color"
     const val APP_ACCENT_TINT = "app_accent_tint"
+    const val APP_GLASS_CLARITY = "app_glass_clarity"
+    const val APP_FULL_LIQUID_GLASS = "app_full_liquid_glass"
+    const val APP_GLASS_OUTLINES = "app_glass_outlines"
+    const val APP_ICON = "app_icon"
+    const val APP_ICON_MATCH_COLOR = "app_icon_match_color"
     const val APP_THEME = "app_theme"
+    const val APP_USE_SYSTEM_FONT = "app_use_system_font"
+    const val APP_HERO_ANIMATIONS = "app_hero_animations"
+    const val APP_ANIMATION_SPEED = "app_animation_speed"
+    const val APP_PERFORMANCE_MODE = "app_performance_mode"
+    const val APP_CUSTOM_FONT = "app_custom_font"
+    const val APP_ALWAYS_BLUR = "app_always_blur"
     const val APP_LANGUAGE = "app_language"
-    const val APP_DIGITS = "app_digits"
-    const val APP_GLASS_MATERIAL = "app_glass_material"
+    const val APP_INTERFACE_SIZE = "app_interface_size"
+    const val APP_HIDE_STATUS_BAR = "app_hide_status_bar"
+    const val APP_SHRINK_TAB_BAR = "app_shrink_tab_bar"
     const val APP_CONNECT_CONTROL = "app_connect_control"
     const val APP_HOME_SPEED = "app_home_speed"
     const val APP_HOME_TIMER = "app_home_timer"
     const val APP_HOME_CARD = "app_home_card"
-    const val APP_SHRINK_TAB_BAR = "app_shrink_tab_bar"
 
     // Privacy
     const val PRIV_KEEP_TUN = "priv_keep_tun"
@@ -357,7 +368,7 @@ object SettingsSearchIndex {
             extraKeywords = "mozilla firefox فایرفاکس"
         ),
 
-        // Appearance
+        // Appearance (Mornye R27)
         SettingsIndexEntry(
             id = SettingsRowIds.APP_DYNAMIC_COLOR,
             titleRes = R.string.settings_dynamic_color,
@@ -372,10 +383,87 @@ object SettingsSearchIndex {
             extraKeywords = "accent color tint رنگ"
         ),
         SettingsIndexEntry(
+            id = SettingsRowIds.APP_GLASS_CLARITY,
+            titleRes = R.string.settings_glass_clarity,
+            descRes = R.string.settings_glass_clarity_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "clarity tinted clear blur opacity glass شفافیت مات شیشه"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_FULL_LIQUID_GLASS,
+            titleRes = R.string.settings_full_liquid_glass,
+            descRes = R.string.settings_full_liquid_glass_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "liquid glass refraction lens انکسار لنز شیشه"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_GLASS_OUTLINES,
+            titleRes = R.string.settings_glass_outlines,
+            descRes = R.string.settings_glass_outlines_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "glass outlines rim border حاشیه خط دور شیشه"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_ICON,
+            titleRes = R.string.settings_group_app_icon,
+            descRes = R.string.settings_app_icon_note,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "app icon launcher teal violet blue آیکون برنامه"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_ICON_MATCH_COLOR,
+            titleRes = R.string.settings_app_icon_match_color,
+            descRes = R.string.settings_app_icon_match_color_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "match app color icon هماهنگ آیکون"
+        ),
+        SettingsIndexEntry(
             id = SettingsRowIds.APP_THEME,
             titleRes = R.string.settings_theme,
             category = SettingsCategory.APPEARANCE,
             extraKeywords = "dark light amoled system تم تیره روشن"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_USE_SYSTEM_FONT,
+            titleRes = R.string.settings_use_system_font,
+            descRes = R.string.settings_use_system_font_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "system font typeface فونت سیستم"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_HERO_ANIMATIONS,
+            titleRes = R.string.settings_hero_animations,
+            descRes = R.string.settings_hero_animations_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "hero animations transition انیمیشن جابجایی"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_ANIMATION_SPEED,
+            titleRes = R.string.settings_animation_speed,
+            descRes = R.string.settings_animation_speed_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "animation speed slower faster سرعت انیمیشن"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_PERFORMANCE_MODE,
+            titleRes = R.string.settings_performance_mode,
+            descRes = R.string.settings_performance_mode_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "performance refresh rate fps کارایی نرخ نوسازی"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_CUSTOM_FONT,
+            titleRes = R.string.settings_custom_font,
+            descRes = R.string.settings_custom_font_import,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "custom font ttf otf فونت سفارشی"
+        ),
+        SettingsIndexEntry(
+            id = SettingsRowIds.APP_ALWAYS_BLUR,
+            titleRes = R.string.settings_always_blur,
+            descRes = R.string.settings_always_blur_desc,
+            category = SettingsCategory.APPEARANCE,
+            extraKeywords = "always blur effect تار شیشه همیشه"
         ),
         SettingsIndexEntry(
             id = SettingsRowIds.APP_LANGUAGE,
@@ -384,23 +472,25 @@ object SettingsSearchIndex {
             extraKeywords = "english persian farsi زبان فارسی"
         ),
         SettingsIndexEntry(
-            id = SettingsRowIds.APP_DIGITS,
-            titleRes = R.string.settings_digits,
+            id = SettingsRowIds.APP_INTERFACE_SIZE,
+            titleRes = R.string.settings_interface_size,
+            descRes = R.string.settings_interface_size_desc,
             category = SettingsCategory.APPEARANCE,
-            extraKeywords = "digits numbers ارقام اعداد"
+            extraKeywords = "interface size scale smaller larger اندازه رابط کاربری"
         ),
         SettingsIndexEntry(
-            id = SettingsRowIds.APP_GLASS_MATERIAL,
-            titleRes = R.string.settings_tab_bar_opacity,
-            descRes = R.string.settings_glass_clarity_slider,
+            id = SettingsRowIds.APP_HIDE_STATUS_BAR,
+            titleRes = R.string.settings_hide_status_bar,
+            descRes = R.string.settings_hide_status_bar_desc,
             category = SettingsCategory.APPEARANCE,
-            extraKeywords = "clear regular tinted opacity glass material شیشه شفافیت نوار تب"
+            extraKeywords = "hide status bar fullscreen مخفی نوار وضعیت"
         ),
         SettingsIndexEntry(
             id = SettingsRowIds.APP_SHRINK_TAB_BAR,
             titleRes = R.string.settings_shrink_tab_bar,
+            descRes = R.string.settings_shrink_tab_bar_desc,
             category = SettingsCategory.APPEARANCE,
-            extraKeywords = "shrink tab bar scroll نوار تب"
+            extraKeywords = "shrink tab bar scroll کوچک شدن نوار تب"
         ),
         SettingsIndexEntry(
             id = SettingsRowIds.APP_CONNECT_CONTROL,

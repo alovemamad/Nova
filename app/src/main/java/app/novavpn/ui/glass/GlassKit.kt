@@ -467,6 +467,7 @@ fun Modifier.applyGlassSpec(
                     }
                 },
                 highlight = {
+                    if (!look.prefs.glassOutlines) return@drawBackdrop null
                     val angle = if (tiltEnabled) {
                         glassTiltAngleDegrees(tiltState?.value ?: fallbackTilt)
                     } else {
@@ -481,24 +482,33 @@ fun Modifier.applyGlassSpec(
                 },
                 onDrawSurface = {
                     drawRect(surfaceColor)
-                    drawRect(
-                        Brush.verticalGradient(
-                            0f to spec.specularColor.copy(alpha = spec.specularAlpha),
-                            0.45f to look.accent.copy(alpha = if (look.isDark) 0.04f else 0.02f),
-                            1f to Color.Transparent
+                    if (look.prefs.glassOutlines) {
+                        drawRect(
+                            Brush.verticalGradient(
+                                0f to spec.specularColor.copy(alpha = spec.specularAlpha),
+                                0.45f to look.accent.copy(alpha = if (look.isDark) 0.04f else 0.02f),
+                                1f to Color.Transparent
+                            )
                         )
-                    )
+                    }
                 }
             )
-            .glassHighlight(shape, spec.specularColor.copy(alpha = (spec.specularAlpha * 1.4f).coerceIn(0.10f, 0.55f)), 0.9.dp)
-            .border(
-                width = spec.rimWidth,
-                brush = Brush.verticalGradient(
-                    0f to spec.rimTopColor,
-                    0.5f to Color.Transparent,
-                    1f to spec.rimBottomColor
-                ),
-                shape = shape
+            .then(
+                if (look.prefs.glassOutlines && spec.rimWidth > 0.dp) {
+                    Modifier
+                        .glassHighlight(shape, spec.specularColor.copy(alpha = (spec.specularAlpha * 1.4f).coerceIn(0.10f, 0.55f)), 0.9.dp)
+                        .border(
+                            width = spec.rimWidth,
+                            brush = Brush.verticalGradient(
+                                0f to spec.rimTopColor,
+                                0.5f to Color.Transparent,
+                                1f to spec.rimBottomColor
+                            ),
+                            shape = shape
+                        )
+                } else {
+                    Modifier
+                }
             )
     }
 
@@ -507,7 +517,8 @@ fun Modifier.applyGlassSpec(
         .clip(shape)
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
-            val rimPx = spec.rimWidth.toPx().coerceAtLeast(1f)
+            val showRim = look.prefs.glassOutlines && spec.rimWidth > 0.dp
+            val rimPx = if (showRim) spec.rimWidth.toPx().coerceAtLeast(1f) else 0f
             val contactWidth = 0.5.dp.toPx()
             val contactColor = Color.Black.copy(alpha = if (look.isDark) 0.34f else 0.08f)
             val rimBrush = Brush.verticalGradient(
@@ -526,12 +537,20 @@ fun Modifier.applyGlassSpec(
             )
             onDrawBehind {
                 drawOutline(outline = outline, brush = fillGradient)
-                drawOutline(outline = outline, brush = sheenGradient)
-                drawOutline(outline = outline, color = contactColor, style = Stroke(width = contactWidth))
-                drawOutline(outline = outline, brush = rimBrush, style = Stroke(width = rimPx))
+                if (showRim) {
+                    drawOutline(outline = outline, brush = sheenGradient)
+                    drawOutline(outline = outline, color = contactColor, style = Stroke(width = contactWidth))
+                    drawOutline(outline = outline, brush = rimBrush, style = Stroke(width = rimPx))
+                }
             }
         }
-        .glassHighlight(shape, spec.specularColor.copy(alpha = (spec.specularAlpha * 1.1f).coerceIn(0.08f, 0.48f)), 0.85.dp)
+        .then(
+            if (look.prefs.glassOutlines && spec.rimWidth > 0.dp) {
+                Modifier.glassHighlight(shape, spec.specularColor.copy(alpha = (spec.specularAlpha * 1.1f).coerceIn(0.08f, 0.48f)), 0.85.dp)
+            } else {
+                Modifier
+            }
+        )
 }
 
 private val LocalInsideGlassCard = compositionLocalOf { false }
@@ -646,6 +665,109 @@ fun GlassDivider(insetStart: Dp = NovaTokens.rowPaddingH) {
     NovaDivider(insetStart = insetStart, insetEnd = NovaTokens.rowPaddingH)
 }
 
+/**
+ * Unified optical liquid-glass switch thumb (P5): pinch = 1 - (1 - held)^2 when held,
+ * shared by both [GlassSwitch] and [NovaSwitchControl].
+ */
+@Composable
+fun NovaLiquidSwitchThumb(
+    thumbBackdrop: GlassBackdrop?,
+    controlSpec: GlassSpec,
+    heldProgress: Float,
+    scaleXValue: Float,
+    scaleYValue: Float,
+    velocityValue: Float,
+    reduceMotion: Boolean,
+    tintColor: Color = Color.White,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit = {}
+) {
+    val look = LocalGlassLook.current
+    val capsule = CircleShape
+    val held = heldProgress.coerceIn(0f, 1f)
+    val pinch = 1f - (1f - held) * (1f - held)
+    val hasSwitchLensSlot = rememberLensSlot(
+        requested = thumbBackdrop != null && controlSpec.enableLens && !reduceMotion
+    )
+
+    val visualModifier = if (thumbBackdrop != null && !reduceMotion && !look.reduced && isGlassRenderEffectSupported()) {
+        Modifier.drawBackdrop(
+            backdrop = thumbBackdrop,
+            shape = { capsule },
+            effects = {
+                blur(8f.dp.toPx() * (1f - pinch))
+                if (hasSwitchLensSlot) {
+                    lens(
+                        refractionHeight = (5f.dp.toPx() * (0.35f + 0.65f * pinch)),
+                        refractionAmount = (10f.dp.toPx() * (0.35f + 0.65f * pinch)),
+                        chromaticAberration = controlSpec.dispersion > 0.01f
+                    )
+                }
+            },
+            highlight = {
+                if (!look.prefs.glassOutlines) return@drawBackdrop null
+                Highlight.Ambient.copy(
+                    width = Highlight.Ambient.width / 1.5f,
+                    blurRadius = Highlight.Ambient.blurRadius / 1.5f,
+                    alpha = pinch
+                )
+            },
+            shadow = {
+                Shadow(
+                    radius = controlSpec.shadowRadius.coerceAtLeast(4.dp),
+                    color = Color.Black.copy(alpha = 0.08f)
+                )
+            },
+            innerShadow = {
+                InnerShadow(
+                    radius = 4f.dp * pinch,
+                    alpha = pinch
+                )
+            },
+            layerBlock = {
+                scaleX = scaleXValue
+                scaleY = scaleYValue
+                val velocity = velocityValue / 50f
+                scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+            },
+            onDrawSurface = {
+                drawRect(tintColor.copy(alpha = (1f - pinch * 0.78f).coerceIn(0.18f, 1f)))
+            }
+        )
+    } else {
+        Modifier
+            .graphicsLayer {
+                if (!reduceMotion) {
+                    scaleX = scaleXValue + 0.08f * pinch
+                    scaleY = scaleYValue + 0.05f * pinch
+                }
+                alpha = lerpFloat(1f, 0.88f, pinch)
+            }
+            .clip(capsule)
+            .background(tintColor, capsule)
+            .border(
+                width = if (look.prefs.glassOutlines) 0.6.dp else 0.dp,
+                color = if (look.prefs.glassOutlines) Color.Black.copy(alpha = if (look.isDark) 0.20f else 0.10f) else Color.Transparent,
+                shape = capsule
+            )
+    }
+
+    Box(
+        modifier = modifier
+            .then(visualModifier)
+            .then(
+                if (look.prefs.glassOutlines) {
+                    Modifier.glassHighlight(capsule, Color.White.copy(alpha = 0.85f), 0.75.dp)
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center,
+        content = content
+    )
+}
+
 @Composable
 fun GlassSwitch(
     checked: Boolean,
@@ -665,7 +787,6 @@ fun GlassSwitch(
     val reduceMotion = remember(context, look.prefs.motionHighlights) {
         !look.prefs.motionHighlights || GlassPerfGate.snapshotDeviceSignals(context).reduceAnimations
     }
-    // Live Kyant switch renders using its own trackBackdrop even when LocalGlassChrome wall is null (e.g. inside sheets/dialogs).
     val useLiquid = !look.reduced && isGlassRenderEffectSupported() && !isTv
 
     val isDark = look.isDark
@@ -690,7 +811,7 @@ fun GlassSwitch(
         val pressed by source.collectIsPressedAsState()
         val track by animateColorAsState(
             targetValue = if (checked) accentColor else look.fill,
-            animationSpec = if (reduceMotion) snap() else tween(220),
+            animationSpec = if (reduceMotion) snap() else NovaMotion.snappySpec(),
             label = "glass_switch_track"
         )
         val endPx = with(density) { 34.dp.toPx() }
@@ -704,21 +825,17 @@ fun GlassSwitch(
         }
         val thumbX by animateFloatAsState(
             targetValue = targetThumbX,
-            animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.65f, stiffness = 380f),
+            animationSpec = if (reduceMotion) snap() else NovaMotion.snappySpec(),
             label = "glass_switch_knob"
         )
-        val squash by animateFloatAsState(
+        val heldProgress by animateFloatAsState(
             targetValue = if (!reduceMotion && pressed && enabled) 1f else 0f,
-            animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.6f, stiffness = 380f),
+            animationSpec = if (reduceMotion) snap() else NovaMotion.glassPressSpec(),
             label = "glass_switch_press"
         )
         val trackBrush = Brush.verticalGradient(
             0f to lerpColor(track, Color.White, if (isDark) 0.12f else 0.18f),
             1f to track
-        )
-        val thumbBrush = Brush.verticalGradient(
-            0f to Color.White,
-            1f to Color(0xFFECEFF4)
         )
         Box(
             modifier = modifier
@@ -757,25 +874,28 @@ fun GlassSwitch(
                     }
                 )
         ) {
-            Box(
+            NovaLiquidSwitchThumb(
+                thumbBackdrop = null,
+                controlSpec = controlSpec,
+                heldProgress = heldProgress,
+                scaleXValue = 1f + 0.14f * heldProgress,
+                scaleYValue = 1f + 0.08f * heldProgress,
+                velocityValue = 0f,
+                reduceMotion = reduceMotion,
                 modifier = Modifier
                     .offset { IntOffset(thumbX.roundToInt(), topPadPx) }
                     .size(width = 28.dp, height = 24.dp)
-                    .graphicsLayer {
-                        scaleX = 1f + 0.18f * squash
-                        scaleY = 1f + 0.10f * squash
-                        alpha = lerpFloat(1f, 0.86f, squash)
-                    }
-                    .clip(capsule)
-                    .background(thumbBrush, capsule)
-                    .border(0.6.dp, Color.Black.copy(alpha = if (isDark) 0.20f else 0.10f), capsule)
-                    .glassHighlight(capsule, Color.White, 0.9.dp)
             )
         }
         return
     }
 
     val trackColor = if (isDark) Color(0xFF787880).copy(alpha = 0.36f) else Color(0xFF787878).copy(alpha = 0.20f)
+    val animatedTrackBase by animateColorAsState(
+        targetValue = if (checked) accentColor else trackColor,
+        animationSpec = if (reduceMotion) snap() else NovaMotion.snappySpec(),
+        label = "glass_switch_track_liquid"
+    )
     val dragWidth = with(density) { 20f.dp.toPx() }
     val animationScope = rememberCoroutineScope()
     val currentChecked by rememberUpdatedState(checked)
@@ -850,9 +970,10 @@ fun GlassSwitch(
 
     val trackBackdrop = rememberLayerBackdrop()
     val trackRefractBackdrop = rememberBackdrop(trackBackdrop) { drawBackdrop ->
-        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
-        val sX = lerpFloat(2f / 3f, 0.75f, progress)
-        val sY = lerpFloat(0f, 0.75f, progress)
+        val held = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
+        val pinch = 1f - (1f - held) * (1f - held)
+        val sX = lerpFloat(2f / 3f, 0.75f, pinch)
+        val sY = lerpFloat(0f, 0.75f, pinch)
         scale(sX, sY) {
             drawBackdrop()
         }
@@ -862,7 +983,6 @@ fun GlassSwitch(
     } else {
         trackRefractBackdrop
     }
-    val hasSwitchLensSlot = rememberLensSlot(requested = controlSpec.enableLens && !reduceMotion)
 
     Box(
         modifier = modifier
@@ -877,10 +997,11 @@ fun GlassSwitch(
                 .drawBehind {
                     val f = dampedDragAnimation.value
                     val base = lerpColor(trackColor, accentColor, f)
+                    val blended = lerpColor(animatedTrackBase, base, 0.65f)
                     drawRect(
                         Brush.verticalGradient(
-                            0f to lerpColor(base, Color.White, 0.08f),
-                            1f to base
+                            0f to lerpColor(blended, Color.White, 0.08f),
+                            1f to blended
                         )
                     )
                 }
@@ -892,8 +1013,15 @@ fun GlassSwitch(
                 .size(64f.dp, 28f.dp)
         )
 
-        Box(
-            Modifier
+        NovaLiquidSwitchThumb(
+            thumbBackdrop = thumbBackdrop,
+            controlSpec = controlSpec,
+            heldProgress = dampedDragAnimation.pressProgress,
+            scaleXValue = dampedDragAnimation.scaleX,
+            scaleYValue = dampedDragAnimation.scaleY,
+            velocityValue = dampedDragAnimation.velocity,
+            reduceMotion = reduceMotion,
+            modifier = Modifier
                 .graphicsLayer {
                     val f = dampedDragAnimation.value
                     val padding = 2f.dp.toPx()
@@ -923,56 +1051,6 @@ fun GlassSwitch(
                         Modifier
                     }
                 )
-                .drawBackdrop(
-                    backdrop = thumbBackdrop,
-                    shape = { capsule },
-                    effects = {
-                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
-                        blur(8f.dp.toPx() * (1f - progress))
-                        if (hasSwitchLensSlot) {
-                            lens(
-                                refractionHeight = 5f.dp.toPx() * progress,
-                                refractionAmount = 10f.dp.toPx() * progress,
-                                chromaticAberration = controlSpec.dispersion > 0.01f
-                            )
-                        }
-                    },
-                    highlight = {
-                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
-                        Highlight.Ambient.copy(
-                            width = Highlight.Ambient.width / 1.5f,
-                            blurRadius = Highlight.Ambient.blurRadius / 1.5f,
-                            alpha = progress
-                        )
-                    },
-                    shadow = {
-                        Shadow(
-                            radius = controlSpec.shadowRadius.coerceAtLeast(4.dp),
-                            color = Color.Black.copy(alpha = 0.08f)
-                        )
-                    },
-                    innerShadow = {
-                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
-                        InnerShadow(
-                            radius = 4f.dp * progress,
-                            alpha = progress
-                        )
-                    },
-                    layerBlock = {
-                        if (!reduceMotion) {
-                            scaleX = dampedDragAnimation.scaleX
-                            scaleY = dampedDragAnimation.scaleY
-                            val velocity = dampedDragAnimation.velocity / 50f
-                            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
-                        }
-                    },
-                    onDrawSurface = {
-                        val progress = if (reduceMotion) 0f else dampedDragAnimation.pressProgress
-                        drawRect(Color.White.copy(alpha = 1f - progress))
-                    }
-                )
-                .glassHighlight(capsule, Color.White.copy(alpha = 0.85f), 0.75.dp)
                 .size(40f.dp, 24f.dp)
         )
     }

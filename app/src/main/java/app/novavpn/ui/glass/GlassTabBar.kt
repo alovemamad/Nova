@@ -1,23 +1,22 @@
 package app.novavpn.ui.glass
 
+import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,14 +31,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
@@ -59,12 +57,13 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -72,6 +71,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -87,9 +87,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import app.novavpn.ui.design.MornyeChromeController
+import app.novavpn.ui.design.NovaPalette
+import app.novavpn.ui.design.NovaTokens
+import app.novavpn.ui.glass.shaders.LiquidLensEffectHolder
+import app.novavpn.ui.glass.shaders.MotionGlassEffectHolder
+import app.novavpn.ui.glass.shaders.SelectionMaskShaderHolder
+import app.novavpn.ui.glass.shaders.drawSelectionMaskPill
+import app.novavpn.ui.glass.shaders.liquidLensBackdropEffect
+import app.novavpn.ui.glass.shaders.motionGlassEffect
 import com.example.R
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
@@ -98,10 +109,6 @@ import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
-import app.novavpn.domain.model.GlassMaterial
-import app.novavpn.ui.design.MornyeChromeController
-import app.novavpn.ui.design.NovaPalette
-import app.novavpn.ui.design.NovaTokens
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.floor
@@ -242,33 +249,37 @@ fun GlassTabBar(
     onSelect: (NovaDestination) -> Unit,
     modifier: Modifier = Modifier,
     shrunk: Boolean = false,
+    onExpandRequested: (() -> Unit)? = null,
     backdrop: GlassBackdrop? = LocalGlassChrome.current?.combined
 ) {
-    val barHeight by animateDpAsState(
-        targetValue = if (shrunk) NovaTokens.tabBarCompactSize else 64.dp,
-        animationSpec = NovaTokens.fastSpring(),
-        label = "tab_height"
+    // P3: Low-overshoot spring fold transition between full bar and compactSize=52dp.
+    val rawCollapseT by animateFloatAsState(
+        targetValue = if (shrunk) 1f else 0f,
+        animationSpec = NovaMotion.landingSpec(),
+        label = "tab_collapse_t"
     )
+    val collapseT = rawCollapseT.coerceIn(0f, 1f)
+    val compactSize = NovaTokens.tabBarCompactSize // 52.dp
+    val barHeight = lerp(64.dp, compactSize, collapseT)
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.CenterEnd
     ) {
         val expandedWidth = maxWidth.coerceAtMost(520.dp)
-        val compactWidth = 264.dp.coerceAtMost(expandedWidth)
-        val targetWidth by animateDpAsState(
-            targetValue = if (shrunk) compactWidth else expandedWidth,
-            animationSpec = NovaTokens.fastSpring(),
-            label = "tab_width"
-        )
+        val targetWidth = lerp(expandedWidth, compactSize, collapseT)
+        val isMoving = abs(collapseT - (if (shrunk) 1f else 0f)) > 0.01f
+
         GlassBottomTabPill(
             tabs = novaTabs,
             current = current,
             onSelect = onSelect,
-            shrunk = shrunk,
+            collapseT = collapseT,
+            isTransitionMoving = isMoving,
+            onExpandRequested = onExpandRequested,
             backdrop = backdrop,
             modifier = Modifier
                 .width(targetWidth)
@@ -282,7 +293,9 @@ private fun GlassBottomTabPill(
     tabs: List<NovaTabSpec>,
     current: NovaDestination,
     onSelect: (NovaDestination) -> Unit,
-    shrunk: Boolean,
+    collapseT: Float,
+    isTransitionMoving: Boolean,
+    onExpandRequested: (() -> Unit)?,
     backdrop: GlassBackdrop?,
     modifier: Modifier = Modifier
 ) {
@@ -300,7 +313,23 @@ private fun GlassBottomTabPill(
 
     var holding by remember { mutableStateOf(false) }
     var holdX by remember { mutableFloatStateOf(0f) }
+    var pillSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var bubbleSizePx by remember { mutableStateOf(IntSize.Zero) }
     val currentIndex = tabs.indexOfFirst { it.dest == current }.coerceAtLeast(0)
+
+    val folded = collapseT >= 0.995f
+    val contentAlpha = (1f - collapseT / 0.45f).coerceIn(0f, 1f)
+    val cornerDp = lerp(32.dp, NovaTokens.tabBarCompactSize / 2f, collapseT)
+
+    val motionHolder = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) MotionGlassEffectHolder() else null
+    }
+    val selectionHolder = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) SelectionMaskShaderHolder() else null
+    }
+    val indicatorLensHolder = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) LiquidLensEffectHolder() else null
+    }
 
     BoxWithConstraints(modifier = modifier) {
         val pad = 4.dp
@@ -308,72 +337,108 @@ private fun GlassBottomTabPill(
         val pillWidth = maxWidth
         val widthPx = with(density) { pillWidth.toPx() }.coerceAtLeast(1f)
         val pillHeight = maxHeight
-        val tabWidth = (maxWidth - pad * 2) / tabs.size
+        val tabWidth = ((maxWidth - pad * 2) / tabs.size).coerceAtLeast(1.dp)
         val tabPx = with(density) { tabWidth.toPx() }.coerceAtLeast(1f)
 
-        val hoverIndex = if (holding) {
+        val hoverIndex = if (holding && !folded) {
             tabIndexForPointerX(holdX, padPx, tabPx, tabs.size, rtl)
         } else {
             -1
         }
         val pressProgress by animateFloatAsState(
-            targetValue = if (holding) 1f else 0f,
-            animationSpec = MornyeMotion.glassPress(),
+            targetValue = if (holding && !folded) 1f else 0f,
+            animationSpec = NovaMotion.glassPressSpec(),
             label = "tab_press_progress"
         )
+        // P3/P2b: pinch = 1 - (1 - held)^2
+        val held = pressProgress.coerceIn(0f, 1f)
+        val pinch = 1f - (1f - held) * (1f - held)
+
         val currentCenterX = snapTabCenterXForIndex(currentIndex, padPx, tabPx, tabs.size, rtl)
         val dragFraction = if (holding) {
             ((holdX - currentCenterX) / widthPx).coerceIn(-1f, 1f)
         } else 0f
         val panelOffsetPx = with(density) { 4.dp.toPx() } * dragFraction.sign * EaseOut.transform(abs(dragFraction)) * pressProgress
-        // Mornye asymmetric capsule swell on press/drag (subtle widen, crisp vertical bloom)
         val barScaleX = 1f + 0.025f * pressProgress
         val barScaleY = 1f + 0.06f * pressProgress
 
         val targetBubbleX = if (holding) holdX else currentCenterX
         val dampedBubbleX by animateFloatAsState(
             targetValue = targetBubbleX,
-            animationSpec = MornyeMotion.glassPress(),
+            animationSpec = NovaMotion.glassPressSpec(),
             label = "tab_damped_bubble_x"
         )
         val velocity = ((targetBubbleX - dampedBubbleX) / tabPx).coerceIn(-2f, 2f)
 
+        val activeVisualSlot = visualSlotForTabIndex(currentIndex, tabs.size, rtl)
         val platterSlot by animateFloatAsState(
-            targetValue = currentIndex.toFloat(),
-            animationSpec = MornyeMotion.glassMorph(),
+            targetValue = activeVisualSlot.toFloat(),
+            animationSpec = NovaMotion.glassMorphSpec(),
             label = "glass_bar_platter_slot"
         )
         val platterAlpha by animateFloatAsState(
             targetValue = if (holding) 0f else 1f,
-            animationSpec = tween(MornyeMotion.effectsFastMs),
+            animationSpec = NovaMotion.effectsFastSpec(),
             label = "glass_bar_platter_alpha"
         )
 
         val palette = NovaPalette.current
-        val shape = CircleShape
+        val shape = RoundedCornerShape(cornerDp)
+        val tier = NovaGlassMaterial.currentTier(alwaysBlur = look.prefs.alwaysBlur)
+        val barParams = NovaGlassMaterial.resolveChrome(
+            clarity = look.effectiveClarity,
+            tier = tier,
+            isDark = look.isDark,
+            outlines = look.prefs.glassOutlines,
+            fullLiquidGlass = look.prefs.fullLiquidGlass,
+            reducedMotion = look.reduced,
+            surfaceTint = look.chromeSolid,
+            refractionDepth = NovaGlassMaterial.BASE_REFRACTION_DEPTH,
+            isMovingOrAdaptive = isTransitionMoving
+        )
         val chromeSpec = resolveGlassSpec(
             role = GlassSurfaceRole.CHROME,
             backdropAvailable = backdrop != null
         )
         val canRenderLive = chromeSpec.enableBlur && backdrop != null
-        val lensParams = GlassLensPresets.forMaterial(look.prefs.material)
-        val hasBarLensSlot = rememberLensSlot(requested = chromeSpec.enableLens && canRenderLive)
+        val hasBarLensSlot = rememberLensSlot(requested = chromeSpec.enableLens && canRenderLive && barParams.usesLiquidGlass)
         val surface = if (canRenderLive) {
-            chromeSpec.tintColor
+            barParams.glassColor.copy(alpha = chromeSpec.surfaceAlpha)
         } else {
             look.pillSurface
         }
-        val hairlineColor = palette.divider.copy(alpha = if (palette.isDark) 0.55f else 0.70f)
+        val hairlineColor = if (look.prefs.glassOutlines) {
+            palette.divider.copy(alpha = if (palette.isDark) 0.55f else 0.70f)
+        } else {
+            Color.Transparent
+        }
         val tiltEnabled = look.prefs.motionHighlights && !look.reduced
+        val cornerPx = with(density) { cornerDp.toPx() }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onSizeChanged { pillSizePx = it }
                 .graphicsLayer {
                     translationX = panelOffsetPx
                     scaleX = barScaleX
                     scaleY = barScaleY
                 }
+                .then(
+                    if (isTransitionMoving && backdrop == null && barParams.movingBlurSigma > 0.1f) {
+                        Modifier.motionGlassEffect(
+                            sigma = barParams.movingBlurSigma,
+                            density = barParams.density,
+                            tint = surface,
+                            saturation = barParams.saturation,
+                            bodyShade = barParams.bodyShade,
+                            sizeState = pillSizePx,
+                            holder = motionHolder
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .then(
                     if (canRenderLive && backdrop != null) {
                         Modifier
@@ -383,17 +448,19 @@ private fun GlassBottomTabPill(
                                 shape = { shape },
                                 effects = {
                                     if (chromeSpec.enableVibrancy) vibrancy()
-                                    if (chromeSpec.blurRadius > 0.dp) blur(chromeSpec.blurRadius.toPx())
-                                    if (hasBarLensSlot) {
+                                    val sigmaDp = if (isTransitionMoving) barParams.movingBlurSigma.dp else chromeSpec.blurRadius
+                                    if (sigmaDp > 0.dp) blur(sigmaDp.toPx())
+                                    if (hasBarLensSlot && !isTransitionMoving) {
                                         val minSide = size.minDimension.coerceAtLeast(1f)
                                         lens(
-                                            refractionHeight = chromeSpec.resolveLensHeightPx(minSide, pressProgress),
-                                            refractionAmount = chromeSpec.resolveLensAmountPx(minSide, pressProgress),
-                                            chromaticAberration = chromeSpec.dispersion > 0.01f
+                                            refractionHeight = chromeSpec.resolveLensHeightPx(minSide, 0f),
+                                            refractionAmount = chromeSpec.resolveLensAmountPx(minSide, 0f),
+                                            chromaticAberration = false
                                         )
                                     }
                                 },
                                 highlight = {
+                                    if (!look.prefs.glassOutlines) return@drawBackdrop null
                                     val angle = if (tiltEnabled) {
                                         glassTiltAngleDegrees(tiltState?.value ?: fallbackTilt)
                                     } else {
@@ -405,165 +472,202 @@ private fun GlassBottomTabPill(
                                 exportedBackdrop = exported,
                                 onDrawSurface = {
                                     drawRect(surface)
-                                    drawRect(
-                                        Brush.verticalGradient(
-                                            0f to chromeSpec.specularColor.copy(alpha = chromeSpec.specularAlpha),
-                                            0.48f to Color.Transparent
+                                    if (look.prefs.glassOutlines) {
+                                        drawRect(
+                                            Brush.verticalGradient(
+                                                0f to chromeSpec.specularColor.copy(alpha = chromeSpec.specularAlpha),
+                                                0.48f to Color.Transparent
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             )
-                            .border(chromeSpec.rimWidth, hairlineColor, shape)
+                            .border(if (look.prefs.glassOutlines) chromeSpec.rimWidth else 0.dp, hairlineColor, shape)
                     } else {
                         Modifier
                             .clip(shape)
                             .background(surface, shape)
-                            .border(chromeSpec.rimWidth, hairlineColor, shape)
+                            .border(if (look.prefs.glassOutlines) chromeSpec.rimWidth else 0.dp, hairlineColor, shape)
                     }
                 )
                 .then(
-                    if (!isTv) {
+                    if (folded) {
+                        Modifier.clickable(role = Role.Button) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (onExpandRequested != null) {
+                                onExpandRequested()
+                            } else {
+                                navigate(activeCurrent)
+                            }
+                        }
+                    } else if (!isTv) {
                         Modifier.pointerInput(tabs, rtl, tabPx, padPx) {
                             val slop = viewConfiguration.touchSlop
                             awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (down.isConsumed) return@awaitEachGesture
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (down.isConsumed) return@awaitEachGesture
 
-                        when (val start = awaitTapOrHorizontalDrag(down, slop)) {
-                            TabGestureStart.Yield -> return@awaitEachGesture
-                            is TabGestureStart.Tap -> {
-                                val targetIdx = tabIndexForPointerX(start.xPx, padPx, tabPx, tabs.size, rtl)
-                                val dest = tabs[targetIdx].dest
-                                if (dest != activeCurrent) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    navigate(dest)
-                                }
-                                return@awaitEachGesture
-                            }
-                            is TabGestureStart.Drag -> {
-                                holdX = start.xPx
-                                holding = true
-                                var lastHovered = tabIndexForPointerX(holdX, padPx, tabPx, tabs.size, rtl)
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (change.changedToUp()) {
-                                            if (!change.isConsumed && event.type != PointerEventType.Exit) {
-                                                change.consume()
-                                                val targetIdx = tabIndexForPointerX(
-                                                    change.position.x,
-                                                    padPx,
-                                                    tabPx,
-                                                    tabs.size,
-                                                    rtl
-                                                )
-                                                val dest = tabs[targetIdx].dest
-                                                if (dest != activeCurrent) {
-                                                    navigate(dest)
-                                                }
-                                            }
-                                            break
-                                        }
-                                        if (!change.pressed) break
-                                        holdX = change.position.x
-                                        val newHovered = tabIndexForPointerX(holdX, padPx, tabPx, tabs.size, rtl)
-                                        if (newHovered != lastHovered) {
-                                            lastHovered = newHovered
+                                when (val start = awaitTapOrHorizontalDrag(down, slop)) {
+                                    TabGestureStart.Yield -> return@awaitEachGesture
+                                    is TabGestureStart.Tap -> {
+                                        val targetIdx = tabIndexForPointerX(start.xPx, padPx, tabPx, tabs.size, rtl)
+                                        val dest = tabs[targetIdx].dest
+                                        if (dest != activeCurrent) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navigate(dest)
                                         }
-                                        change.consume()
+                                        return@awaitEachGesture
                                     }
-                                } finally {
-                                    holding = false
+                                    is TabGestureStart.Drag -> {
+                                        holdX = start.xPx
+                                        holding = true
+                                        var lastHovered = tabIndexForPointerX(holdX, padPx, tabPx, tabs.size, rtl)
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (change.changedToUp()) {
+                                                    if (!change.isConsumed && event.type != PointerEventType.Exit) {
+                                                        change.consume()
+                                                        val targetIdx = tabIndexForPointerX(
+                                                            change.position.x,
+                                                            padPx,
+                                                            tabPx,
+                                                            tabs.size,
+                                                            rtl
+                                                        )
+                                                        val dest = tabs[targetIdx].dest
+                                                        if (dest != activeCurrent) {
+                                                            navigate(dest)
+                                                        }
+                                                    }
+                                                    break
+                                                }
+                                                if (!change.pressed) break
+                                                holdX = change.position.x
+                                                val newHovered = tabIndexForPointerX(holdX, padPx, tabPx, tabs.size, rtl)
+                                                if (newHovered != lastHovered) {
+                                                    lastHovered = newHovered
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                change.consume()
+                                            }
+                                        } finally {
+                                            holding = false
+                                        }
+                                    }
                                 }
                             }
                         }
+                    } else {
+                        Modifier
                     }
-                }
-            } else {
-                Modifier
-            }
-        )
-    ) {
-            Box(
-                modifier = Modifier
-                    .padding(pad)
-                    .fillMaxSize()
-            ) {
-                val platterColor = if (look.isDark) {
-                    Color.White.copy(alpha = 0.14f)
-                } else {
-                    Color(0xFF000000).copy(alpha = 0.07f)
-                }
+                )
+        ) {
+            if (folded) {
+                val currentTab = tabs[currentIndex]
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset((platterSlot * tabPx).roundToInt(), 0) }
-                        .width(tabWidth)
-                        .fillMaxHeight()
-                        .graphicsLayer { alpha = platterAlpha }
-                        .clip(shape)
-                        .background(platterColor)
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(pad)
-                    .then(if (isTv) Modifier.focusGroup() else Modifier)
-            ) {
-                tabs.forEachIndexed { index, tab ->
-                    val isSelected = tab.dest == current
-                    val label = stringResource(tab.titleRes)
-                    val color = when {
-                        holding -> if (index == hoverIndex) look.accent else look.textPrimary
-                        isSelected -> look.accent
-                        else -> look.textSecondary
-                    }
-                    NovaTabCell(
-                        tab = tab,
-                        selected = isSelected,
-                        shrunk = shrunk,
-                        color = color,
-                        label = label,
-                        modifier = Modifier
-                            .testTag(tab.tag)
-                            .then(
-                                if (isTv) {
-                                    Modifier.tvFocusable(
-                                        shape = shape,
-                                        scaleOnFocus = 1.04f,
-                                        role = Role.Tab,
-                                        onClick = {
-                                            if (!isSelected) {
-                                                navigate(tab.dest)
-                                            }
-                                        }
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .semantics(mergeDescendants = true) {
-                                role = Role.Tab
-                                selected = isSelected
-                                contentDescription = label
-                                onClick {
-                                    if (!isSelected) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        navigate(tab.dest)
-                                    }
-                                    true
-                                }
-                            }
+                        .fillMaxSize()
+                        .testTag(currentTab.tag),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = currentTab.iconSelected,
+                        contentDescription = stringResource(currentTab.titleRes),
+                        tint = look.accent,
+                        modifier = Modifier.size(24.dp)
                     )
+                }
+            } else {
+                // SelectionMask SDF pill behind active tab
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(pad)
+                        .graphicsLayer { alpha = contentAlpha }
+                ) {
+                    val slotLeft = platterSlot * tabPx
+                    val slotRect = Rect(
+                        left = slotLeft,
+                        top = 0f,
+                        right = slotLeft + size.width / tabs.size.toFloat(),
+                        bottom = size.height
+                    )
+                    val platterColor = if (look.isDark) {
+                        Color.White.copy(alpha = 0.14f * platterAlpha)
+                    } else {
+                        Color.Black.copy(alpha = 0.08f * platterAlpha)
+                    }
+                    drawSelectionMaskPill(
+                        rect = slotRect,
+                        radiusPx = cornerPx,
+                        scale = 1f,
+                        color = platterColor,
+                        holder = selectionHolder
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(pad)
+                        .graphicsLayer { alpha = contentAlpha }
+                        .then(if (isTv) Modifier.focusGroup() else Modifier)
+                ) {
+                    tabs.forEachIndexed { index, tab ->
+                        val isSelected = tab.dest == current
+                        val label = stringResource(tab.titleRes)
+                        val color = when {
+                            holding -> if (index == hoverIndex) look.accent else look.textPrimary
+                            isSelected -> look.accent
+                            else -> look.textSecondary
+                        }
+                        NovaTabCell(
+                            tab = tab,
+                            selected = isSelected,
+                            shrunk = false,
+                            color = color,
+                            label = label,
+                            modifier = Modifier
+                                .testTag(tab.tag)
+                                .then(
+                                    if (isTv) {
+                                        Modifier.tvFocusable(
+                                            shape = shape,
+                                            scaleOnFocus = 1.04f,
+                                            role = Role.Tab,
+                                            onClick = {
+                                                if (!isSelected) {
+                                                    navigate(tab.dest)
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Tab
+                                    selected = isSelected
+                                    contentDescription = label
+                                    onClick {
+                                        if (!isSelected) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navigate(tab.dest)
+                                        }
+                                        true
+                                    }
+                                }
+                        )
+                    }
                 }
             }
         }
 
-        if (holding || pressProgress > 0.01f) {
+        // Finger interactive glass lens: refractionDepth = 0.45 + 0.15 * progress, pinch = 1 - (1 - held)^2, bar CA
+        if (!folded && (holding || pressProgress > 0.01f)) {
             val bubbleWidth = tabWidth + 16.dp
             val bubblePx = with(density) { bubbleWidth.toPx() }
             val liftPx = with(density) { 6.dp.toPx() }
@@ -575,8 +679,22 @@ private fun GlassBottomTabPill(
             } else {
                 null
             }
+            val indicatorRefractionDepth = 0.45f + 0.15f * pressProgress
+            val indicatorParams = NovaGlassMaterial.resolveChrome(
+                clarity = look.effectiveClarity,
+                tier = tier,
+                isDark = look.isDark,
+                outlines = look.prefs.glassOutlines,
+                fullLiquidGlass = look.prefs.fullLiquidGlass,
+                reducedMotion = look.reduced,
+                surfaceTint = look.chromeSolid,
+                refractionDepth = indicatorRefractionDepth
+            )
+            val bubbleCornerPx = with(density) { ((pillHeight + 12.dp) / 2f).toPx() }
+            val barCA = (pinch * 0.9f).coerceIn(0f, 0.36f)
             val bubbleMod = Modifier
                 .align(AbsoluteAlignment.TopLeft)
+                .onSizeChanged { bubbleSizePx = it }
                 .absoluteOffset { IntOffset((left + panelOffsetPx).roundToInt(), (-liftPx * pressProgress).roundToInt()) }
                 .size(bubbleWidth, pillHeight + 12.dp)
                 .graphicsLayer {
@@ -585,7 +703,7 @@ private fun GlassBottomTabPill(
 
             Box(
                 bubbleMod.then(
-                    if (lensBackdrop != null && isGlassLensSupported()) {
+                    if (lensBackdrop != null && isGlassLensSupported() && indicatorParams.usesLiquidGlass) {
                         Modifier
                             .clip(bubbleShape)
                             .drawBackdrop(
@@ -593,13 +711,17 @@ private fun GlassBottomTabPill(
                                 shape = { bubbleShape },
                                 effects = {
                                     val minSide = size.minDimension.coerceAtLeast(1f)
+                                    val depthBoost = indicatorRefractionDepth / NovaGlassMaterial.BASE_REFRACTION_DEPTH
                                     lens(
-                                        refractionHeight = lensParams.lensHeightPx(minSide, pressProgress) * pressProgress,
-                                        refractionAmount = lensParams.lensAmountPx(minSide, pressProgress) * pressProgress,
-                                        chromaticAberration = lensParams.dispersion > 0.01f
+                                        refractionHeight = chromeSpec.resolveLensHeightPx(minSide, pressProgress) * depthBoost * 0.72f,
+                                        refractionAmount = chromeSpec.resolveLensAmountPx(minSide, pressProgress) * depthBoost * 0.72f,
+                                        chromaticAberration = barCA > 0.01f
                                     )
                                 },
-                                highlight = { Highlight.Default.copy(alpha = pressProgress) },
+                                highlight = {
+                                    if (!look.prefs.glassOutlines) return@drawBackdrop null
+                                    Highlight.Default.copy(alpha = pressProgress)
+                                },
                                 shadow = {
                                     Shadow(
                                         radius = 24.dp,
@@ -618,7 +740,10 @@ private fun GlassBottomTabPill(
                                     scaleX = 1f / (1f - (vel * 0.75f).coerceIn(-0.2f, 0.2f))
                                     scaleY = 1f * (1f - (vel * 0.25f).coerceIn(-0.2f, 0.2f))
                                 },
-                                onDrawBackdrop = { drawIt -> scale(1.20f, 1.20f, center) { drawIt() } },
+                                onDrawBackdrop = { drawIt ->
+                                    val mag = 1f + 0.20f * pressProgress
+                                    scale(mag, mag, center) { drawIt() }
+                                },
                                 onDrawSurface = {
                                     drawRect(
                                         Color.White.copy(
@@ -628,11 +753,20 @@ private fun GlassBottomTabPill(
                                     drawRect(Color.Black.copy(alpha = 0.04f * pressProgress))
                                 }
                             )
+                            .liquidLensBackdropEffect(
+                                params = indicatorParams,
+                                cornerRadiusPx = bubbleCornerPx,
+                                sizeState = bubbleSizePx,
+                                holder = indicatorLensHolder,
+                                pinch = pinch,
+                                isBarIndicator = 1f,
+                                chromaticAberration = barCA
+                            )
                     } else {
                         Modifier
                             .clip(bubbleShape)
                             .background(palette.elevated, bubbleShape)
-                            .border(NovaTokens.hairlineWidth, hairlineColor, bubbleShape)
+                            .border(if (look.prefs.glassOutlines) NovaTokens.hairlineWidth else 0.dp, hairlineColor, bubbleShape)
                     }
                 )
             )
@@ -644,8 +778,9 @@ private fun GlassBottomTabPill(
                         .absoluteOffset { IntOffset((-left - panelOffsetPx).roundToInt(), (liftPx * pressProgress).roundToInt()) }
                         .size(pillWidth, pillHeight)
                         .graphicsLayer {
-                            scaleX = 1.20f
-                            scaleY = 1.20f
+                            val mag = 1f + 0.20f * pressProgress
+                            scaleX = mag
+                            scaleY = mag
                             transformOrigin = TransformOrigin((dampedBubbleX / widthPx).coerceIn(0f, 1f), 0.5f)
                         }
                         .padding(pad)
@@ -655,7 +790,7 @@ private fun GlassBottomTabPill(
                         NovaTabCell(
                             tab = tab,
                             selected = index == bubbleActiveIndex,
-                            shrunk = shrunk,
+                            shrunk = false,
                             color = if (index == bubbleActiveIndex) look.accent else look.textPrimary,
                             label = stringResource(tab.titleRes)
                         )
@@ -691,8 +826,8 @@ private fun RowScope.NovaTabCell(
         )
         AnimatedVisibility(
             visible = !shrunk,
-            enter = fadeIn(tween(150)) + expandVertically(),
-            exit = fadeOut(tween(120)) + shrinkVertically()
+            enter = fadeIn(NovaMotion.effectsFastSpec()) + expandVertically(NovaMotion.effectsFastSpec()),
+            exit = fadeOut(NovaMotion.effectsFastSpec()) + shrinkVertically(NovaMotion.effectsFastSpec())
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(modifier = Modifier.height(2.dp))
@@ -857,32 +992,37 @@ fun ReportScrollShrink(
         var prevIndex = listState.firstVisibleItemIndex
         var prevOffset = listState.firstVisibleItemScrollOffset
         var lastReported: Boolean? = null
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
-                val visible = listState.layoutInfo.visibleItemsInfo
-                val avgItemHeightPx = if (visible.isNotEmpty()) {
-                    visible.sumOf { it.size }.toFloat() / visible.size.toFloat()
-                } else {
-                    200f * density.density
-                }
-                val deltaYPx = if (index == prevIndex) {
-                    (offset - prevOffset).toFloat()
-                } else {
-                    (index - prevIndex) * avgItemHeightPx + (offset - prevOffset)
-                }
-                prevIndex = index
-                prevOffset = offset
-                val topOffsetPx = if (index == 0) offset.toFloat() else Float.MAX_VALUE
-                val collapsed = controller.onVerticalScroll(
-                    deltaYPx = deltaYPx,
-                    topOffsetPx = topOffsetPx,
-                    density = density.density,
-                    isOutOfRange = false
-                )
-                if (lastReported != collapsed) {
-                    lastReported = collapsed
-                    currentCallback(collapsed)
-                }
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress
+            )
+        }.collect { (index, offset, userDragging) ->
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val avgItemHeightPx = if (visible.isNotEmpty()) {
+                visible.sumOf { it.size }.toFloat() / visible.size.toFloat()
+            } else {
+                200f * density.density
             }
+            val deltaYPx = if (index == prevIndex) {
+                (offset - prevOffset).toFloat()
+            } else {
+                (index - prevIndex) * avgItemHeightPx + (offset - prevOffset)
+            }
+            prevIndex = index
+            prevOffset = offset
+            val topOffsetPx = if (index == 0) offset.toFloat() else Float.MAX_VALUE
+            val collapsed = controller.onVerticalScroll(
+                deltaYPx = deltaYPx,
+                topOffsetPx = topOffsetPx,
+                density = density.density,
+                isOutOfRange = !userDragging
+            )
+            if (lastReported != collapsed) {
+                lastReported = collapsed
+                currentCallback(collapsed)
+            }
+        }
     }
 }

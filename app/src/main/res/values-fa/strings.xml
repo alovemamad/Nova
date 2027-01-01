@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nova</string>
-    <string name="home_brand_title">Nova ❤️‍🔥</string>
+    <string name="home_brand_title">Nova</string>
     <string name="nav_home">خانه</string>
     <string name="nav_profiles">پروفایل‌ها</string>
     <string name="nav_stats">آمار</string>
@@ -82,7 +82,7 @@
 
     <!-- Onboarding -->
     <string name="onb_skip">رد شدن</string>
-    <string name="onb_welcome_title">به Nova ❤️‍🔥 خوش آمدید</string>
+    <string name="onb_welcome_title">به Nova خوش آمدید</string>
     <string name="onb_welcome_body">دکمه بزرگ اصلی برای روشن و خاموش کردن کامل VPN طراحی شده و دکمه توقف موقت دقیقاً زیر آن قرار دارد.</string>
     <string name="onb_routing_title">چندهسته‌ای و سوئیچ خودکار</string>
     <string name="onb_routing_body">اگر sing-box، hev-socks5 یا مسیر فعلی متوقف شود، Nova خودکار به هسته جایگزین می‌رود و با هر تغییر شبکه یا هسته، مجدداً متصل می‌شود.</string>
@@ -1285,4 +1285,52 @@
     <string name="settings_copy_value_cd">کپی مقدار</string>
     <string name="settings_conn_advanced_summary">ترمیم خودکار، پورت‌ها، SNI و ضدفیلتر</string>
     <string name="settings_fx_advanced_summary">tilt و جمع‌شدن نوار تب</string>
+    <string name="home_proxy_short_title">پروکسی محلی</string>
+    <string name="settings_glass_clarity">شفافیت شیشه</string>
+    <string name="settings_glass_clarity_desc">تنظیم میزان شفافیت، مات‌شدن و شکست نور</string>
+    <string name="settings_glass_tinted_label">مات</string>
+    <string name="settings_glass_clear_label">شفاف</string>
+    <string name="settings_glass_clear_power_warning">شیشه‌ی بسیار شفاف ممکن است در برخی دستگاه‌ها مصرف باتری بیشتری داشته باشد.</string>
+    <string name="settings_full_liquid_glass">شیشه‌ی مایع کامل</string>
+    <string name="settings_full_liquid_glass_desc">شکست نور پس‌زمینه پشت نوار پیمایش و کنترل‌ها در رندررهای پشتیبانی‌شده.</string>
+    <string name="settings_glass_outlines">خطوط دور شیشه</string>
+    <string name="settings_glass_outlines_desc">نمایش لبه‌های روشن تزئینی دور شیشه. خاموش‌کردن آن بلور و شکست نور را نگه می‌دارد.</string>
+    <string name="settings_group_app_icon">آیکون برنامه</string>
+    <string name="settings_app_icon_note">آیکون بعد از خروج از برنامه عوض می‌شود؛ در بعضی launcherها باید دوباره اضافه شود.</string>
+    <string name="settings_app_icon_match_color">هماهنگ با رنگ برنامه</string>
+    <string name="settings_app_icon_match_color_desc">انتخاب خودکار آیکونی که نزدیک‌ترین رنگ به رنگ تاکید شماست.</string>
+    <string name="app_icon_default">پیش‌فرض</string>
+    <string name="app_icon_teal">سبزآبی</string>
+    <string name="app_icon_violet">بنفش</string>
+    <string name="app_icon_blue">آبی</string>
+    <string name="app_icon_green">سبز</string>
+    <string name="app_icon_orange">نارنجی</string>
+    <string name="app_icon_red">قرمز</string>
+    <string name="app_icon_mono_dark">تک‌رنگ تیره</string>
+    <string name="app_icon_mono_light">تک‌رنگ روشن</string>
+    <string name="settings_use_system_font">فونت سیستم</string>
+    <string name="settings_use_system_font_desc">استفاده از فونت پیش‌فرض دستگاه به‌جای فونت‌های داخلی Nova.</string>
+    <string name="settings_hero_animations">انیمیشن‌های Hero</string>
+    <string name="settings_hero_animations_desc">نمایش انیمیشن‌های انتقال بین صفحه‌ها و باز شدن شیت‌ها.</string>
+    <string name="settings_animation_speed">سرعت انیمیشن‌ها</string>
+    <string name="settings_animation_speed_desc">تنظیم سرعت حرکت‌های شیشه‌ای و انتقال صفحه‌ها.</string>
+    <string name="settings_speed_slower">آهسته‌تر</string>
+    <string name="settings_speed_faster">سریع‌تر</string>
+    <string name="settings_performance_mode">حالت عملکرد</string>
+    <string name="settings_performance_mode_desc">در هنگام حرکت، نرخ تازه‌سازی بالاتر درخواست می‌کند. در صرفه‌جویی باتری متوقف می‌شود.</string>
+    <string name="settings_custom_font">فونت سفارشی</string>
+    <string name="settings_custom_font_import">افزودن TTF/OTF (حداکثر ۱۰ مگابایت)</string>
+    <string name="settings_custom_font_remove">حذف فونت سفارشی</string>
+    <string name="settings_custom_font_imported">فونت سفارشی اعمال شد: %1$s</string>
+    <string name="settings_custom_font_removed">فونت سفارشی حذف شد</string>
+    <string name="settings_custom_font_error">بارگذاری فونت ناموفق بود (فرمت TTF/OTF حداکثر ۱۰ مگابایت).</string>
+    <string name="settings_always_blur">همیشه از بلور استفاده کن</string>
+    <string name="settings_always_blur_desc">فعال نگه‌داشتن بلور حتی در دستگاه‌هایی که پیش‌فرض خاموش است (مصرف بیشتر).</string>
+    <string name="settings_interface_size">اندازه رابط کاربری</string>
+    <string name="settings_interface_size_desc">تغییر اندازه‌ی متن و المان‌ها؛ اندازه‌های کوچک‌تر دکمه‌ها را هم کوچک می‌کند.</string>
+    <string name="settings_size_smaller">کوچک‌تر</string>
+    <string name="settings_size_larger">بزرگ‌تر</string>
+    <string name="settings_hide_status_bar">مخفی‌سازی نوار وضعیت</string>
+    <string name="settings_hide_status_bar_desc">پنهان‌کردن نوار وضعیت بالای صفحه؛ با کشیدن از لبه بالا موقتاً نمایش داده می‌شود.</string>
+    <string name="settings_shrink_tab_bar_desc">جمع‌شدن نوار تب شناور هنگام اسکرول به پایین.</string>
 </resources>

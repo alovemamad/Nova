@@ -14,9 +14,11 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.novavpn.ServiceLocator
+import app.novavpn.core.AppIconManager
 import app.novavpn.core.BatteryOptimizationPlanner
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.SessionProxyAuth
+import app.novavpn.ui.theme.CustomFontManager
 import app.novavpn.core.net.ConnectivityHelper
 import app.novavpn.core.net.DiagnosisPlanner
 import app.novavpn.core.net.DiagnosticsEngine
@@ -303,6 +305,9 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
     private val _uiMessage = MutableStateFlow<String?>(null)
     val uiMessage: StateFlow<String?> = _uiMessage.asStateFlow()
 
+    private val _previewClarity = MutableStateFlow<Float?>(null)
+    val previewClarity: StateFlow<Float?> = _previewClarity.asStateFlow()
+
     private val _pendingDeepLinkProfile = MutableStateFlow<VpnProfile?>(null)
     val pendingDeepLinkProfile: StateFlow<VpnProfile?> = _pendingDeepLinkProfile.asStateFlow()
 
@@ -541,6 +546,125 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setPreviewClarity(clarity: Float?) {
+        _previewClarity.value = clarity?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+    }
+
+    fun commitClarity(clarity: Float) {
+        val clamped = if (clarity.isFinite()) clarity.coerceIn(0f, 1f) else 0.75f
+        _previewClarity.value = null
+        val mat = when {
+            clamped >= 0.85f -> app.novavpn.domain.model.GlassMaterial.CLEAR
+            clamped >= 0.50f -> app.novavpn.domain.model.GlassMaterial.REGULAR
+            else -> app.novavpn.domain.model.GlassMaterial.TINTED
+        }
+        updateSettings { s ->
+            s.copy(glass = s.glass.copy(clarity = clamped, material = mat))
+        }
+    }
+
+    fun setGlassOutlines(enabled: Boolean) {
+        updateSettings { it.copy(glass = it.glass.copy(glassOutlines = enabled)) }
+    }
+
+    fun setFullLiquidGlass(enabled: Boolean) {
+        updateSettings { it.copy(glass = it.glass.copy(fullLiquidGlass = enabled)) }
+    }
+
+    fun setAnimationSpeed(speed: Float) {
+        val clamped = if (speed.isFinite()) speed.coerceIn(0.5f, 2.0f) else 1.0f
+        updateSettings { it.copy(glass = it.glass.copy(animationSpeed = clamped)) }
+    }
+
+    fun setHeroAnimations(enabled: Boolean) {
+        updateSettings { it.copy(glass = it.glass.copy(heroAnimations = enabled)) }
+    }
+
+    fun setPerformanceMode(enabled: Boolean) {
+        updateSettings { it.copy(glass = it.glass.copy(performanceMode = enabled)) }
+    }
+
+    fun setAlwaysBlur(enabled: Boolean) {
+        updateSettings { it.copy(glass = it.glass.copy(alwaysBlur = enabled)) }
+    }
+
+    fun setUseSystemFont(enabled: Boolean) {
+        updateSettings { it.copy(glass = it.glass.copy(useSystemFont = enabled)) }
+    }
+
+    fun setInterfaceScale(scale: Float) {
+        val clamped = if (scale.isFinite()) scale.coerceIn(0.8f, 1.3f) else 1.0f
+        updateSettings { it.copy(glass = it.glass.copy(interfaceScale = clamped)) }
+    }
+
+    fun setHideStatusBar(enabled: Boolean) {
+        updateSettings { it.copy(glass = it.glass.copy(hideStatusBar = enabled)) }
+    }
+
+    fun selectAppIcon(iconId: String) {
+        val target = AppIconManager.normalizeId(iconId)
+        AppIconManager.applyIcon(appCtx, target)
+            .onSuccess { applied ->
+                updateSettings {
+                    it.copy(glass = it.glass.copy(appIconId = applied, matchAppIconColor = false))
+                }
+            }
+            .onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not update app icon"
+            }
+    }
+
+    fun setMatchAppIconColor(enabled: Boolean) {
+        if (!enabled) {
+            updateSettings { it.copy(glass = it.glass.copy(matchAppIconColor = false)) }
+            return
+        }
+        val matchedId = AppIconManager.closestIconForTint(settings.value.glass.tint)
+        AppIconManager.applyIcon(appCtx, matchedId)
+            .onSuccess { applied ->
+                updateSettings {
+                    it.copy(glass = it.glass.copy(appIconId = applied, matchAppIconColor = true))
+                }
+            }
+            .onFailure { err ->
+                _uiMessage.value = err.message ?: "Could not update app icon"
+            }
+    }
+
+    fun importCustomFont(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                CustomFontManager.importFont(appCtx, uri)
+            }
+            result.onSuccess { imported ->
+                updateSettings {
+                    it.copy(
+                        glass = it.glass.copy(
+                            customFontPath = imported.path,
+                            customFontName = imported.displayName,
+                            useSystemFont = false
+                        )
+                    )
+                }
+                _uiMessage.value = appCtx.getString(R.string.settings_custom_font_imported, imported.displayName)
+            }.onFailure { err ->
+                val reason = err.message ?: appCtx.getString(R.string.settings_custom_font_error)
+                _uiMessage.value = reason
+            }
+        }
+    }
+
+    fun removeCustomFont() {
+        val oldPath = settings.value.glass.customFontPath
+        viewModelScope.launch(Dispatchers.IO) {
+            CustomFontManager.deleteCustomFont(appCtx, oldPath)
+        }
+        updateSettings {
+            it.copy(glass = it.glass.copy(customFontPath = "", customFontName = ""))
+        }
+        _uiMessage.value = appCtx.getString(R.string.settings_custom_font_removed)
+    }
+
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
             var beforeSnapshot: AppSettings? = null
@@ -551,6 +675,22 @@ class NovaVpnViewModel(application: Application) : AndroidViewModel(application)
             }
             val before = beforeSnapshot ?: return@launch
             val after = afterSnapshot ?: return@launch
+            if (after.glass.matchAppIconColor &&
+                (before.glass.tint != after.glass.tint || before.dynamicColor != after.dynamicColor)
+            ) {
+                val matchedId = AppIconManager.closestIconForTint(after.glass.tint)
+                if (matchedId != after.glass.appIconId) {
+                    AppIconManager.applyIcon(appCtx, matchedId).onSuccess { applied ->
+                        settingsRepo.updateSettings { cur ->
+                            if (cur.glass.matchAppIconColor && cur.glass.appIconId != applied) {
+                                cur.copy(glass = cur.glass.copy(appIconId = applied))
+                            } else {
+                                cur
+                            }
+                        }
+                    }
+                }
+            }
             if (before.autoConnect != after.autoConnect) {
                 app.novavpn.service.AutoConnectCoordinator.sync(appCtx, after.autoConnect)
             }

@@ -35,6 +35,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -42,10 +43,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -157,8 +161,12 @@ private val NovaShapes = Shapes(
     extraLarge = app.novavpn.ui.glass.mornyeSquircle(NovaTokens.radiusSheet)
 )
 
-private fun buildTypography(isFa: Boolean, isTv: Boolean = false): Typography {
-    val bodyFamily = if (isFa) VazirmatnFamily else PlusJakartaFamily
+private fun buildTypography(
+    isFa: Boolean,
+    isTv: Boolean = false,
+    overrideFamily: FontFamily? = null
+): Typography {
+    val bodyFamily = overrideFamily ?: if (isFa) VazirmatnFamily else PlusJakartaFamily
     val headingTrack = if (isFa) 0.sp else (-0.3).sp
     val titleTrack = if (isFa) 0.sp else (-0.2).sp
     val bodyTrack = if (isFa) 0.sp else (-0.1).sp
@@ -261,12 +269,19 @@ fun NovaVpnTheme(
     val baseContext = LocalContext.current
     val view = LocalView.current
 
+    val isTv = remember(baseContext) { DevicePlatform.isTv(baseContext) }
     if (!view.isInEditMode) {
         SideEffect {
             val window = baseContext.findActivity()?.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
+            if (settings.glass.hideStatusBar && !isTv) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.statusBars())
+            }
         }
     }
 
@@ -342,7 +357,22 @@ fun NovaVpnTheme(
         LocaleContextWrapper(baseContext, baseContext.createConfigurationContext(config))
     }
 
-    val isTv = remember(baseContext) { DevicePlatform.isTv(baseContext) }
+    val customFontFamily = remember(settings.glass.customFontPath) {
+        CustomFontManager.loadFontFamily(settings.glass.customFontPath)
+    }
+    val overrideFontFamily: FontFamily? = when {
+        customFontFamily != null -> customFontFamily
+        settings.glass.useSystemFont -> FontFamily.Default
+        else -> null
+    }
+    val baseDensity = LocalDensity.current
+    val interfaceScale = if (isTv) 1.0f else settings.glass.interfaceScale.coerceIn(0.8f, 1.3f)
+    val scaledDensity = remember(baseDensity, interfaceScale) {
+        Density(
+            density = baseDensity.density * interfaceScale,
+            fontScale = baseDensity.fontScale
+        )
+    }
     val effectiveGlassPrefs = remember(settings.glass, isTv) {
         if (isTv) {
             settings.glass.copy(
@@ -359,6 +389,7 @@ fun NovaVpnTheme(
     CompositionLocalProvider(
         LocalContext provides localizedContext,
         LocalConfiguration provides localizedContext.resources.configuration,
+        LocalDensity provides scaledDensity,
         LocalAppLanguage provides settings.language,
         LocalDigitMode provides settings.digitMode,
         LocalLayoutDirection provides direction,
@@ -373,7 +404,7 @@ fun NovaVpnTheme(
         ) {
             MaterialTheme(
                 colorScheme = colorScheme,
-                typography = buildTypography(isFa = isFa, isTv = isTv),
+                typography = buildTypography(isFa = isFa, isTv = isTv, overrideFamily = overrideFontFamily),
                 shapes = NovaShapes
             ) {
                 GlassThemeProvider(

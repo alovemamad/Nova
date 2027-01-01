@@ -12,8 +12,11 @@ import app.novavpn.core.tun.SingBoxTunEngine
 import app.novavpn.data.log.LogRepository
 import app.novavpn.domain.model.AetherProtocol
 import app.novavpn.domain.model.AppSettings
+import app.novavpn.domain.model.DigitMode
 import app.novavpn.domain.model.FirefoxSettings
 import app.novavpn.domain.model.GlassConnectControl
+import app.novavpn.domain.model.GlassMaterial
+import app.novavpn.domain.model.GlassPrefs
 import app.novavpn.domain.model.NovaBackupPayload
 import app.novavpn.domain.model.ObfuscationProfile
 import app.novavpn.domain.model.RouteChain
@@ -152,13 +155,27 @@ object SettingsMigrator {
                 version < 15 && decoded.sniFallbackList == oldV14DefaultFallback -> VpnProfile.DEFAULT_SNI_FALLBACK_LIST
                 else -> decoded.sniFallbackList
             }
-            val sanitizedGlass = if (decoded.glass.wallpaperImage.isNotBlank() &&
-                !WallpaperCatalog.isValidUserWallpaperId(decoded.glass.wallpaperImage)
-            ) {
-                decoded.glass.copy(wallpaperImage = "")
+            val glassObj = obj?.get("glass") as? JsonObject
+            val hasExplicitClarity = glassObj?.containsKey("clarity") == true
+            val rawGlass = decoded.glass
+            val migratedClarity = if (hasExplicitClarity) {
+                rawGlass.clarity.coerceIn(0f, 1f)
             } else {
-                decoded.glass
+                clarityFromLegacyMaterial(rawGlass.material)
             }
+            val cleanedWallpaper = if (rawGlass.wallpaperImage.isNotBlank() &&
+                !WallpaperCatalog.isValidUserWallpaperId(rawGlass.wallpaperImage)
+            ) {
+                ""
+            } else {
+                rawGlass.wallpaperImage
+            }
+            val sanitizedGlass = sanitizeGlassPrefs(
+                rawGlass.copy(
+                    clarity = migratedClarity,
+                    wallpaperImage = cleanedWallpaper
+                )
+            )
             val migratedAutoConnect = if (decoded.autoConnect.onUntrustedWifi) {
                 decoded.autoConnect.copy(
                     onWifi = decoded.autoConnect.onWifi || true,
@@ -176,6 +193,7 @@ object SettingsMigrator {
                 }
                 decoded.copy(
                     schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION,
+                    digitMode = DigitMode.LATIN,
                     localSocksPort = safeSocks,
                     localHttpPort = safeHttp,
                     portsInitialized = true,
@@ -193,6 +211,7 @@ object SettingsMigrator {
                 )
             } else {
                 decoded.copy(
+                    digitMode = DigitMode.LATIN,
                     sniFallbackList = migratedSniFallback,
                     autoConnect = migratedAutoConnect,
                     glass = sanitizedGlass,
@@ -200,9 +219,21 @@ object SettingsMigrator {
                 )
             }
         }.getOrElse {
-            AppSettings(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION)
+            AppSettings(schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION, digitMode = DigitMode.LATIN)
         }
     }
+
+    fun clarityFromLegacyMaterial(material: GlassMaterial): Float = when (material) {
+        GlassMaterial.CLEAR -> 0.9f
+        GlassMaterial.REGULAR -> 0.75f
+        GlassMaterial.TINTED -> 0.4f
+    }
+
+    fun sanitizeGlassPrefs(glass: GlassPrefs): GlassPrefs = glass.copy(
+        clarity = if (glass.clarity.isFinite()) glass.clarity.coerceIn(0f, 1f) else 0.75f,
+        animationSpeed = if (glass.animationSpeed.isFinite()) glass.animationSpeed.coerceIn(0.5f, 2.0f) else 1.0f,
+        interfaceScale = if (glass.interfaceScale.isFinite()) glass.interfaceScale.coerceIn(0.8f, 1.3f) else 1.0f
+    )
 
     private fun extractFirefoxSettingsFromRawProfile(obj: JsonObject): FirefoxSettings {
         val routeRaw = obj["routeChain"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -893,15 +924,18 @@ class SettingsRepository(
                 } else {
                     validProfiles.firstOrNull()?.id ?: VpnProfile.PRESET_AETHER_ID
                 }
-                val cleanGlass = if (payload.settings.glass.wallpaperImage.isNotBlank() &&
-                    !WallpaperCatalog.isValidUserWallpaperId(payload.settings.glass.wallpaperImage)
-                ) {
-                    payload.settings.glass.copy(wallpaperImage = "")
-                } else {
-                    payload.settings.glass
-                }
+                val cleanGlass = SettingsMigrator.sanitizeGlassPrefs(
+                    if (payload.settings.glass.wallpaperImage.isNotBlank() &&
+                        !WallpaperCatalog.isValidUserWallpaperId(payload.settings.glass.wallpaperImage)
+                    ) {
+                        payload.settings.glass.copy(wallpaperImage = "")
+                    } else {
+                        payload.settings.glass
+                    }
+                )
                 val cleanSettings = payload.settings.copy(
                     schemaVersion = AppSettings.CURRENT_SCHEMA_VERSION,
+                    digitMode = DigitMode.LATIN,
                     activeProfileId = activeId,
                     glass = cleanGlass,
                     h3Opener = InputValidators.normalizeOpener(payload.settings.h3Opener),

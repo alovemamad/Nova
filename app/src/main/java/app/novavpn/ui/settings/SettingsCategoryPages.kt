@@ -11,6 +11,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,9 +62,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.novavpn.core.DevicePlatform
 import app.novavpn.core.net.GitHubUpdater
 import app.novavpn.core.net.LanShareHelper
@@ -85,12 +89,17 @@ import app.novavpn.domain.model.UpdateInfo
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.ui.about.WhatsNew
 import app.novavpn.ui.design.NovaLargeHeader
+import app.novavpn.ui.design.NovaPalette
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassDivider
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
+import app.novavpn.ui.glass.TopBarFrostOverlay
+import app.novavpn.ui.glass.layerBackdrop
+import app.novavpn.ui.glass.rememberLayerBackdrop
+import app.novavpn.ui.glass.rememberTopBarFrostProgress
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.theme.fmtDigits
 import app.novavpn.ui.theme.formatBytes
@@ -150,29 +159,31 @@ fun SettingsNetworkPage(
         if (isTv) runCatching { backFocus.requestFocus() }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
-        contentPadding = if (isTv) {
-            PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
-        } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
-        },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "topbar") {
-            NovaLargeHeader(
-                title = stringResource(R.string.settings_cat_network_sharing),
-                listState = listState,
-                onBack = onBack,
-                backContentDescription = stringResource(R.string.settings_back_cd),
-                backFocusRequester = backFocus,
-                modifier = Modifier.widthIn(max = contentMaxWidth)
-            )
-        }
+    val netBackdrop = rememberLayerBackdrop()
+    val netFrost = rememberTopBarFrostProgress(listState = listState)
+    val palette = NovaPalette.current
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(netBackdrop),
+            contentPadding = if (isTv) {
+                PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
+            } else {
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "topbar") {
+                Spacer(
+                    modifier = Modifier
+                        .then(if (isTv) Modifier else Modifier.statusBarsPadding())
+                        .height(92.dp)
+                )
+            }
 
         // Status info (read-only with tap-to-copy)
         item(key = "group_status") {
@@ -466,6 +477,26 @@ fun SettingsNetworkPage(
                 }
             }
         }
+        }
+
+        TopBarFrostOverlay(
+            progress = netFrost,
+            surfaceColor = palette.background,
+            backdrop = netBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            NovaLargeHeader(
+                title = stringResource(R.string.settings_cat_network_sharing),
+                listState = listState,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
+                backFocusRequester = backFocus,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .then(if (isTv) Modifier.padding(top = 28.dp, start = 24.dp, end = 48.dp) else Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                    .widthIn(max = contentMaxWidth)
+            )
+        }
     }
 }
 
@@ -504,29 +535,31 @@ fun SettingsPrivacyPage(
         if (isTv) runCatching { backFocus.requestFocus() }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
-        contentPadding = if (isTv) {
-            PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
-        } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
-        },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "topbar") {
-            NovaLargeHeader(
-                title = stringResource(R.string.settings_cat_privacy),
-                listState = listState,
-                onBack = onBack,
-                backContentDescription = stringResource(R.string.settings_back_cd),
-                backFocusRequester = backFocus,
-                modifier = Modifier.widthIn(max = contentMaxWidth)
-            )
-        }
+    val privBackdrop = rememberLayerBackdrop()
+    val privFrost = rememberTopBarFrostProgress(listState = listState)
+    val palette = NovaPalette.current
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(privBackdrop),
+            contentPadding = if (isTv) {
+                PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
+            } else {
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "topbar") {
+                Spacer(
+                    modifier = Modifier
+                        .then(if (isTv) Modifier else Modifier.statusBarsPadding())
+                        .height(92.dp)
+                )
+            }
 
         item(key = "group_tunnel") {
             SettingsGroupCard(
@@ -587,6 +620,26 @@ fun SettingsPrivacyPage(
                 )
             }
         }
+        }
+
+        TopBarFrostOverlay(
+            progress = privFrost,
+            surfaceColor = palette.background,
+            backdrop = privBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            NovaLargeHeader(
+                title = stringResource(R.string.settings_cat_privacy),
+                listState = listState,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
+                backFocusRequester = backFocus,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .then(if (isTv) Modifier.padding(top = 28.dp, start = 24.dp, end = 48.dp) else Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                    .widthIn(max = contentMaxWidth)
+            )
+        }
     }
 }
 
@@ -615,29 +668,31 @@ fun SettingsUpdatesPage(
         if (isTv) runCatching { backFocus.requestFocus() }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
-        contentPadding = if (isTv) {
-            PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
-        } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
-        },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "topbar") {
-            NovaLargeHeader(
-                title = stringResource(R.string.settings_cat_updates),
-                listState = listState,
-                onBack = onBack,
-                backContentDescription = stringResource(R.string.settings_back_cd),
-                backFocusRequester = backFocus,
-                modifier = Modifier.widthIn(max = contentMaxWidth)
-            )
-        }
+    val updBackdrop = rememberLayerBackdrop()
+    val updFrost = rememberTopBarFrostProgress(listState = listState)
+    val palette = NovaPalette.current
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(updBackdrop),
+            contentPadding = if (isTv) {
+                PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
+            } else {
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "topbar") {
+                Spacer(
+                    modifier = Modifier
+                        .then(if (isTv) Modifier else Modifier.statusBarsPadding())
+                        .height(92.dp)
+                )
+            }
 
         item(key = "group_updates") {
             SettingsGroupCard(modifier = Modifier.widthIn(max = contentMaxWidth)) {
@@ -893,6 +948,26 @@ fun SettingsUpdatesPage(
                 }
             }
         }
+        }
+
+        TopBarFrostOverlay(
+            progress = updFrost,
+            surfaceColor = palette.background,
+            backdrop = updBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            NovaLargeHeader(
+                title = stringResource(R.string.settings_cat_updates),
+                listState = listState,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
+                backFocusRequester = backFocus,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .then(if (isTv) Modifier.padding(top = 28.dp, start = 24.dp, end = 48.dp) else Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                    .widthIn(max = contentMaxWidth)
+            )
+        }
     }
 }
 
@@ -921,29 +996,31 @@ fun SettingsAboutPage(
     val runningAbi = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown" }
     val whatsNewIds = remember { WhatsNew.notesForVersion(BuildConfig.VERSION_NAME) }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
-        contentPadding = if (isTv) {
-            PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
-        } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
-        },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "topbar") {
-            NovaLargeHeader(
-                title = stringResource(R.string.settings_cat_about),
-                listState = listState,
-                onBack = onBack,
-                backContentDescription = stringResource(R.string.settings_back_cd),
-                backFocusRequester = backFocus,
-                modifier = Modifier.widthIn(max = contentMaxWidth)
-            )
-        }
+    val aboutBackdrop = rememberLayerBackdrop()
+    val aboutFrost = rememberTopBarFrostProgress(listState = listState)
+    val palette = NovaPalette.current
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(aboutBackdrop),
+            contentPadding = if (isTv) {
+                PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
+            } else {
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "topbar") {
+                Spacer(
+                    modifier = Modifier
+                        .then(if (isTv) Modifier else Modifier.statusBarsPadding())
+                        .height(92.dp)
+                )
+            }
 
         item(key = "group_info") {
             SettingsGroupCard(
@@ -1053,77 +1130,25 @@ fun SettingsAboutPage(
                                 .testTag("about_made_with_heart")
                         ) {
                             Text(
-                                text = "${stringResource(R.string.about_made_with_prefix)} ",
-                                style = MaterialTheme.typography.headlineSmall.copy(
+                                text = stringResource(R.string.about_made_with_prefix),
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 26.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     textDirection = TextDirection.Content
                                 ),
                                 color = look.textPrimary
                             )
-                            Canvas(
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Image(
+                                painter = painterResource(R.drawable.ic_made_with_heart),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(44.dp)
                                     .graphicsLayer {
                                         scaleX = heartScale
                                         scaleY = heartScale
                                     }
-                            ) {
-                                val w = size.width
-                                val h = size.height
-                                fun makeHeartPath(ox: Float = 0f, oy: Float = 0f, scale: Float = 1f) =
-                                    Path().apply {
-                                        val cx = w * 0.5f + ox
-                                        val cy = h * 0.5f + oy
-                                        fun px(x: Float) = cx + (x - 0.5f) * w * scale
-                                        fun py(y: Float) = cy + (y - 0.5f) * h * scale
-                                        moveTo(px(0.50f), py(0.89f))
-                                        cubicTo(px(0.06f), py(0.61f), px(0.01f), py(0.24f), px(0.26f), py(0.14f))
-                                        cubicTo(px(0.39f), py(0.09f), px(0.47f), py(0.20f), px(0.50f), py(0.29f))
-                                        cubicTo(px(0.53f), py(0.20f), px(0.61f), py(0.09f), px(0.74f), py(0.14f))
-                                        cubicTo(px(0.99f), py(0.24f), px(0.94f), py(0.61f), px(0.50f), py(0.89f))
-                                        close()
-                                    }
-                                drawPath(path = makeHeartPath(oy = h * 0.05f, scale = 1.04f), color = Color(0x30000000))
-                                drawPath(path = makeHeartPath(scale = 1.07f), color = Color(0x40FF2D3F))
-                                val heartPath = makeHeartPath()
-                                drawPath(
-                                    path = heartPath,
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(Color(0xFFFF6B6B), Color(0xFFFF2D3F), Color(0xFFC4001A)),
-                                        center = Offset(w * 0.34f, h * 0.28f),
-                                        radius = w * 0.78f
-                                    )
-                                )
-                                drawPath(
-                                    path = heartPath,
-                                    brush = Brush.verticalGradient(
-                                        0.0f to Color.Transparent,
-                                        0.68f to Color.Transparent,
-                                        1.0f to Color(0x554D0008)
-                                    )
-                                )
-                                drawOval(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(Color.White.copy(alpha = 0.55f), Color.Transparent),
-                                        center = Offset(w * 0.31f, h * 0.28f),
-                                        radius = w * 0.16f
-                                    ),
-                                    topLeft = Offset(w * 0.19f, h * 0.19f),
-                                    size = Size(w * 0.24f, h * 0.16f)
-                                )
-                                drawCircle(
-                                    color = Color.White.copy(alpha = 0.65f),
-                                    radius = w * 0.042f,
-                                    center = Offset(w * 0.27f, h * 0.25f)
-                                )
-                            }
-                            Text(
-                                text = " .",
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    textDirection = TextDirection.Content
-                                ),
-                                color = look.textPrimary
                             )
                         }
                     }
@@ -1152,6 +1177,26 @@ fun SettingsAboutPage(
                     }
                 }
             }
+        }
+        }
+
+        TopBarFrostOverlay(
+            progress = aboutFrost,
+            surfaceColor = palette.background,
+            backdrop = aboutBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            NovaLargeHeader(
+                title = stringResource(R.string.settings_cat_about),
+                listState = listState,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
+                backFocusRequester = backFocus,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .then(if (isTv) Modifier.padding(top = 28.dp, start = 24.dp, end = 48.dp) else Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                    .widthIn(max = contentMaxWidth)
+            )
         }
     }
 }

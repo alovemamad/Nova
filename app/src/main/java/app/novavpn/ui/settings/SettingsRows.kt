@@ -242,7 +242,12 @@ fun SettingsSliderRow(
     icon: ImageVector? = null,
     iconTint: Color? = null,
     highlighted: Boolean = false,
-    sliderTestTag: String? = null
+    sliderTestTag: String? = null,
+    onValueChangeFinished: (() -> Unit)? = null,
+    showValueBubbleOnDrag: Boolean = false,
+    bubbleTextFormatter: ((Float) -> String)? = null,
+    tickFractions: List<Float> = emptyList(),
+    pillThumbStyle: Boolean = false
 ) {
     NovaSliderRow(
         title = title,
@@ -257,6 +262,11 @@ fun SettingsSliderRow(
         icon = icon,
         iconTint = iconTint,
         sliderTestTag = sliderTestTag,
+        onValueChangeFinished = onValueChangeFinished,
+        showValueBubbleOnDrag = showValueBubbleOnDrag,
+        bubbleTextFormatter = bubbleTextFormatter,
+        tickFractions = tickFractions,
+        pillThumbStyle = pillThumbStyle,
         modifier = modifier.settingsRowHighlight(highlighted)
     )
 }

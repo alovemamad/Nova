@@ -7,7 +7,7 @@ import app.novavpn.domain.model.DigitMode
 import java.util.Locale
 
 val LocalAppLanguage = compositionLocalOf { AppLanguage.EN }
-val LocalDigitMode = compositionLocalOf { DigitMode.LOCALE }
+val LocalDigitMode = compositionLocalOf { DigitMode.LATIN }
 
 @Composable
 fun isPersianUi(): Boolean {
@@ -24,16 +24,28 @@ fun tr(en: String, fa: String): String {
     return if (isPersianUi()) fa else en
 }
 
-@Composable
-fun fmtDigits(raw: String): String {
-    val mode = LocalDigitMode.current
-    val faUi = isPersianUi()
-    val usePersian = when (mode) {
-        DigitMode.PERSIAN -> true
-        DigitMode.LATIN -> false
-        DigitMode.LOCALE -> faUi
+fun fmtDigits(raw: String): String = toLatinDigits(raw)
+
+fun toLatinDigits(input: String): String {
+    var hasNonLatin = false
+    for (ch in input) {
+        if (ch in '۰'..'۹' || ch in '٠'..'٩') {
+            hasNonLatin = true
+            break
+        }
     }
-    return if (usePersian) toPersianDigits(raw) else raw
+    if (!hasNonLatin) return input
+    val sb = StringBuilder(input.length)
+    for (ch in input) {
+        sb.append(
+            when (ch) {
+                in '۰'..'۹' -> ('0'.code + (ch.code - '۰'.code)).toChar()
+                in '٠'..'٩' -> ('0'.code + (ch.code - '٠'.code)).toChar()
+                else -> ch
+            }
+        )
+    }
+    return sb.toString()
 }
 
 fun toPersianDigits(input: String): String {

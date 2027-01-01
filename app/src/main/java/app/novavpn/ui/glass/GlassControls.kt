@@ -617,10 +617,15 @@ fun NovaSwitchControl(
     val source = remember { MutableInteractionSource() }
     val wall = LocalGlassChrome.current?.wall
     val buttonSpec = resolveGlassSpec(
-        role = GlassSurfaceRole.BUTTON,
+        role = GlassSurfaceRole.CONTROL,
         isActive = isActive || isPaused || isError,
         accentColor = thumbColor,
         backdropAvailable = wall != null
+    )
+    val animatedThumbColor by animateColorAsState(
+        targetValue = thumbColor,
+        animationSpec = NovaMotion.snappySpec(),
+        label = "nova_switch_thumb_tint"
     )
 
     Box(
@@ -685,18 +690,21 @@ fun NovaSwitchControl(
         contentAlignment = Alignment.CenterStart
     ) {
         val currentX = lerp(startPx, endPx, dampedDragAnimation.value)
-        Box(
+        NovaLiquidSwitchThumb(
+            thumbBackdrop = wall,
+            controlSpec = buttonSpec,
+            heldProgress = dampedDragAnimation.pressProgress,
+            scaleXValue = dampedDragAnimation.scaleX,
+            scaleYValue = dampedDragAnimation.scaleY,
+            velocityValue = dampedDragAnimation.velocity,
+            reduceMotion = false,
+            tintColor = animatedThumbColor,
             modifier = Modifier
                 .graphicsLayer {
                     translationX = if (isLtr) currentX else -currentX
-                    scaleX = dampedDragAnimation.scaleX
-                    scaleY = dampedDragAnimation.scaleY
                 }
                 .size(58.dp)
-                .clip(CircleShape)
-                .background(thumbColor, CircleShape)
-                .testTag("connect_switch_thumb"),
-            contentAlignment = Alignment.Center
+                .testTag("connect_switch_thumb")
         ) {
             Icon(
                 imageVector = GlassIcons.Power,

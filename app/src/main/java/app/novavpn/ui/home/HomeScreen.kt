@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -52,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.res.stringResource
@@ -77,6 +80,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.novavpn.core.NovaTrace
@@ -98,6 +102,7 @@ import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.domain.model.VpnState
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
+import app.novavpn.ui.design.NovaBrandTitle
 import app.novavpn.ui.design.NovaDivider
 import app.novavpn.ui.design.NovaGroup
 import app.novavpn.ui.design.NovaPalette
@@ -129,6 +134,13 @@ import app.novavpn.ui.theme.formatSpeedRate
 import app.novavpn.ui.theme.isPersianUi
 import com.example.R
 import kotlinx.coroutines.delay
+
+internal fun shouldShowHomeProxyCard(vpnMode: VpnMode, state: VpnState): Boolean =
+    vpnMode == VpnMode.PROXY_ONLY && (
+        state == VpnState.CONNECTED ||
+            state == VpnState.DEGRADED ||
+            state == VpnState.RECONNECTING
+        )
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -251,7 +263,7 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
+                    NovaBrandTitle(
                         text = stringResource(R.string.home_brand_title),
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontSize = NovaTokens.headerExpandedTitleSize,
@@ -259,9 +271,7 @@ fun HomeScreen(
                             letterSpacing = (-0.6).sp
                         ),
                         fontWeight = FontWeight.Bold,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = palette.textPrimary
                     )
                     Text(
                         text = if (settings.vpnMode == VpnMode.VPN) {
@@ -548,9 +558,7 @@ fun HomeScreen(
         val user = if (relayActive) status.fixedRelayUser else status.sessionProxyUser
         val pass = if (relayActive) status.fixedRelayPass else status.sessionProxyPass
         val hasCreds = !user.isNullOrBlank() && !pass.isNullOrBlank()
-        if ((settings.vpnMode == VpnMode.PROXY_ONLY || status.lanShareActive || relayActive) &&
-            (status.state == VpnState.CONNECTED || status.state == VpnState.DEGRADED || status.state == VpnState.RECONNECTING)
-        ) {
+        if (shouldShowHomeProxyCard(settings.vpnMode, status.state)) {
             item {
                 val bindHost = if (status.lanShareActive) "0.0.0.0" else "127.0.0.1"
                 val httpPart = status.httpPort?.let { " · HTTP :$it" } ?: ""

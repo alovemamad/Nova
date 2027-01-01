@@ -451,9 +451,7 @@ object ProcessExitTracker {
     ): KillRestoreEvaluation {
         val sp = prefs(context)
         val lastSeenTs = sp.getLong(KEY_LAST_EXIT_TS, 0L)
-        val wasActiveFlag = wasVpnActiveBeforeKill ||
-            wasFirefoxActiveBeforeKill ||
-            sp.getBoolean(KEY_LAST_SESSION_CONNECTED, false)
+        val wasActiveFlag = wasVpnActiveBeforeKill || wasFirefoxActiveBeforeKill
 
         val newExits = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {

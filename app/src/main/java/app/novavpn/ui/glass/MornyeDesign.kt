@@ -101,37 +101,19 @@ object MornyeMotion {
     const val effectsFastMs = 150
     const val effectsMs = 250
 
-    fun <T> fast(): SpringSpec<T> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 620f
-    )
+    fun <T> fast(speed: Float = 1f): SpringSpec<T> = NovaMotion.fast(speed)
 
-    fun <T> standard(): SpringSpec<T> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 380f
-    )
+    fun <T> standard(speed: Float = 1f): SpringSpec<T> = NovaMotion.standard(speed)
 
-    fun <T> slow(): SpringSpec<T> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 180f
-    )
+    fun <T> slow(speed: Float = 1f): SpringSpec<T> = NovaMotion.slow(speed)
 
-    fun <T> snappy(): SpringSpec<T> = spring(
-        dampingRatio = 0.85f,
-        stiffness = 460f
-    )
+    fun <T> snappy(speed: Float = 1f): SpringSpec<T> = NovaMotion.snappy(speed)
 
-    /** Tactile glass swell + gentle elastic rebound (~25% bounce feel). */
-    fun <T> glassPress(): SpringSpec<T> = spring(
-        dampingRatio = 0.68f,
-        stiffness = 420f
-    )
+    /** Tactile glass swell + gentle elastic rebound (P9 300ms / bounce 0.25). */
+    fun <T> glassPress(speed: Float = 1f): SpringSpec<T> = NovaMotion.glassPress(speed)
 
-    /** Smooth glass morph for folding bars, capsule switches, and expanding panels. */
-    fun <T> glassMorph(): SpringSpec<T> = spring(
-        dampingRatio = 0.76f,
-        stiffness = 300f
-    )
+    /** Smooth glass morph for folding bars, capsule switches, and expanding panels (P9 480ms / bounce 0.22). */
+    fun <T> glassMorph(speed: Float = 1f): SpringSpec<T> = NovaMotion.glassMorph(speed)
 }
 
 /**

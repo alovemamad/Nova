@@ -18,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import android.os.PowerManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -98,15 +99,21 @@ import app.novavpn.ui.glass.GlassSheet
 import app.novavpn.ui.glass.GlassNavigationRail
 import app.novavpn.ui.glass.GlassTabBar
 import app.novavpn.ui.glass.GlassToastBanner
+import app.novavpn.ui.glass.GlassPerfGate
 import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalGlassTiltState
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.LocalLastTvFocusRequester
+import app.novavpn.ui.glass.LocalNovaMotionSpeed
+import app.novavpn.ui.glass.MaterialMotionRoute
 import app.novavpn.ui.glass.NovaDestination
+import app.novavpn.ui.glass.NovaGlassMaterial
+import app.novavpn.ui.glass.ThemeRevealHost
 import app.novavpn.ui.glass.layerBackdrop
 import app.novavpn.ui.glass.rememberGlassChromeBackdrops
 import app.novavpn.ui.glass.rememberGlassTilt
+import app.novavpn.ui.glass.rememberMaterialMotionConfig
 import app.novavpn.ui.glass.tvReadOnlyFocusable
 import app.novavpn.ui.about.WhatsNew
 import app.novavpn.ui.extensions.ExtensionsScreen
@@ -203,6 +210,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
         val domainTestResult by viewModel.domainTestResult.collectAsStateWithLifecycle()
         val domainTestRunning by viewModel.domainTestRunning.collectAsStateWithLifecycle()
         val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+        val previewClarity by viewModel.previewClarity.collectAsStateWithLifecycle()
         val pendingDeepLinkProfile by viewModel.pendingDeepLinkProfile.collectAsStateWithLifecycle()
         val undoDiagnosticProfile by viewModel.undoDiagnosticProfile.collectAsStateWithLifecycle()
 
@@ -509,19 +517,35 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
             }
         }
 
-        NovaVpnTheme(settings = settings) {
+        val liveSettings = remember(settings, previewClarity) {
+            val preview = previewClarity
+            if (preview != null) {
+                settings.copy(glass = settings.glass.copy(clarity = preview))
+            } else {
+                settings
+            }
+        }
+        val motionSpeed = liveSettings.glass.animationSpeed.coerceIn(0.5f, 2.0f)
+
+        NovaVpnTheme(settings = liveSettings) {
             val isTv = LocalIsTv.current
             val look = LocalGlassLook.current
             val chrome = rememberGlassChromeBackdrops()
-            val tiltState = rememberGlassTilt(settings.glass.motionHighlights && !look.reduced && !isTv)
-        val lastTvFocus = remember { mutableStateOf<FocusRequester?>(null) }
+            val tiltState = rememberGlassTilt(liveSettings.glass.motionHighlights && !look.reduced && !isTv)
+            val lastTvFocus = remember { mutableStateOf<FocusRequester?>(null) }
 
-        CompositionLocalProvider(
-            LocalGlassChrome provides chrome,
-            LocalGlassTiltState provides tiltState,
-            LocalLastTvFocusRequester provides lastTvFocus
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            CompositionLocalProvider(
+                LocalGlassChrome provides chrome,
+                LocalGlassTiltState provides tiltState,
+                LocalLastTvFocusRequester provides lastTvFocus,
+                LocalNovaMotionSpeed provides motionSpeed
+            ) {
+                ThemeRevealHost(
+                    themeKey = Triple(liveSettings.themeMode, liveSettings.dynamicColor, liveSettings.glass.tint),
+                    enabled = !look.reduced && !isTv && liveSettings.glass.heroAnimations,
+                    motionSpeed = motionSpeed
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -675,6 +699,48 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                     }
 
                                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                        val perfSignals = remember(context, liveSettings.glass.performanceMode) {
+                                            GlassPerfGate.snapshotDeviceSignals(context)
+                                        }
+                                        val isPowerSave = remember(context, currentDest) {
+                                            runCatching {
+                                                context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+                                            }.getOrDefault(false)
+                                        }
+                                        val highRefreshWindowActive = liveSettings.glass.performanceMode &&
+                                            !isPowerSave &&
+                                            !perfSignals.reduceAnimations
+                                        val motionConfig = rememberMaterialMotionConfig(
+                                            heroAnimations = liveSettings.glass.heroAnimations,
+                                            motionSpeed = motionSpeed,
+                                            reduceMotion = look.reduced || perfSignals.reduceAnimations,
+                                            tier = NovaGlassMaterial.currentTier(alwaysBlur = liveSettings.glass.alwaysBlur)
+                                        )
+                                        val currentMotionConfig by rememberUpdatedState(motionConfig)
+
+                                        // Request highest display refresh rate only briefly during active destination transitions when performanceMode is enabled
+                                        LaunchedEffect(currentDest, highRefreshWindowActive) {
+                                            val activity = context as? Activity ?: return@LaunchedEffect
+                                            val win = activity.window ?: return@LaunchedEffect
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                                val display = activity.display
+                                                if (highRefreshWindowActive && display != null) {
+                                                    val bestRate = display.supportedModes.maxOfOrNull { it.refreshRate } ?: 0f
+                                                    if (bestRate > 0f) {
+                                                        val lp = win.attributes
+                                                        lp.preferredRefreshRate = bestRate
+                                                        win.attributes = lp
+                                                    }
+                                                    delay(420L)
+                                                }
+                                                val lp = win.attributes
+                                                if (lp.preferredRefreshRate != 0f) {
+                                                    lp.preferredRefreshRate = 0f
+                                                    win.attributes = lp
+                                                }
+                                            }
+                                        }
+
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
@@ -686,28 +752,32 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                 enterTransition = {
                                                     val fromIdx = destinationIndex(initialState.destination.route)
                                                     val toIdx = destinationIndex(targetState.destination.route)
-                                                    val dir = if (toIdx >= fromIdx) {
-                                                        AnimatedContentTransitionScope.SlideDirection.Start
-                                                    } else {
-                                                        AnimatedContentTransitionScope.SlideDirection.End
-                                                    }
-                                                    slideIntoContainer(dir, tween(280)) + fadeIn(tween(260))
+                                                    MaterialMotionRoute.enterTransition(
+                                                        scope = this,
+                                                        config = currentMotionConfig,
+                                                        forward = toIdx >= fromIdx
+                                                    )
                                                 },
                                                 exitTransition = {
                                                     val fromIdx = destinationIndex(initialState.destination.route)
                                                     val toIdx = destinationIndex(targetState.destination.route)
-                                                    val dir = if (toIdx >= fromIdx) {
-                                                        AnimatedContentTransitionScope.SlideDirection.Start
-                                                    } else {
-                                                        AnimatedContentTransitionScope.SlideDirection.End
-                                                    }
-                                                    slideOutOfContainer(dir, tween(260)) + fadeOut(tween(200))
+                                                    MaterialMotionRoute.exitTransition(
+                                                        scope = this,
+                                                        config = currentMotionConfig,
+                                                        forward = toIdx >= fromIdx
+                                                    )
                                                 },
                                                 popEnterTransition = {
-                                                    slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(280)) + fadeIn(tween(260))
+                                                    MaterialMotionRoute.popEnterTransition(
+                                                        scope = this,
+                                                        config = currentMotionConfig
+                                                    )
                                                 },
                                                 popExitTransition = {
-                                                    slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(260)) + fadeOut(tween(200))
+                                                    MaterialMotionRoute.popExitTransition(
+                                                        scope = this,
+                                                        config = currentMotionConfig
+                                                    )
                                                 }
                                             ) {
                                                 composable<NovaDestination.Home> {
@@ -888,7 +958,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                 }
                                                 composable<NovaDestination.Settings> {
                                                     SettingsScreen(
-                                                        settings = settings,
+                                                        settings = liveSettings,
                                                         installedApps = installedApps,
                                                         logsFlow = viewModel.logs,
                                                         updateInfo = updateInfo,
@@ -951,7 +1021,22 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                         onReconfigureFixedRelay = { viewModel.reconfigureFixedRelayIfActive() },
                                                         onTestLanReachability = { cb -> viewModel.testLanShareReachability(cb) },
                                                         onPostMessage = { msg -> viewModel.postMessage(msg) },
-                                                        onTabBarShrinkChanged = { tabBarShrunk = it }
+                                                        onTabBarShrinkChanged = { tabBarShrunk = it },
+                                                        onPreviewClarity = { c -> viewModel.setPreviewClarity(c) },
+                                                        onCommitClarity = { c -> viewModel.commitClarity(c) },
+                                                        onSetFullLiquidGlass = { enabled -> viewModel.setFullLiquidGlass(enabled) },
+                                                        onSetGlassOutlines = { enabled -> viewModel.setGlassOutlines(enabled) },
+                                                        onSelectAppIcon = { id -> viewModel.selectAppIcon(id) },
+                                                        onSetMatchAppIconColor = { enabled -> viewModel.setMatchAppIconColor(enabled) },
+                                                        onSetUseSystemFont = { enabled -> viewModel.setUseSystemFont(enabled) },
+                                                        onSetHeroAnimations = { enabled -> viewModel.setHeroAnimations(enabled) },
+                                                        onSetAnimationSpeed = { s -> viewModel.setAnimationSpeed(s) },
+                                                        onSetPerformanceMode = { enabled -> viewModel.setPerformanceMode(enabled) },
+                                                        onImportCustomFont = { uri -> viewModel.importCustomFont(uri) },
+                                                        onRemoveCustomFont = { viewModel.removeCustomFont() },
+                                                        onSetAlwaysBlur = { enabled -> viewModel.setAlwaysBlur(enabled) },
+                                                        onSetInterfaceScale = { scale -> viewModel.setInterfaceScale(scale) },
+                                                        onSetHideStatusBar = { enabled -> viewModel.setHideStatusBar(enabled) }
                                                     )
                                                 }
                                                 composable<NovaDestination.Diagnostics> {
@@ -1007,6 +1092,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                                 current = barDest,
                                                 onSelect = navigateTo,
                                                 shrunk = tabBarShrunk && settings.glass.shrinkTabBar,
+                                                onExpandRequested = { tabBarShrunk = false },
                                                 backdrop = chrome.combined,
                                                 modifier = Modifier.align(Alignment.BottomCenter)
                                             )
@@ -1386,6 +1472,7 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                 }
             }
         }
+    }
 }
 
 private fun areNotificationsAllowed(context: Context): Boolean {

@@ -104,9 +104,20 @@ class NovaVpnApplication : Application() {
                                             putExtra(NovaVpnService.EXTRA_RESTORE_PATH, "app_start")
                                             putExtra(NovaVpnService.EXTRA_RESTORE_KILL_TS, eval.killTimestampMs)
                                         }
-                                        val startErr = runCatching {
+                                        val startErr: Throwable? = try {
                                             ContextCompat.startForegroundService(this@NovaVpnApplication, serviceIntent)
-                                        }.exceptionOrNull()
+                                            null
+                                        } catch (t: Throwable) {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                                t is android.app.ForegroundServiceStartNotAllowedException
+                                            ) {
+                                                LogRepository.w(
+                                                    "ProcessExit",
+                                                    "ForegroundServiceStartNotAllowedException after kill (${eval.causeTag}): ${t.message}"
+                                                )
+                                            }
+                                            t
+                                        }
                                         if (startErr != null) {
                                             LogRepository.w("ProcessExit", "Foreground service start blocked after kill: ${startErr.message}")
                                             ProcessExitTracker.logRestoreAttempt(eval.causeTag, "app_start", "blocked", 0L)
@@ -132,6 +143,11 @@ class NovaVpnApplication : Application() {
                             }
                             ProcessExitTracker.KillRestoreDecision.BLOCKED_BACKOFF -> {
                                 ProcessExitTracker.logRestoreAttempt(eval.causeTag, "app_start", "blocked", 0L)
+                                postKillRestoreNotification(
+                                    context = this@NovaVpnApplication,
+                                    causeTag = eval.causeTag,
+                                    killTimestampMs = eval.killTimestampMs
+                                )
                             }
                             ProcessExitTracker.KillRestoreDecision.NONE -> Unit
                         }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -83,6 +84,7 @@ import app.novavpn.domain.routing.GeoDatParser
 import app.novavpn.service.AutoConnectCoordinator
 import app.novavpn.service.AutoConnectDecision
 import app.novavpn.ui.NovaVpnViewModel
+import app.novavpn.ui.design.NovaBrandTitle
 import app.novavpn.ui.design.NovaCategoryRow
 import app.novavpn.ui.design.NovaDivider
 import app.novavpn.ui.design.NovaGroup
@@ -98,6 +100,10 @@ import app.novavpn.ui.glass.GlassModalDialog
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
+import app.novavpn.ui.glass.TopBarFrostOverlay
+import app.novavpn.ui.glass.layerBackdrop
+import app.novavpn.ui.glass.rememberLayerBackdrop
+import app.novavpn.ui.glass.rememberTopBarFrostProgress
 import app.novavpn.ui.theme.fmtDigits
 import com.example.BuildConfig
 import com.example.R
@@ -205,7 +211,44 @@ fun SettingsScreen(
     onReconfigureFixedRelay: () -> Unit = {},
     onTestLanReachability: ((String) -> Unit) -> Unit = {},
     onPostMessage: (String) -> Unit = {},
-    onTabBarShrinkChanged: (Boolean) -> Unit = {}
+    onTabBarShrinkChanged: (Boolean) -> Unit = {},
+    onPreviewClarity: (Float?) -> Unit = {},
+    onCommitClarity: (Float) -> Unit = { c ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(clarity = c.coerceIn(0f, 1f))) }
+    },
+    onSetFullLiquidGlass: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(fullLiquidGlass = enabled)) }
+    },
+    onSetGlassOutlines: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(glassOutlines = enabled)) }
+    },
+    onSelectAppIcon: (String) -> Unit = {},
+    onSetMatchAppIconColor: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(matchAppIconColor = enabled)) }
+    },
+    onSetUseSystemFont: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(useSystemFont = enabled)) }
+    },
+    onSetHeroAnimations: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(heroAnimations = enabled)) }
+    },
+    onSetAnimationSpeed: (Float) -> Unit = { speed ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(animationSpeed = speed.coerceIn(0.5f, 2.0f))) }
+    },
+    onSetPerformanceMode: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(performanceMode = enabled)) }
+    },
+    onImportCustomFont: (Uri) -> Unit = {},
+    onRemoveCustomFont: () -> Unit = {},
+    onSetAlwaysBlur: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(alwaysBlur = enabled)) }
+    },
+    onSetInterfaceScale: (Float) -> Unit = { scale ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(interfaceScale = scale.coerceIn(0.8f, 1.3f))) }
+    },
+    onSetHideStatusBar: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(glass = it.glass.copy(hideStatusBar = enabled)) }
+    }
 ) {
     val context = LocalContext.current
     val look = LocalGlassLook.current
@@ -280,9 +323,13 @@ fun SettingsScreen(
         scrollToRowId = null
     }
 
+    val motionSpeed = app.novavpn.ui.glass.NovaMotion.speed
     AnimatedContent(
         targetState = activeCategory,
-        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+        transitionSpec = {
+            fadeIn(app.novavpn.ui.glass.NovaMotion.scaledTween(180, motionSpeed)) togetherWith
+                fadeOut(app.novavpn.ui.glass.NovaMotion.scaledTween(140, motionSpeed))
+        },
         label = "settings_category_nav"
     ) { category ->
         when (category) {
@@ -374,6 +421,21 @@ fun SettingsScreen(
                 scrollToRowId = scrollToRowId,
                 onScrollHandled = { scrollToRowId = null },
                 onUpdateSettings = onUpdateSettings,
+                onPreviewClarity = onPreviewClarity,
+                onCommitClarity = onCommitClarity,
+                onSetFullLiquidGlass = onSetFullLiquidGlass,
+                onSetGlassOutlines = onSetGlassOutlines,
+                onSelectAppIcon = onSelectAppIcon,
+                onSetMatchAppIconColor = onSetMatchAppIconColor,
+                onSetUseSystemFont = onSetUseSystemFont,
+                onSetHeroAnimations = onSetHeroAnimations,
+                onSetAnimationSpeed = onSetAnimationSpeed,
+                onSetPerformanceMode = onSetPerformanceMode,
+                onImportCustomFont = onImportCustomFont,
+                onRemoveCustomFont = onRemoveCustomFont,
+                onSetAlwaysBlur = onSetAlwaysBlur,
+                onSetInterfaceScale = onSetInterfaceScale,
+                onSetHideStatusBar = onSetHideStatusBar,
                 onBack = goBackToHub,
                 onTabBarShrinkChanged = onTabBarShrinkChanged
             )
@@ -650,26 +712,30 @@ private fun SettingsHubContent(
     val aboutSummary = fmtDigits("v${BuildConfig.VERSION_NAME} · ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
 
     val palette = NovaPalette.current
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
-        contentPadding = if (isTv) {
-            PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp, bottom = 48.dp)
-        } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp)
-        },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "header") {
-            NovaLargeHeader(
-                title = stringResource(R.string.settings_title),
-                listState = listState,
-                modifier = Modifier.widthIn(max = contentMaxWidth)
-            )
-        }
+    val hubBackdrop = rememberLayerBackdrop()
+    val hubFrost = rememberTopBarFrostProgress(listState = listState)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(hubBackdrop),
+            contentPadding = if (isTv) {
+                PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp, bottom = 48.dp)
+            } else {
+                PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "header") {
+                Spacer(
+                    modifier = Modifier
+                        .then(if (isTv) Modifier else Modifier.statusBarsPadding())
+                        .height(92.dp)
+                )
+            }
 
         // H1: Flat rounded Mornye search bar
         item(key = "search_bar") {
@@ -750,13 +816,10 @@ private fun SettingsHubContent(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                text = stringResource(R.string.home_brand_title),
+                            NovaBrandTitle(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = palette.textPrimary
                             )
                             Text(
                                 text = appearanceSummary,
@@ -809,6 +872,23 @@ private fun SettingsHubContent(
                     }
                 }
             }
+        }
+        }
+
+        TopBarFrostOverlay(
+            progress = hubFrost,
+            surfaceColor = palette.background,
+            backdrop = hubBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            NovaLargeHeader(
+                title = stringResource(R.string.settings_title),
+                listState = listState,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .then(if (isTv) Modifier.padding(top = 36.dp, start = 24.dp, end = 48.dp) else Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                    .widthIn(max = contentMaxWidth)
+            )
         }
     }
 }

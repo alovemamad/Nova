@@ -62,6 +62,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import app.novavpn.ui.design.NovaBrandTitle
+import app.novavpn.ui.design.NovaWelcomeBrandTitle
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -281,8 +283,7 @@ private fun WalkthroughHeroConnectPage() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(R.string.home_brand_title),
+                NovaBrandTitle(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = look.textPrimary
@@ -328,10 +329,9 @@ private fun WalkthroughHeroConnectPage() {
     }
 
     Spacer(modifier = Modifier.height(18.dp))
-    Text(
+    NovaWelcomeBrandTitle(
         text = stringResource(R.string.onb_welcome_title),
-        style = MaterialTheme.typography.headlineSmall,
-        fontWeight = FontWeight.Bold,
+        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
         color = look.textPrimary,
         textAlign = TextAlign.Center
     )
@@ -655,18 +655,17 @@ private fun WalkthroughPreviewStage(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.14f),
-                        look.cardSurface.copy(alpha = 0.72f)
-                    )
-                )
-            )
             .border(1.dp, accent.copy(alpha = 0.30f), shape)
-            .padding(14.dp)
     ) {
-        content()
+        app.novavpn.ui.glass.shaders.BannerSilkBackground(
+            startColor = look.cardSurface,
+            endColor = androidx.compose.ui.graphics.lerp(look.cardSurface, accent, 0.22f),
+            glowColor = accent,
+            modifier = Modifier.matchParentSize()
+        )
+        Box(modifier = Modifier.padding(14.dp)) {
+            content()
+        }
     }
 }
 

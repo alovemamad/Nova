@@ -1249,6 +1249,7 @@ class VpnController(
                         trafficStatsSource = "uid_proxy"
                     )
                 }
+                app.novavpn.core.ProcessExitTracker.onTunnelConnectedAfterKill(context)
                 NovaProxyForegroundService.startOrUpdate(
                     context,
                     context.getString(

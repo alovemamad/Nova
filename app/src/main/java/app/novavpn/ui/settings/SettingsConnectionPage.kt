@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -63,6 +64,7 @@ import app.novavpn.domain.model.TunEnginePreference
 import app.novavpn.domain.model.VpnMode
 import app.novavpn.domain.model.VpnRuntimeStatus
 import app.novavpn.ui.design.NovaLargeHeader
+import app.novavpn.ui.design.NovaPalette
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -72,7 +74,11 @@ import app.novavpn.ui.glass.GlassSegmented
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.ReportScrollShrink
+import app.novavpn.ui.glass.TopBarFrostOverlay
+import app.novavpn.ui.glass.layerBackdrop
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
+import app.novavpn.ui.glass.rememberLayerBackdrop
+import app.novavpn.ui.glass.rememberTopBarFrostProgress
 import app.novavpn.ui.glass.tvFocusable
 import app.novavpn.ui.theme.fmtDigits
 import com.example.R
@@ -161,31 +167,33 @@ fun SettingsConnectionPage(
         if (isTv) runCatching { backFocus.requestFocus() }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
-        contentPadding = if (isTv) {
-            PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
-        } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
-        },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "topbar") {
-            NovaLargeHeader(
-                title = stringResource(R.string.settings_cat_connection),
-                listState = listState,
-                onBack = onBack,
-                backContentDescription = stringResource(R.string.settings_back_cd),
-                backFocusRequester = backFocus,
-                modifier = Modifier.widthIn(max = contentMaxWidth)
-            )
-        }
+    val listBackdrop = rememberLayerBackdrop()
+    val frostProgress = rememberTopBarFrostProgress(listState = listState)
+    val palette = NovaPalette.current
 
-        // Core everyday settings
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(listBackdrop),
+            contentPadding = if (isTv) {
+                PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
+            } else {
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "topbar") {
+                Spacer(
+                    modifier = Modifier
+                        .then(if (isTv) Modifier else Modifier.statusBarsPadding())
+                        .height(92.dp)
+                )
+            }
+
+            // Core everyday settings
         item(key = "group_core") {
             SettingsGroupCard(
                 title = stringResource(R.string.settings_group_essentials),
@@ -819,6 +827,26 @@ fun SettingsConnectionPage(
                     modifier = Modifier.testTag("settings_reset_learned_row")
                 )
             }
+        }
+        }
+
+        TopBarFrostOverlay(
+            progress = frostProgress,
+            surfaceColor = palette.background,
+            backdrop = listBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            NovaLargeHeader(
+                title = stringResource(R.string.settings_cat_connection),
+                listState = listState,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.settings_back_cd),
+                backFocusRequester = backFocus,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .then(if (isTv) Modifier.padding(top = 28.dp, start = 24.dp, end = 48.dp) else Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                    .widthIn(max = contentMaxWidth)
+            )
         }
     }
 }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nova</string>
-    <string name="home_brand_title">Nova ❤️‍🔥</string>
+    <string name="home_brand_title">Nova</string>
     <string name="nav_home">Home</string>
     <string name="nav_profiles">Profiles</string>
     <string name="nav_stats">Stats</string>
@@ -82,7 +82,7 @@
 
     <!-- Onboarding -->
     <string name="onb_skip">Skip</string>
-    <string name="onb_welcome_title">Welcome to Nova ❤️‍🔥</string>
+    <string name="onb_welcome_title">Welcome to Nova</string>
     <string name="onb_welcome_body">One large hero button connects or completely disconnects your VPN, while the Pause button right below temporarily suspends the tunnel.</string>
     <string name="onb_routing_title">Multi-Core &amp; Auto-Failover</string>
     <string name="onb_routing_body">If sing-box, hev-socks5, or any upstream route stalls, Nova automatically switches to a healthy backup core—and reconnects cleanly whenever you change core or network rules.</string>
@@ -1285,4 +1285,52 @@
     <string name="settings_copy_value_cd">Copy value</string>
     <string name="settings_conn_advanced_summary">Auto-heal, ports, SNI &amp; anti-filter</string>
     <string name="settings_fx_advanced_summary">Tilt &amp; tab bar shrink</string>
+    <string name="home_proxy_short_title">Local Proxy</string>
+    <string name="settings_glass_clarity">Glass clarity</string>
+    <string name="settings_glass_clarity_desc">Adjust surface transparency, frost, and refraction</string>
+    <string name="settings_glass_tinted_label">Tinted</string>
+    <string name="settings_glass_clear_label">Clear</string>
+    <string name="settings_glass_clear_power_warning">Very clear glass may use more power on some devices.</string>
+    <string name="settings_full_liquid_glass">Full Liquid Glass</string>
+    <string name="settings_full_liquid_glass_desc">Refract the backdrop behind the navigation bar and controls on supported renderers.</string>
+    <string name="settings_glass_outlines">Glass outlines</string>
+    <string name="settings_glass_outlines_desc">Show decorative edges around glass. Turning this off keeps blur and refraction.</string>
+    <string name="settings_group_app_icon">App icon</string>
+    <string name="settings_app_icon_note">Icon updates after you leave the app; some launchers require re-adding shortcuts.</string>
+    <string name="settings_app_icon_match_color">Match the app color</string>
+    <string name="settings_app_icon_match_color_desc">Automatically choose the icon closest to your accent color.</string>
+    <string name="app_icon_default">Default</string>
+    <string name="app_icon_teal">Teal</string>
+    <string name="app_icon_violet">Violet</string>
+    <string name="app_icon_blue">Blue</string>
+    <string name="app_icon_green">Green</string>
+    <string name="app_icon_orange">Orange</string>
+    <string name="app_icon_red">Red</string>
+    <string name="app_icon_mono_dark">Mono Dark</string>
+    <string name="app_icon_mono_light">Mono Light</string>
+    <string name="settings_use_system_font">Use system font</string>
+    <string name="settings_use_system_font_desc">Use the device system typeface instead of bundled Nova fonts.</string>
+    <string name="settings_hero_animations">Hero animations</string>
+    <string name="settings_hero_animations_desc">Animate shared transitions and sheet entrances across screens.</string>
+    <string name="settings_animation_speed">Animation speed</string>
+    <string name="settings_animation_speed_desc">Scale navigation and interactive glass motion speed.</string>
+    <string name="settings_speed_slower">Slower</string>
+    <string name="settings_speed_faster">Faster</string>
+    <string name="settings_performance_mode">Performance mode</string>
+    <string name="settings_performance_mode_desc">Asks the device for more speed while something moves. Pauses in Battery Saver.</string>
+    <string name="settings_custom_font">Custom font</string>
+    <string name="settings_custom_font_import">Import TTF/OTF (max 10 MB)</string>
+    <string name="settings_custom_font_remove">Remove custom font</string>
+    <string name="settings_custom_font_imported">Custom font applied: %1$s</string>
+    <string name="settings_custom_font_removed">Custom font removed</string>
+    <string name="settings_custom_font_error">Could not load font (TTF/OTF, max 10 MB).</string>
+    <string name="settings_always_blur">Always use blur effects</string>
+    <string name="settings_always_blur_desc">Keep blur active on devices that disable it by default (uses more power).</string>
+    <string name="settings_interface_size">Interface size</string>
+    <string name="settings_interface_size_desc">Scales text and layout. Smaller sizes also make buttons compact.</string>
+    <string name="settings_size_smaller">Smaller</string>
+    <string name="settings_size_larger">Larger</string>
+    <string name="settings_hide_status_bar">Hide status bar</string>
+    <string name="settings_hide_status_bar_desc">Hide system status icons inside Nova. Swipe from the top to reveal temporarily.</string>
+    <string name="settings_shrink_tab_bar_desc">Collapse the floating tab bar to a compact circle while scrolling.</string>
 </resources>

@@ -64,18 +64,9 @@ object NovaTokens {
     const val motionMediumMs: Int = 250
     const val motionSlowMs: Int = 400
 
-    fun <T> fastSpring(): SpringSpec<T> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 620f
-    )
+    fun <T> fastSpring(speed: Float = 1f): SpringSpec<T> = app.novavpn.ui.glass.NovaMotion.fast(speed)
 
-    fun <T> standardSpring(): SpringSpec<T> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 380f
-    )
+    fun <T> standardSpring(speed: Float = 1f): SpringSpec<T> = app.novavpn.ui.glass.NovaMotion.standard(speed)
 
-    fun <T> gentleSpring(): SpringSpec<T> = spring(
-        dampingRatio = 0.85f,
-        stiffness = 320f
-    )
+    fun <T> gentleSpring(speed: Float = 1f): SpringSpec<T> = app.novavpn.ui.glass.NovaMotion.carry(speed)
 }

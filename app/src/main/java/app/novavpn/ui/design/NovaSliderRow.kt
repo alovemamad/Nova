@@ -3,6 +3,7 @@ package app.novavpn.ui.design
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -24,6 +25,7 @@ import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,19 +56,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassPerfGate
 import app.novavpn.ui.glass.GlassSurfaceRole
 import app.novavpn.ui.glass.LocalGlassLook
-import app.novavpn.ui.glass.MornyeMotion
+import app.novavpn.ui.glass.NovaMotion
 import app.novavpn.ui.glass.applyGlassSpec
 import app.novavpn.ui.glass.glassHighlight
 import app.novavpn.ui.glass.resolveGlassSpec
+import app.novavpn.ui.theme.fmtDigits
 import kotlin.math.roundToInt
 
 /**
  * Mornye slider row with two-ended [startLabel]/[endLabel] captions, live value pill,
- * and translucent Liquid Glass slider driven by [GlassSurfaceRole.CONTROL].
+ * optional track tick dots, optional pill thumb + drag value bubble, and translucent Liquid Glass slider.
  */
 @Composable
 fun NovaSliderRow(
@@ -80,7 +87,12 @@ fun NovaSliderRow(
     desc: String? = null,
     icon: ImageVector? = null,
     iconTint: Color? = null,
-    sliderTestTag: String? = null
+    sliderTestTag: String? = null,
+    onValueChangeFinished: (() -> Unit)? = null,
+    showValueBubbleOnDrag: Boolean = false,
+    bubbleTextFormatter: ((Float) -> String)? = null,
+    tickFractions: List<Float> = emptyList(),
+    pillThumbStyle: Boolean = false
 ) {
     val palette = NovaPalette.current
     Column(
@@ -140,8 +152,13 @@ fun NovaSliderRow(
         GlassControlSlider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             steps = steps,
+            showValueBubbleOnDrag = showValueBubbleOnDrag,
+            bubbleTextFormatter = bubbleTextFormatter,
+            tickFractions = tickFractions,
+            pillThumbStyle = pillThumbStyle,
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (sliderTestTag != null) Modifier.testTag(sliderTestTag) else Modifier)
@@ -168,8 +185,13 @@ fun NovaSliderRow(
 private fun GlassControlSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (() -> Unit)?,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
+    showValueBubbleOnDrag: Boolean,
+    bubbleTextFormatter: ((Float) -> String)?,
+    tickFractions: List<Float>,
+    pillThumbStyle: Boolean,
     modifier: Modifier = Modifier
 ) {
     val palette = NovaPalette.current
@@ -201,9 +223,10 @@ private fun GlassControlSlider(
 
     val currentValue by rememberUpdatedState(value)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
     val thumbScale by animateFloatAsState(
-        targetValue = if (!reduceMotion && dragging) 1.16f else 1f,
-        animationSpec = if (reduceMotion) snap() else MornyeMotion.glassPress(),
+        targetValue = if (!reduceMotion && dragging) 1.14f else 1f,
+        animationSpec = if (reduceMotion) snap() else NovaMotion.glassPressSpec(),
         label = "glass_slider_thumb_scale"
     )
 
@@ -215,21 +238,24 @@ private fun GlassControlSlider(
                 setProgress { target ->
                     val newVal = valueRange.start + snapFraction((target - valueRange.start) / span) * span
                     currentOnValueChange(newVal.coerceIn(valueRange.start, valueRange.endInclusive))
+                    currentOnFinished?.invoke()
                     true
                 }
             },
         contentAlignment = Alignment.CenterStart
     ) {
-        val thumbSize = 24.dp
+        val thumbWidth = if (pillThumbStyle) 32.dp else 24.dp
+        val thumbHeight = if (pillThumbStyle) 20.dp else 24.dp
         val availableWidth = maxWidth
-        val thumbPx = with(density) { thumbSize.toPx() }
+        val thumbWidthPx = with(density) { thumbWidth.toPx() }
         val totalPx = with(density) { availableWidth.toPx() }
-        val usablePx = (totalPx - thumbPx).coerceAtLeast(1f)
+        val usablePx = (totalPx - thumbWidthPx).coerceAtLeast(1f)
+        val bubbleYOffsetPx = with(density) { (-38).dp.roundToPx() }
 
         val gestureMod = Modifier
-            .pointerInput(usablePx, thumbPx, isRtl, steps, valueRange) {
+            .pointerInput(usablePx, thumbWidthPx, isRtl, steps, valueRange) {
                 detectTapGestures { offset ->
-                    val raw = ((offset.x - thumbPx / 2f) / usablePx).coerceIn(0f, 1f)
+                    val raw = ((offset.x - thumbWidthPx / 2f) / usablePx).coerceIn(0f, 1f)
                     val directed = if (isRtl) 1f - raw else raw
                     val snapped = snapFraction(directed)
                     val nextVal = (valueRange.start + snapped * span).coerceIn(valueRange.start, valueRange.endInclusive)
@@ -237,23 +263,30 @@ private fun GlassControlSlider(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         currentOnValueChange(nextVal)
                     }
+                    currentOnFinished?.invoke()
                 }
             }
-            .pointerInput(usablePx, thumbPx, isRtl, steps, valueRange) {
+            .pointerInput(usablePx, thumbWidthPx, isRtl, steps, valueRange) {
                 detectHorizontalDragGestures(
                     onDragStart = { startOffset ->
                         dragging = true
-                        val raw = ((startOffset.x - thumbPx / 2f) / usablePx).coerceIn(0f, 1f)
+                        val raw = ((startOffset.x - thumbWidthPx / 2f) / usablePx).coerceIn(0f, 1f)
                         val directed = if (isRtl) 1f - raw else raw
                         val snapped = snapFraction(directed)
                         val nextVal = (valueRange.start + snapped * span).coerceIn(valueRange.start, valueRange.endInclusive)
                         currentOnValueChange(nextVal)
                     },
-                    onDragEnd = { dragging = false },
-                    onDragCancel = { dragging = false },
+                    onDragEnd = {
+                        dragging = false
+                        currentOnFinished?.invoke()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        currentOnFinished?.invoke()
+                    },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val raw = ((change.position.x - thumbPx / 2f) / usablePx).coerceIn(0f, 1f)
+                        val raw = ((change.position.x - thumbWidthPx / 2f) / usablePx).coerceIn(0f, 1f)
                         val directed = if (isRtl) 1f - raw else raw
                         val snapped = snapFraction(directed)
                         val nextVal = (valueRange.start + snapped * span).coerceIn(valueRange.start, valueRange.endInclusive)
@@ -281,7 +314,7 @@ private fun GlassControlSlider(
                     .border(NovaTokens.hairlineWidth, look.cardBorder.copy(alpha = 0.55f), CircleShape)
             )
             // Active filled track segment
-            val fillWidth = (thumbSize / 2) + (availableWidth - thumbSize) * rawFraction
+            val fillWidth = (thumbWidth / 2) + (availableWidth - thumbWidth) * rawFraction
             Box(
                 modifier = Modifier
                     .width(fillWidth)
@@ -296,27 +329,103 @@ private fun GlassControlSlider(
                     )
                     .glassHighlight(CircleShape, Color.White.copy(alpha = 0.45f), 0.75.dp)
             )
-            // Liquid Glass thumb
+            // Optional track tick dots
+            if (tickFractions.isNotEmpty()) {
+                val activeDotColor = Color.White.copy(alpha = 0.72f)
+                val inactiveDotColor = palette.textMuted.copy(alpha = 0.55f)
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                ) {
+                    val halfThumb = thumbWidthPx * 0.5f
+                    val spanPx = (size.width - thumbWidthPx).coerceAtLeast(1f)
+                    val dotRadius = 1.6.dp.toPx()
+                    val cy = size.height * 0.5f
+                    tickFractions.forEach { rawTick ->
+                        val f = rawTick.coerceIn(0f, 1f)
+                        val cx = if (isRtl) size.width - halfThumb - spanPx * f else halfThumb + spanPx * f
+                        val isCovered = f <= rawFraction
+                        drawCircle(
+                            color = if (isCovered) activeDotColor else inactiveDotColor,
+                            radius = dotRadius,
+                            center = Offset(cx, cy)
+                        )
+                    }
+                }
+            }
+            // Liquid Glass thumb (crisp white pill in Mornye clarity mode, orb thumb otherwise)
             val offsetX = usablePx * rawFraction
             Box(
                 modifier = Modifier
                     .offset {
                         val signedX = if (isRtl) -offsetX else offsetX
                         IntOffset(signedX.roundToInt(), 0)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = thumbWidth, height = thumbHeight)
+                        .graphicsLayer {
+                            scaleX = thumbScale
+                            scaleY = thumbScale
+                        }
+                        .then(
+                            if (pillThumbStyle) {
+                                Modifier
+                                    .shadow(3.dp, CircleShape, clip = false)
+                                    .clip(CircleShape)
+                                    .background(Color.White, CircleShape)
+                                    .border(
+                                        width = NovaTokens.hairlineWidth,
+                                        color = Color.Black.copy(alpha = 0.14f),
+                                        shape = CircleShape
+                                    )
+                            } else {
+                                Modifier.applyGlassSpec(
+                                    spec = controlSpec,
+                                    shape = CircleShape,
+                                    backdrop = null,
+                                    elevated = true,
+                                    tintOverride = Color.White.copy(alpha = if (look.isDark) 0.92f else 0.96f)
+                                )
+                            }
+                        )
+                )
+                if (dragging && showValueBubbleOnDrag) {
+                    val bubbleText = bubbleTextFormatter?.invoke(value)
+                        ?: fmtDigits("${(rawFraction * 100f).roundToInt()}%")
+                    Popup(
+                        alignment = Alignment.TopCenter,
+                        offset = IntOffset(0, bubbleYOffsetPx),
+                        properties = PopupProperties(focusable = false)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.card,
+                            shadowElevation = 6.dp,
+                            tonalElevation = 2.dp
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .border(NovaTokens.hairlineWidth, palette.divider, CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = bubbleText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
-                    .size(thumbSize)
-                    .graphicsLayer {
-                        scaleX = thumbScale
-                        scaleY = thumbScale
-                    }
-                    .applyGlassSpec(
-                        spec = controlSpec,
-                        shape = CircleShape,
-                        backdrop = null,
-                        elevated = true,
-                        tintOverride = Color.White.copy(alpha = if (look.isDark) 0.92f else 0.96f)
-                    )
-            )
+                }
+            }
         }
     }
 }

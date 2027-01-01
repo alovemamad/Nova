@@ -3,6 +3,7 @@ package app.novavpn.ui.diagnostics
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -48,6 +49,7 @@ import app.novavpn.core.net.diag.UnifiedDiagState
 import app.novavpn.core.net.diag.UnifiedDiagStepState
 import app.novavpn.core.net.diag.UnifiedDiagStepStatus
 import app.novavpn.ui.design.NovaLargeHeader
+import app.novavpn.ui.design.NovaPalette
 import app.novavpn.ui.glass.GlassBadge
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassCard
@@ -56,6 +58,10 @@ import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.LocalGlassChrome
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
+import app.novavpn.ui.glass.TopBarFrostOverlay
+import app.novavpn.ui.glass.layerBackdrop
+import app.novavpn.ui.glass.rememberLayerBackdrop
+import app.novavpn.ui.glass.rememberTopBarFrostProgress
 import app.novavpn.ui.theme.fmtDigits
 import com.example.R
 import java.text.SimpleDateFormat
@@ -109,36 +115,35 @@ fun UnifiedDiagnosticsScreen(
     } else 0f
 
     val listState = rememberLazyListState()
+    val diagBackdrop = rememberLayerBackdrop()
+    val diagFrost = rememberTopBarFrostProgress(listState = listState)
+    val palette = NovaPalette.current
+    val subtitle = state.lastRunTimestampMs?.let { ts ->
+        val formatted = remember(ts) {
+            SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(ts))
+        }
+        fmtDigits(stringResource(R.string.udiag_last_run, formatted))
+    }
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (isTv) Modifier else Modifier.statusBarsPadding()),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Header
-            item(key = "udiag_header") {
-                val subtitle = state.lastRunTimestampMs?.let { ts ->
-                    val formatted = remember(ts) {
-                        SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(ts))
-                    }
-                    fmtDigits(stringResource(R.string.udiag_last_run, formatted))
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(diagBackdrop),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Header spacer
+                item(key = "udiag_header") {
+                    Spacer(
+                        modifier = Modifier
+                            .then(if (isTv) Modifier else Modifier.statusBarsPadding())
+                            .height(if (subtitle != null) 104.dp else 92.dp)
+                    )
                 }
-                NovaLargeHeader(
-                    title = stringResource(R.string.udiag_title),
-                    subtitle = subtitle,
-                    listState = listState,
-                    onBack = onBack,
-                    backContentDescription = stringResource(R.string.fx_screen_back),
-                    backTestTag = "udiag_back_button",
-                    modifier = Modifier
-                        .widthIn(max = contentMaxWidth)
-                        .fillMaxWidth()
-                )
-            }
 
             // Primary action card
             item(key = "udiag_actions_card") {
@@ -657,6 +662,28 @@ fun UnifiedDiagnosticsScreen(
                         }
                     }
                 }
+            }
+            }
+
+            TopBarFrostOverlay(
+                progress = diagFrost,
+                surfaceColor = palette.background,
+                backdrop = diagBackdrop,
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                NovaLargeHeader(
+                    title = stringResource(R.string.udiag_title),
+                    subtitle = subtitle,
+                    listState = listState,
+                    onBack = onBack,
+                    backContentDescription = stringResource(R.string.fx_screen_back),
+                    backTestTag = "udiag_back_button",
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .then(if (isTv) Modifier.padding(top = 28.dp, start = 24.dp, end = 48.dp) else Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                )
             }
         }
     }

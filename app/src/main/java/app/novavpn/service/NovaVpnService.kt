@@ -892,6 +892,10 @@ class NovaVpnService : VpnService() {
                             )
                         }
                     }
+                } else if (coordinator.state == VpnState.DISCONNECTED ||
+                    coordinator.state == VpnState.ERROR
+                ) {
+                    stopForegroundAndSelf("reconnect_user_stopping")
                 }
             }
             null -> {

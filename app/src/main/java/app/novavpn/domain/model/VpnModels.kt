@@ -214,6 +214,20 @@ enum class GlassConnectControl {
 @Serializable
 data class GlassPrefs(
     val material: GlassMaterial = GlassMaterial.REGULAR,
+    val clarity: Float = 0.75f,
+    val glassOutlines: Boolean = true,
+    val fullLiquidGlass: Boolean = true,
+    val animationSpeed: Float = 1.0f,
+    val heroAnimations: Boolean = true,
+    val performanceMode: Boolean = false,
+    val alwaysBlur: Boolean = false,
+    val useSystemFont: Boolean = false,
+    val customFontPath: String = "",
+    val customFontName: String = "",
+    val interfaceScale: Float = 1.0f,
+    val hideStatusBar: Boolean = false,
+    val appIconId: String = "default",
+    val matchAppIconColor: Boolean = false,
     val wallpaper: GlassWallpaper = GlassWallpaper.LAGOON,
     val wallpaperImage: String = "",
     val wallpaperSyncTheme: Boolean = true,
@@ -227,7 +241,17 @@ data class GlassPrefs(
     val homeSpeed: Boolean = true,
     val homeTimer: Boolean = true,
     val homeCard: Boolean = true
-)
+) {
+    val normalizedClarity: Float
+        get() = clarity.coerceIn(0f, 1f)
+
+    val effectiveMaterial: GlassMaterial
+        get() = when {
+            clarity >= 0.85f -> GlassMaterial.CLEAR
+            clarity >= 0.50f -> GlassMaterial.REGULAR
+            else -> GlassMaterial.TINTED
+        }
+}
 
 @Serializable
 enum class DropReason {
@@ -442,7 +466,7 @@ data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val language: AppLanguage = AppLanguage.SYSTEM,
-    val digitMode: DigitMode = DigitMode.LOCALE,
+    val digitMode: DigitMode = DigitMode.LATIN,
     val glass: GlassPrefs = GlassPrefs(),
     val smartAutoScores: Map<String, List<SmartAutoRouteScore>> = emptyMap(),
     val lastSmartAutoDecisionReason: String = "",

@@ -173,7 +173,7 @@ fun NovaRow(
             Icon(
                 imageVector = GlassIcons.ChevronRight,
                 contentDescription = null,
-                tint = palette.textMuted,
+                tint = palette.textPrimary.copy(alpha = 0.72f),
                 modifier = Modifier.size(NovaTokens.rowChevronSize)
             )
         }

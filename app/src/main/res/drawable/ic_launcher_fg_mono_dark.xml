@@ -1,0 +1,43 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Mono Glass: translucent layered monochrome diamond/glass frame with center spark -->
+    <path
+        android:pathData="M54,24 L82,54 L54,84 L26,54 Z"
+        android:fillAlpha="0.18">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="26"
+                android:startY="24"
+                android:endX="82"
+                android:endY="84"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FF94A3B8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M54,24 L82,54 L54,84 L26,54 Z"
+        android:strokeWidth="2.8"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="26"
+                android:startY="24"
+                android:endX="82"
+                android:endY="84"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFCBD5E1" android:offset="0.55" />
+                <item android:color="#FF64748B" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M54,37 Q56.5,51.5 71,54 Q56.5,56.5 54,71 Q51.5,56.5 37,54 Q51.5,51.5 54,37 Z"
+        android:fillColor="#FFF8FAFC" />
+</vector>

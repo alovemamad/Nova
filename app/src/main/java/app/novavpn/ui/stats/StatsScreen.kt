@@ -265,7 +265,7 @@ fun StatsScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = if (isTv) 48.dp else 112.dp),
+                contentPadding = PaddingValues(bottom = if (isTv) 48.dp else 120.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -841,7 +841,7 @@ fun StatsScreen(
                                     Text(
                                         text = stringResource(R.string.speed_download_label, dlMbps, dlBytes, dlDur) +
                                             (speed.downloadHost.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                                         color = look.accent
                                     )
                                     if (speed.bytesUploaded > 0L) {
@@ -851,7 +851,7 @@ fun StatsScreen(
                                         Text(
                                             text = stringResource(R.string.speed_upload_label, ulMbps, ulBytes, ulDur) +
                                                 (speed.uploadHost.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                                             color = look.secondaryAccent
                                         )
                                     }
@@ -1178,7 +1178,7 @@ private fun DiagnosticFindingItem(
                 check.durationMs?.let { ms ->
                     Text(
                         text = fmtDigits("${ms} ms"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                         color = look.textMuted
                     )
                 }
@@ -1416,7 +1416,7 @@ private fun DomainTesterCard(
                         actionLabel,
                         result.ruleMatch.sourceLabel
                     ),
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                     color = look.textPrimary
                 )
 
@@ -1427,7 +1427,7 @@ private fun DomainTesterCard(
                 }
                 Text(
                     text = fmtDigits(stringResource(R.string.diag_domain_tester_sys_dns, sysIpsText)),
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                     color = if (result.systemDnsIspBlocked) look.warning else look.textSecondary
                 )
 
@@ -1439,7 +1439,7 @@ private fun DomainTesterCard(
                                 result.tunnelResolvedIps.joinToString(", ")
                             )
                         ),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                         color = look.textSecondary
                     )
                 }
@@ -1452,7 +1452,7 @@ private fun DomainTesterCard(
                                 formatFetchOutcomeLabel(direct)
                             )
                         ),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                         color = if (direct.reachable) look.success else look.danger
                     )
                 }
@@ -1465,7 +1465,7 @@ private fun DomainTesterCard(
                                 formatFetchOutcomeLabel(tunnel)
                             )
                         ),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                         color = if (tunnel.reachable) look.success else look.danger
                     )
                 }
@@ -1600,7 +1600,7 @@ private fun AutoNetworkProfileCard(
                 }
                 Text(
                     text = stringResource(R.string.stats_diag_auto_network_operator, profile.operatorKey),
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                     color = look.textSecondary
                 )
 
@@ -1745,7 +1745,7 @@ private fun NetworkProfileMetricRow(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.SemiBold,
             color = valueColor
         )

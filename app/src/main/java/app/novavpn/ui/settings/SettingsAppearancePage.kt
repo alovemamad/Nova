@@ -10,6 +10,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,7 +55,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -238,7 +241,7 @@ fun SettingsAppearancePage(
             contentPadding = if (isTv) {
                 PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
             } else {
-                PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp)
+                PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -876,49 +879,46 @@ private fun AppIconGridCell(
 ) {
     val palette = NovaPalette.current
     val badgeShape = mornyeSquircle(14.dp)
-    val isLightBg = preset.startColor.luminance() > 0.55f
-    val fgTint = if (isLightBg) Color(0xFF102240) else Color.White
 
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(mornyeSquircle(16.dp))
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp)
+            .padding(vertical = 8.dp, horizontal = 4.dp)
             .testTag("settings_app_icon_${preset.id}"),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(52.dp)
+                .size(56.dp)
                 .border(
-                    width = if (selected) 2.2.dp else NovaTokens.hairlineWidth,
+                    width = if (selected) 2.dp else NovaTokens.hairlineWidth,
                     color = if (selected) palette.accent else palette.divider,
                     shape = badgeShape
                 )
                 .padding(if (selected) 3.dp else 1.dp)
                 .clip(badgeShape)
-                .background(
-                    brush = Brush.linearGradient(
-                        0f to preset.startColor,
-                        1f to preset.endColor
-                    ),
-                    shape = badgeShape
-                )
         ) {
-            Icon(
-                imageVector = GlassIcons.Shield,
+            Image(
+                painter = painterResource(preset.backgroundRes),
                 contentDescription = null,
-                tint = fgTint,
-                modifier = Modifier.size(24.dp)
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Image(
+                painter = painterResource(preset.foregroundRes),
+                contentDescription = stringResource(preset.labelRes),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
             if (selected) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(3.dp)
+                        .padding(4.dp)
                         .size(16.dp)
                         .clip(CircleShape)
                         .background(palette.accent, CircleShape)

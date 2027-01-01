@@ -182,7 +182,7 @@ fun FirefoxScreen(
                 if (isTv) {
                     PaddingValues(start = 32.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
                 } else {
-                    PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+                    PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
                 }
             ),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -261,7 +261,7 @@ fun FirefoxScreen(
                     } else {
                         stringResource(R.string.home_traffic_unavailable)
                     },
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                     color = look.accent,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("fx_live_speed_text")

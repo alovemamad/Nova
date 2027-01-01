@@ -164,7 +164,7 @@ fun ProfilesScreen(
         contentPadding = if (isTv) {
             PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp, bottom = 48.dp)
         } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
         },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -678,7 +678,7 @@ fun ProfilesScreen(
                                 }
                                 ProfileMetaChip(
                                     text = stringResource(R.string.profiles_details_toggle),
-                                    tint = look.textMuted,
+                                    tint = look.textSecondary,
                                     modifier = Modifier
                                         .testTag("profile_details_toggle_${profile.id}"),
                                     onClick = { detailsExpanded = !detailsExpanded }
@@ -700,12 +700,12 @@ fun ProfilesScreen(
                                     )
                                     ProfileMetaChip(
                                         text = fmtDigits("MTU ${profile.mtu}"),
-                                        tint = look.textMuted
+                                        tint = look.textSecondary
                                     )
                                     if (profile.masqueSni.isNotBlank()) {
                                         ProfileMetaChip(
                                             text = "SNI ${profile.masqueSni}",
-                                            tint = look.textMuted
+                                            tint = look.textSecondary
                                         )
                                     }
                                 }

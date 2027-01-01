@@ -243,7 +243,7 @@ fun HomeScreen(
         contentPadding = if (isTv) {
             PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp, bottom = 48.dp)
         } else {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+            PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
         },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -411,7 +411,10 @@ fun HomeScreen(
                     controlType = settings.glass.connectControl,
                     vpnState = status.state,
                     onToggle = onToggleConnect,
-                    focusRequester = connectFocusRequester
+                    focusRequester = connectFocusRequester,
+                    statusMessage = status.smartProbeStatus?.takeIf { it.isNotBlank() } ?: stateLabel,
+                    animationSpeed = settings.glass.animationSpeed,
+                    performanceMode = settings.glass.performanceMode
                 )
 
                 val fallbackReqCc = status.exitCountryRequested?.trim()?.uppercase().orEmpty()
@@ -736,14 +739,14 @@ fun HomeScreen(
                                     ) {
                                         Text(
                                             text = fmtDigits(endpointLine),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum"),
                                             color = look.textPrimary
                                         )
                                         Icon(
                                             imageVector = GlassIcons.Copy,
                                             contentDescription = copyLabel,
-                                            tint = look.textMuted,
-                                            modifier = Modifier.size(14.dp)
+                                            tint = look.textPrimary.copy(alpha = 0.75f),
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
@@ -969,7 +972,7 @@ fun HomeScreen(
                                     Icon(
                                         imageVector = GlassIcons.ChevronRight,
                                         contentDescription = null,
-                                        tint = look.textMuted,
+                                        tint = look.textPrimary.copy(alpha = 0.75f),
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -1114,9 +1117,9 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = GlassIcons.ChevronRight,
                                     contentDescription = stringResource(R.string.home_technical_details),
-                                    tint = look.textMuted,
+                                    tint = look.textPrimary.copy(alpha = 0.75f),
                                     modifier = Modifier
-                                        .size(18.dp)
+                                        .size(16.dp)
                                         .rotate(if (technicalDetailsExpanded) 90f else 0f)
                                 )
                             }

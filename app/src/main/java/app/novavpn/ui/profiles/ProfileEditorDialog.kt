@@ -58,8 +58,8 @@ import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassOptionPill
 import app.novavpn.ui.glass.GlassSectionHeader
 import app.novavpn.ui.glass.GlassSegmented
+import app.novavpn.ui.design.NovaSwitch
 import app.novavpn.ui.glass.GlassSheet
-import app.novavpn.ui.glass.GlassSwitch
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
@@ -423,7 +423,7 @@ fun ProfileEditorDialog(
                                 color = look.textSecondary
                             )
                         }
-                        GlassSwitch(
+                        NovaSwitch(
                             checked = !isPresetAether && requiresCountry,
                             onCheckedChange = if (isTv) {
                                 null
@@ -805,7 +805,7 @@ fun ProfileEditorDialog(
                                 color = look.textSecondary
                             )
                         }
-                        GlassSwitch(
+                        NovaSwitch(
                             checked = tlsFragment,
                             onCheckedChange = if (isTv) null else { { tlsFragment = it } },
                             modifier = Modifier.testTag("profile_tls_fragment_switch")
@@ -937,7 +937,7 @@ fun ProfileEditorDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text("IPv4", color = look.textPrimary)
-                            GlassSwitch(checked = ipv4, onCheckedChange = if (isTv) null else { { ipv4 = it } })
+                            NovaSwitch(checked = ipv4, onCheckedChange = if (isTv) null else { { ipv4 = it } })
                         }
                         Row(
                             modifier = Modifier
@@ -954,7 +954,7 @@ fun ProfileEditorDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text("IPv6", color = look.textPrimary)
-                            GlassSwitch(checked = ipv6, onCheckedChange = if (isTv) null else { { ipv6 = it } })
+                            NovaSwitch(checked = ipv6, onCheckedChange = if (isTv) null else { { ipv6 = it } })
                         }
                     }
 
@@ -981,7 +981,7 @@ fun ProfileEditorDialog(
                                 color = look.textPrimary,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
-                            GlassSwitch(
+                            NovaSwitch(
                                 checked = firefoxFastRejectPorts,
                                 onCheckedChange = if (isTv) null else { { firefoxFastRejectPorts = it } },
                                 modifier = Modifier.testTag("profile_firefox_fast_reject_ports_switch")
@@ -1007,7 +1007,7 @@ fun ProfileEditorDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(tr("Use Custom Tor Bridges", "استفاده از پل‌های Tor"), color = look.textPrimary)
-                        GlassSwitch(checked = torUseBridges, onCheckedChange = if (isTv) null else { { torUseBridges = it } })
+                        NovaSwitch(checked = torUseBridges, onCheckedChange = if (isTv) null else { { torUseBridges = it } })
                     }
 
                     AnimatedVisibility(visible = torUseBridges) {

@@ -62,8 +62,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -191,6 +194,86 @@ internal fun snapTabCenterXForIndex(
     return padPx + tabWidthPx * (slot + 0.5f)
 }
 
+/**
+ * Ensures [foreground] rendered over [bodyColorEstimate] meets [minRatio] contrast.
+ * First boosts alpha toward 1.0; if still below [minRatio], shifts luminance toward white/near-black
+ * until readable so tab icons/labels never disappear on glass chrome.
+ */
+internal fun contrastOn(
+    bodyColorEstimate: Color,
+    foreground: Color,
+    minRatio: Float = 4.5f
+): Color {
+    val opaqueBody = bodyColorEstimate.copy(alpha = 1f)
+    if (wcagContrastRatio(opaqueBody, foreground.compositeOver(opaqueBody)) >= minRatio) {
+        return foreground
+    }
+    var alpha = foreground.alpha.coerceIn(0.1f, 1f)
+    while (alpha < 1f) {
+        alpha = (alpha + 0.05f).coerceAtMost(1f)
+        val candidate = foreground.copy(alpha = alpha)
+        if (wcagContrastRatio(opaqueBody, candidate.compositeOver(opaqueBody)) >= minRatio) {
+            return candidate
+        }
+    }
+    val opaqueFg = foreground.copy(alpha = 1f)
+    val target = if (wcagContrastRatio(opaqueBody, Color.White) >= wcagContrastRatio(opaqueBody, Color(0xFF0A0A0A))) {
+        Color.White
+    } else {
+        Color(0xFF0A0A0A)
+    }
+    for (step in 1..20) {
+        val t = step / 20f
+        val shifted = lerp(opaqueFg, target, t)
+        if (wcagContrastRatio(opaqueBody, shifted) >= minRatio) {
+            return shifted
+        }
+    }
+    return target
+}
+
+/**
+ * Estimates the effective opaque color of the floating tab bar glass surface for contrast math.
+ */
+internal fun estimateTabBarBodyColor(
+    isDark: Boolean,
+    pageBackground: Color,
+    glassColor: Color,
+    bodyShade: Float,
+    canRenderLive: Boolean
+): Color {
+    val opaqueBg = pageBackground.copy(alpha = 1f)
+    if (!canRenderLive) {
+        val fallbackBase = if (isDark) lerp(opaqueBg, Color.Black, 0.28f) else lerp(opaqueBg, Color.White, 0.18f)
+        return fallbackBase.copy(alpha = 0.92f).compositeOver(opaqueBg)
+    }
+    val shadedBase = if (isDark) {
+        lerp(opaqueBg, Color.Black, (bodyShade * 0.65f).coerceIn(0f, 0.85f))
+    } else {
+        opaqueBg
+    }
+    return glassColor.compositeOver(shadedBase)
+}
+
+/**
+ * Resolves high-contrast tab icon/label color for both active (accent) and inactive (onSurface 0.85/0.80) items.
+ */
+internal fun tabItemColor(
+    selected: Boolean,
+    accent: Color,
+    isDark: Boolean,
+    bodyColorEstimate: Color
+): Color {
+    val raw = if (selected) {
+        accent
+    } else if (isDark) {
+        Color.White.copy(alpha = 0.85f)
+    } else {
+        Color.Black.copy(alpha = 0.80f)
+    }
+    return contrastOn(bodyColorEstimate = bodyColorEstimate, foreground = raw, minRatio = 4.5f)
+}
+
 private sealed interface TabGestureStart {
     data class Tap(val xPx: Float) : TabGestureStart
     data class Drag(val xPx: Float) : TabGestureStart
@@ -266,7 +349,7 @@ fun GlassTabBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.CenterEnd
     ) {
         val expandedWidth = maxWidth.coerceAtMost(520.dp)
@@ -408,13 +491,36 @@ private fun GlassBottomTabPill(
         )
         val canRenderLive = chromeSpec.enableBlur && backdrop != null
         val hasBarLensSlot = rememberLensSlot(requested = chromeSpec.enableLens && canRenderLive && barParams.usesLiquidGlass)
-        val surface = if (canRenderLive) {
-            barParams.glassColor.copy(alpha = chromeSpec.surfaceAlpha)
+        // V1: Dark bar uses P1 ios27Dark (0x1FFFFFFF + bodyShade 0.55) with NO white wash;
+        // fallback (<API 31 or shader null) keeps the exact same dark/high-contrast look (alpha >= 0.88).
+        val darkBodyShadeColor = if (look.isDark) {
+            Color.Black.copy(alpha = (barParams.bodyShade * 0.65f).coerceIn(0.28f, 0.50f))
         } else {
-            look.pillSurface
+            Color.Transparent
+        }
+        val surface = when {
+            canRenderLive && look.isDark -> NovaGlassMaterial.Ios27Dark.baseGlassColor.copy(alpha = 0.08f)
+            canRenderLive && !look.isDark -> NovaGlassMaterial.Ios27Light.baseGlassColor.copy(alpha = chromeSpec.surfaceAlpha.coerceIn(0.45f, 0.72f))
+            look.isDark -> lerp(palette.background, Color.Black, 0.28f).copy(alpha = 0.92f)
+            else -> lerp(palette.background, Color.White, 0.18f).copy(alpha = 0.92f)
+        }
+        val bodyColorEstimate = remember(look.isDark, palette.background, surface, barParams.bodyShade, canRenderLive) {
+            estimateTabBarBodyColor(
+                isDark = look.isDark,
+                pageBackground = palette.background,
+                glassColor = surface,
+                bodyShade = barParams.bodyShade,
+                canRenderLive = canRenderLive
+            )
+        }
+        val activeTabColor = remember(look.accent, look.isDark, bodyColorEstimate) {
+            tabItemColor(selected = true, accent = look.accent, isDark = look.isDark, bodyColorEstimate = bodyColorEstimate)
+        }
+        val inactiveTabColor = remember(look.accent, look.isDark, bodyColorEstimate) {
+            tabItemColor(selected = false, accent = look.accent, isDark = look.isDark, bodyColorEstimate = bodyColorEstimate)
         }
         val hairlineColor = if (look.prefs.glassOutlines) {
-            palette.divider.copy(alpha = if (palette.isDark) 0.55f else 0.70f)
+            if (palette.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
         } else {
             Color.Transparent
         }
@@ -477,23 +583,18 @@ private fun GlassBottomTabPill(
                                 shadow = { Shadow(radius = chromeSpec.shadowRadius, color = look.shadow) },
                                 exportedBackdrop = exported,
                                 onDrawSurface = {
-                                    drawRect(surface)
-                                    if (look.prefs.glassOutlines) {
-                                        drawRect(
-                                            Brush.verticalGradient(
-                                                0f to chromeSpec.specularColor.copy(alpha = chromeSpec.specularAlpha),
-                                                0.48f to Color.Transparent
-                                            )
-                                        )
+                                    if (look.isDark) {
+                                        drawRect(darkBodyShadeColor)
                                     }
+                                    drawRect(surface)
                                 }
                             )
-                            .border(if (look.prefs.glassOutlines) chromeSpec.rimWidth else 0.dp, hairlineColor, shape)
+                            .border(if (look.prefs.glassOutlines) NovaTokens.hairlineWidth else 0.dp, hairlineColor, shape)
                     } else {
                         Modifier
                             .clip(shape)
                             .background(surface, shape)
-                            .border(if (look.prefs.glassOutlines) chromeSpec.rimWidth else 0.dp, hairlineColor, shape)
+                            .border(if (look.prefs.glassOutlines) NovaTokens.hairlineWidth else 0.dp, hairlineColor, shape)
                     }
                 )
                 .then(
@@ -602,7 +703,7 @@ private fun GlassBottomTabPill(
                         bottom = size.height
                     )
                     val platterColor = if (look.isDark) {
-                        Color.White.copy(alpha = 0.14f * platterAlpha)
+                        Color.White.copy(alpha = 0.10f * platterAlpha)
                     } else {
                         Color.Black.copy(alpha = 0.08f * platterAlpha)
                     }
@@ -626,9 +727,9 @@ private fun GlassBottomTabPill(
                         val isSelected = tab.dest == current
                         val label = stringResource(tab.titleRes)
                         val color = when {
-                            holding -> if (index == hoverIndex) look.accent else look.textPrimary
-                            isSelected -> look.accent
-                            else -> look.textSecondary
+                            holding -> if (index == hoverIndex) activeTabColor else inactiveTabColor
+                            isSelected -> activeTabColor
+                            else -> inactiveTabColor
                         }
                         NovaTabCell(
                             tab = tab,
@@ -751,12 +852,11 @@ private fun GlassBottomTabPill(
                                     scale(mag, mag, center) { drawIt() }
                                 },
                                 onDrawSurface = {
-                                    drawRect(
-                                        Color.White.copy(
-                                            alpha = (if (look.isDark) 0.06f else 0.16f) * (1f - pressProgress * 0.4f)
-                                        )
-                                    )
-                                    drawRect(Color.Black.copy(alpha = 0.04f * pressProgress))
+                                    if (look.isDark) {
+                                        drawRect(Color.Black.copy(alpha = 0.18f * pressProgress))
+                                    } else {
+                                        drawRect(Color.White.copy(alpha = 0.10f * (1f - pressProgress * 0.4f)))
+                                    }
                                 }
                             )
                             .liquidLensBackdropEffect(
@@ -797,7 +897,7 @@ private fun GlassBottomTabPill(
                             tab = tab,
                             selected = index == bubbleActiveIndex,
                             shrunk = false,
-                            color = if (index == bubbleActiveIndex) look.accent else look.textPrimary,
+                            color = if (index == bubbleActiveIndex) activeTabColor else inactiveTabColor,
                             label = stringResource(tab.titleRes)
                         )
                     }
@@ -820,7 +920,8 @@ private fun RowScope.NovaTabCell(
         modifier = modifier
             .weight(1f)
             .fillMaxHeight()
-            .defaultMinSize(minHeight = 40.dp),
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -828,7 +929,7 @@ private fun RowScope.NovaTabCell(
             imageVector = if (selected) tab.iconSelected else tab.iconUnselected,
             contentDescription = null,
             tint = color,
-            modifier = Modifier.size(if (shrunk) 20.dp else 22.dp)
+            modifier = Modifier.size(if (shrunk) 20.dp else 24.dp)
         )
         AnimatedVisibility(
             visible = !shrunk,
@@ -839,9 +940,13 @@ private fun RowScope.NovaTabCell(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = color,
+                    softWrap = false,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -896,10 +1001,10 @@ fun GlassNavigationRail(
                     label = { Text(label, maxLines = 1) },
                     colors = NavigationRailItemDefaults.colors(
                         selectedIconColor = look.accent,
-                        selectedTextColor = look.textPrimary,
-                        indicatorColor = look.accent.copy(alpha = 0.2f),
-                        unselectedIconColor = look.textSecondary,
-                        unselectedTextColor = look.textSecondary
+                        selectedTextColor = look.accent,
+                        indicatorColor = (if (look.isDark) Color.White else Color.Black).copy(alpha = if (look.isDark) 0.10f else 0.08f),
+                        unselectedIconColor = if (look.isDark) Color.White.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.80f),
+                        unselectedTextColor = if (look.isDark) Color.White.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.80f)
                     ),
                     modifier = Modifier.testTag(tab.tag)
                 )
@@ -964,15 +1069,16 @@ fun GlassNavigationRail(
                 Icon(
                     imageVector = if (isSelected) tab.iconSelected else tab.iconUnselected,
                     contentDescription = null,
-                    tint = if (isSelected) look.accent else look.textSecondary,
-                    modifier = Modifier.size(26.dp)
+                    tint = if (isSelected) look.accent else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(24.dp)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isSelected) look.textPrimary else look.textSecondary,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isSelected) look.accent else Color.White.copy(alpha = 0.85f),
+                    softWrap = false,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

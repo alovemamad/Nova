@@ -1,6 +1,7 @@
 package app.novavpn.ui.glass
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Immutable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -113,23 +116,111 @@ object ConnectControlPolicy {
     ): Boolean = if (!currentlyActive) dragDeltaPx >= thresholdPx else dragDeltaPx <= -thresholdPx
 }
 
+enum class ConnectRingMode {
+    NONE,
+    SPINNING_SWEEP,
+    SOLID_ACCENT,
+    PAUSED_AMBER,
+    ERROR_RED
+}
+
+@Immutable
+data class ConnectButtonVisuals(
+    val ringMode: ConnectRingMode,
+    val glowEnabled: Boolean,
+    val shouldShake: Boolean,
+    val usesAccentIcon: Boolean,
+    val iconAlpha: Float,
+    val pressScale: Float = 0.94f
+)
+
+/**
+ * Pure state-to-visual mapping for the main connect button (Round 28 V4/V5).
+ */
+object ConnectButtonVisualPolicy {
+    fun resolve(
+        vpnState: VpnState,
+        performanceMode: Boolean = false,
+        reduceMotion: Boolean = false
+    ): ConnectButtonVisuals = when {
+        vpnState == VpnState.CONNECTED -> ConnectButtonVisuals(
+            ringMode = ConnectRingMode.SOLID_ACCENT,
+            glowEnabled = !performanceMode && !reduceMotion,
+            shouldShake = false,
+            usesAccentIcon = true,
+            iconAlpha = 1f
+        )
+        vpnState == VpnState.DEGRADED -> ConnectButtonVisuals(
+            ringMode = ConnectRingMode.PAUSED_AMBER,
+            glowEnabled = false,
+            shouldShake = false,
+            usesAccentIcon = false,
+            iconAlpha = 0.95f
+        )
+        ConnectControlPolicy.isBusyState(vpnState) -> ConnectButtonVisuals(
+            ringMode = ConnectRingMode.SPINNING_SWEEP,
+            glowEnabled = false,
+            shouldShake = false,
+            usesAccentIcon = true,
+            iconAlpha = 0.45f
+        )
+        vpnState == VpnState.PAUSED -> ConnectButtonVisuals(
+            ringMode = ConnectRingMode.PAUSED_AMBER,
+            glowEnabled = false,
+            shouldShake = false,
+            usesAccentIcon = false,
+            iconAlpha = 0.90f
+        )
+        vpnState == VpnState.ERROR -> ConnectButtonVisuals(
+            ringMode = ConnectRingMode.ERROR_RED,
+            glowEnabled = false,
+            shouldShake = !reduceMotion,
+            usesAccentIcon = false,
+            iconAlpha = 1f
+        )
+        else -> ConnectButtonVisuals(
+            ringMode = ConnectRingMode.NONE,
+            glowEnabled = false,
+            shouldShake = false,
+            usesAccentIcon = false,
+            iconAlpha = 0.85f
+        )
+    }
+}
+
 @Composable
 fun NovaConnectControl(
     controlType: GlassConnectControl,
     vpnState: VpnState,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null
+    focusRequester: FocusRequester? = null,
+    statusMessage: String? = null,
+    animationSpeed: Float = 1f,
+    performanceMode: Boolean = false
 ) {
     val haptic = LocalHapticFeedback.current
     val triggeredToggle = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onToggle()
     }
+    LaunchedEffect(vpnState) {
+        if (vpnState == VpnState.CONNECTED || vpnState == VpnState.ERROR) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
 
     when (controlType) {
-        GlassConnectControl.ORB -> NovaOrbControl(vpnState, triggeredToggle, modifier, focusRequester)
-        GlassConnectControl.ZED_GLASS -> NovaZedGlassControl(vpnState, triggeredToggle, modifier, focusRequester)
+        GlassConnectControl.ORB -> NovaOrbControl(
+            vpnState = vpnState,
+            onToggle = triggeredToggle,
+            modifier = modifier,
+            focusRequester = focusRequester,
+            statusMessage = statusMessage,
+            animationSpeed = animationSpeed,
+            performanceMode = performanceMode
+        )
+        GlassConnectControl.ZED_GLASS -> NovaZedGlassControl(vpnState, triggeredToggle, modifier, focusRequester, animationSpeed, performanceMode)
         GlassConnectControl.BUTTON -> NovaPillButtonControl(vpnState, triggeredToggle, modifier, focusRequester)
         GlassConnectControl.SWITCH -> NovaSwitchControl(vpnState, triggeredToggle, modifier, focusRequester)
         GlassConnectControl.SLIDER -> NovaSlideControl(vpnState, triggeredToggle, modifier, focusRequester)
@@ -141,130 +232,176 @@ private fun NovaOrbControl(
     vpnState: VpnState,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null
+    focusRequester: FocusRequester? = null,
+    statusMessage: String? = null,
+    animationSpeed: Float = 1f,
+    performanceMode: Boolean = false
 ) {
     val palette = NovaPalette.current
+    val look = LocalGlassLook.current
+    val density = LocalDensity.current
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val speed = animationSpeed.coerceIn(0.5f, 2.0f)
+    val visuals = remember(vpnState, performanceMode, look.reduced) {
+        ConnectButtonVisualPolicy.resolve(vpnState, performanceMode, look.reduced)
+    }
     val isConnected = vpnState == VpnState.CONNECTED
     val isBusy = ConnectControlPolicy.isBusyState(vpnState)
+    val isPaused = vpnState == VpnState.PAUSED || vpnState == VpnState.DEGRADED
     val isError = vpnState == VpnState.ERROR
-    val isPaused = vpnState == VpnState.PAUSED
-    val animateSweep = isBusy && isResumed
+    val morphSpec = remember(speed) { NovaMotion.glassMorph<Color>(speed) }
 
-    val stateAccent by animateColorAsState(
-        targetValue = when {
-            isConnected -> palette.green
-            isBusy -> palette.blue
-            isPaused -> palette.orange
-            isError -> palette.red
-            else -> palette.accent
+    val ringColor by animateColorAsState(
+        targetValue = when (visuals.ringMode) {
+            ConnectRingMode.SOLID_ACCENT, ConnectRingMode.SPINNING_SWEEP -> palette.accent
+            ConnectRingMode.PAUSED_AMBER -> palette.orange
+            ConnectRingMode.ERROR_RED -> palette.red
+            ConnectRingMode.NONE -> if (palette.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
         },
-        animationSpec = tween(250),
-        label = "orb_accent"
+        animationSpec = morphSpec,
+        label = "orb_ring_color"
     )
-    val orbFill by animateColorAsState(
+    val iconColor by animateColorAsState(
         targetValue = when {
-            isConnected -> palette.green.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
-            isBusy -> palette.blue.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
-            isPaused -> palette.orange.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
-            isError -> palette.red.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
-            else -> palette.elevated
+            visuals.ringMode == ConnectRingMode.ERROR_RED -> palette.red
+            visuals.ringMode == ConnectRingMode.PAUSED_AMBER -> palette.orange
+            visuals.usesAccentIcon -> palette.accent.copy(alpha = visuals.iconAlpha)
+            palette.isDark -> Color.White.copy(alpha = visuals.iconAlpha)
+            else -> Color.Black.copy(alpha = visuals.iconAlpha)
         },
-        animationSpec = tween(250),
-        label = "orb_fill"
-    )
-    val ringBorder by animateColorAsState(
-        targetValue = if (isConnected || isBusy || isPaused || isError) stateAccent else palette.divider,
-        animationSpec = tween(250),
-        label = "orb_ring_border"
+        animationSpec = morphSpec,
+        label = "orb_icon_color"
     )
 
-    val sweep: Float = if (animateSweep) {
-        val inf = rememberInfiniteTransition(label = "orb_busy")
-        val animSweep by inf.animateFloat(
+    val sweepAngle: Float = if (visuals.ringMode == ConnectRingMode.SPINNING_SWEEP && isResumed && !look.reduced) {
+        val inf = rememberInfiniteTransition(label = "orb_busy_sweep")
+        val dur = (1200f / speed).toInt().coerceAtLeast(400)
+        val angle by inf.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1300, easing = LinearEasing),
+                animation = tween(dur, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "sweep"
+            label = "orb_sweep_angle"
         )
-        animSweep
+        angle
     } else 0f
 
-    val btnScale by animateFloatAsState(
-        targetValue = if (isConnected) 1.02f else 1f,
-        animationSpec = MornyeMotion.glassMorph(),
-        label = "orb_scale"
-    )
+    val glowPulse: Float = if (visuals.glowEnabled && isResumed) {
+        val inf = rememberInfiniteTransition(label = "orb_connected_glow")
+        val dur = (3000f / speed).toInt().coerceAtLeast(900)
+        val alpha by inf.animateFloat(
+            initialValue = 0.10f,
+            targetValue = 0.24f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(dur, easing = NovaMotion.easeInOutCubic),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_glow_alpha"
+        )
+        alpha
+    } else 0f
+
+    val shakeOffset = remember { Animatable(0f) }
+    LaunchedEffect(vpnState, visuals.shouldShake) {
+        if (visuals.shouldShake) {
+            val amp = with(density) { 8.dp.toPx() }
+            for (target in listOf(-amp, amp, -amp * 0.6f, amp * 0.6f, 0f)) {
+                shakeOffset.animateTo(
+                    targetValue = target,
+                    animationSpec = NovaMotion.scaledTween(65, speed = speed, easing = NovaMotion.easeOutCubic)
+                )
+            }
+        } else {
+            shakeOffset.snapTo(0f)
+        }
+    }
 
     val source = remember { MutableInteractionSource() }
-    val desc = stringResource(if (isConnected) R.string.ctrl_disconnect_desc else R.string.ctrl_connect_desc)
+    val stateDesc = stringResource(
+        when {
+            isConnected -> R.string.ctrl_disconnect_desc
+            isBusy -> R.string.ctrl_linking
+            isPaused -> R.string.ctrl_paused
+            isError -> R.string.ctrl_retry
+            else -> R.string.ctrl_connect_desc
+        }
+    )
 
     val wall = LocalGlassChrome.current?.wall
     val buttonSpec = resolveGlassSpec(
         role = GlassSurfaceRole.BUTTON,
         isActive = isConnected || isBusy || isPaused || isError,
-        accentColor = stateAccent,
+        accentColor = palette.accent,
         backdropAvailable = wall != null
     )
+    // Neutral P1 glass orb fill (never a flat colored blob)
+    val neutralGlassFill = if (palette.isDark) {
+        NovaGlassMaterial.Ios27Dark.baseGlassColor.copy(alpha = 0.22f)
+    } else {
+        NovaGlassMaterial.Ios27Light.baseGlassColor.copy(alpha = 0.68f)
+    }
 
-    Box(
-        modifier = modifier
-            .size(180.dp)
-            .semantics { contentDescription = desc }
-            .testTag("connect_orb_button"),
-        contentAlignment = Alignment.Center
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (isBusy) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val inset = 6.dp.toPx()
-                drawArc(
-                    color = stateAccent,
-                    startAngle = sweep,
-                    sweepAngle = 140f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-        }
-
         Box(
             modifier = Modifier
-                .size(152.dp)
-                .glassPress(source, scale = 0.96f)
-                .graphicsLayer {
-                    scaleX = btnScale
-                    scaleY = btnScale
-                }
-                .applyGlassSpec(
-                    spec = buttonSpec,
-                    shape = CircleShape,
-                    backdrop = wall,
-                    elevated = true,
-                    tintOverride = orbFill
-                )
-                .border(
-                    width = if (isConnected || isBusy || isPaused || isError) 1.5.dp else buttonSpec.rimWidth,
-                    color = ringBorder,
-                    shape = CircleShape
-                )
-                .tvFocusable(
-                    shape = CircleShape,
-                    scaleOnFocus = 1.05f,
-                    interactionSource = source,
-                    indication = null,
-                    role = Role.Button,
-                    focusRequester = focusRequester,
-                    onClick = onToggle
-                ),
+                .size(168.dp)
+                .graphicsLayer { translationX = shakeOffset.value }
+                .semantics { contentDescription = stateDesc }
+                .testTag("connect_orb_button"),
             contentAlignment = Alignment.Center
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // Soft connected breathing glow (off in performanceMode / reducedMotion)
+            if (glowPulse > 0.01f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to palette.accent.copy(alpha = glowPulse),
+                            0.65f to palette.accent.copy(alpha = glowPulse * 0.45f),
+                            1f to Color.Transparent
+                        ),
+                        radius = size.minDimension * 0.56f
+                    )
+                }
+            }
+
+            // Glass orb button (168dp outer ring, 152dp tactile glass core)
+            Box(
+                modifier = Modifier
+                    .size(152.dp)
+                    .glassPress(source, scale = visuals.pressScale)
+                    .applyGlassSpec(
+                        spec = buttonSpec,
+                        shape = CircleShape,
+                        backdrop = wall,
+                        elevated = true,
+                        tintOverride = neutralGlassFill
+                    )
+                    .border(
+                        width = if (visuals.ringMode == ConnectRingMode.NONE) NovaTokens.hairlineWidth else 2.dp,
+                        color = if (visuals.ringMode == ConnectRingMode.SPINNING_SWEEP) {
+                            ringColor.copy(alpha = 0.22f)
+                        } else {
+                            ringColor
+                        },
+                        shape = CircleShape
+                    )
+                    .tvFocusable(
+                        shape = CircleShape,
+                        scaleOnFocus = 1.05f,
+                        interactionSource = source,
+                        indication = null,
+                        role = Role.Button,
+                        focusRequester = focusRequester,
+                        onClick = onToggle
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
                     imageVector = when {
                         isPaused -> GlassIcons.Pause
@@ -272,25 +409,58 @@ private fun NovaOrbControl(
                         else -> GlassIcons.Power
                     },
                     contentDescription = null,
-                    tint = if (isConnected || isBusy || isPaused || isError) stateAccent else palette.accent,
-                    modifier = Modifier.size(44.dp)
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = stringResource(
-                        when {
-                            isConnected -> R.string.ctrl_active
-                            isBusy -> R.string.ctrl_linking
-                            isPaused -> R.string.ctrl_paused
-                            isError -> R.string.ctrl_retry
-                            else -> R.string.ctrl_connect
-                        }
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary
+                    tint = iconColor,
+                    modifier = Modifier.size(56.dp)
                 )
             }
+
+            // Connecting sweep-gradient arc (simple arc in performanceMode)
+            if (visuals.ringMode == ConnectRingMode.SPINNING_SWEEP) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokePx = 3.dp.toPx()
+                    val inset = strokePx + 2.dp.toPx()
+                    val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                    if (performanceMode) {
+                        drawArc(
+                            color = palette.accent,
+                            startAngle = sweepAngle,
+                            sweepAngle = 110f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                    } else {
+                        rotate(degrees = sweepAngle) {
+                            drawArc(
+                                brush = Brush.sweepGradient(
+                                    0f to Color.Transparent,
+                                    0.45f to palette.accent.copy(alpha = 0.30f),
+                                    0.92f to palette.accent,
+                                    1f to Color.Transparent
+                                ),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isBusy && !statusMessage.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = statusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = palette.textSecondary,
+                maxLines = 1
+            )
         }
     }
 }
@@ -300,53 +470,52 @@ private fun NovaZedGlassControl(
     vpnState: VpnState,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null
+    focusRequester: FocusRequester? = null,
+    animationSpeed: Float = 1f,
+    performanceMode: Boolean = false
 ) {
     val palette = NovaPalette.current
+    val look = LocalGlassLook.current
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val speed = animationSpeed.coerceIn(0.5f, 2.0f)
     val isConnected = vpnState == VpnState.CONNECTED
     val isBusy = ConnectControlPolicy.isBusyState(vpnState)
     val isPaused = vpnState == VpnState.PAUSED
     val isError = vpnState == VpnState.ERROR
     val shape = RoundedCornerShape(36.dp)
+    val morphSpec = remember(speed) { NovaMotion.glassMorph<Color>(speed) }
 
     val stateAccent by animateColorAsState(
         targetValue = when {
-            isConnected -> palette.green
-            isBusy -> palette.blue
+            isConnected -> palette.accent
+            isBusy -> palette.accent
             isPaused -> palette.orange
             isError -> palette.red
             else -> palette.accent
         },
-        animationSpec = tween(250),
+        animationSpec = morphSpec,
         label = "zed_accent"
     )
-    val cardFill by animateColorAsState(
-        targetValue = when {
-            isConnected -> palette.green.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
-            isBusy -> palette.blue.copy(alpha = if (palette.isDark) 0.14f else 0.08f)
-            isPaused -> palette.orange.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
-            isError -> palette.red.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
-            else -> palette.elevated
-        },
-        animationSpec = tween(250),
-        label = "zed_fill"
-    )
-    val traceAngle: Float = if (isBusy && isResumed) {
+    val cardFill = if (palette.isDark) {
+        NovaGlassMaterial.Ios27Dark.baseGlassColor.copy(alpha = 0.22f)
+    } else {
+        NovaGlassMaterial.Ios27Light.baseGlassColor.copy(alpha = 0.68f)
+    }
+    val traceAngle: Float = if (isBusy && isResumed && !look.reduced) {
         val inf = rememberInfiniteTransition(label = "zed_busy")
         val anim by inf.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
+            animationSpec = infiniteRepeatable(tween((1200f / speed).toInt().coerceAtLeast(400), easing = LinearEasing), RepeatMode.Restart),
             label = "zed_trace"
         )
         anim
     } else 0f
 
     val scaleAnim by animateFloatAsState(
-        targetValue = if (isConnected) 1.02f else 1f,
-        animationSpec = MornyeMotion.glassMorph(),
+        targetValue = if (isConnected && !performanceMode) 1.02f else 1f,
+        animationSpec = NovaMotion.glassMorph(speed),
         label = "zed_scale"
     )
 
@@ -385,7 +554,7 @@ private fun NovaZedGlassControl(
         Box(
             modifier = Modifier
                 .size(152.dp)
-                .glassPress(source, scale = 0.96f)
+                .glassPress(source, scale = 0.94f)
                 .graphicsLayer {
                     scaleX = scaleAnim
                     scaleY = scaleAnim
@@ -491,8 +660,8 @@ private fun NovaPillButtonControl(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(58.dp)
-            .glassPress(source, scale = 0.97f)
+            .height(56.dp)
+            .glassPress(source, scale = 0.94f)
             .applyGlassSpec(
                 spec = buttonSpec,
                 shape = pillShape,

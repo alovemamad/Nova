@@ -11,7 +11,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import app.novavpn.ui.glass.GlassSwitch
 import app.novavpn.ui.glass.LocalIsTv
 
 /**
@@ -52,7 +51,7 @@ fun NovaSwitchRow(
             null
         },
         trailing = {
-            GlassSwitch(
+            NovaSwitch(
                 checked = checked,
                 enabled = enabled,
                 interactionSource = interactionSource,

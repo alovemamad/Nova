@@ -79,8 +79,8 @@ import app.novavpn.service.AutoConnectSkipReason
 import app.novavpn.ui.glass.GlassCapsuleButton
 import app.novavpn.ui.glass.GlassIcons
 import app.novavpn.ui.glass.GlassModalDialog
+import app.novavpn.ui.design.NovaSwitch
 import app.novavpn.ui.glass.GlassSegmented
-import app.novavpn.ui.glass.GlassSwitch
 import app.novavpn.ui.glass.LocalGlassLook
 import app.novavpn.ui.glass.LocalIsTv
 import app.novavpn.ui.glass.novaOutlinedTextFieldColors
@@ -186,7 +186,7 @@ fun SplitTunnelPickerDialog(
                 style = MaterialTheme.typography.bodySmall,
                 color = look.textSecondary
             )
-            GlassSwitch(
+            NovaSwitch(
                 checked = showSystem,
                 onCheckedChange = if (isTv) null else { { showSystem = it } }
             )
@@ -536,7 +536,7 @@ fun AutoConnectDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(tr("Start on device boot", "اجرا هنگام روشن شدن دستگاه"), color = look.textPrimary)
-                GlassSwitch(checked = startOnBoot, onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> startOnBoot = v } } })
+                NovaSwitch(checked = startOnBoot, onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> startOnBoot = v } } })
             }
             Row(
                 Modifier
@@ -558,7 +558,7 @@ fun AutoConnectDialog(
                     color = look.textPrimary,
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
-                GlassSwitch(
+                NovaSwitch(
                     checked = onCellular,
                     onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> onCellular = v } } },
                     modifier = Modifier.testTag("auto_connect_cellular_switch")
@@ -584,7 +584,7 @@ fun AutoConnectDialog(
                     color = look.textPrimary,
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
-                GlassSwitch(
+                NovaSwitch(
                     checked = onWifi,
                     onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> onWifi = v } } },
                     modifier = Modifier.testTag("auto_connect_wifi_switch")
@@ -610,7 +610,7 @@ fun AutoConnectDialog(
                     color = look.textPrimary,
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
-                GlassSwitch(
+                NovaSwitch(
                     checked = onAnyNetwork,
                     onCheckedChange = if (isTv) null else { { handleToggleVpnRule(it) { v -> onAnyNetwork = v } } },
                     modifier = Modifier.testTag("auto_connect_any_network_switch")
@@ -636,7 +636,7 @@ fun AutoConnectDialog(
                     color = look.textPrimary,
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
-                GlassSwitch(
+                NovaSwitch(
                     checked = onAppLaunch,
                     onCheckedChange = if (isTv) null else handleToggleAppLaunch,
                     modifier = Modifier.testTag("auto_connect_app_launch_switch")
@@ -734,7 +734,7 @@ fun AutoConnectDialog(
                             style = MaterialTheme.typography.labelSmall,
                             color = look.textSecondary
                         )
-                        GlassSwitch(
+                        NovaSwitch(
                             checked = showSystemApps,
                             onCheckedChange = { showSystemApps = it },
                             modifier = Modifier.testTag("auto_connect_show_system_apps_switch")

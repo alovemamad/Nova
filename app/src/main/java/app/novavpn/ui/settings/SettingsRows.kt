@@ -395,7 +395,7 @@ fun SettingsInfoRow(
             Icon(
                 imageVector = GlassIcons.Copy,
                 contentDescription = stringResource(R.string.settings_copy_value_cd),
-                tint = palette.textMuted,
+                tint = palette.textPrimary.copy(alpha = 0.72f),
                 modifier = Modifier.size(16.dp)
             )
         }

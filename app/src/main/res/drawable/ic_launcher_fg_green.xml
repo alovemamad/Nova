@@ -1,0 +1,28 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Shield Spark: minimal symmetric shield with crisp 4-point spark cutout -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M54,24 L79,33 L79,53.5 C79,68 68.5,78.5 54,84 C39.5,78.5 29,68 29,53.5 L29,33 Z M54,39 Q56.5,50 67.5,52.5 Q56.5,55 54,66 Q51.5,55 40.5,52.5 Q51.5,50 54,39 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="29"
+                android:startY="24"
+                android:endX="79"
+                android:endY="84"
+                android:type="linear">
+                <item android:color="#FFD7FFE3" android:offset="0.0" />
+                <item android:color="#FF34D86A" android:offset="0.52" />
+                <item android:color="#FF0D9488" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M54,48 A4.5,4.5 0 1,0 54,57 A4.5,4.5 0 1,0 54,48 Z"
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.90" />
+</vector>

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -61,6 +62,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -109,6 +111,7 @@ import app.novavpn.ui.glass.LocalNovaMotionSpeed
 import app.novavpn.ui.glass.MaterialMotionRoute
 import app.novavpn.ui.glass.NovaDestination
 import app.novavpn.ui.glass.NovaGlassMaterial
+import app.novavpn.ui.glass.NovaMotion
 import app.novavpn.ui.glass.ThemeRevealHost
 import app.novavpn.ui.glass.layerBackdrop
 import app.novavpn.ui.glass.rememberGlassChromeBackdrops
@@ -1088,6 +1091,25 @@ fun NovaVpnRoot(viewModel: NovaVpnViewModel = viewModel()) {
                                         }
 
                                         if (!useRail) {
+                                            // V1: Smooth easeInOutCubic bottom fade scrim behind the floating tab bar
+                                            val scrimBase = NovaPalette.current.background
+                                            val fadeStops = remember(scrimBase) {
+                                                arrayOf(
+                                                    0.0f to scrimBase.copy(alpha = 0f),
+                                                    0.28f to scrimBase.copy(alpha = NovaMotion.easeInOutCubic.transform(0.28f) * 0.86f),
+                                                    0.56f to scrimBase.copy(alpha = NovaMotion.easeInOutCubic.transform(0.56f) * 0.90f),
+                                                    0.82f to scrimBase.copy(alpha = 0.92f),
+                                                    1.0f to scrimBase.copy(alpha = 0.96f)
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth()
+                                                    .background(Brush.verticalGradient(colorStops = fadeStops))
+                                                    .navigationBarsPadding()
+                                                    .height(92.dp)
+                                            )
                                             GlassTabBar(
                                                 current = barDest,
                                                 onSelect = navigateTo,

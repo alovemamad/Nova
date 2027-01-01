@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Paper Plane / Arrow: crisp minimal directional arrow for light glass icon -->
+    <path
+        android:pathData="M26,52 L80,29 L62,81 L51,58 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="26"
+                android:startY="29"
+                android:endX="80"
+                android:endY="81"
+                android:type="linear">
+                <item android:color="#FF0F172A" android:offset="0.0" />
+                <item android:color="#FF1E3A5F" android:offset="0.55" />
+                <item android:color="#FF0062CC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M51,58 L80,29 L58,64 Z"
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.45" />
+</vector>

@@ -172,7 +172,7 @@ fun SettingsNetworkPage(
             contentPadding = if (isTv) {
                 PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
             } else {
-                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -381,7 +381,7 @@ fun SettingsNetworkPage(
                                     Icon(
                                         imageVector = GlassIcons.Copy,
                                         contentDescription = stringResource(R.string.home_proxy_endpoints_copy),
-                                        tint = look.textMuted,
+                                        tint = look.textPrimary.copy(alpha = 0.72f),
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -548,7 +548,7 @@ fun SettingsPrivacyPage(
             contentPadding = if (isTv) {
                 PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
             } else {
-                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -681,7 +681,7 @@ fun SettingsUpdatesPage(
             contentPadding = if (isTv) {
                 PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
             } else {
-                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1009,7 +1009,7 @@ fun SettingsAboutPage(
             contentPadding = if (isTv) {
                 PaddingValues(start = 24.dp, end = 48.dp, top = 28.dp, bottom = 48.dp)
             } else {
-                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp)
+                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)

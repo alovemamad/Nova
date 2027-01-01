@@ -329,7 +329,7 @@ fun UrlButton(title: String, host: String, onClick: () -> Unit) {
             Icon(
                 imageVector = GlassIcons.ChevronRight,
                 contentDescription = null,
-                tint = look.textMuted,
+                tint = look.textPrimary.copy(alpha = 0.72f),
                 modifier = Modifier.size(16.dp)
             )
         }

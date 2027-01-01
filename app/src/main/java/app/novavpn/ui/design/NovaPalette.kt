@@ -127,20 +127,21 @@ data class NovaPalette(
         )
 
         fun accentPair(tint: GlassTint, isDark: Boolean): Pair<Color, Color> = when (tint) {
-            GlassTint.RED -> if (isDark) Color(0xFFFF453A) to Color(0xFFFF9F0A) else Color(0xFFCC2E33) to Color(0xFFC85A00)
-            GlassTint.ORANGE -> if (isDark) Color(0xFFFF9F0A) to Color(0xFFFF375F) else Color(0xFFC85A00) to Color(0xFFD70015)
-            GlassTint.GREEN -> if (isDark) Color(0xFF30D158) to Color(0xFF4FD1C5) else Color(0xFF24863D) to Color(0xFF1E4E4F)
-            GlassTint.TEAL -> if (isDark) Color(0xFF4FD1C5) to Color(0xFFBBEBEC) else Color(0xFF1E4E4F) to Color(0xFF0071E3)
-            GlassTint.BLUE -> if (isDark) Color(0xFF0A84FF) to Color(0xFF5AC8FA) else Color(0xFF0071E3) to Color(0xFF0088B8)
-            GlassTint.PURPLE -> if (isDark) Color(0xFFBF5AF2) to Color(0xFF9E7BFF) else Color(0xFF8944AB) to Color(0xFF6941C6)
-            GlassTint.PINK -> if (isDark) Color(0xFFFF375F) to Color(0xFF9E7BFF) else Color(0xFFD31B4B) to Color(0xFF8944AB)
+            // Q3 HSL-tuned accents: vibrant/bright in dark, deep/high-contrast in light, distinct from semantic status colors
+            GlassTint.RED -> if (isDark) Color(0xFFFF6B6B) to Color(0xFFFFA940) else Color(0xFFC81E2B) to Color(0xFFB34700)
+            GlassTint.ORANGE -> if (isDark) Color(0xFFFFA940) to Color(0xFFFF5C8D) else Color(0xFFB34700) to Color(0xFFC2185B)
+            GlassTint.GREEN -> if (isDark) Color(0xFF34D86A) to Color(0xFF4FE0D4) else Color(0xFF1A7431) to Color(0xFF0D6E6E)
+            GlassTint.TEAL -> if (isDark) Color(0xFF4FE0D4) to Color(0xFF9BEFE9) else Color(0xFF0D6E6E) to Color(0xFF0062CC)
+            GlassTint.BLUE -> if (isDark) Color(0xFF3B9CFF) to Color(0xFF64D2FF) else Color(0xFF0062CC) to Color(0xFF007099)
+            GlassTint.PURPLE -> if (isDark) Color(0xFFC77DFF) to Color(0xFFA28CFF) else Color(0xFF7B2CBF) to Color(0xFF5A32B8)
+            GlassTint.PINK -> if (isDark) Color(0xFFFF5C8D) to Color(0xFFC77DFF) else Color(0xFFC2185B) to Color(0xFF7B2CBF)
             // Legacy tints preserved cleanly for existing settings JSON migration
-            GlassTint.VIOLET -> if (isDark) Color(0xFF9E7BFF) to Color(0xFF4FD1C5) else Color(0xFF6941C6) to Color(0xFF1E4E4F)
-            GlassTint.CYAN -> if (isDark) Color(0xFF3CD3FE) to Color(0xFF6D7CFF) else Color(0xFF0077A8) to Color(0xFF4B49D2)
-            GlassTint.MINT -> if (isDark) Color(0xFF00DAC3) to Color(0xFFBBEBEC) else Color(0xFF007A6C) to Color(0xFF0071E3)
-            GlassTint.INDIGO -> if (isDark) Color(0xFF6D7CFF) to Color(0xFFBF5AF2) else Color(0xFF4B49D2) to Color(0xFF8944AB)
-            GlassTint.BROWN -> if (isDark) Color(0xFFB78A66) to Color(0xFFFF9F0A) else Color(0xFF8A5D3B) to Color(0xFFC85A00)
-            GlassTint.GRAPHITE -> if (isDark) Color(0xFF98989F) to Color(0xFF636366) else Color(0xFF6C6C70) to Color(0xFF8E8E93)
+            GlassTint.VIOLET -> if (isDark) Color(0xFFA28CFF) to Color(0xFF4FE0D4) else Color(0xFF5A32B8) to Color(0xFF0D6E6E)
+            GlassTint.CYAN -> if (isDark) Color(0xFF4FD6FF) to Color(0xFF6D7CFF) else Color(0xFF006E9C) to Color(0xFF4B49D2)
+            GlassTint.MINT -> if (isDark) Color(0xFF1DE0C8) to Color(0xFF9BEFE9) else Color(0xFF006E62) to Color(0xFF0062CC)
+            GlassTint.INDIGO -> if (isDark) Color(0xFF7585FF) to Color(0xFFC77DFF) else Color(0xFF4442C4) to Color(0xFF7B2CBF)
+            GlassTint.BROWN -> if (isDark) Color(0xFFC89B75) to Color(0xFFFFA940) else Color(0xFF7A4F2E) to Color(0xFFB34700)
+            GlassTint.GRAPHITE -> if (isDark) Color(0xFFA6A6AE) to Color(0xFF6E6E73) else Color(0xFF59595E) to Color(0xFF7C7C82)
         }
 
         fun resolve(

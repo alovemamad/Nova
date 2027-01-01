@@ -1,0 +1,38 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monogram N: bold geometric sliced N inside 66dp safe zone (30..78) -->
+    <path
+        android:pathData="M31,77 L31,31 L42,31 L66,61 L66,77 L56,64 L42,46.5 L42,77 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="31"
+                android:startY="31"
+                android:endX="66"
+                android:endY="77"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFC77DFF" android:offset="0.58" />
+                <item android:color="#FF7B2CBF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M66,31 L77,31 L77,77 L66,77 L66,57 L53,40.5 L66,40.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="53"
+                android:startY="31"
+                android:endX="77"
+                android:endY="77"
+                android:type="linear">
+                <item android:color="#FFE6CCFF" android:offset="0.0" />
+                <item android:color="#FFA28CFF" android:offset="0.6" />
+                <item android:color="#FF6D28D9" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

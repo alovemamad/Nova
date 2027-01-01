@@ -246,10 +246,14 @@ fun ThemeRevealHost(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithContent {
-                        graphicsLayer.record {
-                            this@drawWithContent.drawContent()
+                        if (currentCanReveal && size.width >= 1f && size.height >= 1f) {
+                            graphicsLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(graphicsLayer)
+                        } else {
+                            drawContent()
                         }
-                        drawLayer(graphicsLayer)
                     }
             ) {
                 content()

@@ -322,13 +322,19 @@ private fun GlassBottomTabPill(
     val cornerDp = lerp(32.dp, NovaTokens.tabBarCompactSize / 2f, collapseT)
 
     val motionHolder = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) MotionGlassEffectHolder() else null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { MotionGlassEffectHolder() }.getOrNull()
+        } else null
     }
     val selectionHolder = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) SelectionMaskShaderHolder() else null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { SelectionMaskShaderHolder() }.getOrNull()
+        } else null
     }
     val indicatorLensHolder = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) LiquidLensEffectHolder() else null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { LiquidLensEffectHolder() }.getOrNull()
+        } else null
     }
 
     BoxWithConstraints(modifier = modifier) {

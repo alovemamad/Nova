@@ -3,6 +3,7 @@ package app.novavpn.ui.glass.shaders
 
 import android.graphics.RuntimeShader
 import android.os.Build
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -13,7 +14,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 
-private const val BANNER_SILK_AGSL = """
+internal const val BANNER_SILK_AGSL = """
 uniform float uWidth;
 uniform float uHeight;
 uniform float uPhase;
@@ -39,13 +40,13 @@ half4 main(float2 fragCoord) {
     float depthWave = sin((uv.x * 2.4 - uv.y * 1.9) + uPhase * 0.5 + uSeed);
     float sheen = clamp(silk * (0.45 + uDepth * 0.55) + depthWave * 0.08 * uDepth, 0.0, 1.0);
     half3 outColor = mix(base, uGlow.rgb, half(sheen * 0.58 * float(uGlow.a)));
-    return half4(outColor, 1.0h);
+    return half4(outColor, half(1.0));
 }
 """
 
 /**
  * Compact silk gradient backdrop used strictly inside the Appearance live preview card
- * and small onboarding hero stage (API 33+ AGSL BannerSilk; linear gradient below API 33).
+ * and small onboarding hero stage (API 33+ AGSL BannerSilk; linear gradient below API 33 or on fallback).
  */
 @Composable
 fun BannerSilkBackground(
@@ -57,19 +58,42 @@ fun BannerSilkBackground(
     seed: Float = 1.37f,
     depth: Float = 0.72f
 ) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val shader = remember { RuntimeShader(BANNER_SILK_AGSL) }
-        val brush = remember(shader) { ShaderBrush(shader) }
+    val shaderAndBrush = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        remember {
+            runCatching {
+                val s = RuntimeShader(BANNER_SILK_AGSL)
+                s to ShaderBrush(s)
+            }.onFailure { err ->
+                Log.w("NovaBannerSilk", "AGSL shader compilation failed; falling back", err)
+            }.getOrNull()
+        }
+    } else {
+        null
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shaderAndBrush != null) {
+        val (shader, brush) = shaderAndBrush
         Canvas(modifier = modifier) {
-            shader.setFloatUniform("uWidth", size.width.coerceAtLeast(1f))
-            shader.setFloatUniform("uHeight", size.height.coerceAtLeast(1f))
-            shader.setFloatUniform("uPhase", phase)
-            shader.setFloatUniform("uSeed", seed)
-            shader.setFloatUniform("uStart", startColor.red, startColor.green, startColor.blue, startColor.alpha)
-            shader.setFloatUniform("uEnd", endColor.red, endColor.green, endColor.blue, endColor.alpha)
-            shader.setFloatUniform("uGlow", glowColor.red, glowColor.green, glowColor.blue, glowColor.alpha)
-            shader.setFloatUniform("uDepth", depth)
-            drawRect(brush = brush)
+            val ok = runCatching {
+                shader.setFloatUniform("uWidth", size.width.coerceAtLeast(1f))
+                shader.setFloatUniform("uHeight", size.height.coerceAtLeast(1f))
+                shader.setFloatUniform("uPhase", phase)
+                shader.setFloatUniform("uSeed", seed)
+                shader.setFloatUniform("uStart", startColor.red, startColor.green, startColor.blue, startColor.alpha)
+                shader.setFloatUniform("uEnd", endColor.red, endColor.green, endColor.blue, endColor.alpha)
+                shader.setFloatUniform("uGlow", glowColor.red, glowColor.green, glowColor.blue, glowColor.alpha)
+                shader.setFloatUniform("uDepth", depth)
+            }.isSuccess
+            if (ok) {
+                drawRect(brush = brush)
+            } else {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        0f to startColor,
+                        0.5f to glowColor.copy(alpha = 0.38f),
+                        1f to endColor
+                    )
+                )
+            }
         }
     } else {
         Box(

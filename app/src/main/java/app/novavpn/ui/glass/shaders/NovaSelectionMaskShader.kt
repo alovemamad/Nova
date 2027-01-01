@@ -3,6 +3,7 @@ package app.novavpn.ui.glass.shaders
 
 import android.graphics.RuntimeShader
 import android.os.Build
+import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -12,7 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 
-private const val SELECTION_MASK_AGSL = """
+internal const val SELECTION_MASK_AGSL = """
 uniform float4 uRect; // left, top, right, bottom
 uniform float uRadius;
 uniform float uScale;
@@ -35,15 +36,24 @@ half4 main(float2 fragCoord) {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 class SelectionMaskShaderHolder {
-    private val shader = RuntimeShader(SELECTION_MASK_AGSL)
-    private val brush = ShaderBrush(shader)
+    private val shaderAndBrush: Pair<RuntimeShader, ShaderBrush>? = runCatching {
+        val s = RuntimeShader(SELECTION_MASK_AGSL)
+        s to ShaderBrush(s)
+    }.onFailure { err ->
+        Log.w("NovaSelectionMask", "AGSL shader compilation failed; falling back", err)
+    }.getOrNull()
 
-    fun brushFor(rect: Rect, radiusPx: Float, scale: Float, color: Color): ShaderBrush {
-        shader.setFloatUniform("uRect", rect.left, rect.top, rect.right, rect.bottom)
-        shader.setFloatUniform("uRadius", radiusPx)
-        shader.setFloatUniform("uScale", scale)
-        shader.setFloatUniform("uColor", color.red, color.green, color.blue, color.alpha)
-        return brush
+    fun brushFor(rect: Rect, radiusPx: Float, scale: Float, color: Color): ShaderBrush? {
+        val pair = shaderAndBrush ?: return null
+        return runCatching {
+            pair.first.setFloatUniform("uRect", rect.left, rect.top, rect.right, rect.bottom)
+            pair.first.setFloatUniform("uRadius", radiusPx)
+            pair.first.setFloatUniform("uScale", scale)
+            pair.first.setFloatUniform("uColor", color.red, color.green, color.blue, color.alpha)
+            pair.second
+        }.onFailure { err ->
+            Log.w("NovaSelectionMask", "AGSL uniform update failed; falling back", err)
+        }.getOrNull()
     }
 }
 
@@ -55,9 +65,14 @@ fun DrawScope.drawSelectionMaskPill(
     holder: SelectionMaskShaderHolder?
 ) {
     if (rect.width <= 0f || rect.height <= 0f || color.alpha <= 0.001f) return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && holder != null) {
+    val brush = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && holder != null) {
+        holder.brushFor(rect, radiusPx, scale, color)
+    } else {
+        null
+    }
+    if (brush != null) {
         drawRect(
-            brush = holder.brushFor(rect, radiusPx, scale, color),
+            brush = brush,
             topLeft = Offset.Zero,
             size = size
         )
